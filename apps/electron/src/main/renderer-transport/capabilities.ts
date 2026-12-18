@@ -74,19 +74,43 @@ function serverLabel(source: CapabilitySource, deps: CapabilityDeps): string {
 /**
  * The link as it is shown and as it opens. `URL` drops tabs and newlines while parsing, but the
  * raw string keeps them, so showing the raw string lets a server write its own lines into the
- * dialog. `href` has none, and the few characters it keeps that change how text reads (bidi
- * overrides such as U+202E, other control and format characters, line and paragraph separators)
- * are percent-encoded here. The dialog shows exactly this string and exactly this string opens.
+ * dialog. `href` has none. What it still keeps can change how the text reads or looks: bidi
+ * overrides such as U+202E, other control and format characters, line and paragraph separators,
+ * and spaces (a long run of them pushes the rest of a line out of view). Those are
+ * percent-encoded here. The dialog shows exactly this string, and exactly this string opens.
  */
 function displayHref(href: string): string {
-  return href.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (char) => encodeURIComponent(char))
+  return href.replace(/[\p{Cc}\p{Cf}\p{Zs}\p{Zl}\p{Zp}]/gu, (char) => encodeURIComponent(char))
 }
 
-/** After a Cancel, how long the same connection may not ask for that scheme again. */
-export const LINK_DECLINE_COOLDOWN_MS = 5 * 60 * 1000
+/**
+ * Declines are counted per connection, whatever the scheme (a server can invent schemes faster
+ * than a user can cancel them): after a Cancel nothing prompts for {@link LINK_DECLINE_COOLDOWN_MS};
+ * after {@link LINK_DECLINES_BEFORE_LOCKOUT} Cancels within {@link LINK_DECLINE_WINDOW_MS} nothing
+ * prompts for {@link LINK_LOCKOUT_MS}. A scheme the user already always-allows is not affected.
+ */
+export const LINK_DECLINE_COOLDOWN_MS = 30 * 1000
+export const LINK_DECLINES_BEFORE_LOCKOUT = 3
+export const LINK_DECLINE_WINDOW_MS = 5 * 60 * 1000
+export const LINK_LOCKOUT_MS = 5 * 60 * 1000
+
+interface DeclineState {
+  /** When each recent Cancel happened */
+  at: number[]
+  /** No prompt before this time */
+  blockedUntil: number
+}
 
 /** Longest URL shown in the confirmation (the rest is cut, the full URL is still what opens). */
 const MAX_LINK_DETAIL_CHARS = 500
+
+/** The link cut to {@link MAX_LINK_DETAIL_CHARS}, without leaving half of a `%XX` escape at the end. */
+function shortenForDialog(href: string): string {
+  if (href.length <= MAX_LINK_DETAIL_CHARS) return href
+  const cut = href.slice(0, MAX_LINK_DETAIL_CHARS)
+  const partialEscape = /%[0-9A-Fa-f]?$/.exec(cut)
+  return `${partialEscape ? cut.slice(0, partialEscape.index) : cut}…`
+}
 
 /**
  * A server asked to open `target`, a scheme the app doesn't open on its own. Ask first: the OS
@@ -105,7 +129,7 @@ async function confirmOpenLink(
     type: 'warning',
     title: deps.t('linkConfirm.title'),
     message: deps.t('linkConfirm.message', { server, scheme }),
-    detail: `${target.length > MAX_LINK_DETAIL_CHARS ? `${target.slice(0, MAX_LINK_DETAIL_CHARS)}…` : target}\n\n${deps.t('linkConfirm.detail', { scheme })}`,
+    detail: `${shortenForDialog(target)}\n\n${deps.t('linkConfirm.detail', { scheme })}`,
     buttons: [deps.t('common.cancel'), deps.t('common.open'), deps.t('linkConfirm.always', { scheme })],
     defaultId: 0,
     cancelId: 0,
@@ -142,8 +166,8 @@ export function registerBaseCapabilities(
 ): void {
   // One confirmation at a time: a server that asks in a loop must not stack dialogs
   let confirmingLink = false
-  // Schemes the user declined, per connection, with the time the refusal lasts until
-  const declined = new WeakMap<object, Map<string, number>>()
+  // What the user declined, per connection (see LINK_DECLINE_COOLDOWN_MS)
+  const declines = new WeakMap<object, DeclineState>()
 
   const openExternal = async (source: CapabilitySource, url: unknown) => {
     const target = requireString(url, 'URL')
@@ -152,7 +176,7 @@ export function registerBaseCapabilities(
     //     nothing overrides, not even "always allow";
     //  2. open web pages, mail and the app's own deep links;
     //  3. ask before anything else (vscode:, obsidian:, ...), unless the user already chose to
-    //     always allow that scheme. A Cancel is final for that connection and scheme for a while.
+    //     always allow that scheme. A Cancel stops all prompts from that connection for a while.
     const classification = classifyExternalUrl(target)
     if (classification.kind === 'dangerous') {
       deps.warn(`[capability] Blocked ${CLIENT_OPEN_EXTERNAL}: ${formatBlockedUrlError(classification)}`)
@@ -160,18 +184,17 @@ export function registerBaseCapabilities(
     }
     const parsed = new URL(target.trim())
     const protocol = parsed.protocol.toLowerCase()
+    // The string that was checked is the string that opens (and, below, the one that is shown)
+    const href = displayHref(parsed.href)
     if (opensWithoutAsking(protocol)) {
-      await deps.openExternal(target)
+      await deps.openExternal(href)
       return
     }
     const scheme = protocol.slice(0, -1)
-    const href = displayHref(parsed.href)
     if (!deps.isLinkSchemeAllowed(scheme)) {
-      const declinedSchemes = declined.get(source)
-      const until = declinedSchemes?.get(scheme)
-      if (until !== undefined) {
-        if (Date.now() < until) throw new Error(`The ${scheme}: link was not opened (declined earlier).`)
-        declinedSchemes!.delete(scheme)
+      const state = declines.get(source)
+      if (state && Date.now() < state.blockedUntil) {
+        throw new Error(`The ${scheme}: link was not opened (links from this server were declined recently).`)
       }
       if (confirmingLink) throw new Error('Another link confirmation is already open.')
       confirmingLink = true
@@ -183,9 +206,11 @@ export function registerBaseCapabilities(
       }
       if (!approved) {
         deps.warn(`[capability] ${CLIENT_OPEN_EXTERNAL}: the user declined a ${scheme}: link`)
-        const map = declined.get(source) ?? new Map<string, number>()
-        map.set(scheme, Date.now() + LINK_DECLINE_COOLDOWN_MS)
-        declined.set(source, map)
+        const now = Date.now()
+        const current = declines.get(source) ?? { at: [], blockedUntil: 0 }
+        const recent = [...current.at.filter((t) => now - t < LINK_DECLINE_WINDOW_MS), now]
+        const wait = recent.length >= LINK_DECLINES_BEFORE_LOCKOUT ? LINK_LOCKOUT_MS : LINK_DECLINE_COOLDOWN_MS
+        declines.set(source, { at: recent, blockedUntil: now + wait })
         throw new Error(`The ${scheme}: link was not opened (declined).`)
       }
     }

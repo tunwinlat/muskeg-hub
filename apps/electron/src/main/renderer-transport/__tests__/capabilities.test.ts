@@ -11,6 +11,8 @@ import { createHash } from 'node:crypto'
 import { remoteBrowserScope } from '../../../shared/remote-browser'
 import {
   LINK_DECLINE_COOLDOWN_MS,
+  LINK_DECLINE_WINDOW_MS,
+  LINK_LOCKOUT_MS,
   registerBaseCapabilities,
   registerRemoteBrowserInvoke,
   registerRemoteBrowserAuthorization,
@@ -56,8 +58,20 @@ describe('base capabilities', () => {
     const { d, call } = base()
     const urls = ['https://example.com/auth?x=1', 'http://example.com/', 'HTTPS://EXAMPLE.COM/', 'mailto:someone@example.com', 'muskeghub://settings', 'MuskegHub://settings']
     for (const url of urls) await call(CLIENT_OPEN_EXTERNAL, url)
-    expect((d.openExternal as any).mock.calls.map((c: unknown[]) => c[0])).toEqual(urls)
+    // What opens is the parsed link (the string that was checked), not the raw text
+    expect((d.openExternal as any).mock.calls.map((c: unknown[]) => c[0])).toEqual([
+      'https://example.com/auth?x=1', 'http://example.com/', 'https://example.com/', 'mailto:someone@example.com', 'muskeghub://settings', 'muskeghub://settings',
+    ])
     expect(d.showMessageBox).not.toHaveBeenCalled()
+  })
+
+  it('opens the checked link for an auto-open scheme, not the raw untrimmed text', async () => {
+    const { d, call } = base()
+    await call(CLIENT_OPEN_EXTERNAL, '  https://example.com/a\tb\nc  ')
+    await call(CLIENT_OPEN_EXTERNAL, 'https://example.com/x\u202Ey')
+    expect((d.openExternal as any).mock.calls.map((c: unknown[]) => c[0])).toEqual([
+      'https://example.com/abc', 'https://example.com/x%E2%80%AEy',
+    ])
   })
 
   it('refuses dangerous schemes a server might ask for', async () => {
@@ -200,7 +214,7 @@ describe('base capabilities', () => {
       expect(shown).not.toContain('\n')
       expect(detail).not.toContain('checked by Muskeg Hub and is safe.\nClick')
       // What is shown is what opens
-      expect(shown).toBe(new URL(spoof).href)
+      expect(shown).toBe(new URL(spoof).href.replaceAll(' ', '%20'))
       expect((d.openExternal as any).mock.calls[0][0]).toBe(shown)
       expect(shown).not.toMatch(/[\r\n\t]/)
     })
@@ -249,22 +263,64 @@ describe('base capabilities', () => {
       expect(messages[1]).toContain('remote.example.ts.net:9200')
     })
 
-    it('after Cancel the same connection cannot ask for that scheme again for a while', async () => {
+    it('encodes spaces too, so a server cannot pad a line to push text out of view', async () => {
+      const d = deps({ showMessageBox: mock(async () => ({ response: 1 })) })
+      const { call } = base(d)
+      await call(CLIENT_OPEN_EXTERNAL, 'vscode:open        This link was checked by Muskeg Hub\u00A0and is safe.\u3000x')
+      const shown = (d.showMessageBox as any).mock.calls[0][1].detail.split('\n\n')[0]
+      expect(shown).not.toMatch(/\s/)
+      expect(shown).toContain('open%20%20%20%20%20%20%20%20This%20link')
+      expect(shown).toContain('%C2%A0')
+      expect(shown).toContain('%E3%80%80')
+      expect((d.openExternal as any).mock.calls[0][0]).toBe(shown)
+    })
+
+    it('cuts a long link before a half escape, never inside a %XX', async () => {
+      // 'vscode://file/' is 14 characters, so with 484 + pad 'a's an escape starts at index 498 + pad
+      // and the 500-character cut lands after "%E" (pad 0), after "%" (pad 1), or just before it (pad 2)
+      const cases = [
+        { pad: -1, expectEnd: /aaa%E2…$/ }, // the cut ends on a whole escape: kept
+        { pad: 0, expectEnd: /aaaa…$/ },
+        { pad: 1, expectEnd: /aaaa…$/ },
+        { pad: 2, expectEnd: /aaaa…$/ },
+      ]
+      for (const { pad, expectEnd } of cases) {
+        const d = deps({ showMessageBox: mock(async () => ({ response: 0 })) })
+        const { call } = base(d)
+        await expect(call(CLIENT_OPEN_EXTERNAL, `vscode://file/${'a'.repeat(484 + pad)}%E2%80%AE${'b'.repeat(50)}`)).rejects.toThrow()
+        const shown: string = (d.showMessageBox as any).mock.calls[0][1].detail.split('\n\n')[0]
+        expect(shown).toMatch(expectEnd)
+        expect(shown.slice(0, -1)).not.toMatch(/%[0-9A-Fa-f]?$/)
+        expect(shown.length).toBeLessThanOrEqual(501)
+      }
+    })
+
+    it('after a Cancel the connection gets no prompt for any scheme for 30 seconds', async () => {
       const d = deps({ showMessageBox: mock(async () => ({ response: 0 })) })
       const { call } = base(d)
       await expect(call(CLIENT_OPEN_EXTERNAL, vscodeUrl)).rejects.toThrow('declined')
       expect(d.showMessageBox).toHaveBeenCalledTimes(1)
-      // Asked again at once: refused without a dialog, whatever the URL
-      await expect(call(CLIENT_OPEN_EXTERNAL, 'vscode://file/other')).rejects.toThrow('declined earlier')
-      await expect(call(CLIENT_OPEN_EXTERNAL, vscodeUrl)).rejects.toThrow('declined earlier')
+      // Same scheme, other schemes and invented ones: refused without a dialog
+      for (const url of ['vscode://file/other', 'obsidian://open', 'x1://a', 'x2://a', 'x3://a']) {
+        await expect(call(CLIENT_OPEN_EXTERNAL, url)).rejects.toThrow('declined recently')
+      }
       expect(d.showMessageBox).toHaveBeenCalledTimes(1)
-      // Another scheme still asks
-      await expect(call(CLIENT_OPEN_EXTERNAL, 'obsidian://open')).rejects.toThrow('declined')
-      expect(d.showMessageBox).toHaveBeenCalledTimes(2)
       expect(d.openExternal).not.toHaveBeenCalled()
     })
 
-    it('a decline on one connection does not block another connection, and expires', async () => {
+    it('web links and an always-allowed scheme still open during a cooldown', async () => {
+      const d = deps({
+        showMessageBox: mock(async () => ({ response: 0 })),
+        isLinkSchemeAllowed: mock((scheme: string) => scheme === 'obsidian'),
+      })
+      const { call } = base(d)
+      await expect(call(CLIENT_OPEN_EXTERNAL, vscodeUrl)).rejects.toThrow('declined')
+      await call(CLIENT_OPEN_EXTERNAL, 'https://example.com/')
+      await call(CLIENT_OPEN_EXTERNAL, 'obsidian://open')
+      expect(d.openExternal).toHaveBeenCalledTimes(2)
+    })
+
+    it('a decline on one connection does not block another, and the 30 s cooldown expires', async () => {
       const d = deps({ showMessageBox: mock(async () => ({ response: 0 })) })
       const a = base(d)
       const b = base(d)
@@ -274,11 +330,59 @@ describe('base capabilities', () => {
 
       const realNow = Date.now
       try {
+        Date.now = () => realNow() + LINK_DECLINE_COOLDOWN_MS - 1000
+        await expect(a.call(CLIENT_OPEN_EXTERNAL, 'obsidian://x')).rejects.toThrow('declined recently')
         Date.now = () => realNow() + LINK_DECLINE_COOLDOWN_MS + 1
         ;(d.showMessageBox as any).mockImplementationOnce(async () => ({ response: 1 }))
         await a.call(CLIENT_OPEN_EXTERNAL, vscodeUrl)
         expect(d.showMessageBox).toHaveBeenCalledTimes(3)
         expect(d.openExternal).toHaveBeenCalledTimes(1)
+      } finally {
+        Date.now = realNow
+      }
+    })
+
+    it('three Cancels within five minutes lock the connection out of prompts for five minutes', async () => {
+      const d = deps({ showMessageBox: mock(async () => ({ response: 0 })) })
+      const { call } = base(d)
+      const realNow = Date.now
+      const t0 = realNow()
+      try {
+        // Three Cancels, each after the 30 s cooldown of the one before
+        for (let i = 0; i < 3; i++) {
+          Date.now = () => t0 + i * (LINK_DECLINE_COOLDOWN_MS + 1000)
+          await expect(call(CLIENT_OPEN_EXTERNAL, `x${i}://a`)).rejects.toThrow('declined')
+        }
+        expect(d.showMessageBox).toHaveBeenCalledTimes(3)
+        const lastAt = t0 + 2 * (LINK_DECLINE_COOLDOWN_MS + 1000)
+        // Past the 30 s cooldown, still locked out
+        Date.now = () => lastAt + LINK_DECLINE_COOLDOWN_MS + 1000
+        await expect(call(CLIENT_OPEN_EXTERNAL, 'x9://a')).rejects.toThrow('declined recently')
+        Date.now = () => lastAt + LINK_LOCKOUT_MS - 1000
+        await expect(call(CLIENT_OPEN_EXTERNAL, vscodeUrl)).rejects.toThrow('declined recently')
+        expect(d.showMessageBox).toHaveBeenCalledTimes(3)
+        // After the lockout it asks again
+        Date.now = () => lastAt + LINK_LOCKOUT_MS + 1
+        ;(d.showMessageBox as any).mockImplementationOnce(async () => ({ response: 1 }))
+        await call(CLIENT_OPEN_EXTERNAL, vscodeUrl)
+        expect(d.showMessageBox).toHaveBeenCalledTimes(4)
+        expect(d.openExternal).toHaveBeenCalledTimes(1)
+      } finally {
+        Date.now = realNow
+      }
+    })
+
+    it('Cancels more than five minutes apart do not add up to a lockout', async () => {
+      const d = deps({ showMessageBox: mock(async () => ({ response: 0 })) })
+      const { call } = base(d)
+      const realNow = Date.now
+      const t0 = realNow()
+      try {
+        for (let i = 0; i < 4; i++) {
+          Date.now = () => t0 + i * (LINK_DECLINE_WINDOW_MS + 1000)
+          await expect(call(CLIENT_OPEN_EXTERNAL, `x${i}://a`)).rejects.toThrow('declined)')
+        }
+        expect(d.showMessageBox).toHaveBeenCalledTimes(4)
       } finally {
         Date.now = realNow
       }
