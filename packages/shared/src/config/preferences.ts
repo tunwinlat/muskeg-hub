@@ -72,9 +72,11 @@ export interface UserPreferences {
   craftyRecentLanguages?: string[];
   /**
    * Internal: link schemes (lower-case, no `:`) the user chose to "always allow" when a server
-   * asked this device to open a link the app doesn't open on its own (e.g. `vscode`). Per device,
-   * written only by the Electron main process after a native confirmation; never exposed to the
-   * agent. The URL blocklist still wins over this list.
+   * asked this device to open a link the app doesn't open on its own (e.g. `vscode`). Per device.
+   * The Electron main process writes it after a native confirmation, but it is not the only way
+   * in: `preferences:write` saves raw JSON to this same file, so a value here is only a hint.
+   * Readers normalise it (`getPersistedAllowedLinkSchemes` drops anything malformed) and the URL
+   * blocklist still wins over every entry. Never exposed to the agent.
    */
   allowedLinkSchemes?: string[];
   // When the preferences were last updated

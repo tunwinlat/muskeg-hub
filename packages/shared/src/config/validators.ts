@@ -173,6 +173,8 @@ export const UserPreferencesSchema = z.object({
   craftyDoubleTap: z.enum(['command', 'option', 'control', 'off']).optional(),
   craftyOpenWith: z.enum(['pie', 'panel']).optional(),
   craftyRecentLanguages: z.array(z.string()).optional(),
+  // Internal: link schemes the user chose to always open when a server asks (per device).
+  allowedLinkSchemes: z.array(z.string()).optional(),
   updatedAt: z.number().int().min(0).optional(),
 }).passthrough();
 

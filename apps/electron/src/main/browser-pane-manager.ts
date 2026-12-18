@@ -2333,7 +2333,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
 </html>`
 
     try {
-      await instance.nativeOverlayView.webContents.loadURL(`${TOOLBAR_FALLBACK_URL_PREFIX}${encodeURIComponent(html)}`)
+      await instance.nativeOverlayView.webContents.loadURL(`data:text/html;charset=UTF-8,${encodeURIComponent(html)}`)
       instance.nativeOverlayReady = true
       mainLog.info(`[browser-pane] native overlay ready id=${instance.id} platform=${liveFxPlatform} corners=${cornerRadii.bottomLeft}/${cornerRadii.bottomRight}`)
       this.updateNativeOverlayState(instance)
@@ -2682,7 +2682,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
 </html>`
 
     try {
-      await instance.toolbarView.webContents.loadURL(`data:text/html;charset=UTF-8,${encodeURIComponent(html)}`)
+      await instance.toolbarView.webContents.loadURL(`${TOOLBAR_FALLBACK_URL_PREFIX}${encodeURIComponent(html)}`)
       mainLog.warn(`[browser-pane] Loaded toolbar fallback id=${instance.id}`)
     } catch (error) {
       mainLog.error(`[browser-pane] Failed to load toolbar fallback id=${instance.id}: ${error instanceof Error ? error.message : String(error)}`)

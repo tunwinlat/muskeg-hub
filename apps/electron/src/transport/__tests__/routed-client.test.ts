@@ -306,6 +306,31 @@ describe('RoutedClient', () => {
     })
   })
 
+  describe('handleCapabilityFrom', () => {
+    it('hands the handler the client the request came in on, on both clients and after a swap', async () => {
+      const local = stubClient({
+        invoke: mock(async () => ({
+          workspaceId: 'ws-2',
+          remoteServer: { url: 'wss://remote:9001', token: 'tok', remoteWorkspaceId: 'rw-1' },
+        })),
+      })
+      const workspace = stubClient()
+      const newRemote = stubClient()
+      const routed = new RoutedClient(local, workspace)
+      routed.setClientFactory(() => newRemote)
+
+      const seen: unknown[] = []
+      routed.handleCapabilityFrom('test:from', (source, arg: string) => { seen.push(source); return arg })
+      await routed.invoke(SWITCH_CHANNEL)
+
+      const call = (client: WsRpcClient) => (client as any)._capabilities.get('test:from')('x')
+      expect(await call(local)).toBe('x')
+      expect(await call(workspace)).toBe('x')
+      expect(await call(newRemote)).toBe('x')
+      expect(seen).toEqual([local, workspace, newRemote])
+    })
+  })
+
   describe('connection state', () => {
     it('delegates getConnectionState to workspaceClient', () => {
       const expectedState: TransportConnectionState = {

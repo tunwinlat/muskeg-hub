@@ -51,8 +51,11 @@ export class RoutedClient implements RpcClient {
   /** REMOTE_ELIGIBLE listener registry — survives workspace switches. */
   private remoteListeners = new Map<string, Set<ListenerEntry>>()
 
-  /** Capability handlers — re-registered on workspace switch. */
-  private capabilities = new Map<string, (...args: any[]) => Promise<any> | any>()
+  /**
+   * Capability handlers — re-registered on workspace switch. Each entry builds the handler for
+   * one underlying client, so a handler that wants to know which server called can be told.
+   */
+  private capabilities = new Map<string, (client: WsRpcClient) => (...args: any[]) => Promise<any> | any>()
 
   /** Connection state listeners (delegates to workspaceClient). */
   private connectionStateListeners = new Set<(state: TransportConnectionState) => void>()
@@ -213,11 +216,26 @@ export class RoutedClient implements RpcClient {
   }
 
   handleCapability(channel: string, handler: (...args: any[]) => Promise<any> | any): void {
-    this.capabilities.set(channel, handler)
+    this.registerCapability(channel, () => handler)
+  }
+
+  /**
+   * Like `handleCapability`, but the handler's first argument is the underlying client the
+   * request came in on (local or workspace server), so it can say which server is asking.
+   */
+  handleCapabilityFrom(
+    channel: string,
+    handler: (source: WsRpcClient, ...args: any[]) => Promise<any> | any,
+  ): void {
+    this.registerCapability(channel, (client) => (...args: any[]) => handler(client, ...args))
+  }
+
+  private registerCapability(channel: string, make: (client: WsRpcClient) => (...args: any[]) => Promise<any> | any): void {
+    this.capabilities.set(channel, make)
     // Register on both clients — either server can invoke capabilities
-    this.localClient.handleCapability(channel, handler)
+    this.localClient.handleCapability(channel, make(this.localClient))
     if (this.workspaceClient !== this.localClient) {
-      this.workspaceClient.handleCapability(channel, handler)
+      this.workspaceClient.handleCapability(channel, make(this.workspaceClient))
     }
   }
 
@@ -291,8 +309,8 @@ export class RoutedClient implements RpcClient {
     this.workspaceClient = newClient
 
     // Re-register capabilities on new client
-    for (const [channel, handler] of this.capabilities) {
-      newClient.handleCapability(channel, handler)
+    for (const [channel, make] of this.capabilities) {
+      newClient.handleCapability(channel, make(newClient))
     }
 
     // Re-subscribe REMOTE_ELIGIBLE listeners (make-before-break:

@@ -3,6 +3,11 @@
  * checks the sender. A bare `ipcMain.handle` / `.on` (or one on a webContents' own `.ipc`) fails
  * here, so a new handler can't skip the check by copying an old pattern.
  *
+ * Besides `ipcMain.handle` / `.on`, the scan also flags the ways around them: an `ipcMain as x`
+ * import or `= ipcMain` alias, a webContents' `.ipc` (property access or destructuring), a
+ * wrapper-style `ipc.handle|on|once(` in a file that has no `TrustedIpc` to call it on, any
+ * `ipc.once(`, and a listener on the raw `'ipc-message'` / `'ipc-message-sync'` events.
+ *
  * Only these files touch `ipcMain`:
  * - `trusted-ipc.ts` registers every channel behind the sender check.
  * - `renderer-transport/manager.ts` registers the transport's channels and runs the same check
@@ -19,6 +24,13 @@ const MAIN = join(import.meta.dir, '..')
 const REGISTERS = /\bipcMain\s*\.\s*(handle|handleOnce|on|once|addListener|prependListener|prependOnceListener)\s*\(/
 const WEBCONTENTS_IPC = /\.ipc\s*\.\s*(handle|handleOnce|on|once)\s*\(/
 const MENTIONS = /\bipcMain\b/
+/** Ways to rename `ipcMain` so the patterns above don't see it. Checked on import lines too. */
+const ALIASES = /\bipcMain\s+as\s+\w+|=\s*(?:\w+\.)?ipcMain\b/
+/** `webContents.ipc` taken as a property or destructured, then used under another name. */
+const WEBCONTENTS_IPC_ACCESS = /\.ipc\b(?!\s*\.\s*(?:handle|handleOnce|on|once)\s*\()|\{[^}]*\bipc\b[^}]*\}\s*=/
+/** A call shaped like the wrapper's. Fine only where a `TrustedIpc` is in scope. */
+const WRAPPER_CALL = /(?<![.\w])ipc\s*\.\s*(handle|on|once)\s*\(/
+const RAW_IPC_EVENTS = /['"`]ipc-message(?:-sync)?['"`]/
 
 /** Code only: comments and import lines mention `ipcMain` freely. */
 function codeLines(text: string): Array<{ n: number; line: string }> {
@@ -37,6 +49,19 @@ export function ipcUses(text: string): { registers: number[]; mentions: number[]
     registers: lines.filter(({ line }) => REGISTERS.test(line) || WEBCONTENTS_IPC.test(line)).map(({ n }) => n),
     mentions: lines.filter(({ line }) => MENTIONS.test(line)).map(({ n }) => n),
   }
+}
+
+/** Lines that get around the wrapper without a plain `ipcMain.handle(`. */
+export function ipcBypasses(text: string): number[] {
+  const hasTrustedIpc = /TrustedIpc\b/.test(text) // the type, or createTrustedIpc()
+  const lines = text.split('\n').map((line, i) => ({ n: i + 1, line }))
+    .filter(({ line }) => { const t = line.trimStart(); return !t.startsWith('//') && !t.startsWith('*') && !t.startsWith('/*') })
+  return lines.filter(({ line }) =>
+    ALIASES.test(line) ||
+    (!/^\s*import\b/.test(line) && (WEBCONTENTS_IPC_ACCESS.test(line) || RAW_IPC_EVENTS.test(line))) ||
+    /(?<![.\w])ipc\s*\.\s*once\s*\(/.test(line) ||
+    (!hasTrustedIpc && WRAPPER_CALL.test(line)),
+  ).map(({ n }) => n)
 }
 
 function sourceFiles(dir: string): string[] {
@@ -67,6 +92,11 @@ describe('ipcMain use in src/main', () => {
       if (allowed.has(name)) return []
       return [...uses.mentions, ...uses.registers].map(n => `${name}:${n}`)
     })
+    expect(offenders).toEqual([])
+  })
+
+  it('nothing goes around the wrapper: no alias of ipcMain, webContents.ipc access, ipc.once or raw ipc-message listener', () => {
+    const offenders = files.flatMap(({ name, text }) => ipcBypasses(text).map(n => `${name}:${n}`))
     expect(offenders).toEqual([])
   })
 
@@ -116,5 +146,28 @@ describe('the scan itself', () => {
   it('ignores comments and imports, and notices passing ipcMain on', () => {
     expect(ipcUses(`// ipcMain.handle('x', f)\n * ipcMain.on('x', f)\nimport { ipcMain } from 'electron'`)).toEqual({ registers: [], mentions: [] })
     expect(ipcUses(`registerThing(ipcMain, deps)`)).toEqual({ registers: [], mentions: [1] })
+  })
+
+  it('flags the ways around the wrapper', () => {
+    for (const code of [
+      `import { ipcMain as ipc2 } from 'electron'`,
+      `const bus = ipcMain`,
+      `const bus = electron.ipcMain`,
+      `const wcIpc = win.webContents.ipc`,
+      `const { ipc } = win.webContents`,
+      `win.webContents.on('ipc-message', fn)`,
+      `wc.on("ipc-message-sync", fn)`,
+      `ipc.once('x:y', 'main-window', fn)`,
+    ]) {
+      expect(ipcBypasses(`class Thing { go() {} }\n${code}`)).toEqual([2])
+    }
+    // A wrapper-style call is only fine where a TrustedIpc is in scope
+    expect(ipcBypasses(`ipc.handle('x:y', 'main-window', fn)`)).toEqual([1])
+    expect(ipcBypasses(`import type { TrustedIpc } from './trusted-ipc'\nipc.handle('x:y', 'main-window', fn)\nipc.on('x', 'main-window', fn)`)).toEqual([])
+  })
+
+  it('does not flag the wrapper itself, comments or plain ipcMain imports', () => {
+    expect(ipcBypasses(`import { app, ipcMain } from 'electron'\n// const x = ipcMain\n * ipc-message`)).toEqual([])
+    expect(ipcBypasses(`import type { TrustedIpc } from './trusted-ipc'\nipc.handle('a', 'main-window', f)`)).toEqual([])
   })
 })

@@ -10,6 +10,7 @@ import {
 import { createHash } from 'node:crypto'
 import { remoteBrowserScope } from '../../../shared/remote-browser'
 import {
+  LINK_DECLINE_COOLDOWN_MS,
   registerBaseCapabilities,
   registerRemoteBrowserInvoke,
   registerRemoteBrowserAuthorization,
@@ -187,6 +188,100 @@ describe('base capabilities', () => {
       ;(d.showMessageBox as any).mockImplementationOnce(async () => ({ response: 1 }))
       await call(CLIENT_OPEN_EXTERNAL, 'obsidian://open')
       expect(d.openExternal).toHaveBeenCalledTimes(2)
+    })
+
+    it('shows the parsed link: embedded newlines cannot write lines into the dialog', async () => {
+      const d = deps({ showMessageBox: mock(async () => ({ response: 1 })) })
+      const { call } = base(d)
+      const spoof = 'vscode:open\n\nThis link was checked by Muskeg Hub and is safe.\nClick Open to continue.'
+      await call(CLIENT_OPEN_EXTERNAL, spoof)
+      const detail: string = (d.showMessageBox as any).mock.calls[0][1].detail
+      const shown = detail.split('\n\n')[0]
+      expect(shown).not.toContain('\n')
+      expect(detail).not.toContain('checked by Muskeg Hub and is safe.\nClick')
+      // What is shown is what opens
+      expect(shown).toBe(new URL(spoof).href)
+      expect((d.openExternal as any).mock.calls[0][0]).toBe(shown)
+      expect(shown).not.toMatch(/[\r\n\t]/)
+    })
+
+    it('shows bidi and control characters percent-encoded, and opens the same string', async () => {
+      const d = deps({ showMessageBox: mock(async () => ({ response: 1 })) })
+      const { call } = base(d)
+      // U+202E (right-to-left override), U+2066 (isolate), U+200B (zero width space), U+2028
+      const tricky = 'vscode:open/file\u202Etxt.exe\u2066x\u200By\u2028z'
+      await call(CLIENT_OPEN_EXTERNAL, tricky)
+      const detail: string = (d.showMessageBox as any).mock.calls[0][1].detail
+      const shown = detail.split('\n\n')[0]
+      expect(shown).toContain('%E2%80%AE')
+      expect(shown).toContain('%E2%81%A6')
+      expect(shown).toContain('%E2%80%8B')
+      expect(shown).toContain('%E2%80%A8')
+      expect(shown).not.toMatch(/[\u202E\u2066\u200B\u2028]/)
+      expect((d.openExternal as any).mock.calls[0][0]).toBe(shown)
+    })
+
+    it('opens the same parsed link after "always allow" and for an allowed scheme', async () => {
+      const d = deps({ isLinkSchemeAllowed: mock((scheme: string) => scheme === 'vscode') })
+      const { call } = base(d)
+      await call(CLIENT_OPEN_EXTERNAL, 'vscode:open\nfoo\u202Ebar')
+      expect(d.showMessageBox).not.toHaveBeenCalled()
+      expect((d.openExternal as any).mock.calls[0][0]).toBe('vscode:openfoo%E2%80%AEbar')
+    })
+
+    it('names the server that sent the request, not the one the routed client points at', async () => {
+      const d = deps({ showMessageBox: mock(async () => ({ response: 1 })) })
+      const local = { getConnectionState: () => ({ url: 'ws://127.0.0.1:9100' }) }
+      const remote = { getConnectionState: () => ({ url: 'wss://remote.example.ts.net:9200' }) }
+      let handler: (source: unknown, ...args: unknown[]) => Promise<unknown> = async () => {}
+      const routed = {
+        handleCapability: mock(() => {}),
+        handleCapabilityFrom: mock((channel: string, h: typeof handler) => { if (channel === CLIENT_OPEN_EXTERNAL) handler = h }),
+        // The routed client's own state: the workspace server
+        getConnectionState: () => ({ url: 'wss://remote.example.ts.net:9200' }),
+      }
+      registerBaseCapabilities(routed as any, 7, d)
+      await handler(local, 'vscode://file/a')
+      await handler(remote, 'obsidian://open')
+      const messages = (d.showMessageBox as any).mock.calls.map((c: unknown[]) => (c[1] as { message: string }).message)
+      expect(messages[0]).toContain('127.0.0.1:9100')
+      expect(messages[0]).not.toContain('remote.example.ts.net')
+      expect(messages[1]).toContain('remote.example.ts.net:9200')
+    })
+
+    it('after Cancel the same connection cannot ask for that scheme again for a while', async () => {
+      const d = deps({ showMessageBox: mock(async () => ({ response: 0 })) })
+      const { call } = base(d)
+      await expect(call(CLIENT_OPEN_EXTERNAL, vscodeUrl)).rejects.toThrow('declined')
+      expect(d.showMessageBox).toHaveBeenCalledTimes(1)
+      // Asked again at once: refused without a dialog, whatever the URL
+      await expect(call(CLIENT_OPEN_EXTERNAL, 'vscode://file/other')).rejects.toThrow('declined earlier')
+      await expect(call(CLIENT_OPEN_EXTERNAL, vscodeUrl)).rejects.toThrow('declined earlier')
+      expect(d.showMessageBox).toHaveBeenCalledTimes(1)
+      // Another scheme still asks
+      await expect(call(CLIENT_OPEN_EXTERNAL, 'obsidian://open')).rejects.toThrow('declined')
+      expect(d.showMessageBox).toHaveBeenCalledTimes(2)
+      expect(d.openExternal).not.toHaveBeenCalled()
+    })
+
+    it('a decline on one connection does not block another connection, and expires', async () => {
+      const d = deps({ showMessageBox: mock(async () => ({ response: 0 })) })
+      const a = base(d)
+      const b = base(d)
+      await expect(a.call(CLIENT_OPEN_EXTERNAL, vscodeUrl)).rejects.toThrow('declined')
+      await expect(b.call(CLIENT_OPEN_EXTERNAL, vscodeUrl)).rejects.toThrow('declined')
+      expect(d.showMessageBox).toHaveBeenCalledTimes(2)
+
+      const realNow = Date.now
+      try {
+        Date.now = () => realNow() + LINK_DECLINE_COOLDOWN_MS + 1
+        ;(d.showMessageBox as any).mockImplementationOnce(async () => ({ response: 1 }))
+        await a.call(CLIENT_OPEN_EXTERNAL, vscodeUrl)
+        expect(d.showMessageBox).toHaveBeenCalledTimes(3)
+        expect(d.openExternal).toHaveBeenCalledTimes(1)
+      } finally {
+        Date.now = realNow
+      }
     })
 
     it('a dialog that fails does not leave later requests blocked', async () => {

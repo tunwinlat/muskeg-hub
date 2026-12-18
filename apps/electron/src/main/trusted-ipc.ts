@@ -55,7 +55,7 @@ export interface TrustedIpc {
     policy: SenderPolicy | CustomSenderPolicy,
     listener: (event: any, ...args: any[]) => unknown,
   ): void
-  /** `ipcMain.on`: a refused message is dropped (there is nobody to answer). */
+  /** `ipcMain.on`: a refused message is dropped. A synchronous caller is answered with `undefined`. */
   on(
     channel: string,
     policy: SenderPolicy | CustomSenderPolicy,
@@ -109,7 +109,12 @@ export function createTrustedIpc(deps: TrustedIpcDeps): TrustedIpc {
     on(channel, policy, listener) {
       deps.ipcMain.on(channel, (event: IpcEventLike, ...args: unknown[]) => {
         const result = check(policy, event, args)
-        if (!result.ok) return refuse(channel, result.reason)
+        if (!result.ok) {
+          refuse(channel, result.reason)
+          // A `sendSync` caller blocks until `returnValue` is set: answer it, or it hangs
+          event.returnValue = undefined
+          return
+        }
         listener(event, ...args)
       })
     },

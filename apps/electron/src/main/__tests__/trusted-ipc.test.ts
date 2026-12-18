@@ -1,5 +1,6 @@
 import { describe, expect, it, mock } from 'bun:test'
 import { FakeWebContents, eventFrom } from '../renderer-transport/__tests__/fakes'
+import type { IpcEventLike } from '../renderer-transport/types'
 import { UNTRUSTED_IPC_SENDER, type SenderPolicy } from '../trusted-ipc'
 import { CRAFTY_WINDOW_ID, MAIN_WINDOW_ID, trustedIpcHarness } from './trusted-ipc-fakes'
 
@@ -110,5 +111,21 @@ describe('trusted IPC: on', () => {
     h.fake.send('test:event', eventFrom(crafty()), 'nope')
     expect(listener).toHaveBeenCalledTimes(1)
     expect(h.log.warnings.length).toBe(refusedSenders().length + 1)
+  })
+
+  it('answers a refused synchronous caller with undefined so sendSync does not hang', () => {
+    const h = trustedIpcHarness()
+    const listener = mock((_event: unknown) => {})
+    h.ipc.on('test:sync', 'main-window', listener)
+    const refused = { ...(refusedSenders()[0]![1] as object) } as IpcEventLike
+    refused.returnValue = 'unset'
+    h.fake.send('test:sync', refused, 'x')
+    expect(listener).not.toHaveBeenCalled()
+    expect('returnValue' in refused && refused.returnValue === undefined).toBe(true)
+    // A trusted sender's returnValue is the listener's to set
+    const ok = { ...(eventFrom(main()) as object) } as IpcEventLike
+    h.fake.send('test:sync', ok, 'x')
+    expect(listener).toHaveBeenCalledTimes(1)
+    expect(ok.returnValue).toBeUndefined()
   })
 })

@@ -54,10 +54,15 @@ function opensWithoutAsking(protocol: string): boolean {
     protocol === `${DEEPLINK_SCHEME}:` || protocol === `${getPrimaryDeepLinkScheme()}:`
 }
 
-/** A host to name in the confirmation: the connected server's, or a generic label. */
-function serverLabel(client: unknown, deps: CapabilityDeps): string {
+/** The connection a request came in on: all the confirmation needs from it is its URL. */
+export interface CapabilitySource {
+  getConnectionState?(): { url?: string }
+}
+
+/** A host to name in the confirmation: the server that sent the request, or a generic label. */
+function serverLabel(source: CapabilitySource, deps: CapabilityDeps): string {
   try {
-    const state = (client as { getConnectionState?: () => { url?: string } }).getConnectionState?.()
+    const state = source.getConnectionState?.()
     const host = state?.url ? new URL(state.url).host : ''
     if (host) return host
   } catch {
@@ -65,6 +70,20 @@ function serverLabel(client: unknown, deps: CapabilityDeps): string {
   }
   return deps.t('linkConfirm.unknownServer')
 }
+
+/**
+ * The link as it is shown and as it opens. `URL` drops tabs and newlines while parsing, but the
+ * raw string keeps them, so showing the raw string lets a server write its own lines into the
+ * dialog. `href` has none, and the few characters it keeps that change how text reads (bidi
+ * overrides such as U+202E, other control and format characters, line and paragraph separators)
+ * are percent-encoded here. The dialog shows exactly this string and exactly this string opens.
+ */
+function displayHref(href: string): string {
+  return href.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (char) => encodeURIComponent(char))
+}
+
+/** After a Cancel, how long the same connection may not ask for that scheme again. */
+export const LINK_DECLINE_COOLDOWN_MS = 5 * 60 * 1000
 
 /** Longest URL shown in the confirmation (the rest is cut, the full URL is still what opens). */
 const MAX_LINK_DETAIL_CHARS = 500
@@ -107,46 +126,77 @@ function requireObject<T extends object>(value: unknown, what: string): T {
 
 /** Capabilities every client advertises, wherever it is connected. */
 export function registerBaseCapabilities(
-  client: Pick<RpcClient, 'handleCapability'>,
+  client: Pick<RpcClient, 'handleCapability'> & {
+    /**
+     * Like `handleCapability`, but the handler also gets the connection the request came in on.
+     * A client that routes between a local and a workspace server has it, so a request is
+     * labelled with the server that sent it. Without it, `client` itself is the source.
+     */
+    handleCapabilityFrom?(
+      channel: string,
+      handler: (source: CapabilitySource, ...args: any[]) => Promise<any> | any,
+    ): void
+  } & CapabilitySource,
   webContentsId: number,
   deps: CapabilityDeps,
 ): void {
   // One confirmation at a time: a server that asks in a loop must not stack dialogs
   let confirmingLink = false
+  // Schemes the user declined, per connection, with the time the refusal lasts until
+  const declined = new WeakMap<object, Map<string, number>>()
 
-  client.handleCapability(CLIENT_OPEN_EXTERNAL, async (url: unknown) => {
+  const openExternal = async (source: CapabilitySource, url: unknown) => {
     const target = requireString(url, 'URL')
     // A server can ask for this, so:
     //  1. refuse the schemes OPEN_URL refuses (javascript:, data:, file: ...): a hard deny that
     //     nothing overrides, not even "always allow";
     //  2. open web pages, mail and the app's own deep links;
     //  3. ask before anything else (vscode:, obsidian:, ...), unless the user already chose to
-    //     always allow that scheme.
+    //     always allow that scheme. A Cancel is final for that connection and scheme for a while.
     const classification = classifyExternalUrl(target)
     if (classification.kind === 'dangerous') {
       deps.warn(`[capability] Blocked ${CLIENT_OPEN_EXTERNAL}: ${formatBlockedUrlError(classification)}`)
       throw new Error(formatBlockedUrlError(classification))
     }
-    const protocol = new URL(target.trim()).protocol.toLowerCase()
-    if (!opensWithoutAsking(protocol)) {
-      const scheme = protocol.slice(0, -1)
-      if (!deps.isLinkSchemeAllowed(scheme)) {
-        if (confirmingLink) throw new Error('Another link confirmation is already open.')
-        confirmingLink = true
-        let approved: boolean
-        try {
-          approved = await confirmOpenLink(target.trim(), scheme, serverLabel(client, deps), webContentsId, deps)
-        } finally {
-          confirmingLink = false
-        }
-        if (!approved) {
-          deps.warn(`[capability] ${CLIENT_OPEN_EXTERNAL}: the user declined a ${scheme}: link`)
-          throw new Error(`The ${scheme}: link was not opened (declined).`)
-        }
+    const parsed = new URL(target.trim())
+    const protocol = parsed.protocol.toLowerCase()
+    if (opensWithoutAsking(protocol)) {
+      await deps.openExternal(target)
+      return
+    }
+    const scheme = protocol.slice(0, -1)
+    const href = displayHref(parsed.href)
+    if (!deps.isLinkSchemeAllowed(scheme)) {
+      const declinedSchemes = declined.get(source)
+      const until = declinedSchemes?.get(scheme)
+      if (until !== undefined) {
+        if (Date.now() < until) throw new Error(`The ${scheme}: link was not opened (declined earlier).`)
+        declinedSchemes!.delete(scheme)
+      }
+      if (confirmingLink) throw new Error('Another link confirmation is already open.')
+      confirmingLink = true
+      let approved: boolean
+      try {
+        approved = await confirmOpenLink(href, scheme, serverLabel(source, deps), webContentsId, deps)
+      } finally {
+        confirmingLink = false
+      }
+      if (!approved) {
+        deps.warn(`[capability] ${CLIENT_OPEN_EXTERNAL}: the user declined a ${scheme}: link`)
+        const map = declined.get(source) ?? new Map<string, number>()
+        map.set(scheme, Date.now() + LINK_DECLINE_COOLDOWN_MS)
+        declined.set(source, map)
+        throw new Error(`The ${scheme}: link was not opened (declined).`)
       }
     }
-    await deps.openExternal(target)
-  })
+    await deps.openExternal(href)
+  }
+
+  if (client.handleCapabilityFrom) {
+    client.handleCapabilityFrom(CLIENT_OPEN_EXTERNAL, openExternal)
+  } else {
+    client.handleCapability(CLIENT_OPEN_EXTERNAL, (url: unknown) => openExternal(client, url))
+  }
 
   client.handleCapability(CLIENT_OPEN_PATH, async (path: unknown) => {
     const error = await deps.openPath(requireString(path, 'path'))
