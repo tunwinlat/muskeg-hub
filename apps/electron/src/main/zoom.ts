@@ -1,6 +1,7 @@
-import { BrowserWindow, ipcMain, type WebContents } from 'electron'
+import { BrowserWindow, type WebContents } from 'electron'
 import { getPersistedDefaultZoomLevel, setPersistedDefaultZoomLevel } from '@craft-agent/shared/config'
 import { normalizeZoomLevel } from '../shared/zoom'
+import type { TrustedIpc } from './trusted-ipc'
 
 /**
  * Default zoom for app windows (Settings → Appearance → Default zoom). The main process is the
@@ -24,9 +25,9 @@ export function resetZoomOfFocusedWindow(): void {
 }
 
 /** `zoom:getDefault` / `zoom:setDefault` for the Appearance page. */
-export function registerDefaultZoomIpc(appWindows: () => BrowserWindow[]): void {
-  ipcMain.handle('zoom:getDefault', () => getDefaultZoomLevel())
-  ipcMain.handle('zoom:setDefault', (_event, level: unknown) => {
+export function registerDefaultZoomIpc(ipc: TrustedIpc, appWindows: () => BrowserWindow[]): void {
+  ipc.handle('zoom:getDefault', 'main-window', () => getDefaultZoomLevel())
+  ipc.handle('zoom:setDefault', 'main-window', (_event, level: unknown) => {
     const normalized = normalizeZoomLevel(level)
     setPersistedDefaultZoomLevel(normalized)
     for (const window of appWindows()) applyDefaultZoom(window.webContents)

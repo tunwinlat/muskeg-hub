@@ -83,6 +83,8 @@ import { setupI18n, i18n, SUPPORTED_LANGUAGE_CODES, type LanguageCode } from '@c
 import { getPersistedUiLanguage, setPersistedUiLanguage } from '@craft-agent/shared/config'
 import { CONFIG_DIR } from '@craft-agent/shared/config/paths'
 import { registerDefaultZoomIpc } from './zoom'
+import { createTrustedIpc } from './trusted-ipc'
+import { isRendererAppUrl } from './renderer-url'
 setupI18n()
 const persistedUiLanguage = getPersistedUiLanguage()
 if (persistedUiLanguage) {
@@ -498,7 +500,19 @@ app.whenReady().then(async () => {
     // Initialize window manager
     windowManager = new WindowManager()
     const windows = windowManager
-    registerDefaultZoomIpc(() => windows.getAllWindows().map(managed => managed.window))
+    // Every direct-IPC channel registers through this and refuses callers that aren't the right
+    // app window. Windows and the Crafty controller are looked up per message: they come later.
+    const ipc = createTrustedIpc({
+      ipcMain,
+      isMainWindowWebContents: (id) => {
+        const win = windowManager?.getWindowByWebContentsId(id)
+        return !!win && !win.isDestroyed()
+      },
+      isCraftyWebContents: (id) => craftyController?.isCraftyWebContents(id) ?? false,
+      isAppUrl: (url) => isRendererAppUrl(url),
+      log: mainLog,
+    })
+    registerDefaultZoomIpc(ipc, () => windows.getAllWindows().map(managed => managed.window))
 
     // Create the application menu (needs windowManager for New Window action)
     createApplicationMenu(windowManager)
@@ -519,7 +533,7 @@ app.whenReady().then(async () => {
     // Initialize browser pane manager (always — even in headless, for deps wiring)
     browserPaneManager = new BrowserPaneManager()
     browserPaneManager.setWindowManager(windowManager)
-    browserPaneManager.registerToolbarIpc()
+    browserPaneManager.registerToolbarIpc(ipc)
     const remoteBrowserAuthorization = new RemoteBrowserAuthorization()
     // The sandboxed renderers reach the server (and shell, dialogs, browser panes) only through
     // these per-window transport hosts: the connections and their tokens live in this process.
@@ -795,7 +809,7 @@ app.whenReady().then(async () => {
       }
 
       // Remove workspace from config (cleanup stale entries)
-      ipcMain.handle('workspace:remove', async (_event, workspaceId: string) => {
+      ipc.handle('workspace:remove', 'main-window', async (_event, workspaceId: string) => {
         const { removeWorkspace: remove } = await import('@craft-agent/shared/config')
         return remove(workspaceId)
       })
@@ -805,7 +819,7 @@ app.whenReady().then(async () => {
       // outbound from this process: remote sources/targets are reached over WS,
       // a local target imports in-process on the embedded server — the local
       // machine never needs to accept an inbound connection.
-      ipcMain.handle('session:transferToWorkspace', async (_event, sessionId: string, targetWorkspaceId: string, sessionIndex?: number, sessionCount?: number) => {
+      ipc.handle('session:transferToWorkspace', 'main-window', async (_event, sessionId: string, targetWorkspaceId: string, sessionIndex?: number, sessionCount?: number) => {
         const idx = sessionIndex ?? 0
         const count = sessionCount ?? 1
         const { getWorkspaceByNameOrId } = await import('@craft-agent/shared/config')
@@ -923,7 +937,7 @@ app.whenReady().then(async () => {
       })
 
       // App relaunch (for server config changes — NOT an update install)
-      ipcMain.handle('app:relaunch', () => {
+      ipc.handle('app:relaunch', 'main-window', () => {
         app.relaunch()
         app.exit(0)
       })
@@ -931,7 +945,7 @@ app.whenReady().then(async () => {
       // Language change: sync from renderer to main process, persist, and rebuild native menu.
       // Persistence here is what lets the next app launch hydrate main's i18n correctly —
       // see the `getPersistedUiLanguage()` block at the top of this file.
-      ipcMain.handle('i18n:changeLanguage', async (_event, lang: unknown) => {
+      ipc.handle('i18n:changeLanguage', 'main-window', async (_event, lang: unknown) => {
         const previousResolved = i18n.resolvedLanguage ?? null
         if (typeof lang !== 'string' || !SUPPORTED_LANGUAGE_CODES.includes(lang as LanguageCode)) {
           // Defense-in-depth: renderer guarantees a supported code, but if a renegade
@@ -969,8 +983,7 @@ app.whenReady().then(async () => {
         const { registerRemoteServerOps, createSenderCheck } = await import('./handlers/remote-server-ops')
         const { connectToRemote } = await import('./handlers/workspace')
         const { getWorkspaces: getSavedWorkspaces } = await import('@craft-agent/shared/config')
-        const { isRendererAppUrl } = await import('./renderer-url')
-        registerRemoteServerOps(ipcMain, {
+        registerRemoteServerOps(ipc, {
           connectToRemote,
           getWorkspaces: () => getSavedWorkspaces(),
           getLocalServerToken: () => runningServerState.token || null,
@@ -1117,7 +1130,7 @@ app.whenReady().then(async () => {
           window.show()
           window.focus()
         },
-      })
+      }, ipc)
     }
 
     // Run credential health check at startup to detect issues early

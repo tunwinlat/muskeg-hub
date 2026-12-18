@@ -274,6 +274,8 @@ mock.module('../browser-cdp', () => ({
 const { BrowserPaneManager, isSignInPopupUrl, isBundledEmptyStatePageUrl, sanitizeEmptyStateLaunchRoute, checkBrowserNavigationUrl } = await import('../browser-pane-manager')
 const { pathToFileURL } = await import('url')
 const { resolve: resolvePath } = await import('path')
+const { createTrustedIpc } = await import('../trusted-ipc')
+const { isTestAppUrl } = await import('../renderer-transport/__tests__/fakes')
 /** The bundled empty-state page as BrowserPaneManager resolves it in tests (`__dirname/renderer`). */
 const EMPTY_STATE_URL = pathToFileURL(resolvePath(import.meta.dir, '..', 'renderer', 'browser-empty-state.html')).href
 
@@ -576,22 +578,37 @@ describe('BrowserPaneManager', () => {
     expect(manager.listInstances()).toHaveLength(0)
   })
 
+  /** Register the toolbar IPC against the mocked ipcMain and return the handler for a channel. */
+  function registerToolbar(channel: string) {
+    manager.registerToolbarIpc(createTrustedIpc({
+      ipcMain: { on: () => {}, handle: mockIpcMainHandle as unknown as (c: string, l: (e: any, ...a: any[]) => unknown) => void },
+      isMainWindowWebContents: () => false,
+      isCraftyWebContents: () => false,
+      isAppUrl: isTestAppUrl,
+      log: { warn: () => {} },
+    }))
+    const registration = (
+      mockIpcMainHandle.mock.calls as unknown as Array<[string, (event: unknown, ...args: unknown[]) => Promise<void>]>
+    ).find(([name]) => name === channel)
+    if (!registration) throw new Error(`Expected ${channel} IPC registration`)
+    return registration[1]
+  }
+
+  /** The event the toolbar view of `instanceId` sends: its own top-level frame on the toolbar page. */
+  function toolbarEvent(instanceId: string, overrides: { url?: string; subFrame?: boolean } = {}) {
+    const instance = (manager as any).instances.get(instanceId)
+    const frame = {
+      parent: overrides.subFrame ? {} : null,
+      url: overrides.url ?? `file:///path/to/dist/renderer/browser-toolbar.html?instanceId=${instanceId}`,
+    }
+    return { sender: instance.toolbarView.webContents, senderFrame: frame }
+  }
+
   it('destroys instance via toolbar destroy IPC handler', async () => {
     manager.createInstance('d-ipc-destroy')
-    manager.registerToolbarIpc()
+    const destroyHandler = registerToolbar('browser-toolbar:destroy')
 
-    const destroyRegistration = (
-      mockIpcMainHandle.mock.calls as unknown as Array<[
-        string,
-        (_event: unknown, instanceId: string) => Promise<void>,
-      ]>
-    ).find(([channel]) => channel === 'browser-toolbar:destroy')
-
-    expect(destroyRegistration).toBeTruthy()
-    if (!destroyRegistration) throw new Error('Expected browser-toolbar:destroy IPC registration')
-
-    const [, destroyHandler] = destroyRegistration
-    await destroyHandler({}, 'd-ipc-destroy')
+    await destroyHandler(toolbarEvent('d-ipc-destroy'), 'd-ipc-destroy')
 
     expect(manager.listInstances()).toHaveLength(0)
   })

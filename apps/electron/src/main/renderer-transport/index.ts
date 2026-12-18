@@ -5,7 +5,8 @@
 
 import { BrowserWindow, dialog, ipcMain, shell, webContents as electronWebContents } from 'electron'
 import type { MessageBoxOptions, OpenDialogOptions } from 'electron'
-import { getWorkspaceByNameOrId } from '@craft-agent/shared/config'
+import { addPersistedAllowedLinkScheme, getPersistedAllowedLinkSchemes, getWorkspaceByNameOrId } from '@craft-agent/shared/config'
+import { i18n } from '@craft-agent/shared/i18n'
 import { mainLog } from '../logger'
 import { isRendererAppUrl } from '../renderer-url'
 import type { WindowManager } from '../window-manager'
@@ -68,6 +69,10 @@ export function initRendererTransport(options: RendererTransportOptions): Render
     confirmRemoteBrowserAuthorization: (webContentsId, nonce, ownerIds) =>
       options.remoteBrowserAuthorization.confirm(webContentsId, nonce, ownerIds),
     warn: (message, ...context) => mainLog.warn(message, ...context),
+    t: (key, vars) => i18n.t(key, vars) as string,
+    // "Always allow" for a link scheme a server asked to open: kept in this device's preferences.json
+    isLinkSchemeAllowed: (scheme) => getPersistedAllowedLinkSchemes().includes(scheme),
+    allowLinkScheme: (scheme) => { addPersistedAllowedLinkScheme(scheme) },
   }
 
   const manager = new RendererTransportManager({

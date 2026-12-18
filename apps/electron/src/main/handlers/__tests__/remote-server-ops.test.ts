@@ -25,16 +25,16 @@ import {
   type RemoteWorkspaceLike,
 } from '../remote-server-ops'
 import {
-  FakeIpcMain,
   FakeWebContents,
   eventFrom,
   isTestAppUrl,
 } from '../../renderer-transport/__tests__/fakes'
+import { MAIN_WINDOW_ID as TRUSTED_MAIN_WINDOW_ID, trustedIpcHarness } from '../../__tests__/trusted-ipc-fakes'
 
 const TOKEN = 'remote-token-0123456789'
 const LOCAL_TOKEN = '11111111-2222-3333-4444-555555555555'
 
-const MAIN_WINDOW_ID = 7
+const MAIN_WINDOW_ID = TRUSTED_MAIN_WINDOW_ID
 const BUNDLE = { version: 1, exportedAt: 1, resources: { skills: [] } }
 
 interface Harness {
@@ -365,8 +365,8 @@ describe('sender validation on every operation', () => {
 
   it('the registered IPC handlers apply the same check', async () => {
     const h = harness()
-    const ipc = new FakeIpcMain()
-    registerRemoteServerOps(ipc, h.deps)
+    const { ipc: trusted, fake: ipc } = trustedIpcHarness()
+    registerRemoteServerOps(trusted, h.deps)
     expect([...ipc.handlers.keys()].sort()).toEqual([
       REMOTE_OPS_IPC.COPY_SERVER_TOKEN,
       REMOTE_OPS_IPC.CREATE_REMOTE_WORKSPACE,
@@ -374,9 +374,12 @@ describe('sender validation on every operation', () => {
     ].sort())
 
     const evil = eventFrom(new FakeWebContents(99))
-    await expect(ipc.invoke(REMOTE_OPS_IPC.CREATE_REMOTE_WORKSPACE, evil, validCreate)).rejects.toThrow('Untrusted sender')
-    await expect(ipc.invoke(REMOTE_OPS_IPC.IMPORT_RESOURCE_TO_WORKSPACE, evil, 'ws-remote', BUNDLE, 'skip')).rejects.toThrow('Untrusted sender')
-    expect(() => ipc.invoke(REMOTE_OPS_IPC.COPY_SERVER_TOKEN, evil)).toThrow('Untrusted sender')
+    // The wrapper refuses first; the operations' own check (above) is a second line of defence
+    expect(() => ipc.invoke(REMOTE_OPS_IPC.CREATE_REMOTE_WORKSPACE, evil, validCreate)).toThrow('Untrusted IPC sender')
+    expect(() => ipc.invoke(REMOTE_OPS_IPC.IMPORT_RESOURCE_TO_WORKSPACE, evil, 'ws-remote', BUNDLE, 'skip')).toThrow('Untrusted IPC sender')
+    expect(() => ipc.invoke(REMOTE_OPS_IPC.COPY_SERVER_TOKEN, evil)).toThrow('Untrusted IPC sender')
+    expect(h.connects).toEqual([])
+    expect(h.clipboard).toEqual([])
 
     const ok = h.trustedEvent()
     expect(await ipc.invoke(REMOTE_OPS_IPC.CREATE_REMOTE_WORKSPACE, ok, validCreate)).toEqual({ id: 'new-id', name: 'Team' })

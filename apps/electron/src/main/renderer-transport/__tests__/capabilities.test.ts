@@ -27,6 +27,10 @@ function deps(overrides: Partial<CapabilityDeps> = {}) {
     dispatchBrowserCapability: mock(async (_req: unknown, _scope: string) => 'dispatched'),
     confirmRemoteBrowserAuthorization: mock((_id: number, _nonce: string, _owners: string[]) => {}),
     warn: mock(() => {}),
+    // The key and its variables, so a test can see what the dialog was built from
+    t: (key: string, vars?: Record<string, string>) => (vars ? `${key} ${JSON.stringify(vars)}` : key),
+    isLinkSchemeAllowed: mock((_scheme: string) => false),
+    allowLinkScheme: mock((_scheme: string) => {}),
     ...overrides,
   }
   return value
@@ -47,11 +51,12 @@ describe('base capabilities', () => {
     ].sort())
   })
 
-  it('opens web URLs and app deep links', async () => {
+  it('opens web pages, mail and the app\'s own deep links without asking', async () => {
     const { d, call } = base()
-    await call(CLIENT_OPEN_EXTERNAL, 'https://example.com/auth?x=1')
-    await call(CLIENT_OPEN_EXTERNAL, 'obsidian://open?vault=x')
-    expect((d.openExternal as any).mock.calls.map((c: unknown[]) => c[0])).toEqual(['https://example.com/auth?x=1', 'obsidian://open?vault=x'])
+    const urls = ['https://example.com/auth?x=1', 'http://example.com/', 'HTTPS://EXAMPLE.COM/', 'mailto:someone@example.com', 'muskeghub://settings', 'MuskegHub://settings']
+    for (const url of urls) await call(CLIENT_OPEN_EXTERNAL, url)
+    expect((d.openExternal as any).mock.calls.map((c: unknown[]) => c[0])).toEqual(urls)
+    expect(d.showMessageBox).not.toHaveBeenCalled()
   })
 
   it('refuses dangerous schemes a server might ask for', async () => {
@@ -64,6 +69,134 @@ describe('base capabilities', () => {
     }
     await expect(call(CLIENT_OPEN_EXTERNAL, { toString: () => 'https://example.com' })).rejects.toThrow('Invalid URL')
     expect(d.openExternal).not.toHaveBeenCalled()
+  })
+
+  describe('other link schemes ask first', () => {
+    const vscodeUrl = 'vscode://file/path/to/project/file.ts:12'
+
+    it('confirm: Open opens the link once and remembers nothing', async () => {
+      const d = deps({ showMessageBox: mock(async () => ({ response: 1 })) })
+      const { call } = base(d, 42)
+      await call(CLIENT_OPEN_EXTERNAL, vscodeUrl)
+      expect(d.openExternal).toHaveBeenCalledWith(vscodeUrl)
+      expect(d.allowLinkScheme).not.toHaveBeenCalled()
+      expect((d.showMessageBox as any).mock.calls).toHaveLength(1)
+    })
+
+    it('the dialog names the server and the scheme, shows the link and defaults to Cancel', async () => {
+      const { client, d } = base(deps({ showMessageBox: mock(async () => ({ response: 0 })) }), 42)
+      client.state = { ...client.state, url: 'wss://remote.example.ts.net:9100' }
+      await expect(client.capabilities.get(CLIENT_OPEN_EXTERNAL)!(vscodeUrl)).rejects.toThrow('declined')
+      const [windowId, spec] = (d.showMessageBox as any).mock.calls[0]
+      expect(windowId).toBe(42)
+      expect(spec.message).toContain('remote.example.ts.net:9100')
+      expect(spec.message).toContain('"scheme":"vscode"')
+      expect(spec.detail).toContain(vscodeUrl)
+      expect(spec.buttons).toEqual(['common.cancel', 'common.open', 'linkConfirm.always {"scheme":"vscode"}'])
+      expect(spec.defaultId).toBe(0)
+      expect(spec.cancelId).toBe(0)
+      expect(spec.type).toBe('warning')
+    })
+
+    it('names a generic server when the connection has no URL', async () => {
+      const { client, d } = base(deps({ showMessageBox: mock(async () => ({ response: 0 })) }))
+      client.state = { ...client.state, url: '' }
+      await expect(client.capabilities.get(CLIENT_OPEN_EXTERNAL)!(vscodeUrl)).rejects.toThrow()
+      expect((d.showMessageBox as any).mock.calls[0][1].message).toContain('linkConfirm.unknownServer')
+    })
+
+    it('confirm: Cancel (or closing the dialog) does not open it', async () => {
+      for (const response of [0, -1, 7]) {
+        const d = deps({ showMessageBox: mock(async () => ({ response })) })
+        const { call } = base(d)
+        await expect(call(CLIENT_OPEN_EXTERNAL, vscodeUrl)).rejects.toThrow('declined')
+        expect(d.openExternal).not.toHaveBeenCalled()
+        expect(d.allowLinkScheme).not.toHaveBeenCalled()
+      }
+    })
+
+    it('always allow: opens it, stores the scheme, and the next link of that scheme does not ask', async () => {
+      const allowed = new Set<string>()
+      const d = deps({
+        showMessageBox: mock(async () => ({ response: 2 })),
+        isLinkSchemeAllowed: mock((scheme: string) => allowed.has(scheme)),
+        allowLinkScheme: mock((scheme: string) => { allowed.add(scheme) }),
+      })
+      const { call } = base(d)
+      await call(CLIENT_OPEN_EXTERNAL, vscodeUrl)
+      expect(d.allowLinkScheme).toHaveBeenCalledWith('vscode')
+      expect(d.openExternal).toHaveBeenCalledTimes(1)
+
+      await call(CLIENT_OPEN_EXTERNAL, 'VSCode://file/other')
+      expect(d.showMessageBox).toHaveBeenCalledTimes(1)
+      expect(d.openExternal).toHaveBeenCalledTimes(2)
+      // Another scheme still asks
+      await call(CLIENT_OPEN_EXTERNAL, 'obsidian://open?vault=x')
+      expect(d.showMessageBox).toHaveBeenCalledTimes(2)
+    })
+
+    it('a scheme allowed earlier opens without a dialog', async () => {
+      const d = deps({ isLinkSchemeAllowed: mock((scheme: string) => scheme === 'vscode') })
+      const { call } = base(d)
+      await call(CLIENT_OPEN_EXTERNAL, vscodeUrl)
+      expect(d.showMessageBox).not.toHaveBeenCalled()
+      expect(d.openExternal).toHaveBeenCalledWith(vscodeUrl)
+    })
+
+    it('the legacy craftagents: scheme is not auto-opened', async () => {
+      const d = deps({ showMessageBox: mock(async () => ({ response: 0 })) })
+      const { call } = base(d)
+      await expect(call(CLIENT_OPEN_EXTERNAL, 'craftagents://settings')).rejects.toThrow('declined')
+      expect(d.showMessageBox).toHaveBeenCalledTimes(1)
+      expect(d.openExternal).not.toHaveBeenCalled()
+    })
+
+    it('blocklisted schemes stay denied: no dialog, and "always allow" does not override', async () => {
+      const d = deps({
+        showMessageBox: mock(async () => ({ response: 2 })),
+        isLinkSchemeAllowed: mock(() => true), // even if a blocked scheme somehow got stored
+      })
+      const { call } = base(d)
+      for (const url of ['javascript:alert(1)', 'file:///etc/passwd', 'data:text/html,x', 'ms-msdt:/id x', 'search-ms:query=x', 'smb://host/share', 'ms-appinstaller:?source=x', 'MS-OFFICECMD:{}']) {
+        await expect(call(CLIENT_OPEN_EXTERNAL, url)).rejects.toThrow()
+      }
+      expect(d.showMessageBox).not.toHaveBeenCalled()
+      expect(d.openExternal).not.toHaveBeenCalled()
+      expect(d.allowLinkScheme).not.toHaveBeenCalled()
+    })
+
+    it('a long link is cut in the dialog, and the full one is what opens', async () => {
+      const long = `vscode://file/${'a'.repeat(5000)}`
+      const d = deps({ showMessageBox: mock(async () => ({ response: 1 })) })
+      const { call } = base(d)
+      await call(CLIENT_OPEN_EXTERNAL, long)
+      expect((d.showMessageBox as any).mock.calls[0][1].detail.length).toBeLessThan(800)
+      expect(d.openExternal).toHaveBeenCalledWith(long)
+    })
+
+    it('one confirmation at a time: a second request while one is open is refused', async () => {
+      let release: (value: { response: number }) => void = () => {}
+      const d = deps({ showMessageBox: mock(() => new Promise<{ response: number }>((resolve) => { release = resolve })) })
+      const { call } = base(d)
+      const first = call(CLIENT_OPEN_EXTERNAL, vscodeUrl) as Promise<void>
+      await expect(call(CLIENT_OPEN_EXTERNAL, 'obsidian://open')).rejects.toThrow('already open')
+      expect(d.showMessageBox).toHaveBeenCalledTimes(1)
+      release({ response: 1 })
+      await first
+      // ...and asks again afterwards
+      ;(d.showMessageBox as any).mockImplementationOnce(async () => ({ response: 1 }))
+      await call(CLIENT_OPEN_EXTERNAL, 'obsidian://open')
+      expect(d.openExternal).toHaveBeenCalledTimes(2)
+    })
+
+    it('a dialog that fails does not leave later requests blocked', async () => {
+      const d = deps({ showMessageBox: mock(async () => { throw new Error('no window') }) })
+      const { call } = base(d)
+      await expect(call(CLIENT_OPEN_EXTERNAL, vscodeUrl)).rejects.toThrow('no window')
+      ;(d.showMessageBox as any).mockImplementationOnce(async () => ({ response: 1 }))
+      await call(CLIENT_OPEN_EXTERNAL, vscodeUrl)
+      expect(d.openExternal).toHaveBeenCalledTimes(1)
+    })
   })
 
   it('openPath returns the OS error as { error }, and nothing when it opened', async () => {

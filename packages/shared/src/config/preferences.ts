@@ -70,6 +70,13 @@ export interface UserPreferences {
    * leads with them. Maintained by the Electron main process.
    */
   craftyRecentLanguages?: string[];
+  /**
+   * Internal: link schemes (lower-case, no `:`) the user chose to "always allow" when a server
+   * asked this device to open a link the app doesn't open on its own (e.g. `vscode`). Per device,
+   * written only by the Electron main process after a native confirmation; never exposed to the
+   * agent. The URL blocklist still wins over this list.
+   */
+  allowedLinkSchemes?: string[];
   // When the preferences were last updated
   updatedAt?: number;
 }
@@ -155,6 +162,34 @@ export function setPersistedDefaultZoomLevel(level: number): void {
   const current = loadPreferences();
   if (current.defaultZoomLevel === level) return;
   savePreferences({ ...current, defaultZoomLevel: level });
+}
+
+const MAX_ALLOWED_LINK_SCHEMES = 100;
+
+/** A URL scheme as stored: lower-case letters, digits, `+`, `-`, `.`, starting with a letter. */
+function normalizeLinkScheme(scheme: unknown): string | undefined {
+  if (typeof scheme !== 'string') return undefined;
+  const normalized = scheme.trim().toLowerCase().replace(/:$/, '');
+  return /^[a-z][a-z0-9+.-]{0,63}$/.test(normalized) ? normalized : undefined;
+}
+
+/** The schemes the user chose to always open when a server asks (see `allowedLinkSchemes`). */
+export function getPersistedAllowedLinkSchemes(): string[] {
+  const stored = loadPreferences().allowedLinkSchemes;
+  if (!Array.isArray(stored)) return [];
+  return stored.flatMap((scheme) => normalizeLinkScheme(scheme) ?? []);
+}
+
+/** Remember a scheme as always allowed. Returns false for a malformed scheme or a full list. */
+export function addPersistedAllowedLinkScheme(scheme: string): boolean {
+  const normalized = normalizeLinkScheme(scheme);
+  if (!normalized) return false;
+  const current = loadPreferences();
+  const schemes = getPersistedAllowedLinkSchemes();
+  if (schemes.includes(normalized)) return true;
+  if (schemes.length >= MAX_ALLOWED_LINK_SCHEMES) return false;
+  savePreferences({ ...current, allowedLinkSchemes: [...schemes, normalized] });
+  return true;
 }
 
 /** Whether Crafty is switched on for this device (default off). */

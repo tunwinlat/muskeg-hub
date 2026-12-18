@@ -12,8 +12,10 @@ import { getPrimaryDeepLinkScheme, isAppDeepLinkProtocol } from '@craft-agent/sh
 import { existsSync, mkdirSync } from 'fs'
 import { getWorkspaceAllowedDirs } from '@craft-agent/server-core/handlers'
 import { stageUploadFiles, type StagedUpload } from './browser-upload-staging'
-import { BrowserView, BrowserWindow, app, ipcMain, nativeTheme, screen, session, shell, type Session as ElectronSession } from 'electron'
+import { BrowserView, BrowserWindow, app, nativeTheme, screen, session, shell, type Session as ElectronSession } from 'electron'
 import { mainLog } from './logger'
+import type { CustomSenderPolicy, TrustedIpc } from './trusted-ipc'
+import { TOOLBAR_FALLBACK_URL_PREFIX, createToolbarSenderPolicy } from './browser-toolbar-sender'
 import type { WindowManager } from './window-manager'
 import { BrowserCDP, type AccessibilitySnapshot, type ElementGeometry } from './browser-cdp'
 import {
@@ -2331,7 +2333,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
 </html>`
 
     try {
-      await instance.nativeOverlayView.webContents.loadURL(`data:text/html;charset=UTF-8,${encodeURIComponent(html)}`)
+      await instance.nativeOverlayView.webContents.loadURL(`${TOOLBAR_FALLBACK_URL_PREFIX}${encodeURIComponent(html)}`)
       instance.nativeOverlayReady = true
       mainLog.info(`[browser-pane] native overlay ready id=${instance.id} platform=${liveFxPlatform} corners=${cornerRadii.bottomLeft}/${cornerRadii.bottomRight}`)
       this.updateNativeOverlayState(instance)
@@ -2704,39 +2706,47 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     instance.toolbarView.webContents.send(TOOLBAR_CHANNELS.STATE_UPDATE, state)
   }
 
+  /** Only a pane's own toolbar view may call the toolbar channels (see `browser-toolbar-sender.ts`). */
+  private readonly toolbarSender: CustomSenderPolicy = createToolbarSenderPolicy(() =>
+    [...this.instances.values()].map(inst => ({
+      instanceId: inst.id,
+      webContentsId: inst.toolbarView.webContents.id,
+      isDestroyed: () => inst.toolbarView.webContents.isDestroyed(),
+    })))
+
   /** Register IPC handlers for toolbar actions. Call once at app startup. */
-  registerToolbarIpc(): void {
+  registerToolbarIpc(ipc: TrustedIpc): void {
     const findInstance = (instanceId: string): BrowserInstance | undefined => {
       return this.instances.get(instanceId)
     }
 
-    ipcMain.handle(TOOLBAR_CHANNELS.NAVIGATE, async (_event, instanceId: string, url: string) => {
+    ipc.handle(TOOLBAR_CHANNELS.NAVIGATE, this.toolbarSender, async (_event, instanceId: string, url: string) => {
       const inst = findInstance(instanceId)
       // The user typed this in the address bar: local files are allowed (the empty-state page is not).
       if (inst) await this.navigate(inst.id, url, { allowFile: true })
     })
 
-    ipcMain.handle(TOOLBAR_CHANNELS.GO_BACK, async (_event, instanceId: string) => {
+    ipc.handle(TOOLBAR_CHANNELS.GO_BACK, this.toolbarSender, async (_event, instanceId: string) => {
       const inst = findInstance(instanceId)
       if (inst) await this.goBack(inst.id)
     })
 
-    ipcMain.handle(TOOLBAR_CHANNELS.GO_FORWARD, async (_event, instanceId: string) => {
+    ipc.handle(TOOLBAR_CHANNELS.GO_FORWARD, this.toolbarSender, async (_event, instanceId: string) => {
       const inst = findInstance(instanceId)
       if (inst) await this.goForward(inst.id)
     })
 
-    ipcMain.handle(TOOLBAR_CHANNELS.RELOAD, async (_event, instanceId: string) => {
+    ipc.handle(TOOLBAR_CHANNELS.RELOAD, this.toolbarSender, async (_event, instanceId: string) => {
       const inst = findInstance(instanceId)
       if (inst) this.reload(inst.id)
     })
 
-    ipcMain.handle(TOOLBAR_CHANNELS.STOP, async (_event, instanceId: string) => {
+    ipc.handle(TOOLBAR_CHANNELS.STOP, this.toolbarSender, async (_event, instanceId: string) => {
       const inst = findInstance(instanceId)
       if (inst) this.stop(inst.id)
     })
 
-    ipcMain.handle(TOOLBAR_CHANNELS.MENU_GEOMETRY, async (_event, instanceId: string, open: boolean, height?: number) => {
+    ipc.handle(TOOLBAR_CHANNELS.MENU_GEOMETRY, this.toolbarSender, async (_event, instanceId: string, open: boolean, height?: number) => {
       const inst = findInstance(instanceId)
       if (!inst) return
 
@@ -2760,13 +2770,13 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       this.layoutAllViews(inst)
     })
 
-    ipcMain.handle(TOOLBAR_CHANNELS.HIDE, async (_event, instanceId: string) => {
+    ipc.handle(TOOLBAR_CHANNELS.HIDE, this.toolbarSender, async (_event, instanceId: string) => {
       const inst = findInstance(instanceId)
       mainLog.info(`[browser-pane] toolbar ipc hide requested instanceId=${instanceId} resolved=${inst?.id ?? 'none'}`)
       if (inst) this.hide(inst.id)
     })
 
-    ipcMain.handle(TOOLBAR_CHANNELS.DESTROY, async (_event, instanceId: string) => {
+    ipc.handle(TOOLBAR_CHANNELS.DESTROY, this.toolbarSender, async (_event, instanceId: string) => {
       const inst = findInstance(instanceId)
       mainLog.info(`[browser-pane] toolbar ipc destroy requested instanceId=${instanceId} resolved=${inst?.id ?? 'none'}`)
       if (inst) this.destroyInstance(inst.id)

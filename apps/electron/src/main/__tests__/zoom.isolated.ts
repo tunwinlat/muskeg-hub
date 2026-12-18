@@ -11,7 +11,6 @@ function fakeWindow() {
 }
 
 mock.module('electron', () => ({
-  ipcMain: { handle: (channel: string, fn: (event: unknown, ...args: unknown[]) => unknown) => handlers.set(channel, fn) },
   BrowserWindow: { getFocusedWindow: () => focused },
 }))
 mock.module('@craft-agent/shared/config', () => ({
@@ -20,6 +19,10 @@ mock.module('@craft-agent/shared/config', () => ({
 }))
 
 const { registerDefaultZoomIpc, resetZoomOfFocusedWindow } = await import('../zoom')
+const { FakeWebContents, eventFrom } = await import('../renderer-transport/__tests__/fakes')
+const { CRAFTY_WINDOW_ID, MAIN_WINDOW_ID, trustedIpcHarness } = await import('./trusted-ipc-fakes')
+
+const mainEvent = () => eventFrom(new FakeWebContents(MAIN_WINDOW_ID))
 
 describe('default zoom', () => {
   const windows = [fakeWindow(), fakeWindow()]
@@ -29,19 +32,35 @@ describe('default zoom', () => {
     stored = undefined
     focused = null
     for (const w of windows) w.webContents.setZoomFactor.mockClear()
-    registerDefaultZoomIpc(() => windows as never)
+    const harness = trustedIpcHarness()
+    registerDefaultZoomIpc(harness.ipc, () => windows as never)
+    for (const [channel, handler] of harness.fake.handlers) handlers.set(channel, handler)
   })
 
   it('reads 100% when nothing is stored, and snaps a stored odd value', async () => {
-    expect(await handlers.get('zoom:getDefault')!({})).toBe(100)
+    expect(await handlers.get('zoom:getDefault')!(mainEvent())).toBe(100)
     stored = 118
-    expect(await handlers.get('zoom:getDefault')!({})).toBe(125)
+    expect(await handlers.get('zoom:getDefault')!(mainEvent())).toBe(125)
   })
 
   it('stores the snapped level and zooms every app window', async () => {
-    expect(await handlers.get('zoom:setDefault')!({}, 112)).toBe(110)
+    expect(await handlers.get('zoom:setDefault')!(mainEvent(), 112)).toBe(110)
     expect(stored).toBe(110)
     for (const w of windows) expect(w.webContents.setZoomFactor).toHaveBeenCalledWith(1.1)
+  })
+
+  it('refuses a sub-frame, the Crafty window and a foreign webContents', () => {
+    const callers = [
+      eventFrom(new FakeWebContents(MAIN_WINDOW_ID), { subFrame: true }),
+      eventFrom(new FakeWebContents(CRAFTY_WINDOW_ID)),
+      eventFrom(new FakeWebContents(99)),
+    ]
+    for (const event of callers) {
+      expect(() => handlers.get('zoom:setDefault')!(event, 150)).toThrow('Untrusted IPC sender')
+      expect(() => handlers.get('zoom:getDefault')!(event)).toThrow('Untrusted IPC sender')
+    }
+    expect(stored).toBeUndefined()
+    for (const w of windows) expect(w.webContents.setZoomFactor).not.toHaveBeenCalled()
   })
 
   it('Reset Zoom returns the focused window to the default, not 100%', () => {
