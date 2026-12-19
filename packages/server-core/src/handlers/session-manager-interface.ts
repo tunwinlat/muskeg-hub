@@ -336,6 +336,13 @@ export interface ISessionManager {
    */
   setProjectMode(workspaceId: string, projectSlug: string, mode: import('@craft-agent/shared/projects').ProjectMode, requester?: undefined, opts?: { replaceMissingOrchestrator?: boolean }): Promise<import('@craft-agent/shared/projects').ProjectConfig>
   /**
+   * Move a project's orchestrator to a new chat: "Switch provider…" (`opts.llmConnection` set) or "Start
+   * fresh orchestrator" (the previous connection, model and thinking level carry over). The old chat is
+   * archived, not deleted. Refused while delegations run or the orchestrator is mid-turn, for an archived
+   * or standard-mode project, and for an unknown connection or model. The caller broadcasts `projects:changed`.
+   */
+  replaceProjectOrchestrator(workspaceId: string, projectSlug: string, opts?: import('@craft-agent/shared/projects').ReplaceOrchestratorOptions): Promise<import('@craft-agent/shared/projects').ProjectConfig>
+  /**
    * Bring the orchestrators of the workspace's orchestration projects to their fixed names
    * ("<Project> · Orchestrator"), e.g. after a project rename (`renamed` carries the previous project name).
    * Idempotent; never replaces a name the user chose; returns the renamed session ids.
