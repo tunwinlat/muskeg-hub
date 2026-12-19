@@ -55,7 +55,7 @@ import { getCraftMcpBridgePath, MUSKEG_MCP_SECRET_ENV, MUSKEG_MCP_SERVER_NAME, C
 import { unwrapShellCommand } from './backend/codex/command-unwrap.ts';
 import { NATIVE_CODEX_MODEL_PREFIX, NATIVE_CODEX_THREAD_CONFIG, startCodexSessionClient } from './backend/codex/session-client.ts';
 import { enforceCraftRules } from './backend/codex/setup.ts';
-import { withNativeCodexUtilityClient } from './backend/codex/utility-client.ts';
+import { nativeCodexUtilityLeaseCount, withNativeCodexUtilityClient } from './backend/codex/utility-client.ts';
 import { CODEX_USAGE_TTL_MS, codexRateLimitsToUsage, sameProviderUsage, type ProviderUsage } from './provider-usage.ts';
 import { hasMediaModels } from '../media/service.ts';
 import { codexRuntimeStale, shouldRestartCodexRuntime, type CodexRuntimeShape } from './backend/codex/runtime-restart.ts';
@@ -183,6 +183,30 @@ export function codexEffort(level: ThinkingLevel, supported?: readonly string[])
   const order = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
   for (let i = order.indexOf(wanted); i >= 0; i--) if (supported.includes(order[i]!)) return order[i]!;
   return supported[0]!;
+}
+
+/** How long a titles / call_llm completion may run; a seam so a test can time one out quickly. */
+let completionTimeoutMs = LLM_QUERY_TIMEOUT_MS;
+export function setNativeCodexCompletionTimeoutForTests(ms?: number): void {
+  completionTimeoutMs = ms ?? LLM_QUERY_TIMEOUT_MS;
+}
+
+/** How long a timed-out completion's interrupt and unload may take before its process is closed instead. */
+const COMPLETION_STOP_WAIT_MS = 5_000;
+
+/**
+ * Stop one timed-out completion on the shared utility client: interrupt its turn, then unload its thread.
+ * False when that did not work (no turn id yet, the interrupt failed or timed out): the caller closes the process.
+ */
+async function stopTimedOutCompletion(client: CodexAppServerClient, threadId: string, turnId: string | undefined): Promise<boolean> {
+  if (!turnId) return false;
+  try {
+    await client.request('turn/interrupt', { threadId, turnId }, COMPLETION_STOP_WAIT_MS);
+    await client.request('thread/unsubscribe', { threadId }, COMPLETION_STOP_WAIT_MS);
+    return !client.isClosed;
+  } catch {
+    return false;
+  }
 }
 
 /** Env profile for the app-server: Explore runs without ssh-agent / session-bus / XDG runtime access. */
@@ -2189,8 +2213,9 @@ export class NativeCodexAgent extends BaseAgent {
 
   private async completeOnClient(client: CodexAppServerClient, request: LLMQueryRequest): Promise<LLMQueryResult> {
     let threadId: string | undefined;
+    let turnId: string | undefined;
     const detach: Array<() => void> = [];
-    let hardClose = false;
+    let timedOut = false;
     try {
       const model = this.modelSlug(request.model?.startsWith(NATIVE_CODEX_MODEL_PREFIX) ? request.model : this._model);
       // `untrusted`, never `never`: the model can still call Codex's shell tool here, and under
@@ -2217,10 +2242,10 @@ export class NativeCodexAgent extends BaseAgent {
       let usage: CodexTokenTotals | undefined;
       const completed = new Promise<void>((resolve, reject) => {
         const timer = setTimeout(() => {
-          // The turn may still be running; the shared process is torn down so it cannot outlive the call.
-          hardClose = true;
-          reject(new Error(`Codex completion timed out after ${LLM_QUERY_TIMEOUT_MS / 1000}s`));
-        }, LLM_QUERY_TIMEOUT_MS);
+          // The turn may still be running: the cleanup below stops this thread's turn (and only it).
+          timedOut = true;
+          reject(new Error(`Codex completion timed out after ${completionTimeoutMs / 1000}s`));
+        }, completionTimeoutMs);
         detach.push(() => clearTimeout(timer));
         detach.push(client.onNotification((method, raw) => {
           const p = object(raw);
@@ -2239,18 +2264,24 @@ export class NativeCodexAgent extends BaseAgent {
       });
       // If turn/start throws, nothing awaits `completed`; the cleanup below detaches the timer and listeners.
       completed.catch(() => undefined);
-      await client.request('turn/start', {
+      const turnStarted = object(await client.request('turn/start', {
         threadId: completionThread,
         input: [{ type: 'text', text: request.prompt, text_elements: [] }],
         effort: 'low',
         ...(request.outputSchema && { outputSchema: request.outputSchema }),
-      }, 60_000);
+      }, 60_000));
+      const startedTurn = object(turnStarted?.turn)?.id;
+      if (typeof startedTurn === 'string') turnId = startedTurn;
       await completed;
       return { text, model: model ? `${NATIVE_CODEX_MODEL_PREFIX}${model}` : this._model, inputTokens: usage?.inputTokens, outputTokens: usage?.outputTokens };
     } finally {
       for (const off of detach) off();
-      if (hardClose) {
-        await client.closeAndWait().catch(() => undefined);
+      if (timedOut && threadId && !client.isClosed) {
+        // Stop only this thread's turn: the process is shared, and closing it would fail every other
+        // title or call_llm running on it. The process goes only if the turn can't be stopped, or if
+        // this call is its only user anyway.
+        const stopped = nativeCodexUtilityLeaseCount() > 1 && await stopTimedOutCompletion(client, threadId, turnId);
+        if (!stopped) await client.closeAndWait().catch(() => undefined);
       } else if (threadId && !client.isClosed) {
         // Unload the finished thread so a long-lived utility process doesn't keep every title's thread.
         client.request('thread/unsubscribe', { threadId }, 5_000).catch(() => undefined);

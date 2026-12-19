@@ -102,6 +102,11 @@ export async function closeNativeCodexUtilityClient(): Promise<void> {
   await client?.closeAndWait().catch(() => undefined);
 }
 
+/** Completions currently leasing the shared client, the caller's own included. */
+export function nativeCodexUtilityLeaseCount(): number {
+  return shared?.leases ?? 0;
+}
+
 /** Whether a shared utility client is currently up (diagnostics, tests). */
 export function nativeCodexUtilityClientIsLive(): boolean {
   return !!shared?.client && !shared.client.isClosed;
