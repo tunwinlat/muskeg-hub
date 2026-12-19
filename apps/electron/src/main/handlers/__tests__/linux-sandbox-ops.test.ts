@@ -10,9 +10,10 @@ import {
   type LinuxSandboxOpsDeps,
 } from '../linux-sandbox-ops'
 import type { LinuxSandboxStatus } from '../../linux-sandbox'
-import { FakeIpcMain, FakeWebContents, eventFrom, isTestAppUrl } from '../../renderer-transport/__tests__/fakes'
+import { FakeWebContents, eventFrom, isTestAppUrl } from '../../renderer-transport/__tests__/fakes'
+import { CRAFTY_WINDOW_ID, trustedIpcHarness } from '../../__tests__/trusted-ipc-fakes'
 
-const MAIN_WINDOW_ID = 7
+const MAIN_WINDOW_ID = 7 // same id as the trusted-IPC harness's main window
 const STATUS: LinuxSandboxStatus = { applicable: true, sandboxed: false, code: 'always-saved', alwaysSaved: true }
 
 function harness() {
@@ -27,16 +28,16 @@ function harness() {
 
 describe('linux sandbox IPC', () => {
   it('registers exactly the two fixed channels', () => {
-    const ipc = new FakeIpcMain()
-    registerLinuxSandboxOps(ipc, harness().deps)
+    const { ipc: trusted, fake: ipc } = trustedIpcHarness()
+    registerLinuxSandboxOps(trusted, harness().deps)
     expect([...ipc.handlers.keys()].sort()).toEqual(['linuxSandbox:getStatus', 'linuxSandbox:revokeAlways'])
     expect(LINUX_SANDBOX_IPC).toEqual({ GET_STATUS: 'linuxSandbox:getStatus', REVOKE_ALWAYS: 'linuxSandbox:revokeAlways' })
   })
 
   it('a trusted window gets the status and can revoke', () => {
     const h = harness()
-    const ipc = new FakeIpcMain()
-    registerLinuxSandboxOps(ipc, h.deps)
+    const { ipc: trusted, fake: ipc } = trustedIpcHarness()
+    registerLinuxSandboxOps(trusted, h.deps)
     expect(ipc.invoke(LINUX_SANDBOX_IPC.GET_STATUS, h.trusted())).toEqual(STATUS)
     expect(ipc.invoke(LINUX_SANDBOX_IPC.REVOKE_ALWAYS, h.trusted())).toEqual({ ok: true, removed: true })
     expect(h.calls).toEqual({ status: 1, revoke: 1 })
@@ -73,13 +74,24 @@ describe('linux sandbox IPC', () => {
     for (const [label, event] of untrusted) {
       it(label, () => {
         const h = harness()
-        const ipc = new FakeIpcMain()
-        registerLinuxSandboxOps(ipc, h.deps)
-        expect(() => ipc.invoke(LINUX_SANDBOX_IPC.GET_STATUS, event)).toThrow('Untrusted sender')
-        expect(() => ipc.invoke(LINUX_SANDBOX_IPC.REVOKE_ALWAYS, event)).toThrow('Untrusted sender')
+        const { ipc: trusted, fake: ipc } = trustedIpcHarness()
+        registerLinuxSandboxOps(trusted, h.deps)
+        // The TrustedIpc wrapper refuses first (before the operation's own check runs)
+        expect(() => ipc.invoke(LINUX_SANDBOX_IPC.GET_STATUS, event)).toThrow('Untrusted IPC sender')
+        expect(() => ipc.invoke(LINUX_SANDBOX_IPC.REVOKE_ALWAYS, event)).toThrow('Untrusted IPC sender')
         expect(h.calls).toEqual({ status: 0, revoke: 0 })
       })
     }
+  })
+
+  it('the Crafty window is refused: the policy is main-window only', () => {
+    const h = harness()
+    const { ipc: trusted, fake: ipc } = trustedIpcHarness()
+    registerLinuxSandboxOps(trusted, h.deps)
+    const crafty = eventFrom(new FakeWebContents(CRAFTY_WINDOW_ID))
+    expect(() => ipc.invoke(LINUX_SANDBOX_IPC.GET_STATUS, crafty)).toThrow('Untrusted IPC sender')
+    expect(() => ipc.invoke(LINUX_SANDBOX_IPC.REVOKE_ALWAYS, crafty)).toThrow('Untrusted IPC sender')
+    expect(h.calls).toEqual({ status: 0, revoke: 0 })
   })
 
   describe('wiring', () => {
@@ -101,7 +113,8 @@ describe('linux sandbox IPC', () => {
 
     it('main registers the ops with the same main-window sender check', () => {
       const src = read('main/index.ts')
-      expect(src).toContain('registerLinuxSandboxOps(ipcMain')
+      expect(src).toContain('registerLinuxSandboxOps(ipc,') // the TrustedIpc, not the bare ipcMain
+      expect(src).not.toContain('registerLinuxSandboxOps(ipcMain')
       expect(src).toContain('createLinuxSandboxSenderCheck')
     })
 
@@ -117,16 +130,16 @@ describe('registration in main (thin-client mode)', () => {
   const src = readFileSync(join(resolve(import.meta.dir, '../../..'), 'main/index.ts'), 'utf8')
 
   it('registers the sandbox channels outside every `!isClientOnly` block', () => {
-    const registered = src.indexOf('registerLinuxSandboxOps(ipcMain')
+    const registered = src.indexOf('registerLinuxSandboxOps(ipc')
     expect(registered).toBeGreaterThan(-1)
     // The first server-only block opens after the renderer transport; the registration comes before it,
     // so a thin client (CRAFT_SERVER_URL set) still gets the channels
     expect(registered).toBeLessThan(src.indexOf('if (!isClientOnly) {'))
-    expect(src.indexOf('registerLinuxSandboxOps(ipcMain')).toBe(src.lastIndexOf('registerLinuxSandboxOps(ipcMain'))
+    expect(src.indexOf('registerLinuxSandboxOps(ipc')).toBe(src.lastIndexOf('registerLinuxSandboxOps(ipc'))
   })
 
   it('does not sit under an indented server-only block', () => {
-    const line = src.split('\n').find((l) => l.includes('registerLinuxSandboxOps(ipcMain'))!
+    const line = src.split('\n').find((l) => l.includes('registerLinuxSandboxOps(ipc'))!
     expect(line.startsWith('      registerLinuxSandboxOps')).toBe(true) // 6 spaces: a bare block in the ready handler
   })
 })

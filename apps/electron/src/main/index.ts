@@ -552,7 +552,7 @@ app.whenReady().then(async () => {
       const { registerLinuxSandboxOps, createLinuxSandboxSenderCheck } = await import('./handlers/linux-sandbox-ops')
       const { getSandboxStatusForSettings, revokeAlwaysForSettings } = await import('./linux-sandbox-main')
       const { isRendererAppUrl } = await import('./renderer-url')
-      registerLinuxSandboxOps(ipcMain, {
+      registerLinuxSandboxOps(ipc, {
         getStatus: getSandboxStatusForSettings,
         revokeAlways: revokeAlwaysForSettings,
         checkSender: createLinuxSandboxSenderCheck(

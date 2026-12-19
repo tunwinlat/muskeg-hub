@@ -14,7 +14,8 @@
 
 import type { LinuxSandboxStatus, RevokeResult } from '../linux-sandbox'
 import { validateRendererSender, type SenderCheck } from '../renderer-transport/sender-validation'
-import type { IpcEventLike, IpcMainLike } from '../renderer-transport/types'
+import type { IpcEventLike } from '../renderer-transport/types'
+import type { TrustedIpc } from '../trusted-ipc'
 
 export const LINUX_SANDBOX_IPC = {
   GET_STATUS: 'linuxSandbox:getStatus',
@@ -44,9 +45,11 @@ export function revokeLinuxSandboxAlwaysOp(deps: LinuxSandboxOpsDeps, event: Ipc
   return deps.revokeAlways()
 }
 
-export function registerLinuxSandboxOps(ipcMain: IpcMainLike, deps: LinuxSandboxOpsDeps): void {
-  ipcMain.handle(LINUX_SANDBOX_IPC.GET_STATUS, (event, ...args: unknown[]) => getLinuxSandboxStatusOp(deps, event, ...args))
-  ipcMain.handle(LINUX_SANDBOX_IPC.REVOKE_ALWAYS, (event, ...args: unknown[]) => revokeLinuxSandboxAlwaysOp(deps, event, ...args))
+export function registerLinuxSandboxOps(ipc: TrustedIpc, deps: LinuxSandboxOpsDeps): void {
+  // Only the App settings page (a main window) calls these. The wrapper refuses a bad sender first;
+  // each operation checks again through `deps.checkSender`.
+  ipc.handle(LINUX_SANDBOX_IPC.GET_STATUS, 'main-window', (event, ...args: unknown[]) => getLinuxSandboxStatusOp(deps, event, ...args))
+  ipc.handle(LINUX_SANDBOX_IPC.REVOKE_ALWAYS, 'main-window', (event, ...args: unknown[]) => revokeLinuxSandboxAlwaysOp(deps, event, ...args))
 }
 
 /** Sender check: main app windows only (not the Crafty window, a Pages iframe or a navigated-away page). */
