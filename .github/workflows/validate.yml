@@ -53,9 +53,21 @@ jobs:
       - name: Run validation suite
         run: bun run validate:ci
 
+      # Raw webContents.send guard, tool-name guard and ESLint for electron, shared and ui.
+      # Warnings are allowed; errors fail the job.
+      - name: Lint
+        run: bun run lint
+
       # Every unit test file, each in its own bun process (scripts/ci/run-tests.sh). The fixed
       # lists above and below stay as they are; this step is what catches tests nobody listed.
       # Files that already fail on main are in scripts/ci/known-failing-tests.txt (issue #88).
+      # Some shared tests (prompts, agent backends) read ~/.craft-agent/config-defaults.json and
+      # throw when it is missing. They used to pass only because the server smoke test ran first
+      # and created it in the runner's real home. The smoke test is isolated now, so seed it here
+      # explicitly. Making those tests hermetic is tracked in a follow-up issue.
+      - name: Seed default config for tests that read ~/.craft-agent
+        run: bun -e "import { ensureConfigDir } from './packages/shared/src/config/storage.ts'; ensureConfigDir()"
+
       - name: All unit tests (one process per file)
         timeout-minutes: 25
         run: bash scripts/ci/run-tests.sh
