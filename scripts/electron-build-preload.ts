@@ -14,9 +14,8 @@ import { assertSandboxSafePreload } from "./check-preload-sandbox.mjs";
 const ROOT_DIR = join(import.meta.dir, "..");
 const DIST_DIR = join(ROOT_DIR, "apps/electron/dist");
 
-// The renderer preload runs in a sandboxed renderer (no Node), so it is bundled for the browser
-// platform (a Node built-in import fails the build) and its output is checked below.
-// The toolbar preload is a separate surface (#116) and still builds for Node.
+// Both preloads run in sandboxed renderers (no Node), so they are bundled for the browser
+// platform (a Node built-in import fails the build) and their output is checked below.
 const OUTPUTS = [
   {
     entry: "apps/electron/src/preload/bootstrap.ts",
@@ -29,8 +28,8 @@ const OUTPUTS = [
     entry: "apps/electron/src/preload/browser-toolbar.ts",
     outfile: "apps/electron/dist/browser-toolbar-preload.cjs",
     label: "browser-toolbar-preload.cjs",
-    platform: "node",
-    sandboxed: false,
+    platform: "browser",
+    sandboxed: true,
   },
 ] as const;
 

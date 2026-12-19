@@ -25,7 +25,7 @@
 
 import { realpathSync } from 'node:fs'
 import { join, normalize, sep } from 'node:path'
-import { CodedError, isPrivateSession, type Session } from '@craft-agent/shared/protocol'
+import { CodedError, isPrivateSession, type BrowserInstanceInfo, type Session } from '@craft-agent/shared/protocol'
 import { getWorkspaces } from '@craft-agent/shared/config'
 import { isTaskPrivate, listPrivateTaskSlugs, taskDir, tasksRoot } from '@craft-agent/shared/tasks'
 
@@ -219,6 +219,44 @@ export function redactPrivateSession(session: Session): Session {
     isPrivate: true,
     privateLocked: true,
   }
+}
+
+/**
+ * What a locked connection still learns about a browser pane of a private session (#51): the fields
+ * that locate it, never anything from the page. Everything else is replaced by `LOCKED_BROWSER_BLANK`.
+ * - id, workspaceId: the pane's identity and the renderer's per-workspace tab filter (opaque ids)
+ * - boundSessionId, ownerSessionId, ownerType: which session the pane belongs to. The session id is
+ *   already public through the redacted session list; the renderer files the pane under it
+ * - isVisible: whether the pane window is shown (window state, not page state)
+ */
+export const LOCKED_BROWSER_KEEP = [
+  'id', 'workspaceId', 'boundSessionId', 'ownerSessionId', 'ownerType', 'isVisible',
+] as const satisfies ReadonlyArray<keyof BrowserInstanceInfo>
+
+/**
+ * The locked value of every other field. Page content (url, title, favicon, themeColor) and
+ * activity derived from it (loading and history state, whether the agent is driving the page) are
+ * blanked rather than dropped, so the object still has the shape a renderer expects.
+ */
+export const LOCKED_BROWSER_BLANK = {
+  url: 'about:blank', title: '', favicon: null, themeColor: null,
+  isLoading: false, canGoBack: false, canGoForward: false, agentControlActive: false,
+} as const satisfies Partial<BrowserInstanceInfo>
+
+// Adding a key to `BrowserInstanceInfo` without putting it in one of the two lists above fails to
+// compile here, so a new field can't reach a locked connection by default.
+type UnclassifiedBrowserKeys = Exclude<
+  keyof BrowserInstanceInfo, typeof LOCKED_BROWSER_KEEP[number] | keyof typeof LOCKED_BROWSER_BLANK>
+const _everyBrowserKeyClassified: [UnclassifiedBrowserKeys] extends [never] ? true : UnclassifiedBrowserKeys = true
+void _everyBrowserKeyClassified
+
+/** A browser pane of a private session as a locked connection sees it: built from the keep-list. */
+export function redactBrowserPaneInfo(info: BrowserInstanceInfo): BrowserInstanceInfo {
+  const kept: Record<string, unknown> = {}
+  for (const key of LOCKED_BROWSER_KEEP) {
+    if (info[key] !== undefined) kept[key] = info[key]
+  }
+  return { ...kept, ...LOCKED_BROWSER_BLANK } as unknown as BrowserInstanceInfo
 }
 
 /** The session as this viewer may receive it: unchanged when visible, redacted otherwise. */
