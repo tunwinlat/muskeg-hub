@@ -2,6 +2,7 @@ import { tmpdir } from 'node:os';
 import type { CodexAppServerClient } from './app-server-client.ts';
 import type { NativeCodexHost } from './session-runtime.ts';
 import { startCodexSessionClient } from './session-client.ts';
+import { codexRateLimitsToUsage, type ProviderUsage } from '../../provider-usage.ts';
 
 /**
  * One shared app-server for auxiliary completions (session titles, `call_llm`) (#38 O1).
@@ -110,4 +111,17 @@ export function nativeCodexUtilityLeaseCount(): number {
 /** Whether a shared utility client is currently up (diagnostics, tests). */
 export function nativeCodexUtilityClientIsLive(): boolean {
   return !!shared?.client && !shared.client.isClosed;
+}
+
+/**
+ * Current account usage windows, read on the shared utility app-server (#36, #38 O2). The callers
+ * (the usage popover opening with no recent snapshot) are already rate-limited to one read a minute per
+ * connection by the session manager; this only changes where the read runs: no process is started
+ * for it when the utility client is already up, and it closes with the client's idle timer.
+ */
+export async function readNativeCodexUsage(host: NativeCodexHost): Promise<ProviderUsage | null> {
+  return withNativeCodexUtilityClient(host, async client => {
+    const result = await client.request('account/rateLimits/read', {}, 30_000) as { rateLimits?: unknown } | null | undefined;
+    return codexRateLimitsToUsage(result?.rateLimits as Parameters<typeof codexRateLimitsToUsage>[0]);
+  });
 }

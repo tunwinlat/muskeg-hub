@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { liveNativeCodexClientCount, readNativeCodexUsage, setNativeCodexHost } from '@craft-agent/shared/agent/codex'
+import { closeNativeCodexUtilityClient, liveNativeCodexClientCount, readNativeCodexUsage, setNativeCodexHost } from '@craft-agent/shared/agent/codex'
 import {
   getCachedNativeCodexAccountStatus, getNativeCodexAccountStatus, invalidateNativeCodexAccountStatus,
   NATIVE_CODEX_SIGN_OUT_INCOMPLETE_ERROR, NATIVE_CODEX_STATUS_TTL_MS, signInNativeCodex, signOutNativeCodex,
@@ -78,7 +78,8 @@ beforeEach(() => {
   invalidateNativeCodexAccountStatus()
 })
 
-afterEach(() => {
+afterEach(async () => {
+  await closeNativeCodexUtilityClient()
   setNativeCodexHost(undefined)
   invalidateNativeCodexAccountStatus()
   rmSync(dir, { recursive: true, force: true })
@@ -194,7 +195,13 @@ describe('Native Codex sign-out / sign-in release live sessions (#20)', () => {
     await sleep(700) // past every scheduled refresh
     expect(methods()).not.toContain('refresh-write')
     expect(existsSync(join(profile, 'auth.json'))).toBe(false)
+    // The usage read that waited at the gate ran on the shared utility app-server (#38 O1), which stays up
+    // for its idle timeout. It started after the logout was verified, so it holds no sign-in to write back
+    // (checked above): it is the only process that may outlive the sign-out, and closing it leaves none.
+    expect(pids().filter(alive).length).toBeLessThanOrEqual(1)
+    await closeNativeCodexUtilityClient()
     expect(pids().filter(alive)).toEqual([])
+    expect(existsSync(join(profile, 'auth.json'))).toBe(false)
     expect(liveNativeCodexClientCount()).toBe(0)
   })
 

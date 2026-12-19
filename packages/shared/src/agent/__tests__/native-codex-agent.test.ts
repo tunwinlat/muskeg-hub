@@ -10,7 +10,8 @@ import { permissionsConfigCache } from '../permissions-config.ts';
 import { LEGACY_BRIDGE_NOTE, setNativeCodexCompletionTimeoutForTests, codexEffort, codexPermissionProfiles, codexPolicy, codexProtectedPaths, codexTurnPermissions, describeAdditionalPermissions, fileChangeChecks, NativeCodexAgent, parseCodexFileChanges, sandboxDenyPaths, serviceSocketDenyPaths, setNativeCodexHost, desktopCredentialDenyPaths, X11_SOCKET_DIR } from '../native-codex-agent.ts';
 import { CRAFT_CODEX_RULES } from '../backend/codex/setup.ts';
 import { beginNativeCodexAuthChange, liveNativeCodexClientCount } from '../backend/codex/auth-change.ts';
-import { closeNativeCodexUtilityClient, nativeCodexUtilityClientIsLive } from '../backend/codex/utility-client.ts';
+import { closeNativeCodexUtilityClient, nativeCodexUtilityClientIsLive, readNativeCodexUsage } from '../backend/codex/utility-client.ts';
+import { getNativeCodexHost } from '../backend/codex/session-runtime.ts';
 import { CodexTurnEventMapper } from '../backend/codex/event-mapper.ts';
 import { EventQueue } from '../backend/event-queue.ts';
 import { hasMediaModels } from '../../media/service.ts';
@@ -2580,6 +2581,27 @@ test('#38 O1: titles and call_llm share one utility app-server instead of starti
   } finally {
     a.destroy();
     b.destroy();
+  }
+});
+
+test('#36/#38: the on-demand usage read runs on the shared utility app-server, not on a process of its own', async () => {
+  const agent = agentFor();
+  try {
+    const host = getNativeCodexHost()!; // the configured host object, as the session manager passes it
+    // An idle agent has no usage to report and starts nothing for it (#178).
+    expect(await agent.getProviderUsage()).toBeNull();
+    expect(agent.hasLiveProviderUsage()).toBe(false);
+    expect(existsSync(join(profile, 'log.jsonl'))).toBe(false); // no app-server was started
+
+    // The popover read and a title completion share one process, however they interleave.
+    await Promise.all([readNativeCodexUsage(host), agent.queryLlm({ prompt: 'QUICK one' }), readNativeCodexUsage(host)]);
+    await readNativeCodexUsage(host);
+    expect(clientStarts()).toHaveLength(1);
+    expect(messages().filter(m => m.method === 'account/rateLimits/read')).toHaveLength(3);
+    expect(nativeCodexUtilityClientIsLive()).toBe(true);
+    expect(liveNativeCodexClientCount()).toBe(1);
+  } finally {
+    agent.destroy();
   }
 });
 
