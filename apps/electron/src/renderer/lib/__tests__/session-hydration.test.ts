@@ -306,6 +306,58 @@ describe('session event gate (#54)', () => {
       expect(ctx.calls.fetches).toEqual(['a'])
     })
 
+    it('does not hold events for an id on cooldown, so a later lookup replays nothing stale', async () => {
+      let attempt = 0
+      const ctx = setup(async () => {
+        if (attempt++ === 0) throw new Error('boom')
+        return { ...memberOnServer, isProcessing: true }
+      }, { failureCooldownMs: 10_000 })
+
+      ctx.deliver({ type: 'complete', sessionId: 'member-1' })
+      await tick()
+      expect(ctx.calls.fetches).toEqual(['member-1'])
+
+      // During the cooldown nothing starts a lookup, so nothing may be kept for a later one
+      ctx.deliver({ type: 'error', sessionId: 'member-1' })
+      ctx.deliver({ type: 'name_changed', sessionId: 'member-1', changes: { name: 'Stale' } })
+      await tick()
+      expect(ctx.calls.fetches).toEqual(['member-1'])
+
+      ctx.advance(10_001)
+      ctx.deliver({ type: 'session_created', sessionId: 'member-1' })
+      await tick()
+
+      expect(ctx.rows.get('member-1')).toEqual({ ...memberOnServer, isProcessing: true })
+      expect(ctx.calls.processed).toEqual([]) // no stale error / name_changed applied to the new turn
+      expect(ctx.blankRowsSeen).toEqual([])
+    })
+
+    it('bounds the number of ids with held events', async () => {
+      const ctx = setup(() => new Promise<FakeSession | null>(() => {}), { fetchTimeoutMs: 60_000 })
+      for (let i = 0; i < 700; i++) ctx.deliver({ type: 'name_changed', sessionId: `s-${i}` })
+      expect(ctx.gate.heldIdCount()).toBeLessThanOrEqual(500)
+    })
+
+    it('a lookup for an ordinary event does not overwrite a row that appeared meanwhile', async () => {
+      let resolveFetch!: (s: FakeSession) => void
+      const ctx = setup(() => new Promise((r) => { resolveFetch = r }))
+      ctx.deliver({ type: 'name_changed', sessionId: 'member-1', changes: { name: 'Old' } })
+      ctx.rows.set('member-1', { id: 'member-1', name: 'Newer' }) // e.g. a list refresh landed first
+      resolveFetch({ ...memberOnServer, name: 'Snapshot' })
+      await tick()
+      expect(ctx.rows.get('member-1')!.name).toBe('Newer')
+      expect(ctx.calls.added).toEqual([])
+      expect(ctx.calls.processed).toEqual([]) // held events predate the row
+    })
+
+    it('re-pulls pending permissions after a failed lookup, since held prompts are dropped', async () => {
+      const ctx = setup(async () => { throw new Error('boom') })
+      ctx.deliver({ type: 'permission_request', sessionId: 'member-1' })
+      await tick()
+      expect(ctx.calls.permissionRefreshes).toBe(1)
+      expect(ctx.calls.listRefreshes).toEqual(['session-created-recovery'])
+    })
+
     it('abandons a fetch that never resolves: recovers, clears held events, builds no row', async () => {
       const ctx = setup(() => new Promise<FakeSession | null>(() => {}), { fetchTimeoutMs: 20 })
       ctx.deliver({ type: 'name_changed', sessionId: 'a', changes: { name: 'X' } })

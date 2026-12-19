@@ -94,6 +94,8 @@ export interface SessionEventGate<TEvent extends SessionEventLike> {
   /** Start (or join) the fetch for a session id. Resolves when it is loaded or recovery has run. */
   hydrate: (sessionId: string, options?: { force?: boolean }) => Promise<void>
   isHydrating: (sessionId: string) => boolean
+  /** How many ids currently have held events (bounded; for tests). */
+  heldIdCount: () => number
 }
 
 function boundedSet<K, V>(map: Map<K, V>, key: K, value: V): void {
@@ -129,13 +131,15 @@ export function createSessionEventGate<TSession, TEvent extends SessionEventLike
       )
     })
 
+  const onCooldown = (sessionId: string): boolean => {
+    const failed = failedAt.get(sessionId)
+    return failed !== undefined && now() - failed < failureCooldownMs
+  }
+
   const hydrate = (sessionId: string, options: { force?: boolean } = {}): Promise<void> => {
     const running = inFlight.get(sessionId)
     if (running) return running
-    if (!options.force) {
-      const failed = failedAt.get(sessionId)
-      if (failed !== undefined && now() - failed < failureCooldownMs) return Promise.resolve()
-    }
+    if (!options.force && onCooldown(sessionId)) return Promise.resolve()
 
     const run = (async () => {
       let loaded: TSession | null = null
@@ -143,8 +147,12 @@ export function createSessionEventGate<TSession, TEvent extends SessionEventLike
         const session = await fetchWithTimeout(sessionId)
         if (deleted.has(sessionId)) return // deleted while the fetch was running: do not bring it back
         if (session) {
-          deps.applySession(session)
           failedAt.delete(sessionId)
+          // A lookup started by an ordinary event must not overwrite a row that appeared meanwhile
+          // (a list refresh, say): its state is newer than this snapshot, and the held events
+          // predate it. An explicit session_created always applies.
+          if (!options.force && deps.isKnown(sessionId)) return
+          deps.applySession(session)
           loaded = session
         } else {
           boundedSet(failedAt, sessionId, now())
@@ -180,6 +188,7 @@ export function createSessionEventGate<TSession, TEvent extends SessionEventLike
   return {
     hydrate,
     isHydrating: (sessionId) => inFlight.has(sessionId),
+    heldIdCount: () => held.size,
     route(event) {
       const sessionId = event.sessionId
       if (!sessionId) return 'process'
@@ -199,11 +208,14 @@ export function createSessionEventGate<TSession, TEvent extends SessionEventLike
 
       // Unknown session: never process the event against a blank session
       if (deleted.has(sessionId)) return 'handled'
-      if (isReplayableWhenUnknown(event.type)) {
+      // Hold an event only if a lookup is running or about to start. On cooldown nothing would ever
+      // replay or clear it, and a later successful lookup would apply it to the wrong turn.
+      const willLookUp = inFlight.has(sessionId) || !onCooldown(sessionId)
+      if (willLookUp && isReplayableWhenUnknown(event.type)) {
         const events = held.get(sessionId) ?? []
         events.push(event)
         if (events.length > HYDRATION_MAX_HELD_EVENTS) events.shift()
-        held.set(sessionId, events)
+        boundedSet(held, sessionId, events)
       }
       void hydrate(sessionId)
       return 'handled'
@@ -254,6 +266,8 @@ export function createSessionStoreEventGate<TSession extends { id: string; isPro
       const privateLocked = host.isPrivateLockedError(error)
       if (error && !privateLocked) host.logError(`Failed to load session ${sessionId} from a session event:`, error)
       await host.refreshSessionList(privateLocked ? 'private-session-created' : 'session-created-recovery')
+      // Prompts held for this session (permission, credential) are dropped with it: pull them again
+      host.refreshPendingPermissions()
     },
     replay: host.processEvent,
   })
