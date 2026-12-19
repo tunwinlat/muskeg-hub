@@ -20,6 +20,15 @@ export type {
   SessionPersistentField,
 } from './types.ts';
 
+// Failed-status dismissal (pure helpers shared by server and renderer)
+export type { FailedStatusDismissal, FailedMetaInput } from './failed-dismissal.ts';
+export {
+  isSessionErrorDismissed,
+  isSessionFailed,
+  isDelegationFailureDismissed,
+  isDelegationFailed,
+  canDismissFailedStatus,
+} from './failed-dismissal.ts';
 // Stored attachment helpers
 export { stripResizedBase64, stripResizedBase64InPlace } from './strip-resized-base64.ts';
 

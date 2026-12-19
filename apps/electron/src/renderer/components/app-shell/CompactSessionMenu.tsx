@@ -41,6 +41,7 @@ import {
   FlagOff,
   FolderOpen,
   Globe,
+  BellOff,
   Info,
   Link2Off,
   MailOpen,
@@ -80,6 +81,7 @@ import { statusDisplayLabel } from '@/components/ui/session-status-menu'
 import { useMessagingConnect, type MessagingPlatform } from '@/components/messaging/MessagingSessionMenuItem'
 import { useSessionMenuActions } from '@/hooks/useSessionMenuActions'
 import { usePrivateSessionMove } from '@/hooks/usePrivateSessionMove'
+import { canDismissFailedStatus } from '@/lib/failed-status'
 
 type View = 'root' | 'status' | 'labels' | 'share' | 'messaging'
 
@@ -101,6 +103,8 @@ export interface CompactSessionMenuProps {
   onArchive: () => void
   onUnarchive: () => void
   onMarkUnread: () => void
+  /** Dismiss the failed status; the row shows only while the session is failed and not yet dismissed */
+  onDismissFailed?: () => void
   onSessionStatusChange: (state: SessionStatusId) => void
   onOpenInNewWindow: () => void
   onSendToWorkspace?: () => void
@@ -143,6 +147,7 @@ export function CompactSessionMenu({
   onArchive,
   onUnarchive,
   onMarkUnread,
+  onDismissFailed,
   onSessionStatusChange,
   onOpenInNewWindow,
   onSendToWorkspace,
@@ -278,6 +283,7 @@ export function CompactSessionMenu({
               onUnarchive={closeAfter(onUnarchive)}
               privateMove={privateMove.canMove ? { isPrivate: privateMove.isPrivate, onMove: closeAfter(() => void privateMove.move()) } : undefined}
               onMarkUnread={closeAfter(onMarkUnread)}
+              onDismissFailed={onDismissFailed && canDismissFailedStatus(item) ? closeAfter(onDismissFailed) : undefined}
               onRename={titleLocked ? undefined : closeAfter(onRename)}
               onRefreshTitle={titleLocked ? undefined : closeAfter(actions.refreshTitle)}
               onOpenInNewPanel={closeAfter(actions.openInNewPanel)}
@@ -355,6 +361,8 @@ interface RootPaneProps {
   /** Move to Private / out of Private (absent when Private sessions are off) */
   privateMove?: { isPrivate: boolean; onMove?: () => void }
   onMarkUnread?: () => void
+  /** Set only while the session is failed and not yet dismissed */
+  onDismissFailed?: () => void
   onRename?: () => void
   onRefreshTitle?: () => void
   onOpenInNewPanel?: () => void
@@ -388,6 +396,7 @@ function RootPane({
   onUnarchive,
   privateMove,
   onMarkUnread,
+  onDismissFailed,
   onRename,
   onRefreshTitle,
   onOpenInNewPanel,
@@ -474,6 +483,10 @@ function RootPane({
 
       {!hasUnread && hasMessages && (
         <Row icon={<MailOpen className="h-4 w-4" />} label={t('sessionMenu.markAsUnread')} onTap={onMarkUnread} />
+      )}
+
+      {onDismissFailed && (
+        <Row icon={<BellOff className="h-4 w-4" />} label={t('sessionMenu.dismissFailed')} onTap={onDismissFailed} />
       )}
 
       <Separator />

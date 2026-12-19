@@ -39,6 +39,7 @@ import { coerceInputText } from './lib/input-text'
 import { getSessionsToRefreshAfterStaleReconnect, refreshSessionWithRetry, type SessionRefreshResult } from './lib/reconnect-recovery'
 import { formatSessionLoadFailure, shouldTreatSessionLoadFailureAsTransportFallback } from './lib/session-load'
 import { createKeyedBatcher } from './lib/project-move'
+import { dismissFailedStatus } from './lib/failed-status'
 import { extractWorkspaceSlugFromPath } from '@craft-agent/shared/utils/workspace-slug'
 import { DEFAULT_THINKING_LEVEL } from '@craft-agent/shared/agent/thinking-levels'
 import { initRendererPerf } from './lib/perf'
@@ -1396,6 +1397,17 @@ export default function App() {
     window.electronAPI.sessionCommand(sessionId, { type: 'unflag' })
   }, [updateSessionById])
 
+  /**
+   * Dismiss a session's "failed" status (the error message stays in the chat). The dismissal shows
+   * at once; the server records it and pushes the stored one in `session_metadata_changed`.
+   */
+  const handleDismissFailedStatus = useCallback((sessionId: string) => {
+    dismissFailedStatus(sessionId, {
+      update: updateSessionById,
+      send: (id, command) => window.electronAPI.sessionCommand(id, command),
+    })
+  }, [updateSessionById])
+
   const handleArchiveSession = useCallback((sessionId: string) => {
     updateSessionById(sessionId, { isArchived: true, archivedAt: Date.now() })
     window.electronAPI.sessionCommand(sessionId, { type: 'archive' })
@@ -1589,17 +1601,20 @@ export default function App() {
       // Private and locked for this connection (e.g. the unlock expired): lock it here too, so
       // the locked view and PIN prompt replace the chat (#14)
       if (isPrivateLockedError(error)) store.set(markSessionPrivateLockedAtom, sessionId)
+      const errorMessageId = generateMessageId()
       updateSessionById(sessionId, (s) => ({
         isProcessing: false,
         messages: [
           ...s.messages,
           {
-            id: generateMessageId(),
+            id: errorMessageId,
             role: 'error' as const,
             content: `Failed to send message: ${error instanceof Error ? error.message : 'Unknown error'}`,
             timestamp: Date.now()
           }
-        ]
+        ],
+        lastMessageRole: 'error' as const,
+        lastErrorMessageId: errorMessageId,
       }))
     }
   }, [sessionOptions, updateSessionById, skills, sources, windowWorkspaceId, store])
@@ -2032,6 +2047,7 @@ export default function App() {
     onUnflagSession: handleUnflagSession,
     onArchiveSession: handleArchiveSession,
     onUnarchiveSession: handleUnarchiveSession,
+    onDismissFailedStatus: handleDismissFailedStatus,
     onMarkSessionRead: handleMarkSessionRead,
     onMarkSessionUnread: handleMarkSessionUnread,
     onSetActiveViewingSession: handleSetActiveViewingSession,
@@ -2077,6 +2093,7 @@ export default function App() {
     handleUnflagSession,
     handleArchiveSession,
     handleUnarchiveSession,
+    handleDismissFailedStatus,
     handleMarkSessionRead,
     handleMarkSessionUnread,
     handleSetActiveViewingSession,

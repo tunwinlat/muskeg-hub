@@ -20,6 +20,7 @@ import type { ThinkingLevel } from '../agent/thinking-levels'
 import type { MediaModelChoice, MediaRole, MediaSelection } from '../media/types'
 import type { SessionDelegation, SessionTeamBinding } from '../teams/types'
 import type { BoundPr, PrMonitorState } from './pr-watch'
+import type { FailedStatusDismissal } from '../sessions/failed-dismissal'
 import type { CustomEndpointConfig } from '../config/llm-connections'
 import type {
   AuthRequest as SharedAuthRequest,
@@ -103,6 +104,10 @@ export interface Session {
   prMonitors?: Record<string, PrMonitorState>
   lastMessageRole?: 'user' | 'assistant' | 'plan' | 'tool' | 'error'
   lastFinalMessageId?: string
+  /** Id of the latest error message in the session; the key a failed-status dismissal is matched against */
+  lastErrorMessageId?: string
+  /** The user dismissed this session's failed status (keyed; see sessions/failed-dismissal.ts) */
+  failedDismissal?: FailedStatusDismissal
   isAsyncOperationOngoing?: boolean
   /** @deprecated Use isAsyncOperationOngoing instead */
   isRegeneratingTitle?: boolean
@@ -473,8 +478,10 @@ export type SessionEvent =
   | { type: 'tool_start'; sessionId: string; toolName: string; toolUseId: string; toolInput: Record<string, unknown>; toolIntent?: string; toolDisplayName?: string; toolDisplayMeta?: ToolDisplayMeta; turnId?: string; parentToolUseId?: string; timestamp?: number }
   // toolInput: replaces the input sent with tool_start (a browser_tool password fill is redacted once its result is known)
   | { type: 'tool_result'; sessionId: string; toolUseId: string; toolName: string; result: string; turnId?: string; parentToolUseId?: string; isError?: boolean; timestamp?: number; toolInput?: Record<string, unknown> }
-  | { type: 'error'; sessionId: string; error: string; timestamp?: number }
-  | { type: 'typed_error'; sessionId: string; error: TypedError; timestamp?: number }
+  // messageId: id of the error message the server persisted for this event. Use it as the message's id so the
+  // session's lastErrorMessageId (what a failed-status dismissal is keyed to) matches. Absent from older servers.
+  | { type: 'error'; sessionId: string; error: string; timestamp?: number; messageId?: string }
+  | { type: 'typed_error'; sessionId: string; error: TypedError; timestamp?: number; messageId?: string }
   | { type: 'complete'; sessionId: string; tokenUsage?: Session['tokenUsage']; hasUnread?: boolean; backgroundTasksAlive?: boolean }
   | { type: 'interrupted'; sessionId: string; message?: Message; queuedMessages?: string[] }
   | { type: 'status'; sessionId: string; message: string; statusType?: 'compacting' }
@@ -510,7 +517,7 @@ export type SessionEvent =
   | { type: 'name_changed'; sessionId: string; name?: string }
   | { type: 'session_model_changed'; sessionId: string; model: string | null }
   | { type: 'session_status_changed'; sessionId: string; sessionStatus: SessionStatus }
-  | { type: 'session_metadata_changed'; sessionId: string; changes: Partial<Pick<Session, 'taskNodeCount' | 'kanbanColumn' | 'taskDraft' | 'taskSlug' | 'projectId' | 'isPrivate' | 'team' | 'delegation' | 'llmConnection' | 'model' | 'thinkingLevel' | 'enabledSourceSlugs'>> }
+  | { type: 'session_metadata_changed'; sessionId: string; changes: Partial<Pick<Session, 'taskNodeCount' | 'kanbanColumn' | 'taskDraft' | 'taskSlug' | 'projectId' | 'isPrivate' | 'team' | 'delegation' | 'llmConnection' | 'model' | 'thinkingLevel' | 'enabledSourceSlugs' | 'failedDismissal' | 'lastErrorMessageId'>> }
   | { type: 'session_deleted'; sessionId: string }
   | { type: 'session_created'; sessionId: string }
   | { type: 'session_shared'; sessionId: string; sharedUrl: string }
@@ -556,6 +563,16 @@ export type SessionCommand =
   | { type: 'setSessionStatus'; state: SessionStatus }
   | { type: 'markRead' }
   | { type: 'markUnread' }
+  /**
+   * Dismiss the session's "failed" status (error as last message and/or failed delegation). Records
+   * `failedDismissal` keyed to the current failure, persists it and pushes `session_metadata_changed`
+   * `{ failedDismissal, lastErrorMessageId? }`: adopt BOTH, because a live error message has a local id
+   * in the renderer and the dismissal is keyed to the server's. Returns `{ dismissed: boolean }`;
+   * `false` (no-op) when nothing is failing.
+   * The command takes no parameters: the server keys the dismissal to its own persisted error and/or
+   * failed delegation, and ignores any extra field.
+   */
+  | { type: 'dismissFailedStatus' }
   | { type: 'setActiveViewing'; workspaceId: string }
   | { type: 'setPermissionMode'; mode: PermissionMode }
   | { type: 'setThinkingLevel'; level: ThinkingLevel }

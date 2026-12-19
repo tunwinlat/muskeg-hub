@@ -16,7 +16,7 @@ import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { atom, useAtomValue, useStore } from 'jotai'
 import { selectAtom } from 'jotai/utils'
-import { AlertCircle, ArrowUpRight, Check, ChevronRight, CircleDashed, CircleSlash, Hand, MessageSquare, Send, Square, Users, X } from 'lucide-react'
+import { AlertCircle, ArrowUpRight, BellOff, Check, ChevronRight, CircleDashed, CircleSlash, Hand, MessageSquare, Send, Square, Users, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { Spinner } from '@craft-agent/ui'
 import type { AgentTeam } from '@craft-agent/shared/teams/types'
@@ -200,6 +200,7 @@ function summaryText(counts: DelegationCounts, t: T): string {
       case 'running': return t('teams.activity.countRunning', '{{count}} running', { count })
       case 'done': return t('teams.activity.countDone', '{{count}} done', { count })
       case 'failed': return t('teams.activity.countFailed', '{{count}} failed', { count })
+      case 'dismissed': return t('teams.activity.countDismissed', '{{count}} failed · dismissed', { count })
       case 'stopped': return t('teams.activity.countStopped', '{{count}} stopped', { count })
     }
   }).join(' · ')
@@ -214,6 +215,7 @@ function StatusGlyph({ status, label }: { status: DelegationDisplayStatus; label
         : status === 'waiting' ? <CircleDashed aria-hidden="true" className={cn(common, 'text-accent')} />
         : status === 'delivered' ? <Check aria-hidden="true" className={cn(common, 'text-success')} />
         : status === 'failed' ? <AlertCircle aria-hidden="true" className={cn(common, 'text-destructive')} />
+        : status === 'failed-dismissed' ? <AlertCircle aria-hidden="true" className={cn(common, 'text-tertiary')} />
         : <CircleSlash aria-hidden="true" className={cn(common, 'text-tertiary')} />}
     </span>
   )
@@ -226,6 +228,7 @@ function statusLabel(status: DelegationDisplayStatus, t: T): string {
     case 'waiting': return t('teams.activity.status.waiting', 'Waiting')
     case 'delivered': return t('teams.activity.status.delivered', 'Delivered')
     case 'failed': return t('teams.activity.status.failed', 'Failed')
+    case 'failed-dismissed': return t('teams.activity.status.failedDismissed', 'Failed · dismissed')
     case 'stopped': return t('teams.activity.status.stopped', 'Stopped')
   }
 }
@@ -246,6 +249,7 @@ function DelegationRowView({ row, status, now, teams, t, locale }: {
 }) {
   const { session, depth } = row
   const { delegation } = session
+  const { onDismissFailedStatus } = useAppShellContext()
   const [messageOpen, setMessageOpen] = React.useState(false)
   const [draft, setDraft] = React.useState('')
   const [sending, setSending] = React.useState(false)
@@ -256,7 +260,7 @@ function DelegationRowView({ row, status, now, teams, t, locale }: {
   const label = statusLabel(status, t)
   const info = session.team ? teamBadgeInfo(teams, session.team) : undefined
   const who = info?.role ? `${info.label} — ${info.role}` : info?.label
-  const done = status === 'delivered' || status === 'failed' || status === 'stopped'
+  const done = status === 'delivered' || status === 'failed' || status === 'failed-dismissed' || status === 'stopped'
   const age = formatAge(now - delegation.updatedAt, locale)
   const time = done
     ? (age ? t('teams.activity.ago', '{{age}} ago', { age }) : t('teams.activity.justNow', 'just now'))
@@ -339,6 +343,12 @@ function DelegationRowView({ row, status, now, teams, t, locale }: {
           )}
         </div>
         <div className="flex shrink-0 items-center gap-0.5">
+          {status === 'failed' && (
+            <button type="button" className={actionButton} onClick={() => onDismissFailedStatus(session.id)}
+              aria-label={t('teams.activity.dismissFailed', 'Dismiss failed status')} title={t('teams.activity.dismissFailed', 'Dismiss failed status')}>
+              <BellOff aria-hidden="true" className="size-4" />
+            </button>
+          )}
           <button type="button" className={actionButton} onClick={open}
             aria-label={t('teams.activity.open', 'Open')} title={t('teams.activity.open', 'Open')}>
             <ArrowUpRight aria-hidden="true" className="size-4" />

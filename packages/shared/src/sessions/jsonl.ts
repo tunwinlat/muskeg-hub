@@ -435,6 +435,7 @@ export function createSessionHeader(session: StoredSession): SessionHeader {
     preview: extractPreview(session.messages),
     tokenUsage: session.tokenUsage,
     lastFinalMessageId: extractLastFinalMessageId(session.messages),
+    lastErrorMessageId: extractLastErrorMessageId(session.messages),
   } as SessionHeader;
 }
 
@@ -464,6 +465,19 @@ function extractLastFinalMessageId(messages: StoredMessage[]): string | undefine
     if (msg?.type === 'assistant' && !msg.isIntermediate) {
       return msg.id;
     }
+  }
+  return undefined;
+}
+
+/**
+ * Extract the ID of the latest error message. A failed-status dismissal is keyed to it, so a later
+ * error (a new id) shows as failed again. Computed from the messages on every save, which also
+ * fills it in for sessions saved before the field existed.
+ */
+function extractLastErrorMessageId(messages: StoredMessage[]): string | undefined {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i];
+    if (msg?.type === 'error') return msg.id;
   }
   return undefined;
 }

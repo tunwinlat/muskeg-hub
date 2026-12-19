@@ -60,6 +60,10 @@ export interface SessionMeta {
   sessionStatus?: string
   /** Role/type of the last message (for badge display without loading messages) */
   lastMessageRole?: 'user' | 'assistant' | 'plan' | 'tool' | 'error'
+  /** Id of the latest error message; the key a failed-status dismissal is matched against */
+  lastErrorMessageId?: string
+  /** The user dismissed the session's failed status (keyed to the failure it covered) */
+  failedDismissal?: import('@craft-agent/shared/sessions/failed-dismissal').FailedStatusDismissal
   /** Whether an async operation is ongoing (sharing, updating share, revoking, title regeneration) */
   isAsyncOperationOngoing?: boolean
   /** @deprecated Use isAsyncOperationOngoing instead */

@@ -3,6 +3,7 @@
  * No React, no window: unit-tested in __tests__/team-chat-helpers.test.ts.
  */
 import type { AgentTeam, SessionDelegation, SessionTeamBinding, TeamProfile } from '@craft-agent/shared/teams/types'
+import { isDelegationFailureDismissed } from '@craft-agent/shared/sessions/failed-dismissal'
 import type { SessionMeta } from '@/atoms/sessions'
 
 // ── Team / profile lookup ────────────────────────────────────────────────────
@@ -197,8 +198,10 @@ export function sameDelegationRows(a: readonly DelegationRow[], b: readonly Dele
  * working   — running and the session is processing (spinner)
  * waiting   — running but idle (waiting for its parent's reply, or between turns)
  * delivered / failed / stopped — as the delegation says
+ * failed-dismissed — failed, and the user dismissed it (it may not be a failure of the work): still
+ *                    reads as failed, muted, and counts as nothing that waits on the user
  */
-export type DelegationDisplayStatus = 'needs-approval' | 'working' | 'waiting' | 'delivered' | 'failed' | 'stopped'
+export type DelegationDisplayStatus = 'needs-approval' | 'working' | 'waiting' | 'delivered' | 'failed' | 'failed-dismissed' | 'stopped'
 
 /**
  * Whether a session has an unanswered permission/admin-approval prompt. In the renderer this is the
@@ -207,7 +210,7 @@ export type DelegationDisplayStatus = 'needs-approval' | 'working' | 'waiting' |
 export type HasPendingPrompt = (sessionId: string) => boolean
 
 export function delegationDisplayStatus(
-  session: Pick<DelegatedSession, 'id' | 'delegation' | 'isProcessing'>,
+  session: Pick<DelegatedSession, 'id' | 'delegation' | 'isProcessing' | 'failedDismissal'>,
   hasPendingPrompt?: HasPendingPrompt,
 ): DelegationDisplayStatus {
   const status = session.delegation.status
@@ -218,6 +221,7 @@ export function delegationDisplayStatus(
   if (active && hasPendingPrompt?.(session.id)) return 'needs-approval'
   if (status === 'running') return session.isProcessing ? 'working' : 'waiting'
   if (active) return 'working'
+  if (status === 'failed' && isDelegationFailureDismissed(session)) return 'failed-dismissed'
   return status
 }
 
@@ -236,17 +240,20 @@ export interface DelegationCounts {
   running: number
   done: number
   failed: number
+  /** Failed and dismissed by the user: shown, but not as needing attention */
+  dismissed: number
   stopped: number
 }
 
 export function countDelegations(rows: readonly DelegationRow[], hasPendingPrompt?: HasPendingPrompt): DelegationCounts {
-  const counts: DelegationCounts = { needsApproval: 0, running: 0, done: 0, failed: 0, stopped: 0 }
+  const counts: DelegationCounts = { needsApproval: 0, running: 0, done: 0, failed: 0, dismissed: 0, stopped: 0 }
   for (const { session } of rows) {
     const status = delegationDisplayStatus(session, hasPendingPrompt)
     if (status === 'needs-approval') counts.needsApproval++
     else if (status === 'working' || status === 'waiting') counts.running++
     else if (status === 'delivered') counts.done++
     else if (status === 'failed') counts.failed++
+    else if (status === 'failed-dismissed') counts.dismissed++
     else counts.stopped++
   }
   return counts
@@ -259,7 +266,7 @@ export function activeDelegationCount(counts: DelegationCounts): number {
 
 /** The non-zero parts of a summary line, in display order ("3 running · 2 done"). */
 export function summaryParts(counts: DelegationCounts): Array<{ key: keyof DelegationCounts; count: number }> {
-  const order: Array<keyof DelegationCounts> = ['needsApproval', 'running', 'done', 'failed', 'stopped']
+  const order: Array<keyof DelegationCounts> = ['needsApproval', 'running', 'done', 'failed', 'dismissed', 'stopped']
   return order.filter(key => counts[key] > 0).map(key => ({ key, count: counts[key] }))
 }
 

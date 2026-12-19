@@ -174,7 +174,7 @@ describe('delegation status', () => {
       { delegation: delegation({ status: 'failed' }) },
     ].map((s, i) => ({ session: { ...meta(`s${i}`), ...s }, depth: 0 }))
     const counts = countDelegations(rows)
-    expect(counts).toEqual({ needsApproval: 0, running: 2, done: 2, failed: 1, stopped: 0 })
+    expect(counts).toEqual({ needsApproval: 0, running: 2, done: 2, failed: 1, dismissed: 0, stopped: 0 })
     expect(summaryParts(counts)).toEqual([
       { key: 'running', count: 2 },
       { key: 'done', count: 2 },
@@ -211,7 +211,7 @@ describe('delegations blocked on a prompt (#23)', () => {
       { delegation: delegation({ status: 'delivered' }) },
     ].map((s, i) => ({ session: { ...meta(`s${i}`), ...s }, depth: 0 }))
     const counts = countDelegations(rows, pending('s1'))
-    expect(counts).toEqual({ needsApproval: 1, running: 1, done: 1, failed: 0, stopped: 0 })
+    expect(counts).toEqual({ needsApproval: 1, running: 1, done: 1, failed: 0, dismissed: 0, stopped: 0 })
     expect(activeDelegationCount(counts)).toBe(2)
     expect(summaryParts(counts)).toEqual([
       { key: 'needsApproval', count: 1 },
@@ -219,7 +219,7 @@ describe('delegations blocked on a prompt (#23)', () => {
       { key: 'done', count: 1 },
     ])
     // Without the prompt source, the same rows count as before
-    expect(countDelegations(rows)).toEqual({ needsApproval: 0, running: 2, done: 1, failed: 0, stopped: 0 })
+    expect(countDelegations(rows)).toEqual({ needsApproval: 0, running: 2, done: 1, failed: 0, dismissed: 0, stopped: 0 })
   })
 
   it('expands the strip when a row needs approval, unless the user collapsed it', () => {

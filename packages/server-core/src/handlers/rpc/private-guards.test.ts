@@ -63,6 +63,7 @@ function harness(getMetadata = async () => ({ width: 8, height: 8 })) {
     updateShare: record('updateShare', { success: true }),
     revokeShare: record('revokeShare', { success: true }),
     archiveSession: record('archiveSession'),
+    dismissFailedStatus: record('dismissFailedStatus', { dismissed: true }),
     refreshTitle: record('refreshTitle'),
     async continueSessionInNewSession(...args: unknown[]) { calls.push({ method: 'continueSessionInNewSession', args }); return { sessionId: 'continued' } },
     async createSession(workspaceId: string, options?: { isPrivate?: boolean; branchFromSessionId?: string }) {
@@ -240,6 +241,18 @@ describe('sessions:command', () => {
     await call(LOCKED, RPC_CHANNELS.sessions.COMMAND, 'priv', { type: 'revokeShare' })
     await call(LOCKED, RPC_CHANNELS.sessions.COMMAND, 'priv', { type: 'archive' })
     expect(calls.map(c => c.method)).toEqual(['shareToViewer', 'updateShare', 'revokeShare', 'archiveSession'])
+  })
+
+  it('dismissFailedStatus needs an unlocked connection (a locked one never sees the session as failed)', async () => {
+    const { call, calls, locked } = unlockedHarness()
+    await locked(call(LOCKED, RPC_CHANNELS.sessions.COMMAND, 'priv', { type: 'dismissFailedStatus' }))
+    expect(calls).toEqual([])
+    expect(await call(UNLOCKED, RPC_CHANNELS.sessions.COMMAND, 'priv', { type: 'dismissFailedStatus', errorMessageId: 'e1' })).toEqual({ dismissed: true })
+    // A caller-supplied extra field is not forwarded: the server keys the dismissal on its own state
+    expect(calls).toEqual([{ method: 'dismissFailedStatus', args: ['priv'] }])
+    // A public session needs no unlock
+    await call(LOCKED, RPC_CHANNELS.sessions.COMMAND, 'pub', { type: 'dismissFailedStatus' })
+    expect(calls[1]).toEqual({ method: 'dismissFailedStatus', args: ['pub'] })
   })
 
   it('refuses other content commands (refreshTitle, continueInNewSession, rename) by default', async () => {

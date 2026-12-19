@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next"
-import { AlertCircle, ChevronRight, CodeXml, Flag, Hand } from "lucide-react"
+import { AlertCircle, ChevronRight, CodeXml, Flag, Hand, X } from "lucide-react"
 import { useActionLabel } from "@/actions"
 import { cn } from "@/lib/utils"
 import { rendererPerf } from "@/lib/perf"
@@ -18,6 +18,7 @@ import { getSessionTitle, getSessionPreviewText, highlightMatch, hasUnreadMeta, 
 import { useSessionListContext } from "@/context/SessionListContext"
 import { useAppShellContext } from "@/context/AppShellContext"
 import { navigate } from "@/lib/navigate"
+import { getSessionRunState, runStateNeedsAttention } from "./session-run-state"
 import { sessionRouteForFilter } from "@/lib/private-navigation"
 import type { SessionMeta } from "@/atoms/sessions"
 import { messagingBindingsBySessionAtom } from "@/atoms/messaging"
@@ -85,7 +86,7 @@ export function SessionItem({
 }: SessionItemProps) {
   const { t } = useTranslation()
   const ctx = useSessionListContext()
-  const { workspaces, isCompactMode } = useAppShellContext()
+  const { workspaces, isCompactMode, onDismissFailedStatus } = useAppShellContext()
   const canSendToWorkspace = hasTransferTargets(workspaces)
   const { hotkey: nextHotkey } = useActionLabel('chat.nextSearchMatch')
   const { hotkey: prevHotkey } = useActionLabel('chat.prevSearchMatch')
@@ -107,17 +108,9 @@ export function SessionItem({
   const sessionBindings = messagingBindingsBySession.get(item.id) ?? []
   const hasMessagingBinding = sessionBindings.length > 0
 
-  // Run state owns the subtitle line; attention states win (spec §2.4).
-  const runState: 'needs-you' | 'working' | 'failed' | 'plan' | null = hasPendingPrompt
-    ? 'needs-you'
-    : item.isProcessing
-      ? 'working'
-      : item.lastMessageRole === 'error'
-        ? 'failed'
-        : item.lastMessageRole === 'plan'
-          ? 'plan'
-          : null
-  const needsAttention = runState === 'needs-you' || runState === 'failed'
+  // Run state owns the subtitle line; attention states win (spec §2.4). A dismissed error is not failed.
+  const runState = getSessionRunState(item, { hasPendingPrompt, isProcessing: !!item.isProcessing })
+  const needsAttention = runStateNeedsAttention(runState)
   // One line, one subject: run state, else labels (full width), else the preview. Squeezing the preview
   // and the chips into one line truncated both into fragments ("Run `gh issu…" · "Schedul…"). A nested
   // row skips the preview (its prompt, which its parent wrote), so a family stays compact.
@@ -183,6 +176,26 @@ export function SessionItem({
       <span className="truncate">{t("session.runState.planReady")}</span>
     </span>
   ) : previewText
+
+  // Failed is not always a failure of the work (an error can end a turn after the work got done):
+  // the row offers to dismiss it. The error stays in the chat; only the badge and the attention go.
+  const dismissFailedLabel = t("session.dismissFailed")
+  const dismissFailedButton = (
+    <div
+      {...chipButtonProps(() => onDismissFailedStatus(item.id))}
+      data-slot="dismiss-failed"
+      aria-label={dismissFailedLabel}
+      title={dismissFailedLabel}
+      className={cn(
+        "relative grid size-5 shrink-0 place-items-center rounded-full text-tertiary cursor-pointer -outline-offset-2",
+        "transition-[background-color,color] duration-micro ease-out-subtle hover:bg-fill-pressed hover:text-foreground hover:duration-instant",
+        // Touch: a 36px-wide hit area
+        "@max-mobile/shell:before:absolute @max-mobile/shell:before:-inset-2",
+      )}
+    >
+      <X aria-hidden className="size-3.5" />
+    </div>
+  )
 
   // Sub-session toggle, under the status glyph: the chevron turns like a group header's, and the rows
   // appear at once. The count is in its name and tooltip.
@@ -261,6 +274,7 @@ export function SessionItem({
           onArchive={() => ctx.onArchive?.(item.id)}
           onUnarchive={() => ctx.onUnarchive?.(item.id)}
           onMarkUnread={() => ctx.onMarkUnread(item.id)}
+          onDismissFailed={() => onDismissFailedStatus(item.id)}
           onSessionStatusChange={(s) => ctx.onSessionStatusChange(item.id, s)}
           onOpenInNewWindow={() => ctx.onOpenInNewWindow(item)}
           onSendToWorkspace={ctx.onSendToWorkspace ? () => ctx.onSendToWorkspace!([item.id]) : undefined}
@@ -290,6 +304,7 @@ export function SessionItem({
           onArchive={() => ctx.onArchive?.(item.id)}
           onUnarchive={() => ctx.onUnarchive?.(item.id)}
           onMarkUnread={() => ctx.onMarkUnread(item.id)}
+          onDismissFailed={() => onDismissFailedStatus(item.id)}
           onSessionStatusChange={(s) => ctx.onSessionStatusChange(item.id, s)}
           onOpenInNewWindow={() => ctx.onOpenInNewWindow(item)}
           onSendToWorkspace={ctx.onSendToWorkspace ? () => ctx.onSendToWorkspace!([item.id]) : undefined}
@@ -301,7 +316,7 @@ export function SessionItem({
       titleClassName={cn(isUnread && "font-semibold", item.isAsyncOperationOngoing && "animate-shimmer-text")}
       subtitle={subtitle ?? subSessionCount}
       subtitleLeading={subSessionToggle}
-      subtitleTrailing={hasLabels && !needsAttention ? <SessionBadges item={item} hiddenLabels={inheritedLabels} /> : undefined}
+      subtitleTrailing={runState === 'failed' ? dismissFailedButton : hasLabels && !needsAttention ? <SessionBadges item={item} hiddenLabels={inheritedLabels} /> : undefined}
       titleSuffix={
         (projectName || hasMessagingBinding || item.codingMode || item.team || (item.isPrivate && item.isArchived)) ? (
           <div className="flex items-center gap-1">

@@ -476,6 +476,9 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
         return sessionManager.markSessionRead(sessionId)
       case 'markUnread':
         return sessionManager.markSessionUnread(sessionId)
+      case 'dismissFailedStatus':
+        // Not in COMMANDS_ALLOWED_WHILE_PRIVATE_LOCKED: a locked connection never sees a private session as failed
+        return sessionManager.dismissFailedStatus(sessionId)
       case 'setActiveViewing':
         // Track which session user is actively viewing (for unread state machine)
         return sessionManager.setActiveViewingSession(sessionId, command.workspaceId)

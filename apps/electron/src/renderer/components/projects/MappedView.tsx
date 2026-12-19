@@ -25,7 +25,7 @@ import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 import { useAtomValue } from 'jotai'
 import {
-  AlertTriangle, Bot, CheckCircle2, ChevronDown, Circle, CircleSlash, Columns3, Flag, Hand, History, Maximize, Network, Rows3, ZoomIn, ZoomOut,
+  AlertTriangle, Bot, CheckCircle2, ChevronDown, Circle, CircleSlash, Columns3, Flag, Hand, History, Maximize, Network, Rows3, X, ZoomIn, ZoomOut,
 } from 'lucide-react'
 import { Spinner } from '@craft-agent/ui'
 import type { ProjectConfig } from '@craft-agent/shared/projects/types'
@@ -66,6 +66,7 @@ export const STATE_KEY: Record<MappedNodeState, string> = {
   'needs-input': 'mappedView.state.needsInput',
   working: 'mappedView.state.working',
   failed: 'mappedView.state.failed',
+  'failed-dismissed': 'mappedView.state.failedDismissed',
   'needs-review': 'mappedView.state.needsReview',
   stopped: 'mappedView.state.stopped',
   idle: 'mappedView.state.idle',
@@ -80,6 +81,7 @@ export const STATE_TONE: Record<MappedNodeState, string> = {
   'needs-input': 'text-info',
   working: 'text-accent',
   failed: 'text-destructive',
+  'failed-dismissed': 'text-tertiary',
   'needs-review': 'text-info',
   stopped: 'text-tertiary',
   idle: 'text-tertiary',
@@ -90,6 +92,7 @@ const STATE_BORDER: Record<MappedNodeState, string> = {
   'needs-input': 'border-info/60',
   working: 'border-accent/60',
   failed: 'border-destructive/60',
+  'failed-dismissed': 'border-subtle',
   'needs-review': 'border-info/60',
   stopped: 'border-subtle',
   idle: 'border-subtle',
@@ -102,7 +105,8 @@ export function StateGlyph({ state, outcome }: { state: MappedNodeState; outcome
     case 'working': return <span aria-hidden="true" className="inline-flex"><Spinner className="size-3 motion-reduce:animate-none" /></span>
     case 'needs-input': return <Hand aria-hidden="true" className="size-3" />
     case 'needs-review': return <Flag aria-hidden="true" className="size-3" />
-    case 'failed': return <AlertTriangle aria-hidden="true" className="size-3" />
+    case 'failed':
+    case 'failed-dismissed': return <AlertTriangle aria-hidden="true" className="size-3" />
     case 'stopped': return <CircleSlash aria-hidden="true" className="size-3" />
     default: return <Circle aria-hidden="true" className="size-3" />
   }
@@ -204,6 +208,8 @@ export interface MappedTreeViewProps {
   onShownWorkersChange?: (ids: string[]) => void
   /** The "+n more" node: open the member's worker list (team settings) */
   onOpenWorkerList?: () => void
+  /** "Dismiss failed status" on a failed card (the session's failure may not be a failure of the work) */
+  onDismissFailed?: (sessionId: string) => void
 }
 
 type Zoom = 'fit' | number
@@ -366,6 +372,7 @@ export function MappedTreeView(props: MappedTreeViewProps) {
     onToggleExpanded: toggleExpanded,
     onToggleWorkers: toggleWorkersShown,
     onOpenWorkerList: props.onOpenWorkerList,
+    onDismissFailed: props.onDismissFailed,
   }
   const place = (id: string): PositionedNode => positions.get(id)!
 
@@ -517,6 +524,7 @@ interface CardCommon {
   /** Toggle drawing a member's idle workers */
   onToggleWorkers: (memberId: string) => void
   onOpenWorkerList?: () => void
+  onDismissFailed?: (sessionId: string) => void
 }
 
 function TeamBranch(props: CardCommon & {
@@ -540,6 +548,7 @@ function TeamBranch(props: CardCommon & {
   const common = {
     now: props.now, register: props.register, onFocusKey: props.onFocusKey, onOpenSession: props.onOpenSession,
     onToggleExpanded: props.onToggleExpanded, onToggleWorkers: props.onToggleWorkers, onOpenWorkerList: props.onOpenWorkerList,
+    onDismissFailed: props.onDismissFailed,
   }
   const finished = displayTier(team) === 2
   const sessionLine = (n: Parameters<typeof cardLine>[0], quiet = false) => cardLine(n, props.now, t, quiet)
@@ -567,6 +576,7 @@ function TeamBranch(props: CardCommon & {
         open={expanded.has(key)}
         dimmed={props.dimmed}
         sessionId={team.latestSessionId}
+        dismissSessionId={team.dismissSessionId}
       />
       {team.members.length > 0 && (
         <ul id={groupId} role="group" className="m-0 list-none p-0">
@@ -600,6 +610,7 @@ function TeamBranch(props: CardCommon & {
                   open={expanded.has(mkey)}
                   dimmed={props.dimmed}
                   sessionId={member.latestSessionId}
+                  dismissSessionId={member.dismissSessionId}
                 />
                 {drawnCount > 0 && d && (
                   <ul id={workersGroupId} role="group" className="m-0 list-none p-0">
@@ -625,6 +636,7 @@ function TeamBranch(props: CardCommon & {
                             open={expanded.has(wkey)}
                             dimmed={props.dimmed}
                             sessionId={worker.latestSessionId}
+                            dismissSessionId={worker.dismissSessionId}
                           />
                         </li>
                       )
@@ -749,6 +761,8 @@ function NodeCard(props: CardCommon & {
   open: boolean
   dimmed?: boolean
   sessionId?: string
+  /** Set while the card is failed through its own session: shows the dismiss button */
+  dismissSessionId?: string
 }) {
   const { pos, now, state } = props
   const { t } = useTranslation()
@@ -800,6 +814,20 @@ function NodeCard(props: CardCommon & {
 
       <div className="mt-0.5 flex h-5 shrink-0 items-center gap-2">
         <StateChip state={state} outcome={props.outcome} label={stateLabel} />
+        {state === 'failed' && props.dismissSessionId && props.onDismissFailed && (
+          <button
+            type="button"
+            // Part of the active card's tab stop only, so the tree stays one tab stop overall
+            tabIndex={props.focused ? 0 : -1}
+            aria-label={t('mappedView.dismissFailed')}
+            title={t('mappedView.dismissFailed')}
+            data-testid="mapped-dismiss-failed"
+            className="inline-flex size-5 shrink-0 items-center justify-center rounded text-tertiary hover:bg-fill-hover hover:text-foreground focus-visible:outline focus-visible:outline-2"
+            onClick={(e) => { e.stopPropagation(); props.onDismissFailed?.(props.dismissSessionId!) }}
+          >
+            <X aria-hidden="true" className="size-3" />
+          </button>
+        )}
         {props.role && <span className="min-w-0 flex-1 truncate text-label-sm text-tertiary" title={props.role}>{props.role}</span>}
       </div>
 
@@ -958,7 +986,7 @@ export interface MappedViewProps {
 }
 
 export function MappedView({ project, orchestratorSessionId, onOpenOrchestrator, onEscape }: MappedViewProps) {
-  const { activeWorkspaceId, pendingPermissions } = useAppShellContext()
+  const { activeWorkspaceId, pendingPermissions, onDismissFailedStatus } = useAppShellContext()
   const metaMap = useAtomValue(sessionMetaMapAtom)
   const teams = useTeams(activeWorkspaceId)
   const now = useNow(60_000)
@@ -1035,6 +1063,7 @@ export function MappedView({ project, orchestratorSessionId, onOpenOrchestrator,
           shownWorkers={shownWorkers}
           onShownWorkersChange={onShownWorkersChange}
           onOpenWorkerList={() => navigate(routes.view.settings('teams'))}
+          onDismissFailed={onDismissFailedStatus}
           announcement={announcement}
           alert={alert}
         />
