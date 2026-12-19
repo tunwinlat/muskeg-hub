@@ -134,19 +134,20 @@ import { AutomationSystem, createPromptHistoryEntry, appendAutomationHistoryEntr
 import { buildBackendRuntimeSignature, buildRestartRequiredSignature, filterAttachmentsForModelInput } from './runtime-config'
 import { validateArchiveTarget } from './archive-guards'
 import { spawnedSessionOptions, spawnRequestError } from './spawn-options'
-import { loadTeams, validateTeam, getTeamSetupInfo } from '@craft-agent/shared/teams'
+import { loadTeamsCached, invalidateTeamsCache, validateTeam, getTeamSetupInfo } from '@craft-agent/shared/teams'
 import {
   buildProjectStateDigest, decideProjectStateSend, loadOrchestratorProject, updateProjectStateForSession,
 } from './project-state.ts'
 import { decideCodexCompact, resolveAutoCompactWindow, resolveReportMaxChars } from '@craft-agent/shared/projects'
 import type { TeamReportMeta } from '@craft-agent/core/types'
-import type { AgentTeam, SessionDelegation, SessionTeamBinding, TeamProfile } from '@craft-agent/shared/teams/types'
+import type { AgentTeam, PreTeamSettings, SessionDelegation, SessionTeamBinding, TeamProfile } from '@craft-agent/shared/teams/types'
 import type { TeamsCapability, TeamDelegationReport, TeamDelegationStarted } from '@craft-agent/session-tools-core'
 import { resolveDelegationPermissionMode, setSessionRoleResolver, setWorkerLookup } from '@craft-agent/shared/agent'
 import {
   buildAssignmentMessage, buildChiefContext, buildProfileContext, buildPrivateDelegationReport, buildReportMessage, delegationTitle, describeTeams,
   buildHelperMessage, describeResolutionFailure, effectiveProfileId, envelopeUntrusted, formatTranscript, neutralizeReportText, isDelegationStalled, leadOf, MAX_DELEGATION_DEPTH, MAX_HANDOVER_CHAIN, MAX_REPORT_ROUNDS, PRIVATE_DELEGATION_NAME, privateDelegationReportHeader, readDelegationReportHeader, resolveProfile, resolveTeam, safeTitle, summarize, TEAM_REPORT_TRUST_LINE, type SkillRef,
 } from './teams-runtime'
+import { recordTeamsPush, shouldSkipWatcherTeamsPush } from './teams-broadcast'
 import { checkProjectMove, planProjectMove, type ProjectChange, type ProjectMoveNode } from './project-move'
 import { ProjectOrchestration, toOrchestrationSession, runningDelegationsInProject, isBackgroundProjectChild, orchestrationProjectIds, ORCHESTRATOR_NAME_FIXED_ERROR, ORCHESTRATOR_BRANCH_ERROR, type OrchestratorRequester } from './orchestration'
 import { listSessionsForCaller, sessionInfoExtras, type QueryProject } from './session-query'
@@ -883,6 +884,8 @@ export interface ManagedSession {
   delegation?: SessionDelegation
   // Agent Teams: fingerprint of the team context last sent (re-sent when it changes)
   teamContextFingerprint?: string
+  // Agent Teams: the settings before the team lead's were applied (restored when the team is cleared or switched)
+  preTeamSettings?: PreTeamSettings
   // Agent Teams: the team context this turn carried (resent on an auth retry)
   turnTeamContext?: string | null
   // Agent Teams: team reports/notices recorded without a turn, passed on with the next turn. A cache
@@ -1316,6 +1319,7 @@ function managedToSession(m: ManagedSession, overrides?: Partial<Session>): Sess
     branchFromSessionId: m.branchFromSessionPath ? basename(m.branchFromSessionPath) : undefined,
     // Server-side team bookkeeping, not for the renderer
     stoppedByUser: undefined,
+    preTeamSettings: undefined,
     ...overrides,
   } as Session
 }
@@ -2649,6 +2653,10 @@ export class SessionManager implements ISessionManager {
       // Agent Teams: teams/ changed on disk (created by the popup agent or edited in settings)
       onTeamsChange: (_watcherWorkspaceId, teams) => {
         sessionLog.info(`Teams changed in ${workspaceRootPath} (${teams.length} teams)`)
+        // The files changed: whatever was cached is out of date
+        invalidateTeamsCache(workspaceRootPath)
+        // A write through the settings RPCs already pushed this (#39): one broadcast per mutation
+        if (shouldSkipWatcherTeamsPush(workspaceId, teams)) return
         this.eventSink?.(RPC_CHANNELS.teams.CHANGED, { to: 'workspace', workspaceId }, workspaceId, teams)
       },
       onSourcesListChange: async (sources: LoadedSource[]) => {
@@ -4897,6 +4905,8 @@ export class SessionManager implements ISessionManager {
 
       const onSdkSessionIdCleared = () => {
         managed.sdkSessionId = undefined
+        // The new SDK session starts without the old one's history, team context included: send it again
+        managed.teamContextFingerprint = undefined
         sessionLog.info(`SDK session ID cleared for ${managed.id} (resume recovery)`)
         this.persistSession(managed)
         sessionPersistenceQueue.flush(managed.id)
@@ -4907,6 +4917,7 @@ export class SessionManager implements ISessionManager {
         managed.branchFromSdkSessionId = undefined
         managed.branchFromSdkCwd = undefined
         managed.branchFromSdkTurnId = undefined
+        managed.teamContextFingerprint = undefined
         sessionLog.info(`Branch fork invalidated for ${managed.id}: cleared all fork metadata`)
         this.persistSession(managed)
         sessionPersistenceQueue.flush(managed.id)
@@ -9919,16 +9930,29 @@ export class SessionManager implements ISessionManager {
       throw new Error('The team is fixed once the conversation starts. Start a new session to talk to another team.')
     }
     if (!teamSlug) {
+      // Clearing the team puts back what the session had before the lead's settings were applied
+      await this.restorePreTeamSettings(managed)
       managed.team = undefined
       managed.teamContextFingerprint = undefined
       this.persistSession(managed)
-      this.sendEvent({ type: 'session_metadata_changed', sessionId, changes: { team: undefined } }, managed.workspace.id)
+      // `null`, not `undefined`, for what is now unset: JSON drops undefined, and a client merging the
+      // change would keep showing the lead's old value
+      this.sendEvent({ type: 'session_metadata_changed', sessionId, changes: {
+        team: null, llmConnection: managed.llmConnection ?? null, model: managed.model ?? null,
+        thinkingLevel: managed.thinkingLevel ?? null, enabledSourceSlugs: managed.enabledSourceSlugs ?? null,
+      } as never }, managed.workspace.id)
       return this.toSession(managed)
     }
-    const team = loadTeams(managed.workspace.rootPath).find(t => t.slug === teamSlug)
+    const team = this.loadTeamsSafe(managed.workspace.rootPath).find(t => t.slug === teamSlug)
     if (!team) throw new Error(`Team "${teamSlug}" not found`)
     const lead = leadOf(team)
     if (!lead) throw new Error(`Team "${team.name}" has no lead profile`)
+    // Switching teams starts from what the session had before any team (not from the previous lead's settings)
+    if (managed.preTeamSettings) await this.restorePreTeamSettings(managed)
+    managed.preTeamSettings = {
+      llmConnection: managed.llmConnection, model: managed.model, thinkingLevel: managed.thinkingLevel,
+      enabledSourceSlugs: managed.enabledSourceSlugs ? [...managed.enabledSourceSlugs] : undefined,
+    }
     await this.applyProfileSettings(managed, lead)
     managed.team = { teamSlug: team.slug, profileId: lead.id }
     managed.teamContextFingerprint = undefined
@@ -9939,6 +9963,35 @@ export class SessionManager implements ISessionManager {
     } }, managed.workspace.id)
     sessionLog.info(`Session ${sessionId}: talking to ${lead.name} (${team.name})`)
     return this.toSession(managed)
+  }
+
+  /**
+   * Put back the connection, model, thinking level and sources the session had before a team's lead
+   * settings were applied (no-op when none were remembered). Only for a session that hasn't started.
+   */
+  private async restorePreTeamSettings(managed: ManagedSession): Promise<void> {
+    const before = managed.preTeamSettings
+    if (!before) return
+    managed.preTeamSettings = undefined
+    // The connection the session had, else (it was never set, or has been deleted since) the workspace
+    // default: through the normal setter, so clients get `connection_changed`
+    const wsDefault = loadWorkspaceConfig(managed.workspace.rootPath)?.defaults?.defaultLlmConnection
+    const candidates = [before.llmConnection, wsDefault].filter((slug): slug is string => !!slug && this.llmConnectionExists(slug))
+    const target = candidates[0]
+    if (target && target !== managed.llmConnection) await this.setSessionConnection(managed.id, target)
+    else if (!target) managed.llmConnection = undefined
+    // A model saved for a connection that is gone doesn't belong to the one now in use
+    const modelFits = !before.llmConnection || target === before.llmConnection
+    await this.updateSessionModel(managed.id, managed.workspace.id, modelFits ? before.model ?? null : null)
+    managed.thinkingLevel = before.thinkingLevel
+    if (before.thinkingLevel) managed.agent?.setThinkingLevel(before.thinkingLevel)
+    // Sources the lead enabled go; sources that no longer exist are not brought back
+    await this.setSessionSources(managed.id, this.existingSourceSlugs(managed.workspace.rootPath, before.enabledSourceSlugs))
+    if (!before.enabledSourceSlugs) managed.enabledSourceSlugs = undefined
+  }
+
+  private llmConnectionExists(slug: string): boolean {
+    return !!getLlmConnection(slug)
   }
 
   /** A profile's connection, model, thinking level and sources on a session that hasn't started. */
@@ -9967,7 +10020,8 @@ export class SessionManager implements ISessionManager {
 
   private loadTeamsSafe(workspaceRoot: string): AgentTeam[] {
     try {
-      return loadTeams(workspaceRoot)
+      // Cached per workspace and checked against the files on every call (loadTeamsCached): read-only
+      return loadTeamsCached(workspaceRoot)
     } catch (e) {
       sessionLog.warn('[teams] Could not load teams:', e)
       return []
@@ -11012,7 +11066,10 @@ export class SessionManager implements ISessionManager {
         this.sendEvent({ type: 'info', sessionId: session.id, message: text, level: 'info', timestamp: notice.timestamp }, session.workspace.id)
       },
       notifyTeamsChanged: (workspaceId, root) => {
-        this.eventSink?.(RPC_CHANNELS.teams.CHANGED, { to: 'workspace', workspaceId }, workspaceId, this.loadTeamsSafe(root))
+        invalidateTeamsCache(root)
+        const teams = this.loadTeamsSafe(root)
+        this.eventSink?.(RPC_CHANNELS.teams.CHANGED, { to: 'workspace', workspaceId }, workspaceId, teams)
+        recordTeamsPush(workspaceId, teams)
       },
       // The duplicate check's `decide` call: scope text goes in as data, the question is fixed (design §6)
       duplicateDecider: sessionId => {

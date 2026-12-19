@@ -202,13 +202,15 @@ export function buildProfileContext({ team, profile, skills, assignedBy, delegat
   return lines.join('\n')
 }
 
-/** The context a chief session (no team) receives when the workspace has teams. */
+/**
+ * The context a chief session (no team) receives when the workspace has teams. Only the number of
+ * teams goes in, not the roster (#39): the roster was re-sent to every session whenever any team
+ * file changed. list_teams returns it (describeTeams) when the chief needs it.
+ */
 export function buildChiefContext(teams: AgentTeam[]): string {
   return [
     '<agent_teams>',
-    'This workspace has agent teams. You are the chief session: you can give work to teams and coordinate them.',
-    '',
-    describeTeams(teams),
+    `This workspace has agent teams (${teams.length} ${teams.length === 1 ? 'team' : 'teams'} available; call list_teams for their descriptions, leads, members and models). You are the chief session: you can give work to teams and coordinate them.`,
     '',
     '- assign_team starts a team\'s lead in its own session and returns at once; the team\'s result arrives later as a message in this conversation and wakes you. Several teams can work in parallel.',
     '- After assigning, end your turn (say what you are waiting for) unless you have other work to do. Don\'t poll in a loop.',
@@ -217,7 +219,7 @@ export function buildChiefContext(teams: AgentTeam[]): string {
     `- ${TEAM_REPORT_TRUST_LINE}`,
     '',
     '## Choosing who does the work',
-    '- Before starting a request, compare it with each team\'s description and its members\' roles. Judge by what the work actually needs, whatever the field, not by keywords.',
+    '- Before starting a request that produces work, call list_teams (the team list can change during a conversation) and compare the request with each team\'s description and its members\' roles. Judge by what the work actually needs, whatever the field, not by keywords.',
     '- A fitting team is the default for any request that produces work beyond a quick answer: building or changing something, fixing a reported problem, research, analysis, reviews, assessments, plans or documents. Give it to that team with assign_team rather than doing it yourself or with built-in subagent tools (such as Agent, Task or Workflow): a team brings its own instructions, models, sources and skills.',
     '- Being able to do the work well yourself is not a reason to skip a fitting team.',
     '- When the work spans several teams, give each team its part (in parallel when the parts are independent, one after another when one needs another\'s result) and combine the results yourself.',

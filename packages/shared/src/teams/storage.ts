@@ -314,6 +314,84 @@ export function loadTeams(workspaceRoot: string): AgentTeam[] {
   return teams.sort((a, b) => a.name.localeCompare(b.name) || a.slug.localeCompare(b.slug));
 }
 
+// ------------------------------------------------------------
+// Cached loading (#39)
+// ------------------------------------------------------------
+
+interface TeamsCacheEntry {
+  signature: string;
+  teams: AgentTeam[];
+}
+
+const teamsCache = new Map<string, TeamsCacheEntry>();
+
+function stampOf(path: string): string {
+  try {
+    const st = statSync(path, { bigint: true });
+    return `${st.mtimeNs}:${st.size}:${st.ino}`;
+  } catch {
+    return '-';
+  }
+}
+
+/**
+ * A fingerprint of every file `loadTeams` reads: the stamps (mtime in ns, size, inode) of teams/,
+ * each team folder, its TEAM.md, its profiles/ folder and each profile file. Stats only, nothing is
+ * read or parsed. Any edit, add, delete or atomic replace of those files changes it.
+ */
+function teamsSignature(workspaceRoot: string): string {
+  const teamsDir = getTeamsDir(workspaceRoot);
+  let entries: string[];
+  try {
+    entries = readdirSync(teamsDir).filter(isValidTeamSlug).sort();
+  } catch {
+    return 'none';
+  }
+  const parts: string[] = [stampOf(teamsDir)];
+  for (const entry of entries) {
+    const teamDir = join(teamsDir, entry);
+    const profilesDir = join(teamDir, PROFILES_DIR_NAME);
+    parts.push(entry, stampOf(teamDir), stampOf(join(teamDir, TEAM_FILE)), stampOf(profilesDir));
+    try {
+      for (const file of readdirSync(profilesDir).filter(f => f.endsWith('.md')).sort()) {
+        parts.push(file, stampOf(join(profilesDir, file)));
+      }
+    } catch {
+      // no profiles folder (or unreadable): the folder stamp above already covers it
+    }
+  }
+  return parts.join('|');
+}
+
+function deepFreeze<T>(value: T): T {
+  if (value && typeof value === 'object' && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const child of Object.values(value as Record<string, unknown>)) deepFreeze(child);
+  }
+  return value;
+}
+
+/**
+ * `loadTeams` for hot paths (every turn of every session in a workspace with teams): the parsed
+ * teams are kept in memory and reused while the signature of the team files is unchanged, so a
+ * stale list can't outlive a file change even when no watcher event arrived. The result is
+ * read-only (frozen): copy before changing anything. Never throws.
+ */
+export function loadTeamsCached(workspaceRoot: string): AgentTeam[] {
+  const signature = teamsSignature(workspaceRoot);
+  const hit = teamsCache.get(workspaceRoot);
+  if (hit && hit.signature === signature) return hit.teams;
+  const teams = deepFreeze(loadTeams(workspaceRoot));
+  teamsCache.set(workspaceRoot, { signature, teams });
+  return teams;
+}
+
+/** Forget the cached teams of a workspace (all when omitted): the team files changed. */
+export function invalidateTeamsCache(workspaceRoot?: string): void {
+  if (workspaceRoot === undefined) teamsCache.clear();
+  else teamsCache.delete(workspaceRoot);
+}
+
 /** Whether the workspace has at least one team folder with a TEAM.md. Cheap: parses nothing. */
 export function hasTeams(workspaceRoot: string): boolean {
   const teamsDir = getTeamsDir(workspaceRoot);
@@ -334,6 +412,29 @@ export function teamExists(workspaceRoot: string, slug: string): boolean {
 // Team mutations
 // ============================================================
 
+/**
+ * Field types of an update that came over the wire (#39): text fields are strings and list fields
+ * are arrays of strings. Without this, `name: {}` would be written as a YAML map and the team
+ * would load with "missing name". Unknown keys are ignored here, as before.
+ */
+function assertUpdateShape(update: unknown, what: string, textKeys: readonly string[], listKeys: readonly string[]): void {
+  if (!update || typeof update !== 'object' || Array.isArray(update)) {
+    throw new TeamStorageError(`${what} update must be an object`);
+  }
+  const record = update as Record<string, unknown>;
+  for (const key of textKeys) {
+    if (record[key] !== undefined && typeof record[key] !== 'string') {
+      throw new TeamStorageError(`${what} "${key}" must be text`);
+    }
+  }
+  for (const key of listKeys) {
+    const value = record[key];
+    if (value !== undefined && (!Array.isArray(value) || value.some(v => typeof v !== 'string'))) {
+      throw new TeamStorageError(`${what} "${key}" must be a list of text values`);
+    }
+  }
+}
+
 const TEAM_KEYS = ['name', 'description', 'icon', 'lead'] as const;
 
 /**
@@ -342,6 +443,7 @@ const TEAM_KEYS = ['name', 'description', 'icon', 'lead'] as const;
  */
 export function saveTeam(workspaceRoot: string, slug: string, update: AgentTeamUpdate): void {
   assertSlug(slug);
+  assertUpdateShape(update, 'Team', ['name', 'description', 'icon', 'lead', 'charter'], []);
   if (update.lead) assertProfileId(update.lead);
   const teamDir = getTeamDir(workspaceRoot, slug);
   const teamFile = join(teamDir, TEAM_FILE);
@@ -385,6 +487,7 @@ export function deleteTeam(workspaceRoot: string, slug: string): void {
 const PROFILE_KEYS = ['name', 'role', 'description', 'icon', 'llmConnection', 'model', 'thinkingLevel', 'sources', 'skills'] as const;
 
 function applyProfileUpdate(data: Record<string, unknown>, update: TeamProfileUpdate): void {
+  assertUpdateShape(update, 'Profile', ['name', 'role', 'description', 'icon', 'llmConnection', 'model', 'thinkingLevel', 'instructions'], ['sources', 'skills']);
   for (const key of PROFILE_KEYS) {
     const value = update[key];
     if (value === undefined) continue;

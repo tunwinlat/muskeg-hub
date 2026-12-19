@@ -248,6 +248,18 @@ export type TeamProfileUpdate = Partial<Omit<TeamProfile, 'id' | 'path'>>;
 /** Editable fields of a team (UI saves). */
 export type AgentTeamUpdate = Partial<Pick<AgentTeam, 'name' | 'description' | 'icon' | 'lead' | 'charter' | 'workers'>>;
 
+/**
+ * What a session had before a team's lead settings were applied to it (#39): picking a team applies
+ * the lead's connection, model, thinking level and sources; clearing or switching the team puts
+ * these back. Present only while a team is bound to a session that hasn't started.
+ */
+export interface PreTeamSettings {
+  llmConnection?: string;
+  model?: string;
+  thinkingLevel?: ThinkingLevel;
+  enabledSourceSlugs?: string[];
+}
+
 /** Persisted on a session acting as a team profile. */
 export interface SessionTeamBinding {
   teamSlug: string;

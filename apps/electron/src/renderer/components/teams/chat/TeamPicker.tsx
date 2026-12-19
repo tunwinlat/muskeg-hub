@@ -65,7 +65,15 @@ export function TeamPicker({ sessionId, item, compact }: TeamPickerProps) {
     try {
       const updated = await window.electronAPI.sessionCommand(sessionId, { type: 'setTeam', teamSlug: slug })
       // The server pushes metadata too; applying the answer now keeps the header from flickering back.
-      if (updated && typeof updated === 'object') updateMeta(sessionId, { team: updated.team ?? undefined })
+      // The team's lead settings (or the restored ones, when the team is cleared) come back with it
+      if (updated && typeof updated === 'object') {
+        updateMeta(sessionId, {
+          team: updated.team ?? undefined,
+          llmConnection: updated.llmConnection ?? undefined,
+          model: updated.model ?? undefined,
+          enabledSourceSlugs: updated.enabledSourceSlugs ?? undefined,
+        })
+      }
     } catch (error) {
       toast.error(t('teams.picker.setFailed', 'Could not change the team'), {
         description: error instanceof Error ? error.message : undefined,

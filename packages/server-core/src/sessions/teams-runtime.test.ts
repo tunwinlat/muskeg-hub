@@ -134,15 +134,26 @@ describe('contexts', () => {
     expect(text).not.toContain('Your team members')
   })
 
-  it('the chief sees every team', () => {
-    expect(buildChiefContext([team])).toContain('Cyber Security (team: "cyber-security")')
+  it('the chief gets a one-line hint with the team count, not the roster (#39); list_teams has the roster', () => {
+    const text = buildChiefContext([team])
+    expect(text).toContain('1 team available; call list_teams')
+    expect(text).not.toContain('Cyber Security')
+    expect(text).not.toContain(team.description)
+    expect(buildChiefContext([team, { ...team, slug: 'other' }])).toContain('2 teams available; call list_teams')
+    // What list_teams returns still has everything the chief needs to pick a team
+    expect(describeTeams([team])).toContain('Cyber Security (team: "cyber-security")')
     expect(describeTeams([])).toContain('no agent teams')
+  })
+
+  it('the chief context does not change when a team is edited, only when the count does', () => {
+    const edited = { ...team, description: 'A new description', profiles: team.profiles.map(p => ({ ...p, role: 'something else' })) }
+    expect(buildChiefContext([edited])).toBe(buildChiefContext([team]))
   })
 
   it('the chief is told to prefer a fitting team over built-in subagents, in any field', () => {
     const other: AgentTeam = { ...team, slug: 'marketing', name: 'Marketing', description: 'Campaigns and copy', lead: 'lead' }
     const text = buildChiefContext([team, other])
-    expect(text).toContain('Marketing (team: "marketing") — Campaigns and copy')
+    expect(text).toContain('call list_teams')
     expect(text).toContain('## Choosing who does the work')
     expect(text).toContain('A fitting team is the default')
     expect(text).toContain('rather than doing it yourself or with built-in subagent tools')
