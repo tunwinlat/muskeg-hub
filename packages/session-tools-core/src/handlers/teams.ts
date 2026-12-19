@@ -100,15 +100,19 @@ export async function handleCheckDelegations(ctx: SessionToolContext): Promise<T
     if (reports.length === 0) return 'You have not delegated anything from this session.';
     const lines = reports.map(r => {
       if (r.private) return `- Private delegation — ${STATUS_LABEL[r.status]} — session ${r.sessionId}`;
-      const state = r.status === 'running' ? (r.working ? 'running (working now)' : 'running (idle — waiting for a reply?)') : STATUS_LABEL[r.status];
+      const state = r.status === 'running'
+        ? (r.working ? 'running (working now)' : 'running (idle — waiting for a reply?)')
+        : r.status === 'failed' && r.dismissed ? `${STATUS_LABEL.failed} (dismissed by user)` : STATUS_LABEL[r.status];
       return `- ${r.title} — ${r.profileName} (${r.role}, ${r.teamName}) — ${state}, started ${ago(r.startedAt)}, updated ${ago(r.updatedAt)} — session ${r.sessionId}${r.summary ? `\n  ${r.summary.replace(/\n/g, '\n  ')}` : ''}`;
     });
     const failed = reports.filter(r => r.status === 'failed').length;
+    // A failure the user dismissed is still a failure (it delivered nothing); the user only marked it as seen
+    const dismissed = reports.filter(r => r.status === 'failed' && !r.private && r.dismissed).length;
     const running = reports.filter(r => r.status === 'running').length;
     return [
-      `${running} running, ${reports.length - running - failed} finished, ${failed} failed.`,
+      `${running} running, ${reports.length - running - failed} finished, ${failed} failed${dismissed ? ` (${dismissed} dismissed by the user)` : ''}.`,
       ...lines,
-      ...(failed ? ['', 'Failed work will not deliver anything: retry it, give it to someone else, or do it yourself.'] : []),
+      ...(failed ? ['', `Failed work will not deliver anything: retry it, give it to someone else, or do it yourself.${dismissed ? ' "Dismissed by user" means the user acknowledged the failure in the UI; the work still did not deliver.' : ''}`] : []),
     ].join('\n');
   });
 }

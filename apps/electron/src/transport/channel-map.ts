@@ -63,6 +63,7 @@ export const CHANNEL_MAP = {
   // Event listeners
   onSessionEvent: listener(RPC_CHANNELS.sessions.EVENT),
   onUnreadSummaryChanged: listener(RPC_CHANNELS.sessions.UNREAD_SUMMARY_CHANGED),
+  onProviderUsageChanged: listener(RPC_CHANNELS.sessions.PROVIDER_USAGE_CHANGED),
 
   // Transport reliability
   onReconnected: listener('__transport:reconnected'),
@@ -95,6 +96,7 @@ export const CHANNEL_MAP = {
   readFile: invoke(RPC_CHANNELS.file.READ),
   readFileDataUrl: invoke(RPC_CHANNELS.file.READ_DATA_URL),
   readFilePreviewDataUrl: invoke(RPC_CHANNELS.file.READ_PREVIEW_DATA_URL),
+  readImagePreview: invoke(RPC_CHANNELS.file.READ_IMAGE_PREVIEW),
   readFileBinary: invoke(RPC_CHANNELS.file.READ_BINARY),
   openFileDialog: invoke(RPC_CHANNELS.file.OPEN_DIALOG),
   readFileAttachment: invoke(RPC_CHANNELS.file.READ_ATTACHMENT),

@@ -186,6 +186,13 @@ export async function buildElectronAppWindows(config: BuildConfig): Promise<void
   // The renderer is sandboxed: its preload may require nothing but electron
   run('node ./scripts/check-preload-sandbox.mjs apps/electron/dist/bootstrap-preload.cjs', rootDir);
 
+  // The browser-pane toolbar preload (sandboxed view, #116)
+  run(
+    'node ./node_modules/esbuild/bin/esbuild apps/electron/src/preload/browser-toolbar.ts --bundle --platform=browser --format=cjs --outfile=apps/electron/dist/browser-toolbar-preload.cjs --external:electron',
+    rootDir
+  );
+  run('node ./scripts/check-preload-sandbox.mjs apps/electron/dist/browser-toolbar-preload.cjs', rootDir);
+
   // Build renderer - invoke vite directly via node
   console.log('  Building renderer...');
   const rendererDir = join(electronDir, 'dist', 'renderer');

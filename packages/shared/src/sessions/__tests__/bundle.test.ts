@@ -158,6 +158,20 @@ describe('serializeSession', () => {
     expect(tmpFiles).toHaveLength(0)
   })
 
+  it('skips crash leftovers: temp files and session.jsonl.corrupt-* copies', () => {
+    const session = makeStoredSession()
+    const sessionDir = setupSessionDir(tmpDir, session)
+
+    writeFileSync(join(sessionDir, 'session.jsonl.tmp'), 'x')
+    writeFileSync(join(sessionDir, 'session.jsonl.header.tmp'), 'x')
+    writeFileSync(join(sessionDir, 'session.jsonl.corrupt-1700000000000'), 'x')
+
+    const bundle = serializeSession(tmpDir, session.id)
+
+    expect(bundle).not.toBeNull()
+    expect(bundle!.files.filter(f => f.relativePath.startsWith('session.jsonl'))).toHaveLength(0)
+  })
+
   it('skips dotfiles', () => {
     const session = makeStoredSession()
     const sessionDir = setupSessionDir(tmpDir, session)

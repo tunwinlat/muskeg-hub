@@ -1,6 +1,8 @@
 import { getCredentialManager } from '../credentials/manager.ts';
-import { getLlmConnection, getLlmConnections, loadStoredConfig } from '../config/storage.ts';
+import { loadStoredConfig } from '../config/storage.ts';
 import type { LlmConnection } from '../config/llm-connections.ts';
+import { regionalProviderBaseUrl } from '../config/pi-provider-ids.ts';
+import { debug } from '../utils/debug.ts';
 import { editImage, generateImage, generateVideo, inferMediaApiStyle, type MediaEndpoint } from './client.ts';
 import { assertMediaOptionsAllowed, discardMediaOutput, MediaStore, type MediaInputOptions } from './store.ts';
 import {
@@ -46,8 +48,32 @@ export function mediaApiFor(connection: LlmConnection): MediaApiConfig {
   return connection.mediaApi ?? { style: inferMediaApiStyle(connection.baseUrl) };
 }
 
-export function connectionsWithMedia(): LlmConnection[] {
-  return getLlmConnections().filter(c => (c.mediaModels?.length ?? 0) > 0);
+/** What media resolution reads from the config, loaded once per call and passed down (#42 O2). */
+export interface MediaConfigSnapshot {
+  connections: LlmConnection[];
+  defaultLlmConnection?: string;
+  defaultMediaConnection?: string;
+}
+
+export function loadMediaConfig(): MediaConfigSnapshot {
+  try {
+    const config = loadStoredConfig();
+    return {
+      connections: config?.llmConnections ?? [],
+      defaultLlmConnection: config?.defaultLlmConnection,
+      defaultMediaConnection: config?.defaultMediaConnection,
+    };
+  } catch {
+    return { connections: [] };
+  }
+}
+
+function withMedia(cfg: MediaConfigSnapshot): LlmConnection[] {
+  return cfg.connections.filter(c => (c.mediaModels?.length ?? 0) > 0);
+}
+
+export function connectionsWithMedia(cfg: MediaConfigSnapshot = loadMediaConfig()): LlmConnection[] {
+  return withMedia(cfg);
 }
 
 /** Whether any connection has a media model (media tools are offered only then). */
@@ -55,47 +81,69 @@ export function hasMediaModels(): boolean {
   try { return connectionsWithMedia().length > 0; } catch { return false; }
 }
 
-function defaultConnectionSlug(): string | undefined {
-  try { return loadStoredConfig()?.defaultLlmConnection; } catch { return undefined; }
-}
-
 /** The connection and model behind a picker choice, if it is still set up. */
-function findChoice(role: MediaRole, choice: MediaModelChoice | undefined): { connection: LlmConnection; model: MediaModelDefinition } | undefined {
+function findChoice(role: MediaRole, choice: MediaModelChoice | undefined, cfg: MediaConfigSnapshot): { connection: LlmConnection; model: MediaModelDefinition } | undefined {
   if (!choice) return undefined;
-  const connection = getLlmConnection(choice.connection);
+  const connection = cfg.connections.find(c => c.slug === choice.connection);
   const model = connection?.mediaModels?.find(m => m.role === role && m.id === choice.model);
   return connection && model ? { connection, model } : undefined;
 }
 
-export function resolveMediaConnection(role: MediaRole, sessionConnection?: string, requestedModel?: string, selection?: MediaSelection): {
+/**
+ * The picker choices that are no longer set up (the model or its connection was removed) and the
+ * selection without them. The picker shows such a role as Automatic, so the server must use
+ * Automatic too (#42 M5).
+ */
+export function pruneStaleMediaSelection(selection: MediaSelection | undefined, cfg: MediaConfigSnapshot = loadMediaConfig()): {
+  selection: MediaSelection | undefined; stale: Array<{ role: MediaRole; choice: MediaModelChoice }>;
+} {
+  if (!selection) return { selection, stale: [] };
+  const stale: Array<{ role: MediaRole; choice: MediaModelChoice }> = [];
+  const kept: MediaSelection = {};
+  for (const role of MEDIA_ROLES) {
+    const choice = selection[role];
+    if (!choice) continue;
+    if (findChoice(role, choice, cfg)) kept[role] = choice;
+    else stale.push({ role, choice });
+  }
+  return { selection: stale.length ? (Object.keys(kept).length ? kept : undefined) : selection, stale };
+}
+
+export function resolveMediaConnection(
+  role: MediaRole, sessionConnection?: string, requestedModel?: string, selection?: MediaSelection, cfg: MediaConfigSnapshot = loadMediaConfig(),
+): {
   connection: LlmConnection; model: MediaModelDefinition; chosenInChat?: boolean; note?: string;
 } {
   const choice = selection?.[role];
+  let staleNote: string | undefined;
   if (choice) {
-    const found = findChoice(role, choice);
-    if (!found) {
-      throw new Error(`The ${MEDIA_ROLE_LABELS[role]} model chosen in this chat (${choice.model}) is no longer set up on that connection. Ask the user to pick another in the chat's media picker.`);
+    const found = findChoice(role, choice, cfg);
+    if (found) {
+      const note = requestedModel && requestedModel !== found.model.id
+        ? `The user chose ${found.model.id} for ${MEDIA_ROLE_LABELS[role]} in this chat's media picker, so it was used instead of ${requestedModel}. They can change it in the picker.`
+        : undefined;
+      return { ...found, chosenInChat: true, ...(note && { note }) };
     }
-    const note = requestedModel && requestedModel !== found.model.id
-      ? `The user chose ${found.model.id} for ${MEDIA_ROLE_LABELS[role]} in this chat's media picker, so it was used instead of ${requestedModel}. They can change it in the picker.`
-      : undefined;
-    return { ...found, chosenInChat: true, ...(note && { note }) };
+    // The picker shows Automatic for a choice that is gone, so the server uses Automatic too.
+    debug(`[media] ${MEDIA_ROLE_LABELS[role]} model ${choice.connection}/${choice.model} chosen in this chat is no longer set up; using Automatic`);
+    staleNote = `The ${MEDIA_ROLE_LABELS[role]} model chosen in this chat (${choice.model}) is no longer set up, so Automatic was used. The user can pick another in the chat's media picker.`;
   }
   const candidates: LlmConnection[] = [];
   const push = (c: LlmConnection | null | undefined) => { if (c && !candidates.some(x => x.slug === c.slug)) candidates.push(c); };
-  push(getLlmConnection(sessionConnection ?? defaultConnectionSlug() ?? ''));
-  try { push(getLlmConnection(loadStoredConfig()?.defaultMediaConnection ?? '')); } catch { /* none */ }
-  for (const c of connectionsWithMedia()) push(c);
+  const bySlug = (slug: string | undefined) => (slug ? cfg.connections.find(c => c.slug === slug) : undefined);
+  push(bySlug(sessionConnection ?? cfg.defaultLlmConnection));
+  push(bySlug(cfg.defaultMediaConnection));
+  for (const c of withMedia(cfg)) push(c);
 
   for (const connection of candidates) {
     const models = (connection.mediaModels ?? []).filter(m => m.role === role);
     if (models.length === 0) continue;
     if (requestedModel) {
       const match = models.find(m => m.id === requestedModel);
-      if (match) return { connection, model: match };
+      if (match) return { connection, model: match, ...(staleNote && { note: staleNote }) };
       continue;
     }
-    return { connection, model: models[0]! };
+    return { connection, model: models[0]!, ...(staleNote && { note: staleNote }) };
   }
   if (requestedModel) {
     throw new Error(`No connection has "${requestedModel}" as a ${MEDIA_ROLE_LABELS[role]} model. Use list_media_models to see what is available.`);
@@ -103,12 +151,34 @@ export function resolveMediaConnection(role: MediaRole, sessionConnection?: stri
   throw new Error(`No ${MEDIA_ROLE_LABELS[role]} model is set up. Add one in Settings → AI → (connection) → Media models.`);
 }
 
+/**
+ * Media models were added or removed: rebuild every open session's tool set on its next message, so
+ * generate_image and friends appear or go without a restart (#42 M6). Lazy import: session-scoped-tools
+ * imports this file.
+ */
+export function invalidateMediaToolCaches(): void {
+  import('../agent/session-scoped-tools.ts').then(m => m.invalidateAllSessionToolsCaches()).catch(() => {});
+}
+
+/** The API a connection without an explicit base URL talks to, when its provider has a known one. */
+export function defaultMediaBaseUrl(connection: LlmConnection): string | undefined {
+  const provider = connection.piAuthProvider;
+  if (!provider) return undefined;
+  const regional = regionalProviderBaseUrl(provider);
+  if (regional) return regional;
+  if (provider === 'openai') return 'https://api.openai.com/v1';
+  if (provider === 'venice') return 'https://api.venice.ai/api/v1';
+  return undefined;
+}
+
 /** The provider endpoint; streamed outputs are staged in the session's media folder (`store.dir`). */
 async function endpointFor(connection: LlmConnection, store: MediaStore): Promise<MediaEndpoint> {
-  if (!connection.baseUrl) throw new Error(`Connection "${connection.name}" has no base URL for media requests.`);
-  const apiKey = await getCredentialManager().getLlmApiKey(connection.slug);
-  if (!apiKey) throw new Error(`Connection "${connection.name}" has no API key.`);
-  return { baseUrl: connection.baseUrl, apiKey, api: mediaApiFor(connection), mediaDir: store.dir };
+  const baseUrl = connection.baseUrl || defaultMediaBaseUrl(connection);
+  if (!baseUrl) throw new Error(`Connection "${connection.name}" has no base URL for media requests. Set one in Settings → AI → (connection).`);
+  // A local server set up without authentication (authType 'none') is called without a key (#42 L4).
+  const apiKey = connection.authType === 'none' ? undefined : await getCredentialManager().getLlmApiKey(connection.slug);
+  if (!apiKey && connection.authType !== 'none') throw new Error(`Connection "${connection.name}" has no API key.`);
+  return { baseUrl, ...(apiKey && { apiKey }), api: mediaApiFor({ ...connection, baseUrl }), mediaDir: store.dir };
 }
 
 export interface ImageRequest { prompt: string; model?: string; options?: Record<string, unknown> }
@@ -190,8 +260,9 @@ export async function runGenerateVideo(ctx: MediaTaskContext, req: VideoRequest)
 
 /** Text for list_media_models: every connection's media models by role, marking the session's. */
 export function describeMediaModels(sessionConnection?: string, dataFolderPath?: string, selection?: MediaSelection): string {
-  const own = sessionConnection ?? defaultConnectionSlug();
-  const connections = connectionsWithMedia();
+  const cfg = loadMediaConfig();
+  const own = sessionConnection ?? cfg.defaultLlmConnection;
+  const connections = connectionsWithMedia(cfg);
   if (connections.length === 0) {
     return 'No media models are set up. The user can add them in Settings → AI → (a connection) → Media models.';
   }
@@ -204,7 +275,7 @@ export function describeMediaModels(sessionConnection?: string, dataFolderPath?:
     }
   }
   const chosen = MEDIA_ROLES.flatMap(role => {
-    const found = findChoice(role, selection?.[role]);
+    const found = findChoice(role, selection?.[role], cfg);
     return found ? [`  ${MEDIA_ROLE_LABELS[role]}: ${found.model.id} on ${found.connection.name}`] : [];
   });
   if (chosen.length) {
@@ -221,17 +292,17 @@ export function describeMediaModels(sessionConnection?: string, dataFolderPath?:
 }
 
 /** Options for the chat's media picker: per role, every model set up for it and what is used now. */
-export function mediaChoices(sessionConnection?: string, selection?: MediaSelection): MediaRoleChoices[] {
-  const connections = connectionsWithMedia();
+export function mediaChoices(sessionConnection?: string, selection?: MediaSelection, cfg: MediaConfigSnapshot = loadMediaConfig()): MediaRoleChoices[] {
+  const connections = connectionsWithMedia(cfg);
   return MEDIA_ROLES.flatMap((role): MediaRoleChoices[] => {
     const options = connections.flatMap(c => (c.mediaModels ?? []).filter(m => m.role === role).map(m => ({
       connection: c.slug, connectionName: c.name, model: m.id, ...(m.name && { name: m.name }),
     })));
     if (options.length === 0) return [];
-    const selected = findChoice(role, selection?.[role]) ? selection![role] : undefined;
+    const selected = findChoice(role, selection?.[role], cfg) ? selection![role] : undefined;
     let automatic: MediaModelChoice | undefined;
     try {
-      const auto = resolveMediaConnection(role, sessionConnection);
+      const auto = resolveMediaConnection(role, sessionConnection, undefined, undefined, cfg);
       automatic = { connection: auto.connection.slug, model: auto.model.id };
     } catch { /* none */ }
     return [{ role, label: MEDIA_ROLE_LABELS[role], options, ...(selected && { selected }), ...(automatic && { automatic }) }];

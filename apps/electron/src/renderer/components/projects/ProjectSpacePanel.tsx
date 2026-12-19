@@ -13,7 +13,7 @@
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { atom, useAtom, useAtomValue } from 'jotai'
-import { Network } from 'lucide-react'
+import { AlertTriangle, Network } from 'lucide-react'
 import { toast } from 'sonner'
 import type { ProjectConfig } from '@craft-agent/shared/projects/types'
 import { sessionMetaMapAtom } from '@/atoms/sessions'
@@ -26,7 +26,7 @@ import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { ChatPage } from '@/pages'
 import { getSessionTitle } from '@/utils/session'
-import { buildSessionDrawer, findOrchestrator, selectProjectSessions, sessionsNeedingInput } from '@/utils/project-space'
+import { buildSessionDrawer, findOrchestrator, isOrchestratorMissing, selectProjectSessions, sessionsNeedingInput } from '@/utils/project-space'
 import { MappedView } from './MappedView'
 import { ProjectSessionsDrawer } from './ProjectSessionsDrawer'
 import { OrchestratorCommandBar, type SpaceView } from './OrchestratorCommandBar'
@@ -48,13 +48,14 @@ export function ProjectSpacePanel({ project, sessionId }: ProjectSpacePanelProps
   const { activeWorkspaceId, pendingPermissions } = useAppShellContext()
   const metaMap = useAtomValue(sessionMetaMapAtom)
   const teams = useTeams(activeWorkspaceId)
-  const { busy, setMode, startOrchestrator, startFresh } = useProjectMode()
+  const { busy, setMode, startOrchestrator, startFresh, replaceMissingOrchestrator } = useProjectMode()
   const [views, setViews] = useAtom(spaceViewAtom)
   const view = views[project.id] ?? 'chat'
   const setView = (next: SpaceView) => setViews(prev => ({ ...prev, [project.id]: next }))
 
   const orchestrator = findOrchestrator(project, metaMap)
   const orchestratorId = orchestrator?.id
+  const orchestratorLost = isOrchestratorMissing(project, metaMap)
   const onOrchestrator = !!orchestratorId && (!sessionId || sessionId === orchestratorId)
   const shownSessionId = sessionId ?? orchestratorId
   // A team or member session is open: it brings its own chat header
@@ -121,6 +122,10 @@ export function ProjectSpacePanel({ project, sessionId }: ProjectSpacePanelProps
 
       <NeedsInputBanner sessions={blocked.map(s => ({ id: s.id, title: getSessionTitle(s) }))} onOpen={open} />
 
+      {orchestratorLost && sessionId && (
+        <LostOrchestratorNotice compact busy={busy} onReplace={() => void replaceMissingOrchestrator(project)} />
+      )}
+
       {orchestratorId && onOrchestrator && isFreshOrchestrator && view === 'chat' && (
         <p className="shrink-0 border-b border-subtle px-3 py-1 text-label-sm text-tertiary">{t('projectSpace.idleHint')}</p>
       )}
@@ -139,7 +144,9 @@ export function ProjectSpacePanel({ project, sessionId }: ProjectSpacePanelProps
 
       <div className="flex min-h-0 flex-1">
         <div className={cn('min-h-0 min-w-0 flex-1')}>
-          {!orchestratorId && !sessionId ? (
+          {orchestratorLost && !sessionId ? (
+            <LostOrchestratorNotice busy={busy} onReplace={() => void replaceMissingOrchestrator(project)} />
+          ) : !orchestratorId && !sessionId ? (
             <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
               <Network aria-hidden="true" className="size-6 text-tertiary" />
               <div className="text-copy font-medium text-foreground">{t('projectSpace.orchestratorMissing')}</div>
@@ -171,6 +178,36 @@ export function ProjectSpacePanel({ project, sessionId }: ProjectSpacePanelProps
           />
         )}
       </div>
+    </div>
+  )
+}
+
+/**
+ * The project names an orchestrator chat that couldn't be loaded (its files may be damaged). Nothing
+ * was replaced; the user decides. Announced as an alert so a screen reader hears it on arrival.
+ */
+function LostOrchestratorNotice({ compact, busy, onReplace }: { compact?: boolean; busy: boolean; onReplace: () => void }) {
+  const { t } = useTranslation()
+  const button = (
+    <Button variant={compact ? 'secondary' : 'primary'} size={compact ? 'sm' : undefined} disabled={busy} onClick={onReplace}>
+      {t('projectSpace.replaceMissing')}
+    </Button>
+  )
+  if (compact) {
+    return (
+      <div role="alert" className="flex shrink-0 items-center gap-2 border-b border-subtle bg-warning/10 px-3 py-1.5 text-label">
+        <AlertTriangle aria-hidden="true" className="size-4 shrink-0 text-warning" />
+        <span className="min-w-0 flex-1 text-secondary">{t('projectSpace.orchestratorLostDesc')}</span>
+        {button}
+      </div>
+    )
+  }
+  return (
+    <div role="alert" className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
+      <AlertTriangle aria-hidden="true" className="size-6 text-warning" />
+      <div className="text-copy font-medium text-foreground">{t('projectSpace.orchestratorLost')}</div>
+      <p className="max-w-sm text-label text-secondary">{t('projectSpace.orchestratorLostDesc')}</p>
+      {button}
     </div>
   )
 }

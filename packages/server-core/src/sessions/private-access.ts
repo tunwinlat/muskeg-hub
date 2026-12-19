@@ -6,7 +6,8 @@
  *
  * - `PrivateUnlockStore`: per-connection unlock state. `workspacePrivate:unlock` with the right
  *   PIN unlocks Private for (connection, workspace) for `PRIVATE_UNLOCK_TTL_MS`, refreshed each
- *   time the connection reaches a private session (sliding): a session RPC, or a file read inside
+ *   time the connection reaches a private session (sliding, but never past `PRIVATE_UNLOCK_MAX_LIFETIME_MS`
+ *   after the PIN entry): a session RPC, or a file read inside
  *   an unlocked private session's folder (an open session's images and attachments). `workspacePrivate:lock` clears it;
  *   disabling Private or changing the PIN clears it for every connection of the workspace; a
  *   connection that is gone for good (past the transport's reconnect window) is forgotten.
@@ -24,12 +25,18 @@
 
 import { realpathSync } from 'node:fs'
 import { join, normalize, sep } from 'node:path'
-import { CodedError, isPrivateSession, type Session } from '@craft-agent/shared/protocol'
+import { CodedError, isPrivateSession, type BrowserInstanceInfo, type Session } from '@craft-agent/shared/protocol'
 import { getWorkspaces } from '@craft-agent/shared/config'
 import { isTaskPrivate, listPrivateTaskSlugs, taskDir, tasksRoot } from '@craft-agent/shared/tasks'
 
 /** How long an unlock lasts without use. Sliding: refreshed whenever the connection reaches a private session. */
 export const PRIVATE_UNLOCK_TTL_MS = 30 * 60_000
+
+/**
+ * Absolute cap on one unlock, measured from the PIN entry. Sliding alone never ends for a window
+ * that keeps using a private session, so after this long the PIN is asked again.
+ */
+export const PRIVATE_UNLOCK_MAX_LIFETIME_MS = 12 * 60 * 60_000
 
 /**
  * The message every guarded RPC refuses with. It starts with the code itself because Electron's
@@ -54,12 +61,13 @@ export interface PrivateSessionRef {
 }
 
 export class PrivateUnlockStore {
-  /** clientId → workspaceId → expiry (epoch ms) */
-  private readonly unlocks = new Map<string, Map<string, number>>()
+  /** clientId → workspaceId → sliding expiry and absolute deadline (epoch ms) */
+  private readonly unlocks = new Map<string, Map<string, { expiresAt: number; hardDeadline: number }>>()
 
   constructor(
     private readonly now: () => number = Date.now,
     readonly ttlMs: number = PRIVATE_UNLOCK_TTL_MS,
+    readonly maxLifetimeMs: number = PRIVATE_UNLOCK_MAX_LIFETIME_MS,
   ) {}
 
   /** The connection entered the right PIN for the workspace. */
@@ -71,7 +79,8 @@ export class PrivateUnlockStore {
       byWorkspace = new Map()
       this.unlocks.set(clientId, byWorkspace)
     }
-    byWorkspace.set(workspaceId, this.now() + this.ttlMs)
+    const now = this.now()
+    byWorkspace.set(workspaceId, { expiresAt: now + Math.min(this.ttlMs, this.maxLifetimeMs), hardDeadline: now + this.maxLifetimeMs })
   }
 
   /** The connection locked Private again (workspacePrivate:lock). */
@@ -98,9 +107,9 @@ export class PrivateUnlockStore {
   /** Whether the connection has an unexpired unlock for the workspace. Expired entries are dropped here. */
   isUnlocked(clientId: string, workspaceId: string): boolean {
     const byWorkspace = this.unlocks.get(clientId)
-    const expiresAt = byWorkspace?.get(workspaceId)
-    if (expiresAt === undefined) return false
-    if (this.now() >= expiresAt) {
+    const entry = byWorkspace?.get(workspaceId)
+    if (entry === undefined) return false
+    if (this.now() >= entry.expiresAt) {
       this.lock(clientId, workspaceId)
       return false
     }
@@ -120,15 +129,16 @@ export class PrivateUnlockStore {
   /** Slide the TTL of a live unlock (no-op when locked or expired: never unlocks). */
   touch(clientId: string, workspaceId: string): void {
     if (!this.isUnlocked(clientId, workspaceId)) return
-    this.unlocks.get(clientId)!.set(workspaceId, this.now() + this.ttlMs)
+    const entry = this.unlocks.get(clientId)!.get(workspaceId)!
+    entry.expiresAt = Math.min(this.now() + this.ttlMs, entry.hardDeadline)
   }
 
   /** Drop expired entries (optional; reads already ignore them). */
   sweep(): void {
     const now = this.now()
     for (const [clientId, byWorkspace] of this.unlocks) {
-      for (const [workspaceId, expiresAt] of byWorkspace) {
-        if (now >= expiresAt) byWorkspace.delete(workspaceId)
+      for (const [workspaceId, entry] of byWorkspace) {
+        if (now >= entry.expiresAt) byWorkspace.delete(workspaceId)
       }
       if (byWorkspace.size === 0) this.unlocks.delete(clientId)
     }
@@ -209,6 +219,44 @@ export function redactPrivateSession(session: Session): Session {
     isPrivate: true,
     privateLocked: true,
   }
+}
+
+/**
+ * What a locked connection still learns about a browser pane of a private session (#51): the fields
+ * that locate it, never anything from the page. Everything else is replaced by `LOCKED_BROWSER_BLANK`.
+ * - id, workspaceId: the pane's identity and the renderer's per-workspace tab filter (opaque ids)
+ * - boundSessionId, ownerSessionId, ownerType: which session the pane belongs to. The session id is
+ *   already public through the redacted session list; the renderer files the pane under it
+ * - isVisible: whether the pane window is shown (window state, not page state)
+ */
+export const LOCKED_BROWSER_KEEP = [
+  'id', 'workspaceId', 'boundSessionId', 'ownerSessionId', 'ownerType', 'isVisible',
+] as const satisfies ReadonlyArray<keyof BrowserInstanceInfo>
+
+/**
+ * The locked value of every other field. Page content (url, title, favicon, themeColor) and
+ * activity derived from it (loading and history state, whether the agent is driving the page) are
+ * blanked rather than dropped, so the object still has the shape a renderer expects.
+ */
+export const LOCKED_BROWSER_BLANK = {
+  url: 'about:blank', title: '', favicon: null, themeColor: null,
+  isLoading: false, canGoBack: false, canGoForward: false, agentControlActive: false,
+} as const satisfies Partial<BrowserInstanceInfo>
+
+// Adding a key to `BrowserInstanceInfo` without putting it in one of the two lists above fails to
+// compile here, so a new field can't reach a locked connection by default.
+type UnclassifiedBrowserKeys = Exclude<
+  keyof BrowserInstanceInfo, typeof LOCKED_BROWSER_KEEP[number] | keyof typeof LOCKED_BROWSER_BLANK>
+const _everyBrowserKeyClassified: [UnclassifiedBrowserKeys] extends [never] ? true : UnclassifiedBrowserKeys = true
+void _everyBrowserKeyClassified
+
+/** A browser pane of a private session as a locked connection sees it: built from the keep-list. */
+export function redactBrowserPaneInfo(info: BrowserInstanceInfo): BrowserInstanceInfo {
+  const kept: Record<string, unknown> = {}
+  for (const key of LOCKED_BROWSER_KEEP) {
+    if (info[key] !== undefined) kept[key] = info[key]
+  }
+  return { ...kept, ...LOCKED_BROWSER_BLANK } as unknown as BrowserInstanceInfo
 }
 
 /** The session as this viewer may receive it: unchanged when visible, redacted otherwise. */

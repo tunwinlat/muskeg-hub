@@ -7,9 +7,12 @@
  */
 import { useCallback, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useAtomValue } from 'jotai'
 import { toast } from 'sonner'
 import type { ProjectConfig, ProjectMode } from '@craft-agent/shared/projects/types'
 import { useAppShellContext } from '@/context/AppShellContext'
+import { sessionMetaMapAtom } from '@/atoms/sessions'
+import { isOrchestratorMissing } from '@/utils/project-space'
 
 export interface UseProjectModeResult {
   busy: boolean
@@ -19,14 +22,21 @@ export interface UseProjectModeResult {
   startOrchestrator: (project: Pick<ProjectConfig, 'slug'>) => Promise<boolean>
   /**
    * "Start fresh orchestrator": after a confirmation, archive the current orchestrator (it stays
-   * readable under Sessions) and enter orchestration again, which creates a new one.
+   * readable under Sessions) and enter orchestration again, which creates a new one. When the
+   * orchestrator session can't be loaded there is nothing to archive: the server is told to replace it.
    */
   startFresh: (project: Pick<ProjectConfig, 'slug' | 'orchestratorSessionId'>) => Promise<boolean>
+  /**
+   * Orphaned project (its orchestrator chat couldn't be loaded): after a confirmation, ask the server
+   * to create a new orchestrator in its place. Nothing else is touched.
+   */
+  replaceMissingOrchestrator: (project: Pick<ProjectConfig, 'slug'>) => Promise<boolean>
 }
 
 export function useProjectMode(): UseProjectModeResult {
   const { t } = useTranslation()
   const { activeWorkspaceId } = useAppShellContext()
+  const metaMap = useAtomValue(sessionMetaMapAtom)
   const [busy, setBusy] = useState(false)
   const busyRef = useRef(false)
 
@@ -59,18 +69,37 @@ export function useProjectMode(): UseProjectModeResult {
     [guarded],
   )
 
+  const setModeReplacing = useCallback(
+    (ws: string, slug: string) =>
+      window.electronAPI.setProjectMode(ws, slug, 'orchestration', { replaceMissingOrchestrator: true }),
+    [],
+  )
+
   const startFresh = useCallback(
     async (project: Pick<ProjectConfig, 'slug' | 'orchestratorSessionId'>) => {
       if (!window.confirm(`${t('projectSpace.startFreshTitle')}\n\n${t('projectSpace.startFreshDesc')}`)) return false
       return guarded('projectSpace.startFailed', async ws => {
+        if (isOrchestratorMissing(project, metaMap)) {
+          // Nothing to archive (the session can't be loaded): the server replaces it on request
+          await setModeReplacing(ws, project.slug)
+          return
+        }
         if (project.orchestratorSessionId) {
           await window.electronAPI.sessionCommand(project.orchestratorSessionId, { type: 'archive' })
         }
         await window.electronAPI.setProjectMode(ws, project.slug, 'orchestration')
       })
     },
-    [guarded, t],
+    [guarded, t, metaMap, setModeReplacing],
   )
 
-  return { busy, setMode, startOrchestrator, startFresh }
+  const replaceMissingOrchestrator = useCallback(
+    async (project: Pick<ProjectConfig, 'slug'>) => {
+      if (!window.confirm(`${t('projectSpace.replaceMissingTitle')}\n\n${t('projectSpace.replaceMissingConfirmDesc')}`)) return false
+      return guarded('projectSpace.startFailed', async ws => { await setModeReplacing(ws, project.slug) })
+    },
+    [guarded, t, setModeReplacing],
+  )
+
+  return { busy, setMode, startOrchestrator, startFresh, replaceMissingOrchestrator }
 }

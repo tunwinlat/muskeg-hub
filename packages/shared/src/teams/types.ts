@@ -50,6 +50,24 @@ export interface TeamProfile {
   path: string;
 }
 
+/**
+ * A team message a client can translate: a stable `code` plus the values the sentence mentions.
+ * The English text always travels with it (`TeamStorageError.message`, `AgentTeam.issues`), so
+ * a client that doesn't know the code just shows that.
+ */
+export interface TeamMessageInfo {
+  code: string;
+  params?: Record<string, string | number>;
+}
+
+/** Result of a team or profile mutation RPC. `errorCode`/`errorParams` are `TeamMessageInfo` of `error`. */
+export interface TeamMutationResult {
+  success: boolean;
+  error?: string;
+  errorCode?: string;
+  errorParams?: Record<string, string | number>;
+}
+
 export interface AgentTeam {
   /** Folder name under teams/ (kebab-case). */
   slug: string;
@@ -64,8 +82,13 @@ export interface AgentTeam {
   profiles: TeamProfile[];
   /** Absolute path of the team folder. */
   path: string;
-  /** Problems found while loading (missing lead, unknown connection, bad frontmatter...). */
+  /** Problems found while loading (missing lead, unknown connection, bad frontmatter...). English text. */
   issues?: string[];
+  /**
+   * Stable code + parameters for each entry of `issues` (same index; `null` = no code, show the English
+   * text). Lets a client translate the message (`teams.messages.<code>`); see `TeamMessageInfo`.
+   */
+  issueCodes?: Array<TeamMessageInfo | null>;
   /**
    * TEAM.md `workers:` block (team workers, docs/design/team-workers.md). Absent = workers off.
    * An unparseable block loads as `{ ...DEFAULTS, enabled: false }` with an issue (fail closed).
@@ -225,6 +248,18 @@ export type TeamProfileUpdate = Partial<Omit<TeamProfile, 'id' | 'path'>>;
 /** Editable fields of a team (UI saves). */
 export type AgentTeamUpdate = Partial<Pick<AgentTeam, 'name' | 'description' | 'icon' | 'lead' | 'charter' | 'workers'>>;
 
+/**
+ * What a session had before a team's lead settings were applied to it (#39): picking a team applies
+ * the lead's connection, model, thinking level and sources; clearing or switching the team puts
+ * these back. Present only while a team is bound to a session that hasn't started.
+ */
+export interface PreTeamSettings {
+  llmConnection?: string;
+  model?: string;
+  thinkingLevel?: ThinkingLevel;
+  enabledSourceSlugs?: string[];
+}
+
 /** Persisted on a session acting as a team profile. */
 export interface SessionTeamBinding {
   teamSlug: string;
@@ -287,6 +322,8 @@ export interface SessionDelegation {
   /**
    * Reports of this delegation admitted to its parent so far (each wakes the parent). Capped at
    * MAX_REPORT_ROUNDS: further reports are recorded without a turn, with a visible notice.
+   * Restarts at 0 when the user writes to the parent or to this session (an agent-only loop is what
+   * the cap stops). Worker tasks never restart.
    */
   rounds?: number;
   /**

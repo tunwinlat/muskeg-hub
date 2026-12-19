@@ -124,6 +124,25 @@ it('setMode broadcasts projects:changed with the updated project, and refuses an
   expect(pushed.filter(p => p.channel === projects.CHANGED)).toEqual([])
 })
 
+it('setMode refuses a project whose orchestrator chat can not be loaded, unless the user asks to replace it (#185)', async () => {
+  const { workspace, manager, call, runtime } = harness('lostorch')
+  const project = await call(projects.CREATE, workspace.id, { name: 'Lost' })
+  const entered = await call(projects.SET_MODE, workspace.id, project.slug, 'orchestration')
+  await call(projects.SET_MODE, workspace.id, project.slug, 'standard')
+  runtime.sessions.delete(entered.orchestratorSessionId) // its transcript could not be loaded
+
+  await expect(call(projects.SET_MODE, workspace.id, project.slug, 'orchestration')).rejects.toThrow(/could not be loaded/)
+  // Anything but a literal true is a refusal too
+  await expect(call(projects.SET_MODE, workspace.id, project.slug, 'orchestration', { replaceMissingOrchestrator: 'yes' })).rejects.toThrow(/could not be loaded/)
+  expect(loadProject(workspace.rootPath, project.slug)!.config.orchestratorSessionId).toBe(entered.orchestratorSessionId)
+
+  const replaced = await call(projects.SET_MODE, workspace.id, project.slug, 'orchestration', { replaceMissingOrchestrator: true })
+  expect(replaced.mode).toBe('orchestration')
+  expect(replaced.orchestratorSessionId).not.toBe(entered.orchestratorSessionId)
+  expect(runtime.sessions.has(replaced.orchestratorSessionId)).toBe(true)
+  await manager.flushAllSessions()
+})
+
 it('projects:update validates the patch; the server owns mode and orchestratorSessionId', async () => {
   const { workspace, manager, call } = harness('update')
   const project = await call(projects.CREATE, workspace.id, { name: 'Docs' })

@@ -1756,7 +1756,7 @@ export function FreeFormInput({
           )}
 
           {/* Media models for this chat (image / edit / video), when any connection has them */}
-          <MediaModelChip sessionId={sessionId} compact={compactMode} disabled={disabled} refreshKey={llmConnections} />
+          <MediaModelChip sessionId={sessionId} compact={compactMode} disabled={disabled} refreshKey={llmConnections} connection={currentConnection} />
 
           {/* Crafty chip — only in the session Crafty sends to (macOS) */}
           <CraftyComposerChip sessionId={sessionId} workspaceId={workspaceId} />
@@ -1785,7 +1785,7 @@ export function FreeFormInput({
               keeps focus rings visible inside the clipping group. */}
           <div className="-m-1 flex min-w-0 shrink items-center gap-1 overflow-hidden p-1">
           {/* Plan usage of the session's provider (Claude/Codex), left of the mode */}
-          <ProviderUsageChip sessionId={sessionId} isProcessing={isProcessing} compact={compactMode} />
+          <ProviderUsageChip sessionId={sessionId} isProcessing={isProcessing} connectionSlug={currentConnection} compact={compactMode} />
           {compactMode
             ? onPermissionModeChange && (
               <CompactPermissionModeSelector

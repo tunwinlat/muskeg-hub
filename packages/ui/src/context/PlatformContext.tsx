@@ -91,6 +91,14 @@ export interface PlatformActions {
   onReadFileDataUrl?: (path: string) => Promise<string>
 
   /**
+   * Load an image for inline display in the transcript. The platform may return a bounded
+   * server-resized preview instead of the full file (see `InlineImage`); the full-size image is
+   * still read with `onReadFileDataUrl` for the lightbox. When absent, inline images fall back
+   * to `onReadFileDataUrl`.
+   */
+  onReadInlineImage?: (path: string) => Promise<InlineImage>
+
+  /**
    * Read a file as binary Uint8Array (Electron: fs.readFile via IPC)
    * Used by PDF preview blocks that need raw binary data
    */
@@ -110,11 +118,32 @@ export interface PlatformActions {
   fileManagerName?: string
 
   /**
+   * Whether remote media (an https video in a `video-preview` block) can be played inline after the
+   * user clicks. Default (unset): yes. The desktop renderer's CSP only allows `media-src 'self' blob:`,
+   * so it sets `false`; the block then offers "Open video in browser" through `onOpenUrl` instead.
+   */
+  playRemoteMediaInline?: boolean
+
+  /**
    * Show/hide macOS traffic light buttons (close/minimize/maximize).
    * Used to hide them when fullscreen overlays are open to prevent accidental clicks.
    * No-op on non-macOS platforms or in web viewer.
    */
   onSetTrafficLightsVisible?: (visible: boolean) => void
+}
+
+/** An image ready for inline display. */
+export interface InlineImage {
+  dataUrl: string
+  /** Source width / height when known, so the box can be sized before the image decodes. */
+  ratio?: number
+  /** True when `dataUrl` is a reduced copy, not the original file. */
+  isPreview: boolean
+  /**
+   * The image is over the platform's size cap and was deliberately not loaded: `dataUrl` is empty
+   * and the UI shows a placeholder. The original must not be read for inline display either.
+   */
+  tooLarge?: boolean
 }
 
 const PlatformContext = createContext<PlatformActions>({})

@@ -19,7 +19,7 @@
 import {
   browserPaneSessionIds, isRemoteBrowserOwner, RPC_CHANNELS, type BrowserInstanceInfo, type SessionEvent,
 } from '@craft-agent/shared/protocol'
-import { canSeeSession, privateUnlocks, type PrivateSessionRef, type PrivateUnlockStore } from './private-access'
+import { canSeeSession, privateUnlocks, redactBrowserPaneInfo, type PrivateSessionRef, type PrivateUnlockStore } from './private-access'
 
 /** Who the session belongs to and whether it's private; null/undefined for an unknown id. Must be an in-memory lookup. */
 export type PrivateSessionLookup = (sessionId: string) => PrivateSessionRef | null | undefined
@@ -64,31 +64,11 @@ export function lockedSessionEvent(event: SessionEvent): SessionEvent | null {
   return build ? build(event) : null
 }
 
-/** A browser pane owned by / bound to a private session, without its page (url, title, icon). */
-function lockedBrowserInfo(info: BrowserInstanceInfo): BrowserInstanceInfo {
-  return {
-    id: info.id,
-    workspaceId: info.workspaceId,
-    boundSessionId: info.boundSessionId,
-    ownerSessionId: info.ownerSessionId,
-    ownerType: info.ownerType,
-    url: 'about:blank',
-    title: '',
-    favicon: null,
-    themeColor: null,
-    isLoading: false,
-    canGoBack: false,
-    canGoForward: false,
-    isVisible: info.isVisible,
-    agentControlActive: false,
-  }
-}
-
 /**
  * The transport push filter for Private. Channels:
  * - sessions:event → `LOCKED_SESSION_EVENTS` (everything else dropped)
  * - sessions:filesChanged, prWatch:changed, tasks:generated (keyed by the orchestrator session) → dropped
- * - browserPane:stateChanged for a pane of a private session → sent without url/title/favicon
+ * - browserPane:stateChanged for a pane of a private session → sent as `redactBrowserPaneInfo` builds it (keep-list, no page fields)
  * Other channels, and events about sessions that aren't private, pass unchanged.
  * An unknown session id passes: it isn't in memory, so the server holds nothing of it to leak;
  * deleted private sessions stay known through the lookup (see SessionManager.getSessionPrivacy).
@@ -128,7 +108,7 @@ export function createPrivatePushFilter(
           const ref = lookup(id)
           return !ref || !canSeeSession({ clientId }, ref, store)
         })
-        return restricted ? [lockedBrowserInfo(info)] : args
+        return restricted ? [redactBrowserPaneInfo(info)] : args
       }
       default:
         return args

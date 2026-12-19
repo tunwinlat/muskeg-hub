@@ -98,16 +98,26 @@ export function registerProjectsHandlers(server: RpcServer, deps: HandlerDeps): 
   })
 
   // Switch a project between standard and orchestration mode. Entering orchestration makes sure the
-  // orchestrator session exists (workspace defaults: this is a user action).
+  // orchestrator session exists (workspace defaults: this is a user action). A project whose orchestrator
+  // chat can't be loaded is not given a new one unless `opts.replaceMissingOrchestrator` is true.
   server.handle(RPC_CHANNELS.projects.SET_MODE, async (
     _ctx,
     workspaceId: string,
     projectSlug: string,
     mode: import('@craft-agent/shared/projects').ProjectMode,
+    opts?: { replaceMissingOrchestrator?: boolean },
   ) => {
     const workspace = getWorkspaceByNameOrId(workspaceId)
     if (!workspace) throw new Error(`Workspace not found: ${workspaceId}`)
-    const updated = await deps.sessionManager.setProjectMode(workspace.id, projectSlug, mode)
+    // Untrusted input: only a literal `true` counts
+    const replaceMissingOrchestrator = opts?.replaceMissingOrchestrator === true
+    const updated = await deps.sessionManager.setProjectMode(
+      workspace.id,
+      projectSlug,
+      mode,
+      undefined,
+      replaceMissingOrchestrator ? { replaceMissingOrchestrator: true } : undefined,
+    )
     await broadcastChanged(workspaceId, workspace.rootPath)
     log.info(`Project ${projectSlug} mode → ${updated.mode ?? 'standard'}`)
     return updated

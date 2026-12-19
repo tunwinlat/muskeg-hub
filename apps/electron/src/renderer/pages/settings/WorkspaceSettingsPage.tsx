@@ -300,20 +300,20 @@ export default function WorkspaceSettingsPage() {
     setPrivatePinMode(null)
     if (mode === 'set') {
       setPrivateEnabled(true)
-      toast.success('Private sessions are on', { description: 'Use "Move to Private" in a session\'s menu.' })
+      toast.success(t('private.settings.on'), { description: t('private.settings.onDesc') })
     } else if (mode === 'disable') {
       setPrivateEnabled(false)
-      toast.success('Private sessions are off', {
-        description: result.moved ? `${result.moved} session${result.moved === 1 ? '' : 's'} moved back to the regular list.` : undefined,
+      toast.success(t('private.settings.off'), {
+        description: result.moved ? t('private.settings.offMoved', { count: result.moved }) : undefined,
       })
     } else if (mode === 'change') {
-      toast.success('PIN changed')
+      toast.success(t('private.settings.pinChanged'))
     }
     // The sidebar shows or hides the Private item
     if (activeWorkspaceId) {
       window.dispatchEvent(new CustomEvent(WORKSPACE_SETTINGS_CHANGED_EVENT, { detail: { workspaceId: activeWorkspaceId } }))
     }
-  }, [privatePinMode, activeWorkspaceId])
+  }, [privatePinMode, activeWorkspaceId, t])
 
   const handleLocalMcpEnabledChange = useCallback(
     async (enabled: boolean) => {

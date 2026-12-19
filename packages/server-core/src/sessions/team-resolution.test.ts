@@ -58,13 +58,13 @@ describe('team resolution and lead binding (#24)', () => {
 
   const workspace = () => ({ id: 'ws-test', name: 'Test Workspace', rootPath: tmpRoot, createdAt: Date.now() })
 
-  function session(profileId: string | null, opts: { delegated?: boolean; teamSlug?: string } = {}) {
+  function session(profileId: string | null, opts: { delegated?: boolean; kind?: 'team' | 'member'; teamSlug?: string } = {}) {
     const id = `s-${++seq}`
     const managed = createManagedSession({ id, name: id }, workspace() as never, { messagesLoaded: true })
     if (profileId) managed.team = { teamSlug: opts.teamSlug ?? 'field-research', profileId }
     if (opts.delegated) {
       managed.parentSessionId = 'parent'
-      managed.delegation = { kind: 'member', title: 't', task: 't', status: 'running', startedAt: 1, updatedAt: 1 }
+      managed.delegation = { kind: opts.kind ?? 'member', title: 't', task: 't', status: 'running', startedAt: 1, updatedAt: 1 }
     }
     ;(sm as any).sessions.set(id, managed)
     setPermissionMode(id, 'allow-all')
@@ -124,10 +124,13 @@ describe('team resolution and lead binding (#24)', () => {
 
   describe('gaps found in independent verification (#24)', () => {
     it('a delegated lead (assign_team) keeps its fixed profile binding when the lead changes (no rewrite, no event)', () => {
-      const delegatedLead = session('pi', { delegated: true })
+      const delegatedLead = session('pi', { delegated: true, kind: 'team' })
       expect(turnContext(delegatedLead)).toContain('You lead this team')
       teams = [{ ...field, lead: 'ecologist' }, data, marketing]
-      turnContext(delegatedLead) // (the re-sent text says "member": reported to the lead, not asserted here)
+      // The re-sent text still describes it as the lead it was started as (#119), not as a member
+      const resent = turnContext(delegatedLead)
+      expect(resent).toContain('You lead this team')
+      expect(resent).not.toContain('You are a member of this team')
       expect(delegatedLead.team).toEqual({ teamSlug: 'field-research', profileId: 'pi' })
       expect(events.filter(e => e.type === 'session_metadata_changed')).toHaveLength(0)
     })

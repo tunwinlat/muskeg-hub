@@ -204,6 +204,8 @@ function StackImage({
         src={src}
         alt={alt}
         className="h-full w-full object-cover select-none touch-none"
+        loading="lazy"
+        decoding="async"
         onPointerDown={(event) => event.preventDefault()}
         draggable={false}
       />

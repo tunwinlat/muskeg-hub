@@ -232,6 +232,7 @@ const playgroundAppShellContext = {
   onUnflagSession: () => {},
   onArchiveSession: () => {},
   onUnarchiveSession: () => {},
+  onDismissFailedStatus: () => {},
   onMarkSessionRead: () => {},
   onMarkSessionUnread: () => {},
   onSetActiveViewingSession: () => {},

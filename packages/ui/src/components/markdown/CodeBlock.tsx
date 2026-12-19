@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { codeToHtml, bundledLanguages, type BundledLanguage } from 'shiki'
 import { Check, Copy, Play } from 'lucide-react'
 import { cn } from '../../lib/utils'
+import { ByteLruCache } from '../../lib/byte-lru-cache'
 import { TurnIconButton } from '../chat/turn/TurnIconButton'
 import { useShikiTheme } from '../../context/ShikiThemeContext'
 import { useRunCommand } from './RunCommandContext'
@@ -47,9 +48,19 @@ const LANGUAGE_ALIASES: Record<string, BundledLanguage> = {
   'objc': 'objc',
 }
 
-// Simple LRU cache for highlighted code
-const highlightCache = new Map<string, string>()
-const CACHE_MAX_SIZE = 200
+// LRU cache for highlighted code, bounded by approximate bytes (Shiki HTML is large and very
+// uneven) plus an entry cap. Holds code text, so it is cleared when Private locks.
+const HIGHLIGHT_CACHE_MAX_BYTES = 12 * 1024 * 1024
+const HIGHLIGHT_CACHE_MAX_ENTRIES = 500
+const highlightCache = new ByteLruCache({
+  maxBytes: HIGHLIGHT_CACHE_MAX_BYTES,
+  maxEntries: HIGHLIGHT_CACHE_MAX_ENTRIES,
+})
+
+/** Drop every cached highlight (Private locked: its code must not stay in memory). */
+export function clearHighlightCache(): void {
+  highlightCache.clear()
+}
 
 function getCacheKey(code: string, lang: string, theme: string): string {
   return `${theme}:${lang}:${code}`
@@ -122,10 +133,6 @@ export function CodeBlock({ code, language = 'text', className, mode = 'full', f
         })
 
         // Cache the result
-        if (highlightCache.size >= CACHE_MAX_SIZE) {
-          const firstKey = highlightCache.keys().next().value
-          if (firstKey) highlightCache.delete(firstKey)
-        }
         highlightCache.set(cacheKey, html)
 
         if (!cancelled) {

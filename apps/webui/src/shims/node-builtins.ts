@@ -21,6 +21,15 @@ export const mkdirSync = () => {}
 export const readdirSync = () => []
 export const readdir = () => {}
 export const copyFileSync = () => {}
+// Sync file primitives used by shared/utils/atomic-replace.ts. The renderer never runs
+// that code, so these throw instead of pretending a write or fsync happened.
+const syncUnavailable = (name: string) => (): never => { throw new Error(`${name} not available in browser`) }
+export const chmodSync = syncUnavailable('chmodSync')
+export const closeSync = syncUnavailable('closeSync')
+export const fsyncSync = syncUnavailable('fsyncSync')
+export const lstatSync = syncUnavailable('lstatSync')
+export const openSync = syncUnavailable('openSync')
+export const writeSync = syncUnavailable('writeSync')
 export const promises = {
   readFile: async () => { throw new Error('fs.promises not available in browser') },
   writeFile: async () => { throw new Error('fs.promises not available in browser') },

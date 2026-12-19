@@ -79,8 +79,12 @@ export default defineConfig({
       '@sentry/electron': resolve(__dirname, 'src/shims/sentry-electron.ts'),
       // Node.js 'ws' library → browser uses native WebSocket
       'ws': resolve(__dirname, 'src/shims/ws.ts'),
-      // Node.js builtins → browser-safe shims (shared code imports these
-      // but the codepaths aren't reached in browser — web API adapter intercepts)
+      // fs/promises needs its own shim file. These two entries MUST stay before
+      // the 'fs' / 'node:fs' entries below: Vite matches alias keys by prefix
+      // ('node:fs' also matches 'node:fs/promises') in insertion order, so a
+      // later position would resolve to '<node-builtins.ts>/promises' (ENOTDIR).
+      'fs/promises': resolve(__dirname, 'src/shims/fs-promises.ts'),
+      'node:fs/promises': resolve(__dirname, 'src/shims/fs-promises.ts'),
       // Node.js builtins → browser-safe shims (shared code imports these
       // but the codepaths aren't reached in browser — web API adapter intercepts)
       ...Object.fromEntries([
@@ -91,9 +95,6 @@ export default defineConfig({
         'node:stream', 'tls', 'node:tls', 'url', 'zlib', 'node:zlib',
         'string_decoder', 'node:string_decoder', 'assert', 'node:assert',
       ].map(m => [m, resolve(__dirname, 'src/shims/node-builtins.ts')])),
-      // fs/promises and node:fs/promises need a separate shim file to avoid path confusion
-      'fs/promises': resolve(__dirname, 'src/shims/fs-promises.ts'),
-      'node:fs/promises': resolve(__dirname, 'src/shims/fs-promises.ts'),
       // 'open' npm package (Node.js shell utility) — no-op in browser
       'open': resolve(__dirname, 'src/shims/open.ts'),
     },

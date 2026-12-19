@@ -242,6 +242,7 @@ describe('file read RPCs refuse the app config secrets', () => {
     RPC_CHANNELS.file.READ_BINARY,
     RPC_CHANNELS.file.READ_DATA_URL,
     RPC_CHANNELS.file.READ_PREVIEW_DATA_URL,
+    RPC_CHANNELS.file.READ_IMAGE_PREVIEW,
   ]
   // These two swallow errors and return null, so the check is that the secret never comes back.
   const NULL_ON_ERROR_CHANNELS = [

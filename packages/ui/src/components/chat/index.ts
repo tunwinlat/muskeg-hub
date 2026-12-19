@@ -4,6 +4,7 @@
 
 // Turn utilities (pure functions, no React)
 export * from './turn-utils'
+export { computeHasUserTurnAfter, computeIsLastResponse, reuseUnchangedTurns } from './turn-sharing'
 export * from './follow-up-helpers'
 
 // Components

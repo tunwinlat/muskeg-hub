@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import type { SessionMeta } from '@/atoms/sessions'
 import {
-  buildSessionDrawer, countsAsProjectUnread, findOrchestrator, projectNeedsInputMap, projectOfSession, projectUnreadMap,
+  buildSessionDrawer, countsAsProjectUnread, findOrchestrator, isOrchestratorMissing, projectNeedsInputMap, projectOfSession, projectUnreadMap,
   orchestratorTitleFor, selectProjectListSessions, selectProjectSessions, sessionsNeedingInput,
 } from '../project-space'
 
@@ -184,4 +184,17 @@ test('mode switch is lossless: standard -> orchestration -> standard shows the s
   expect(modes.map(p => orchestratorTitleFor([p], { id: 'orch', projectId: 'p-acme' }))).toEqual([undefined, 'Acme Website · Orchestrator', undefined])
   // private sessions are in no mode's list (S9)
   for (const l of lists) expect(l).not.toContain('priv')
+})
+
+test('isOrchestratorMissing: only an orchestrator id that is not loaded at all counts as lost', () => {
+  const lost = { orchestratorSessionId: 'orch' }
+  expect(isOrchestratorMissing(lost, metaMap())).toBe(true)
+  expect(isOrchestratorMissing(lost, metaMap(mk('other', { projectId: 'p2' })))).toBe(true)
+  // Loaded: live, archived, hidden — all still exist, so the server must not replace them
+  expect(isOrchestratorMissing(lost, metaMap(mk('orch', { projectId: 'p2' })))).toBe(false)
+  expect(isOrchestratorMissing(lost, metaMap(mk('orch', { projectId: 'p2', isArchived: true })))).toBe(false)
+  expect(isOrchestratorMissing(lost, metaMap(mk('orch', { projectId: 'p2', hidden: true })))).toBe(false)
+  // No orchestrator was ever set: the plain "No orchestrator" empty state, not a loss
+  expect(isOrchestratorMissing({}, metaMap())).toBe(false)
+  expect(isOrchestratorMissing({ orchestratorSessionId: undefined }, metaMap())).toBe(false)
 })

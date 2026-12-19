@@ -137,6 +137,7 @@ export const ChatHeader = React.memo(function ChatHeader({
     onArchiveSession,
     onUnarchiveSession,
     onMarkSessionUnread,
+    onDismissFailedStatus,
     onSessionStatusChange,
     onSessionLabelsChange,
     onDeleteSession,
@@ -172,6 +173,7 @@ export const ChatHeader = React.memo(function ChatHeader({
   const handleArchive = React.useCallback(() => onArchiveSession(sessionId), [onArchiveSession, sessionId])
   const handleUnarchive = React.useCallback(() => onUnarchiveSession(sessionId), [onUnarchiveSession, sessionId])
   const handleMarkUnread = React.useCallback(() => onMarkSessionUnread(sessionId), [onMarkSessionUnread, sessionId])
+  const handleDismissFailed = React.useCallback(() => onDismissFailedStatus(sessionId), [onDismissFailedStatus, sessionId])
   const handleDelete = React.useCallback(async () => {
     await onDeleteSession(sessionId)
   }, [onDeleteSession, sessionId])
@@ -340,6 +342,7 @@ export const ChatHeader = React.memo(function ChatHeader({
               onArchive={handleArchive}
               onUnarchive={handleUnarchive}
               onMarkUnread={handleMarkUnread}
+              onDismissFailed={handleDismissFailed}
               onSessionStatusChange={handleStatusChange}
               onOpenInNewWindow={handleOpenInNewWindow}
               onDelete={handleDelete}
@@ -382,6 +385,7 @@ export const ChatHeader = React.memo(function ChatHeader({
             onArchive={handleArchive}
             onUnarchive={handleUnarchive}
             onMarkUnread={handleMarkUnread}
+            onDismissFailed={handleDismissFailed}
             onSessionStatusChange={handleStatusChange}
             onOpenInNewWindow={handleOpenInNewWindow}
             onDelete={handleDelete}

@@ -59,6 +59,19 @@ export function findOrchestrator(
 }
 
 /**
+ * True when the project names an orchestrator session that is not among the loaded sessions at
+ * all (its transcript could not be loaded, e.g. after a crash). An archived, hidden or private
+ * orchestrator is loaded, so it does not count: only the server may replace a lost one, and only
+ * after the user asks (setProjectMode with `replaceMissingOrchestrator`).
+ */
+export function isOrchestratorMissing(
+  project: Pick<ProjectConfig, 'orchestratorSessionId'>,
+  metaById: ReadonlyMap<string, SessionMeta>,
+): boolean {
+  return !!project.orchestratorSessionId && !metaById.has(project.orchestratorSessionId)
+}
+
+/**
  * The sessions a project's list shows. Standard mode: every project session (active, or only the
  * archived ones with the archive toggle). Orchestration mode: only the orchestrator chat, which the
  * space itself shows (there is no list). Nothing is hidden or deleted by a mode change: switching back
