@@ -13,7 +13,7 @@ import type { PermissionMode } from '../agent/mode-manager.ts';
 import type { ThinkingLevel } from '../agent/thinking-levels.ts';
 import type { BoundPr, PrMonitorState } from '../protocol/pr-watch.ts';
 import type { MediaSelection } from '../media/types.ts';
-import type { SessionDelegation, SessionTeamBinding } from '../teams/types.ts';
+import type { PreTeamSettings, SessionDelegation, SessionTeamBinding } from '../teams/types.ts';
 import type { FailedStatusDismissal } from './failed-dismissal.ts';
 import type { StoredAttachment, MessageRole, ToolStatus, AuthRequestType, AuthStatus, CredentialInputMode, StoredMessage, ContextUsageSnapshot } from '@craft-agent/core/types';
 
@@ -45,7 +45,7 @@ export const SESSION_PERSISTENT_FIELDS = [
   // In the workspace's Private list
   'isPrivate',
   // Agent Teams: profile binding and delegation state
-  'team', 'delegation', 'teamContextFingerprint', 'stoppedByUser',
+  'team', 'delegation', 'teamContextFingerprint', 'preTeamSettings', 'stoppedByUser',
   // The user dismissed the session's "failed" status (keyed to the error/delegation failure it covered)
   'failedDismissal',
   // Coding mode (lean coding prompt + tool profile; fixed once the session has messages)
@@ -196,6 +196,8 @@ export interface SessionConfig {
   delegation?: SessionDelegation;
   /** Agent Teams: fingerprint of the team context last sent to the agent. */
   teamContextFingerprint?: string;
+  /** Agent Teams: the session's settings before the team's lead settings were applied (restored when the team is cleared or switched). */
+  preTeamSettings?: PreTeamSettings;
   /**
    * Agent Teams: the user stopped this session. Team reports reaching it are recorded without a turn
    * until someone sends it a message (server-side only; not sent to the renderer).
@@ -367,6 +369,8 @@ export interface SessionHeader {
   delegation?: SessionDelegation;
   /** Agent Teams: fingerprint of the team context last sent to the agent. */
   teamContextFingerprint?: string;
+  /** Agent Teams: the session's settings before the team's lead settings were applied (restored when the team is cleared or switched). */
+  preTeamSettings?: PreTeamSettings;
   /**
    * Agent Teams: the user stopped this session. Team reports reaching it are recorded without a turn
    * until someone sends it a message (server-side only; not sent to the renderer).
@@ -511,6 +515,8 @@ export interface SessionMetadata {
   delegation?: SessionDelegation;
   /** Agent Teams: fingerprint of the team context last sent to the agent. */
   teamContextFingerprint?: string;
+  /** Agent Teams: the session's settings before the team's lead settings were applied (restored when the team is cleared or switched). */
+  preTeamSettings?: PreTeamSettings;
   /**
    * Agent Teams: the user stopped this session. Team reports reaching it are recorded without a turn
    * until someone sends it a message (server-side only; not sent to the renderer).

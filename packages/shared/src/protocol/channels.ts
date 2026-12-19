@@ -22,6 +22,8 @@ export const RPC_CHANNELS = {
     GET_UNREAD_SUMMARY: 'sessions:getUnreadSummary',
     // Plan usage of the session's provider account (composer usage chip)
     GET_PROVIDER_USAGE: 'sessions:getProviderUsage',
+    // Push: a provider reported new plan usage (payload: the connection slug); chips refetch
+    PROVIDER_USAGE_CHANGED: 'sessions:providerUsageChanged',
     MARK_ALL_READ: 'sessions:markAllRead',
     UNREAD_SUMMARY_CHANGED: 'sessions:unreadSummaryChanged',
     CREATE: 'sessions:create',

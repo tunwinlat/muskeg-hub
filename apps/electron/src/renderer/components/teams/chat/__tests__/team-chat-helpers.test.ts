@@ -6,7 +6,10 @@ import {
   buildDelegationRows,
   canChangeTeam,
   canSelectTeam,
+  buildDelegationRowsFromIndex,
   canStopDelegation,
+  indexDelegations,
+  sameDelegationIndex,
   activeDelegationCount,
   countDelegations,
   delegationDisplayStatus,
@@ -155,7 +158,12 @@ describe('delegation status', () => {
     expect(delegationDisplayStatus({ id: 'c', delegation: delegation({ status: 'failed' }) })).toBe('failed')
     expect(delegationDisplayStatus({ id: 'c', delegation: delegation({ status: 'stopped' }) })).toBe('stopped')
     expect(canStopDelegation({ delegation: delegation(), isProcessing: true })).toBe(true)
-    expect(canStopDelegation({ delegation: delegation(), isProcessing: false })).toBe(false)
+    // A running delegation that is idle ("waiting": a lead waiting on its members) can be stopped too
+    expect(canStopDelegation({ delegation: delegation(), isProcessing: false })).toBe(true)
+    expect(canStopDelegation({ delegation: delegation({ status: 'delivered' }), isProcessing: false })).toBe(false)
+    expect(canStopDelegation({ delegation: delegation({ status: 'failed' }), isProcessing: false })).toBe(false)
+    expect(canStopDelegation({ delegation: delegation({ status: 'stopped' }), isProcessing: false })).toBe(false)
+    expect(canStopDelegation({ delegation: delegation({ status: 'delivered' }), isProcessing: true })).toBe(true)
   })
   it('counts and summarises', () => {
     const rows = [
@@ -237,6 +245,13 @@ describe('time formatting', () => {
     expect(formatAge(3 * 3_600_000)).toBe('3h')
     expect(formatAge(49 * 3_600_000)).toBe('2d')
   })
+  it('localizes the units', () => {
+    expect(formatDuration(245_000, 'de')).toBe('4 Min. 05 Sek.')
+    expect(formatDuration(245_000, 'zh-Hans')).toContain('分钟')
+    expect(formatAge(4 * 60_000, 'de')).toBe('4 Min.')
+    // An unusable locale tag falls back to the English short form instead of throwing
+    expect(formatDuration(245_000, 'not a locale!')).toBe('4m 05s')
+  })
 })
 
 describe('buildVisibleDelegationRows (project orchestrators, S9)', () => {
@@ -258,5 +273,50 @@ describe('buildVisibleDelegationRows (project orchestrators, S9)', () => {
   it('is unchanged for any other session', () => {
     const rows = buildVisibleDelegationRows('orch', sessions, new Set())
     expect(rows.map(r => r.session.id)).toEqual(['pub', 'priv', 'privChild'])
+  })
+})
+
+describe('delegation index (strip rows without a per-strip scan)', () => {
+  const del = (status: SessionDelegation['status'], at: number): SessionDelegation =>
+    ({ kind: 'team', status, title: 't', task: 't', startedAt: at, updatedAt: at })
+  const mk = (id: string, extra: Partial<SessionMeta> = {}): SessionMeta => ({ id, workspaceId: 'w', ...extra })
+
+  it('indexes only delegated sessions by parent and builds the same rows as the scan', () => {
+    const sessions = [
+      mk('root'), mk('plain', { parentSessionId: 'root' }),
+      mk('b', { parentSessionId: 'root', delegation: del('running', 2) }),
+      mk('a', { parentSessionId: 'root', delegation: del('delivered', 1) }),
+      mk('a1', { parentSessionId: 'a', delegation: del('running', 3) }),
+      mk('self', { parentSessionId: 'self', delegation: del('running', 4) }),
+    ]
+    const index = indexDelegations(sessions)
+    expect([...index.keys()].sort()).toEqual(['a', 'root'])
+    const rows = buildDelegationRowsFromIndex('root', index)
+    expect(rows.map(r => [r.session.id, r.depth])).toEqual([['a', 0], ['a1', 1], ['b', 0]])
+  })
+
+  it('treats an index of the very same session objects as unchanged, and a changed session as changed', () => {
+    const child = mk('c', { parentSessionId: 'root', delegation: del('running', 1) })
+    const other = mk('o')
+    const first = indexDelegations([mk('root'), child, other])
+    // A streamed delta in an ordinary session replaces only that session's object
+    const second = indexDelegations([mk('root'), child, mk('o', { isProcessing: true })])
+    expect(sameDelegationIndex(first, second)).toBe(true)
+    // The delegated child itself changed
+    const third = indexDelegations([mk('root'), { ...child, isProcessing: true }, other])
+    expect(sameDelegationIndex(first, third)).toBe(false)
+    // A new delegated child
+    const fourth = indexDelegations([mk('root'), child, mk('d', { parentSessionId: 'root', delegation: del('running', 2) })])
+    expect(sameDelegationIndex(first, fourth)).toBe(false)
+  })
+
+  it('leaves private sessions out under an orchestrator, with their own delegations', () => {
+    const index = indexDelegations([
+      mk('pub', { parentSessionId: 'orch', delegation: del('delivered', 1) }),
+      mk('priv', { parentSessionId: 'orch', isPrivate: true, delegation: del('running', 2) }),
+      mk('privChild', { parentSessionId: 'priv', delegation: del('running', 3) }),
+    ])
+    expect(buildDelegationRowsFromIndex('orch', index, true).map(r => r.session.id)).toEqual(['pub'])
+    expect(buildDelegationRowsFromIndex('orch', index, false).map(r => r.session.id)).toEqual(['pub', 'priv', 'privChild'])
   })
 })

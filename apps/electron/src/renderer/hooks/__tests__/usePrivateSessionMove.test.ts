@@ -1,5 +1,11 @@
-import { describe, it, expect } from 'bun:test'
+import { describe, it, expect, beforeAll } from 'bun:test'
+import i18n from 'i18next'
+import en from '../../../../../../packages/shared/src/i18n/locales/en.json'
 import { canMovePrivateSession, runPrivateMove } from '../usePrivateSessionMove'
+
+beforeAll(async () => {
+  if (!i18n.isInitialized) await i18n.init({ lng: 'en', resources: { en: { translation: en } }, interpolation: { escapeValue: false } })
+})
 
 const enabled = new Set(['ws-1'])
 const unlocked = new Set(['ws-1'])
