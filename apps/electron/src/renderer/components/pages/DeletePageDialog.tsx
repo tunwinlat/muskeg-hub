@@ -15,30 +15,36 @@ interface DeletePageDialogProps {
   pageName: string | null
   /** Published pages get an extra note: the public copy is taken offline too */
   shared?: boolean
+  /**
+   * The page is published and its public copy could not be removed: the page was kept.
+   * Asks whether to delete anyway; Cancel has the focus, so Enter keeps the page.
+   */
+  publicCopyOnline?: boolean
   onConfirm: () => void
   onCancel: () => void
 }
 
 /** Destructive confirmation — deleting a page removes its data folder too. */
-export function DeletePageDialog({ pageName, shared, onConfirm, onCancel }: DeletePageDialogProps) {
+export function DeletePageDialog({ pageName, shared, publicCopyOnline, onConfirm, onCancel }: DeletePageDialogProps) {
   const { t } = useTranslation()
   return (
     <Dialog open={pageName !== null} onOpenChange={open => !open && onCancel()}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>{t('pages.deleteConfirmTitle')}</DialogTitle>
+          <DialogTitle>{publicCopyOnline ? t('pages.deletePublicCopyOnlineTitle') : t('pages.deleteConfirmTitle')}</DialogTitle>
           <DialogDescription>
-            {t('pages.deleteConfirmDescription', { name: pageName ?? '' })}
-            {shared ? ` ${t('pages.deleteSharedNote')}` : ''}
+            {publicCopyOnline
+              ? t('pages.deletePublicCopyOnlineDescription', { name: pageName ?? '' })
+              : `${t('pages.deleteConfirmDescription', { name: pageName ?? '' })}${shared ? ` ${t('pages.deleteSharedNote')}` : ''}`}
           </DialogDescription>
         </DialogHeader>
         {/* Irreversible: the confirm is the one destructive-solid treatment; Cancel stays ghost */}
         <DialogFooter>
-          <Button variant="ghost" onClick={onCancel}>
+          <Button variant="ghost" autoFocus onClick={onCancel}>
             {t('common.cancel')}
           </Button>
           <Button variant="danger-solid" onClick={onConfirm}>
-            {t('pages.deletePage')}
+            {publicCopyOnline ? t('pages.deleteAnyway') : t('pages.deletePage')}
           </Button>
         </DialogFooter>
       </DialogContent>

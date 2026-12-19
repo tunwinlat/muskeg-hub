@@ -24,6 +24,7 @@ import {
 import type { PageTileProject } from './PageTile'
 import { PagesGrid } from './groups/PagesGrid'
 import { DeletePageDialog } from './DeletePageDialog'
+import { usePageDelete } from './usePageDelete'
 import type { LoadedPage } from '@craft-agent/shared/pages/types'
 
 /**
@@ -42,7 +43,6 @@ export function PagesHome() {
   const { run: runGroupCommand } = usePageGroupCommands(activeWorkspaceId)
   const projects = useAtomValue(projectsAtom)
   const [projectFilter, setProjectFilter] = useAtom(pagesProjectFilterAtom)
-  const [pendingDelete, setPendingDelete] = React.useState<LoadedPage | null>(null)
 
   // Keep the (module-global) filter scoped to the current workspace + live
   // projects: clear on workspace switch, prune ids whose project no longer
@@ -115,25 +115,7 @@ export function PagesHome() {
     navigate(routes.action.newSession({ input: t('pages.askAgentPrompt') }))
   }, [navigate, t])
 
-  const handleConfirmDelete = React.useCallback(async () => {
-    if (!activeWorkspaceId || !pendingDelete) return
-    const { slug, name } = pendingDelete.config
-    setPendingDelete(null)
-    try {
-      const result = await window.electronAPI.deletePage(activeWorkspaceId, slug)
-      if (result?.publicCopyMayRemain) {
-        toast.warning(t('toast.pageDeleted', { name }), {
-          description: t('toast.pagePublicCopyMayRemain'),
-        })
-      } else {
-        toast.success(t('toast.pageDeleted', { name }))
-      }
-    } catch (err) {
-      toast.error(t('toast.pageDeleteFailed'), {
-        description: err instanceof Error ? err.message : String(err),
-      })
-    }
-  }, [activeWorkspaceId, pendingDelete, t])
+  const pageDelete = usePageDelete(activeWorkspaceId)
 
   return (
     // No surface of its own: the panel card (paper) shows through, as in the board view.
@@ -193,16 +175,17 @@ export function PagesHome() {
           groupsEnabled={groupsSupported}
           projectsById={projectsById}
           onOpenPage={openPage}
-          onDeletePage={setPendingDelete}
+          onDeletePage={page => pageDelete.start({ slug: page.config.slug, name: page.config.name, shared: Boolean(page.config.share) })}
           onGroupCommand={command => void runGroupCommand(command)}
         />
       )}
 
       <DeletePageDialog
-        pageName={pendingDelete?.config.name ?? null}
-        shared={Boolean(pendingDelete?.config.share)}
-        onConfirm={handleConfirmDelete}
-        onCancel={() => setPendingDelete(null)}
+        pageName={pageDelete.pending?.name ?? null}
+        shared={pageDelete.pending?.shared}
+        publicCopyOnline={pageDelete.pending?.publicCopyOnline}
+        onConfirm={pageDelete.confirm}
+        onCancel={pageDelete.cancel}
       />
     </div>
   )

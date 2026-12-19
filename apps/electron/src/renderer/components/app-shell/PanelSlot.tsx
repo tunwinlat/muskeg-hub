@@ -25,6 +25,7 @@ import { cn } from '@/lib/utils'
 import { X, ChevronLeft } from 'lucide-react'
 import { buildRouteFromNavigationState, parseRouteToNavigationState } from '../../../shared/route-parser'
 import { navigate } from '@/lib/navigate'
+import { decideCompactBack, previousHistoryRoute } from '@/lib/history-routes'
 import type { Route } from '../../../shared/routes'
 import { closePanelAtom, focusedPanelIdAtom, type PanelStackEntry } from '@/atoms/panel-stack'
 import { useAppShellContext, AppShellProvider } from '@/context/AppShellContext'
@@ -109,7 +110,14 @@ export function PanelSlot({
   // (All Sessions). Panels without a list to return to still close.
   const handleBackToList = useCallback(() => {
     if (navState && 'details' in navState && navState.details) {
-      navigate(buildRouteFromNavigationState({ ...navState, details: null } as typeof navState) as Route)
+      const listRoute = buildRouteFromNavigationState({ ...navState, details: null } as typeof navState) as Route
+      // The list is usually the entry before this one: go back to it rather than pushing it again,
+      // or the system back gesture would reopen the session just left (#41). Otherwise replace
+      // this entry with the list.
+      const seq = (window.history.state as { seq?: number } | null)?.seq
+      const previous = typeof seq === 'number' ? previousHistoryRoute(seq) : undefined
+      if (decideCompactBack(listRoute, previous) === 'history-back') window.history.back()
+      else navigate(listRoute, { replaceHistory: true })
       return
     }
     handleClose()

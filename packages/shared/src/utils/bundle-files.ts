@@ -104,6 +104,8 @@ export function validateBundleFile(file: BundleFile): string | null {
 export interface CollectOptions {
   /** File names to skip (exact match, e.g., 'config.json') */
   skipFiles?: Set<string>
+  /** File name prefixes to skip (e.g., 'session.jsonl.corrupt-') */
+  skipFilePrefixes?: readonly string[]
   /** Directory names to skip (exact match, e.g., 'tmp') */
   skipDirs?: Set<string>
 }
@@ -121,6 +123,7 @@ export function collectDirectoryFiles(dir: string, options?: CollectOptions): Bu
   const files: BundleFile[] = []
   const skipFiles = options?.skipFiles ?? new Set()
   const skipDirs = options?.skipDirs ?? new Set()
+  const skipFilePrefixes = options?.skipFilePrefixes ?? []
 
   function walk(currentDir: string): void {
     if (!existsSync(currentDir)) return
@@ -137,6 +140,7 @@ export function collectDirectoryFiles(dir: string, options?: CollectOptions): Bu
         walk(fullPath)
       } else if (entry.isFile()) {
         if (skipFiles.has(entry.name)) continue
+        if (skipFilePrefixes.some(prefix => entry.name.startsWith(prefix))) continue
 
         try {
           const content = readFileSync(fullPath)

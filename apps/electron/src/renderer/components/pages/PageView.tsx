@@ -2,6 +2,7 @@ import * as React from 'react'
 import { AlertTriangle, ArrowLeft, FolderOpen, Sparkles } from 'lucide-react'
 import { toast } from 'sonner'
 import { useAtomValue } from 'jotai'
+import { guardedModeAvailableAtom } from '@/atoms/permission-modes'
 import { useTranslation } from 'react-i18next'
 import { useAppShellContext } from '@/context/AppShellContext'
 import { useNavigation } from '@/contexts/NavigationContext'
@@ -17,11 +18,12 @@ import { Info_Alert } from '@/components/info'
 import { Button } from '@/components/ui/button'
 import type { LoadedPage } from '@craft-agent/shared/pages/types'
 import { isClaudeAccountConnection } from '@config/llm-connections'
-import { buildDesignFeedbackMessage, PAGE_DESIGN_THINKING_LEVEL } from '../../../shared/page-design'
+import { buildDesignFeedbackMessage, buildDesignFeedbackSessionOptions } from '../../../shared/page-design'
 import { captureDesignShots } from './design/design-shots'
 import { PageFrame } from './PageFrame'
 import { PageViewHeader, type PageViewHeaderProject } from './PageViewHeader'
 import { DeletePageDialog } from './DeletePageDialog'
+import { usePageDelete } from './usePageDelete'
 import { PageGrantsDialog } from './PageGrantsDialog'
 import { PageSourceAuthBanner } from './PageSourceAuthBanner'
 import { SharePageDialog, usePageShareCapabilities } from './SharePageDialog'
@@ -52,6 +54,7 @@ export function PageView({ pageSlug }: PageViewProps) {
   const { t } = useTranslation()
   const { navigate } = useNavigation()
   const pages = useAtomValue(pagesAtom)
+  const guardedModeAvailable = useAtomValue(guardedModeAvailableAtom)
 
   // Prefer the live atom copy; fall back to a direct fetch for deep links
   // that land before the initial pages load.
@@ -87,7 +90,6 @@ export function PageView({ pageSlug }: PageViewProps) {
   // ------------------------------------------------------------------
   // Actions
   // ------------------------------------------------------------------
-  const [confirmingDelete, setConfirmingDelete] = React.useState(false)
   const [shareOpen, setShareOpen] = React.useState(false)
   const [grantsOpen, setGrantsOpen] = React.useState(false)
   // Publishing is opt-in (#71): the Share button stays visible while it is off so the dialog can
@@ -190,25 +192,8 @@ export function PageView({ pageSlug }: PageViewProps) {
       .catch(() => toast.error(t('toast.pagePreviewFailed')))
   }, [activeWorkspaceId, page, t])
 
-  const handleConfirmDelete = React.useCallback(async () => {
-    if (!activeWorkspaceId || !page) return
-    setConfirmingDelete(false)
-    try {
-      const result = await window.electronAPI.deletePage(activeWorkspaceId, page.config.slug)
-      if (result?.publicCopyMayRemain) {
-        toast.warning(t('toast.pageDeleted', { name: page.config.name }), {
-          description: t('toast.pagePublicCopyMayRemain'),
-        })
-      } else {
-        toast.success(t('toast.pageDeleted', { name: page.config.name }))
-      }
-      navigate(routes.view.pages())
-    } catch (err) {
-      toast.error(t('toast.pageDeleteFailed'), {
-        description: err instanceof Error ? err.message : String(err),
-      })
-    }
-  }, [activeWorkspaceId, page, t, navigate])
+  const handleDeleted = React.useCallback(() => navigate(routes.view.pages()), [navigate])
+  const pageDelete = usePageDelete(activeWorkspaceId, handleDeleted)
 
   // ------------------------------------------------------------------
   // Design mode: annotate the rendered page, send the comments to a new chat
@@ -272,11 +257,14 @@ export function PageView({ pageSlug }: PageViewProps) {
             ? t('pages.design.badge', { name, count: design.annotations.length })
             : t('pages.design.badgeNote', { name }),
       })
-      const session = await onCreateSession(activeWorkspaceId, {
-        name: t('pages.design.sessionName', { name }),
-        thinkingLevel: PAGE_DESIGN_THINKING_LEVEL,
-        ...(page.config.projectId ? { projectId: page.config.projectId } : {}),
-      })
+      const session = await onCreateSession(
+        activeWorkspaceId,
+        buildDesignFeedbackSessionOptions({
+          name: t('pages.design.sessionName', { name }),
+          projectId: page.config.projectId,
+          guardedModeAvailable: guardedModeAvailable,
+        }),
+      )
       onSendMessage(session.id, text, shots?.attachments.length ? shots.attachments : undefined, undefined, badges)
       design.clear()
       setDesignOn(false)
@@ -289,7 +277,7 @@ export function PageView({ pageSlug }: PageViewProps) {
       setCapturingDesign(false)
       setSendingDesign(false)
     }
-  }, [activeWorkspaceId, page, sendingDesign, design, t, onCreateSession, onSendMessage, navigate])
+  }, [activeWorkspaceId, page, sendingDesign, design, t, guardedModeAvailable, onCreateSession, onSendMessage, navigate])
   sendDesignRef.current = () => void handleSendDesign()
 
   // ------------------------------------------------------------------
@@ -350,7 +338,7 @@ export function PageView({ pageSlug }: PageViewProps) {
         onOpenFolder={handleOpenFolder}
         onRefreshPreview={handleRefreshPreview}
         onManageGrants={() => setGrantsOpen(true)}
-        onDelete={() => setConfirmingDelete(true)}
+        onDelete={() => pageDelete.start({ slug: config.slug, name: config.name, shared: Boolean(config.share) })}
         moreButtonRef={moreButtonRef}
       />
 
@@ -462,10 +450,11 @@ export function PageView({ pageSlug }: PageViewProps) {
       </div>
 
       <DeletePageDialog
-        pageName={confirmingDelete ? config.name : null}
-        shared={Boolean(config.share)}
-        onConfirm={handleConfirmDelete}
-        onCancel={() => setConfirmingDelete(false)}
+        pageName={pageDelete.pending?.name ?? null}
+        shared={pageDelete.pending?.shared}
+        publicCopyOnline={pageDelete.pending?.publicCopyOnline}
+        onConfirm={pageDelete.confirm}
+        onCancel={pageDelete.cancel}
       />
 
       <CreateGroupPopover

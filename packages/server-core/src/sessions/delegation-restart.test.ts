@@ -29,7 +29,9 @@ const TEAMS: AgentTeam[] = [
 
 type Managed = ReturnType<typeof createManagedSession>
 
-const settle = () => new Promise(resolve => setTimeout(resolve, 30))
+// Session writes fsync their file before the rename (#185), which takes tens of milliseconds on a
+// real disk, so a report that waits for its write needs more than a bare tick
+const settle = () => new Promise(resolve => setTimeout(resolve, 400))
 
 describe('delegation state across a restart (#23)', () => {
   let tmpRoot: string

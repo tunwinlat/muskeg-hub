@@ -3,8 +3,11 @@
  * a private session, over an injected unlock store and session lookup.
  */
 import { describe, expect, it } from 'bun:test'
-import { RPC_CHANNELS, type SessionEvent } from '@craft-agent/shared/protocol'
-import { PRIVATE_UNLOCK_TTL_MS, PrivateUnlockStore, type PrivateSessionRef } from './private-access'
+import { RPC_CHANNELS, type BrowserInstanceInfo, type SessionEvent } from '@craft-agent/shared/protocol'
+import {
+  LOCKED_BROWSER_BLANK, LOCKED_BROWSER_KEEP, PRIVATE_UNLOCK_TTL_MS, PrivateUnlockStore, redactBrowserPaneInfo,
+  type PrivateSessionRef,
+} from './private-access'
 import { createPrivatePushFilter, lockedSessionEvent } from './private-events'
 
 const SECRET = /SECRET/
@@ -172,5 +175,54 @@ describe('createPrivatePushFilter: other channels', () => {
 describe('lockedSessionEvent', () => {
   it('drops event types it doesn\'t know (allowlist)', () => {
     expect(lockedSessionEvent({ type: 'some_future_event', sessionId: 'priv', text: 'SECRET' } as never)).toBeNull()
+  })
+})
+
+/**
+ * Every key of `BrowserInstanceInfo`, set to something worth hiding. The `Required<...>` annotation
+ * makes this fail to compile when a key is added to the interface, so the new key lands in the
+ * fixture (and in the checks below) instead of being forgotten.
+ */
+const FULL_BROWSER_INFO: Required<BrowserInstanceInfo> = {
+  id: 'pane', url: 'https://SECRET', title: 'SECRET', favicon: 'data:SECRET', isLoading: true,
+  canGoBack: true, canGoForward: true, boundSessionId: 'priv', ownerType: 'session', ownerSessionId: 'priv',
+  isVisible: true, agentControlActive: true, themeColor: '#SECRET', workspaceId: 'ws',
+}
+
+describe('locked browser-pane info is built from an allowlist (#51)', () => {
+  const classified = new Set<string>([...LOCKED_BROWSER_KEEP, ...Object.keys(LOCKED_BROWSER_BLANK)])
+
+  it('classifies every BrowserInstanceInfo key as kept or blanked, and never both', () => {
+    expect([...classified].sort()).toEqual(Object.keys(FULL_BROWSER_INFO).sort())
+    expect(LOCKED_BROWSER_KEEP.filter(key => key in LOCKED_BROWSER_BLANK)).toEqual([])
+  })
+
+  it('outputs only kept fields (as they were) and blanked fields (at their locked value)', () => {
+    const out = redactBrowserPaneInfo(FULL_BROWSER_INFO)
+    expect(Object.keys(out).sort()).toEqual(Object.keys(FULL_BROWSER_INFO).sort())
+    for (const key of LOCKED_BROWSER_KEEP) expect(out[key]).toEqual(FULL_BROWSER_INFO[key])
+    for (const [key, value] of Object.entries(LOCKED_BROWSER_BLANK)) expect((out as unknown as Record<string, unknown>)[key]).toEqual(value)
+    expect(JSON.stringify(out)).not.toMatch(SECRET)
+  })
+
+  it('drops a field that is not on the keep-list, so a key added later is hidden by default', () => {
+    const future = { ...FULL_BROWSER_INFO, lastNavigationError: 'SECRET', pageText: 'SECRET', downloads: ['SECRET'] }
+    const out = redactBrowserPaneInfo(future as BrowserInstanceInfo)
+    expect(Object.keys(out).filter(key => !classified.has(key))).toEqual([])
+    expect(JSON.stringify(out)).not.toMatch(SECRET)
+  })
+
+  it('does not invent an optional field the pane did not have', () => {
+    const { workspaceId: _omit, ...withoutWorkspace } = FULL_BROWSER_INFO
+    expect('workspaceId' in redactBrowserPaneInfo(withoutWorkspace)).toBe(false)
+  })
+
+  it('is what a locked connection receives on the push channel, extra fields included', () => {
+    const { filter } = harness()
+    const info = { ...FULL_BROWSER_INFO, lastNavigationError: 'SECRET' }
+    const out = filter(RPC_CHANNELS.browserPane.STATE_CHANGED, [info], 'locked')
+    expect(out).toEqual([redactBrowserPaneInfo(info)])
+    expect(Object.keys(out?.[0] ?? {}).filter(key => !classified.has(key))).toEqual([])
+    expect(JSON.stringify(out)).not.toMatch(SECRET)
   })
 })

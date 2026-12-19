@@ -134,6 +134,9 @@ export function appendMessage(
     messages: [...session.messages, message],
     ...(updateTimestamp ? { lastMessageAt: Date.now() } : {}),
     ...(roleForBadge ? { lastMessageRole: roleForBadge } : {}),
+    // An error is a new failure: its id is the key a dismissal is matched against, so an earlier
+    // dismissal no longer covers it and the session shows as failed again
+    ...(message.role === 'error' ? { lastErrorMessageId: message.id } : {}),
   }
 }
 

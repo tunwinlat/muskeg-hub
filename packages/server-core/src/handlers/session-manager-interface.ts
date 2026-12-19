@@ -96,6 +96,8 @@ export interface ISessionManager {
 
   flagSession(sessionId: string): Promise<void>
   unflagSession(sessionId: string): Promise<void>
+  /** Dismiss the failed status (error as last message and/or failed delegation); `false` = nothing was failing. */
+  dismissFailedStatus(sessionId: string): Promise<{ dismissed: boolean }>
   archiveSession(sessionId: string): Promise<void>
   unarchiveSession(sessionId: string): Promise<void>
   renameSession(sessionId: string, name: string): Promise<void>
@@ -332,7 +334,7 @@ export interface ISessionManager {
    * orchestrator session exists). Throws on an unknown project or mode, or an archived project.
    * The caller broadcasts `projects:changed`.
    */
-  setProjectMode(workspaceId: string, projectSlug: string, mode: import('@craft-agent/shared/projects').ProjectMode): Promise<import('@craft-agent/shared/projects').ProjectConfig>
+  setProjectMode(workspaceId: string, projectSlug: string, mode: import('@craft-agent/shared/projects').ProjectMode, requester?: undefined, opts?: { replaceMissingOrchestrator?: boolean }): Promise<import('@craft-agent/shared/projects').ProjectConfig>
   /**
    * Bring the orchestrators of the workspace's orchestration projects to their fixed names
    * ("<Project> · Orchestrator"), e.g. after a project rename (`renamed` carries the previous project name).
@@ -341,7 +343,7 @@ export interface ISessionManager {
   syncOrchestratorNames(workspaceId: string, renamed?: { projectId: string; previousName: string }): string[]
   /** Ids of the project's delegated sessions that are still working. */
   getRunningProjectDelegations(workspaceId: string, projectId: string): string[]
-  getProviderUsage(sessionId: string): Promise<import('@craft-agent/shared/agent/provider-usage').ProviderUsage | null>
+  getProviderUsage(sessionId: string, options?: { allowSpawn?: boolean }): Promise<import('@craft-agent/shared/agent/provider-usage').ProviderUsage | null>
 
   // ---------------------------------------------------------------------------
   // Workspace

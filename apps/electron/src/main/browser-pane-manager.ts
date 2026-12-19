@@ -582,7 +582,9 @@ export class BrowserPaneManager implements IBrowserPaneManager {
         session: ses,
         contextIsolation: true,
         nodeIntegration: false,
-        sandbox: false,
+        // Sandboxed (#116): the preload only needs `electron` and is built so it requires nothing else
+        // (scripts/check-preload-sandbox.mjs).
+        sandbox: true,
       },
     })
 

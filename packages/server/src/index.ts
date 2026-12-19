@@ -47,6 +47,7 @@ import '@craft-agent/shared/config/apply-env-aliases'
 import { dirname, isAbsolute, join } from 'node:path'
 import { readFileSync, existsSync } from 'node:fs'
 import { version as packageVersion } from '../package.json'
+import { formatWebuiUrl } from './webui-url'
 import { enableDebug } from '@craft-agent/shared/utils/debug'
 import { setPowerShellValidatorRoot, assertSessionToolsZodSupport } from '@craft-agent/shared/agent'
 import { bootstrapServer, startHealthHttpServer, generateServerToken } from '@craft-agent/server-core/bootstrap'
@@ -425,14 +426,13 @@ const healthServer = await startHealthHttpServer({
   platform: instance.platform,
 })
 
-const serverProto = instance.protocol === 'wss' ? 'https' : 'http'
 console.log(`CRAFT_SERVER_URL=${instance.protocol}://${instance.host}:${instance.port}`)
 // A managed service can supply the token via a private file without journaling it.
 if (process.env.CRAFT_PRINT_SERVER_TOKEN !== '0') {
   console.log(`CRAFT_SERVER_TOKEN=${instance.token}`)
 }
 if (webuiHandler) {
-  console.log(`CRAFT_WEBUI_URL=${serverProto}://0.0.0.0:${instance.port}`)
+  console.log(`CRAFT_WEBUI_URL=${formatWebuiUrl(instance.protocol, instance.host, instance.port)}`)
 }
 
 // Block binding to a non-localhost address without TLS — tokens would be sent in cleartext.

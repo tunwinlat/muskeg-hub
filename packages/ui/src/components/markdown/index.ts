@@ -3,7 +3,8 @@
  */
 
 export { Markdown, MemoizedMarkdown, type MarkdownProps, type RenderMode, type DisablablePreviewBlock } from './Markdown'
-export { CodeBlock, InlineCode, type CodeBlockProps } from './CodeBlock'
+export { markdownPropsEqual } from './markdown-props-equal'
+export { CodeBlock, InlineCode, clearHighlightCache, type CodeBlockProps } from './CodeBlock'
 export { RunCommandProvider, useRunCommand, type RunCommandHandler } from './RunCommandContext'
 export { shellCommandFromBlock, consoleSnippetCommand } from './shell-command'
 export { preprocessLinks, detectLinks, hasLinks } from './linkify'

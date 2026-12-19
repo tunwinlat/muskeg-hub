@@ -159,6 +159,16 @@ describe('bundle-files', () => {
       expect(files[0]!.relativePath).toBe('guide.md')
     })
 
+    it('respects skipFilePrefixes option', () => {
+      writeFileSync(join(tmpDir, 'session.jsonl.corrupt-123'), 'damaged')
+      writeFileSync(join(tmpDir, 'notes.md'), '# Notes')
+
+      const files = collectDirectoryFiles(tmpDir, {
+        skipFilePrefixes: ['session.jsonl.corrupt-'],
+      })
+      expect(files.map(f => f.relativePath)).toEqual(['notes.md'])
+    })
+
     it('respects skipDirs option', () => {
       mkdirSync(join(tmpDir, 'tmp'), { recursive: true })
       mkdirSync(join(tmpDir, 'keep'), { recursive: true })

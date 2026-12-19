@@ -8,7 +8,7 @@ import { ListTodo } from 'lucide-react'
 import { cn } from '../../lib/utils'
 import { useCopyToClipboard } from '../../lib/use-copy-to-clipboard'
 import { TWEEN } from '../../motion/presets'
-import { Markdown, RunCommandProvider, useRunCommand, type FileOpenHandler } from '../markdown'
+import { MemoizedMarkdown, RunCommandProvider, useRunCommand, type FileOpenHandler } from '../markdown'
 import { type IslandTransitionConfig } from '../ui'
 import { AnnotationIslandMenu } from '../annotations/AnnotationIslandMenu'
 import {
@@ -1405,14 +1405,14 @@ export function ResponseCard({
       className={cn(ANSWER_PROSE, isPlan && 'px-4 py-3', !isSettled && hasMountedRef.current && ANSWER_BLOCK_IN)}
     >
       <div ref={contentLayerRef} className="relative">
-        <Markdown
+        <MemoizedMarkdown
           mode="minimal"
           onUrlClick={onOpenUrl}
           onFileClick={onOpenFile}
           hideFirstMermaidExpand={false}
         >
           {isSettled ? text : displayedText}
-        </Markdown>
+        </MemoizedMarkdown>
         {annotationOverlayLayer}
       </div>
     </div>

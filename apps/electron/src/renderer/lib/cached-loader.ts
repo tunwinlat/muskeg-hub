@@ -19,11 +19,13 @@
 
 import { isPrivateLockedError } from '../atoms/private-sessions'
 
-export interface CachedLoaderOptions {
+export interface CachedLoaderOptions<T = string> {
   /** Reads dispatched at the same time. Default 2 (one WebSocket carries them all, see above). */
   concurrency?: number
-  /** Cache budget in characters of the loaded strings (a data URL is ~1 byte per character). Default 64M. */
+  /** Cache budget in characters of the loaded values (a data URL is ~1 byte per character). Default 64M. */
   maxCacheChars?: number
+  /** Size of one loaded value, in the same unit as `maxCacheChars`. Default: a string's length (0 otherwise). */
+  sizeOf?: (value: T) => number
   /** How long a cached entry is served. Default 5 minutes (an agent may overwrite an image in place). */
   ttlMs?: number
   now?: () => number
@@ -31,32 +33,33 @@ export interface CachedLoaderOptions {
   onPrivateLocked?: () => void
 }
 
-export interface CachedLoader {
-  load(key: string): Promise<string>
+export interface CachedLoader<T = string> {
+  load(key: string): Promise<T>
   /** Drop every cached entry; reads in flight finish but are not cached. */
   clear(): void
   /** For tests and diagnostics. */
   stats(): { cached: number; cachedChars: number; inFlight: number; queued: number }
 }
 
-interface CacheEntry {
-  value: string
+interface CacheEntry<T> {
+  value: T
   expiresAt: number
 }
 
-export function createCachedLoader(
-  read: (key: string) => Promise<string>,
-  options: CachedLoaderOptions = {},
-): CachedLoader {
+export function createCachedLoader<T = string>(
+  read: (key: string) => Promise<T>,
+  options: CachedLoaderOptions<T> = {},
+): CachedLoader<T> {
   const concurrency = Math.max(1, options.concurrency ?? 2)
   const maxCacheChars = options.maxCacheChars ?? 64 * 1024 * 1024
   const ttlMs = options.ttlMs ?? 5 * 60_000
   const now = options.now ?? Date.now
+  const sizeOf = options.sizeOf ?? ((value: T) => (typeof value === 'string' ? value.length : 0))
 
   /** Insertion order is recency order (a hit re-inserts). */
-  const cache = new Map<string, CacheEntry>()
+  const cache = new Map<string, CacheEntry<T>>()
   let cachedChars = 0
-  const inFlight = new Map<string, Promise<string>>()
+  const inFlight = new Map<string, Promise<T>>()
   const queue: Array<() => void> = []
   let running = 0
   let generation = 0
@@ -65,14 +68,15 @@ export function createCachedLoader(
     const entry = cache.get(key)
     if (!entry) return
     cache.delete(key)
-    cachedChars -= entry.value.length
+    cachedChars -= sizeOf(entry.value)
   }
 
-  function store(key: string, value: string): void {
-    if (value.length > maxCacheChars) return
+  function store(key: string, value: T): void {
+    const size = sizeOf(value)
+    if (size > maxCacheChars) return
     drop(key)
     cache.set(key, { value, expiresAt: now() + ttlMs })
-    cachedChars += value.length
+    cachedChars += size
     for (const oldest of cache.keys()) {
       if (cachedChars <= maxCacheChars) break
       drop(oldest)
@@ -92,7 +96,7 @@ export function createCachedLoader(
     cachedChars = 0
   }
 
-  function load(key: string): Promise<string> {
+  function load(key: string): Promise<T> {
     const hit = cache.get(key)
     if (hit) {
       if (hit.expiresAt > now()) {
@@ -106,10 +110,10 @@ export function createCachedLoader(
     const pending = inFlight.get(key)
     if (pending) return pending
 
-    const promise = new Promise<string>((resolve, reject) => {
+    const promise = new Promise<T>((resolve, reject) => {
       queue.push(() => {
         const startedIn = generation
-        let request: Promise<string>
+        let request: Promise<T>
         try {
           request = Promise.resolve(read(key))
         } catch (error) {

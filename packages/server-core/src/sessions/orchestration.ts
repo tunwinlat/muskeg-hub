@@ -97,6 +97,19 @@ export interface OrchestratorRequester {
   isPrivate?: boolean
 }
 
+/**
+ * Options of a mode switch that only a user action may set. Agent tools (`create_project`, team
+ * tools) never pass them, so they can't replace a project's orchestrator chat.
+ */
+export interface SetModeOptions {
+  /**
+   * The project names an orchestrator session that can't be loaded (a damaged or lost transcript):
+   * create a new orchestrator instead of refusing. Without it, entering orchestration fails and the
+   * project config is left alone, so the lost chat is not silently replaced by an empty one.
+   */
+  replaceMissingOrchestrator?: boolean
+}
+
 export class OrchestrationError extends Error {
   constructor(message: string) {
     super(message)
@@ -200,6 +213,7 @@ export class ProjectOrchestration {
     projectIdOrSlug: string,
     mode: unknown,
     requester?: OrchestratorRequester,
+    opts?: SetModeOptions,
   ): Promise<ProjectConfig> {
     if (!isProjectMode(mode)) {
       throw new OrchestrationError(`Unknown project mode: ${JSON.stringify(mode)}. Use standard or orchestration.`)
@@ -211,16 +225,19 @@ export class ProjectOrchestration {
     const requesterKey = requester
       ? JSON.stringify([requester.permissionMode, requester.llmConnection ?? null, requester.model ?? null, requester.thinkingLevel ?? null, requester.isPrivate === true])
       : 'user'
+    // A call that may replace a lost orchestrator must not share the run of one that may not
+    const replaceMissing = opts?.replaceMissingOrchestrator === true
+    const runKey = replaceMissing ? `${requesterKey}\nreplace-missing` : requesterKey
 
     for (;;) {
       const running = this.pending.get(key)
       if (!running) break
-      if (running.mode === mode && running.requester === requesterKey) return running.promise
+      if (running.mode === mode && running.requester === runKey) return running.promise
       await running.promise.catch(() => undefined)
     }
 
-    const promise = this.applyMode(workspaceId, workspaceRootPath, project.config.slug, mode, requester)
-    this.pending.set(key, { mode, requester: requesterKey, promise })
+    const promise = this.applyMode(workspaceId, workspaceRootPath, project.config.slug, mode, requester, replaceMissing)
+    this.pending.set(key, { mode, requester: runKey, promise })
     try {
       const config = await promise
       // The mode is saved: the orchestrator's role (and what the UI offers it) may have changed
@@ -258,7 +275,9 @@ export class ProjectOrchestration {
 
   /**
    * Enter orchestration: the project's orchestrator session id, creating the session if there is
-   * none that can serve, with `mode` persisted. Concurrent callers share one creation.
+   * none that can serve, with `mode` persisted. Concurrent callers share one creation. Never
+   * replaces an orchestrator that is named but can't be loaded: that is a user decision
+   * (`setMode` with `replaceMissingOrchestrator`), so this throws an `OrchestrationError` instead.
    */
   async ensureOrchestratorSession(
     workspaceId: string,
@@ -276,6 +295,7 @@ export class ProjectOrchestration {
     slug: string,
     mode: ProjectMode,
     requester?: OrchestratorRequester,
+    replaceMissing = false,
   ): Promise<ProjectConfig> {
     // Read again inside the run: the config may have changed while this call waited
     const project = loadProject(workspaceRootPath, slug)
@@ -301,6 +321,20 @@ export class ProjectOrchestration {
       // Already this project's orchestrator in orchestration mode: nothing else to write
       if (isOrchestratorSession(config, config.orchestratorSessionId)) return config
       return updateProject(workspaceRootPath, slug, { mode: 'orchestration' })
+    }
+
+    // A named orchestrator that is not among the loaded sessions at all is not an archived, private
+    // or foreign one (those are replaced on purpose): its transcript could not be loaded, for
+    // instance after a crash. Starting a new orchestrator would orphan its delegations and bury the
+    // old chat, so only an explicit request does that.
+    if (config.orchestratorSessionId && !this.host.getSession(config.orchestratorSessionId)) {
+      if (!replaceMissing) {
+        console.warn(`[orchestration] Project "${config.slug}": orchestrator session ${config.orchestratorSessionId} could not be loaded; not starting a new one`)
+        throw new OrchestrationError(
+          `The orchestrator chat for project "${config.name}" (id ${config.orchestratorSessionId}) could not be loaded. Its files may be damaged. Start a new orchestrator explicitly to replace it.`,
+        )
+      }
+      console.warn(`[orchestration] Project "${config.slug}": replacing the orchestrator session ${config.orchestratorSessionId}, which could not be loaded, as the user asked`)
     }
 
     const created = await this.host.createSession(workspaceId, {

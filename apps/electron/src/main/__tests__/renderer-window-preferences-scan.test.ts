@@ -62,3 +62,49 @@ describe('windows that load bootstrap-preload.cjs', () => {
     expect(helper).not.toContain('sandbox: false')
   })
 })
+
+describe('every view in src/main is sandboxed (#116)', () => {
+  const files = sourceFiles(MAIN).map(path => ({ path, text: readFileSync(path, 'utf8') }))
+
+  it('no source file in main sets `sandbox` to anything but the literal `true` (so not `false`, `isDev`, `!app.isPackaged`, ...)', () => {
+    const hits = files.flatMap(({ path, text }) =>
+      codeLines(text)
+        .filter(({ line }) => /\bsandbox\s*:/.test(line) && !/\bsandbox\s*:\s*true\s*,?\s*(\/\/.*)?$/.test(line))
+        .map(({ n, line }) => `${relative(MAIN, path)}:${n}: ${line.trim()}`))
+    expect(hits).toEqual([])
+  })
+
+  /** The `webPreferences: { ... }` object literal that contains `needle`, found by brace matching. */
+  function webPreferencesAround(text: string, needle: string): string | null {
+    const at = text.indexOf(needle)
+    if (at < 0) return null
+    const start = text.lastIndexOf('webPreferences: {', at)
+    if (start < 0) return null
+    let depth = 0
+    for (let i = text.indexOf('{', start); i < text.length; i++) {
+      if (text[i] === '{') depth++
+      else if (text[i] === '}' && --depth === 0) return text.slice(start, i + 1)
+    }
+    return null
+  }
+
+  it('the browser-pane toolbar view loads its preload sandboxed, isolated and without Node', () => {
+    const manager = files.find(({ path }) => relative(MAIN, path) === 'browser-pane-manager.ts')!
+    const prefs = webPreferencesAround(manager.text, "browser-toolbar-preload.cjs")
+    expect(prefs).not.toBeNull()
+    const code = codeLines(prefs!).map(({ line }) => line)
+    // Every `sandbox:` line (comments excluded) is exactly `sandbox: true`, and there is one
+    expect(code.filter(line => /\bsandbox\s*:/.test(line)).map(line => line.trim())).toEqual(['sandbox: true,'])
+    expect(code.some(line => /\bcontextIsolation:\s*true\b/.test(line))).toBe(true)
+    expect(code.some(line => /\bnodeIntegration:\s*false\b/.test(line))).toBe(true)
+  })
+
+  it('every `new BrowserView` / `new BrowserWindow` in browser-pane-manager.ts sets sandbox: true', () => {
+    const manager = files.find(({ path }) => relative(MAIN, path) === 'browser-pane-manager.ts')!
+    const code = codeLines(manager.text).map(({ line }) => line).join('\n')
+    const constructions = code.match(/new Browser(?:View|Window)\(\{/g) ?? []
+    const sandboxed = code.match(/\bsandbox:\s*true\b/g) ?? []
+    expect(constructions.length).toBeGreaterThanOrEqual(4)
+    expect(sandboxed.length).toBeGreaterThanOrEqual(constructions.length)
+  })
+})

@@ -30,7 +30,7 @@ export { PERMISSION_MODE_CONFIG } from '@craft-agent/shared/agent/modes';
 // Thinking level types
 import type { ThinkingLevel } from '@craft-agent/shared/agent/thinking-levels';
 import type { MediaRoleChoices } from '@craft-agent/shared/media/types';
-import type { AgentTeam, AgentTeamUpdate, TeamProfileUpdate, TeamSetupInfo, TeamWorkersInfo, TeamWorkerUserUpdate } from '@craft-agent/shared/teams/types';
+import type { AgentTeam, AgentTeamUpdate, TeamMutationResult, TeamProfileUpdate, TeamSetupInfo, TeamWorkersInfo, TeamWorkerUserUpdate } from '@craft-agent/shared/teams/types';
 export type { AgentTeam, AgentTeamUpdate, TeamProfile, TeamProfileUpdate, TeamSetupInfo, SessionDelegation, SessionTeamBinding, TeamWorkersInfo, TeamWorkerUserUpdate, TeamWorker, WorkerStats, WorkerTierCheck, MemberWorkersInfo, TeamWorkersConfig } from '@craft-agent/shared/teams/types';
 export type { ThinkingLevel };
 export { THINKING_LEVELS, DEFAULT_THINKING_LEVEL } from '@craft-agent/shared/agent/thinking-levels';
@@ -253,7 +253,8 @@ export interface ElectronAPI {
   getSessions(): Promise<Session[]>
   getUnreadSummary(): Promise<UnreadSummary>
   /** Plan usage of the session's provider account (Claude/Codex), or null. */
-  getProviderUsage(sessionId: string): Promise<import('@craft-agent/shared/agent/provider-usage').ProviderUsage | null>
+  /** `allowSpawn`: an explicit request (popover open) may start a short-lived Codex reader when no recent snapshot exists. */
+  getProviderUsage(sessionId: string, options?: { allowSpawn?: boolean }): Promise<import('@craft-agent/shared/agent/provider-usage').ProviderUsage | null>
   markAllSessionsRead(workspaceId: string): Promise<void>
   getSessionMessages(sessionId: string): Promise<Session | null>
   /** One session without its messages (servers before `sessions:getMetadata` reject it). */
@@ -326,6 +327,13 @@ export interface ElectronAPI {
   importResourceToWorkspace(targetWorkspaceId: string, bundle: ResourceBundle, mode: ResourceImportMode): Promise<ResourceImportResult>
   /** Copies the local server token to the system clipboard from main. False when there is none. */
   copyServerToken(): Promise<boolean>
+  /**
+   * Linux sandbox status for App settings (#117): how this process started and whether "Always continue
+   * without the sandbox" is saved. `applicable: false` off Linux and in an unpackaged run.
+   */
+  getLinuxSandboxStatus(): Promise<import('./linux-sandbox').LinuxSandboxStatus>
+  /** Delete the saved "Always" choice. Takes no argument: the path is main's own. Applies at the next launch. */
+  revokeLinuxSandboxAlways(): Promise<import('./linux-sandbox').RevokeResult>
 
   // Remote session transfer (main-process orchestrated, supports chunked upload)
   transferSessionToWorkspace(sessionId: string, targetWorkspaceId: string, sessionIndex?: number, sessionCount?: number): Promise<{ sessionId: string }>
@@ -385,6 +393,8 @@ export interface ElectronAPI {
   // Event listeners
   onSessionEvent(callback: (event: SessionEvent) => void): () => void
   onUnreadSummaryChanged(callback: (summary: UnreadSummary) => void): () => void
+  /** A provider reported new plan usage; refetch the chip (payload: the connection slug). */
+  onProviderUsageChanged(callback: (connectionSlug: string) => void): () => void
 
   // File operations
   readFile(path: string): Promise<string>
@@ -394,6 +404,8 @@ export interface ElectronAPI {
   readFileDataUrl(path: string): Promise<string>
   /** Read an image file as a size-bounded preview data URL for lightweight thumbnail rendering. */
   readFilePreviewDataUrl(path: string, maxSize?: number): Promise<string>
+  /** Read an image as a bounded inline preview (default 720 px) with its source dimensions. */
+  readImagePreview(path: string, maxSize?: number): Promise<import('@craft-agent/shared/protocol').ImagePreviewResult>
   openFileDialog(): Promise<string[]>
   readFileAttachment(path: string): Promise<FileAttachment | null>
   /** Re-read a user-attached file by absolute path (bypasses workspace-dir validation).
@@ -596,13 +608,13 @@ export interface ElectronAPI {
   // Agent Teams (per workspace)
   listTeams(workspaceId: string): Promise<AgentTeam[]>
   getTeamSetupInfo(workspaceId: string): Promise<TeamSetupInfo>
-  saveTeam(workspaceId: string, teamSlug: string, update: AgentTeamUpdate): Promise<{ success: boolean; error?: string }>
-  deleteTeam(workspaceId: string, teamSlug: string): Promise<{ success: boolean; error?: string }>
+  saveTeam(workspaceId: string, teamSlug: string, update: AgentTeamUpdate): Promise<TeamMutationResult>
+  deleteTeam(workspaceId: string, teamSlug: string): Promise<TeamMutationResult>
   /** Creates profiles/{id}.md (id derived from name when omitted). */
-  addTeamProfile(workspaceId: string, teamSlug: string, profile: TeamProfileUpdate & { id?: string; name: string; role: string }): Promise<{ success: boolean; profileId?: string; error?: string }>
-  saveTeamProfile(workspaceId: string, teamSlug: string, profileId: string, update: TeamProfileUpdate): Promise<{ success: boolean; error?: string }>
+  addTeamProfile(workspaceId: string, teamSlug: string, profile: TeamProfileUpdate & { id?: string; name: string; role: string }): Promise<TeamMutationResult & { profileId?: string }>
+  saveTeamProfile(workspaceId: string, teamSlug: string, profileId: string, update: TeamProfileUpdate): Promise<TeamMutationResult>
   /** The lead can't be deleted (make another profile the lead first). */
-  deleteTeamProfile(workspaceId: string, teamSlug: string, profileId: string): Promise<{ success: boolean; error?: string }>
+  deleteTeamProfile(workspaceId: string, teamSlug: string, profileId: string): Promise<TeamMutationResult>
   /** Team workers (settings): every member's workers with stats, running counts and the tier check. */
   listTeamWorkers(workspaceId: string, teamSlug: string): Promise<TeamWorkersInfo>
   /** User edit of a worker file (also archive and restore through `status`); `revision` from the listing. */
@@ -805,7 +817,7 @@ export interface ElectronAPI {
   setConnectionMedia(slug: string, media: { mediaModels?: import('@craft-agent/shared/media').MediaModelDefinition[]; mediaApi?: import('@craft-agent/shared/media').MediaApiConfig }): Promise<{ success: boolean; error?: string }>
   discoverConnectionMedia(slug: string, mediaApi?: import('@craft-agent/shared/media').MediaApiConfig): Promise<{ success: boolean; models?: import('@craft-agent/shared/media').MediaModelDefinition[]; error?: string }>
   getDefaultMediaConnection(): Promise<string | null>
-  setDefaultMediaConnection(slug: string | null): Promise<{ success: boolean }>
+  setDefaultMediaConnection(slug: string | null): Promise<{ success: boolean; error?: string }>
   getDefaultThinkingLevel(): Promise<ThinkingLevel>
   setDefaultThinkingLevel(level: ThinkingLevel): Promise<{ success: boolean; error?: string }>
   /** Claude auto-compact window in tokens; null = the SDK default (the model's full window) */
@@ -826,7 +838,7 @@ export interface ElectronAPI {
   uploadProjectAsset(workspaceId: string, projectSlug: string, input: { filename: string; base64?: string; text?: string; sourcePath?: string }): Promise<import('@craft-agent/shared/projects/types').ProjectAsset>
   deleteProjectAsset(workspaceId: string, projectSlug: string, filename: string): Promise<void>
   /** Switch a project between 'standard' and 'orchestration'. Entering orchestration ensures a live orchestrator session. */
-  setProjectMode(workspaceId: string, projectSlug: string, mode: import('@craft-agent/shared/projects/types').ProjectMode): Promise<import('@craft-agent/shared/projects/types').ProjectConfig>
+  setProjectMode(workspaceId: string, projectSlug: string, mode: import('@craft-agent/shared/projects/types').ProjectMode, opts?: { replaceMissingOrchestrator?: boolean }): Promise<import('@craft-agent/shared/projects/types').ProjectConfig>
   /** The project's STATE.md ledger (read-only). `markdown` is null when the project has none yet or it can't be read safely. Refetch on mount and after the orchestrator's turn; there is no change event. */
   getProjectState(workspaceId: string, projectIdOrSlug: string): Promise<{ markdown: string | null }>
   onProjectsChanged(callback: (workspaceId: string, projects: unknown) => void): () => void
@@ -837,7 +849,11 @@ export interface ElectronAPI {
   createPage(workspaceId: string, input: import('@craft-agent/shared/pages/types').CreatePageInput): Promise<import('@craft-agent/shared/pages/types').PageConfig>
   /** Optional fields (projectId, description, refresh) accept explicit null = clear (undefined is dropped by the JSON transport). */
   updatePage(workspaceId: string, pageSlug: string, patch: import('@craft-agent/shared/pages/types').UpdatePagePatch): Promise<import('@craft-agent/shared/pages/types').PageConfig>
-  deletePage(workspaceId: string, pageSlug: string): Promise<{ publicCopyMayRemain: boolean }>
+  /**
+   * A published page whose public copy cannot be removed is kept and the call rejects with
+   * PAGE_PUBLIC_COPY_STILL_ONLINE; pass `{ force: true }` to delete it anyway.
+   */
+  deletePage(workspaceId: string, pageSlug: string, options?: { force?: boolean }): Promise<{ publicCopyMayRemain: boolean }>
   getPageContent(workspaceId: string, pageSlug: string): Promise<{ content: string | null; contentDigest?: string }>
   setPageContent(workspaceId: string, pageSlug: string, content: string): Promise<import('@craft-agent/shared/pages/types').PageConfig>
   getPageData(workspaceId: string, pageSlug: string): Promise<import('@craft-agent/shared/pages/types').PageDataSnapshot | null>

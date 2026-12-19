@@ -236,15 +236,18 @@ export function registerPagesHandlers(server: RpcServer, deps: HandlerDeps): voi
   })
 
   // Delete a page (content, data, and grants go with the folder). A published
-  // page is unpublished first (best effort) so the public copy does not
-  // silently outlive the local page — deletePageWithUnpublish is shared
-  // verbatim with the delete_page session tool.
-  server.handle(RPC_CHANNELS.pages.DELETE, async (_ctx, workspaceId: string, pageSlug: string) => {
+  // page is unpublished first so the public copy does not silently outlive the
+  // local page — deletePageWithUnpublish is shared with the delete_page session
+  // tool. When the unpublish fails the page and its management key are kept and
+  // the call rejects with PAGE_PUBLIC_COPY_STILL_ONLINE, so the UI can ask the
+  // user; only an explicit `options.force === true` deletes anyway.
+  server.handle(RPC_CHANNELS.pages.DELETE, async (_ctx, workspaceId: string, pageSlug: string, options?: { force?: boolean }) => {
     const workspace = getWorkspaceByNameOrId(workspaceId)
     if (!workspace) throw new Error(`Workspace not found: ${workspaceId}`)
     const { deletePageWithUnpublish } = await import('@craft-agent/shared/pages')
     const { publicCopyMayRemain } = await deletePageWithUnpublish(workspace.rootPath, workspace.id, pageSlug, {
       log: (message: string) => log.warn(message),
+      keepPageIfUnpublishFails: options?.force !== true,
     })
     deps.sessionManager.notifyConfigFileChange(workspace.rootPath, `pages/${pageSlug}/page.json`)
     await broadcastChanged(workspaceId, workspace.rootPath)
@@ -273,10 +276,12 @@ export function registerPagesHandlers(server: RpcServer, deps: HandlerDeps): voi
   server.handle(RPC_CHANNELS.pages.GROUP_COMMAND, async (_ctx, workspaceId: string, command: PageGroupCommand) => {
     const workspace = getWorkspaceByNameOrId(workspaceId)
     if (!workspace) throw new Error(`Workspace not found: ${workspaceId}`)
-    const { runPageGroupCommand } = await import('@craft-agent/shared/pages')
-    const { groups } = runPageGroupCommand(workspace.rootPath, command)
+    const { runPageGroupCommand, parsePageGroupCommand } = await import('@craft-agent/shared/pages')
+    // The payload is untyped at runtime: refuse a malformed one with a clean error.
+    const checked = parsePageGroupCommand(command)
+    const { groups } = runPageGroupCommand(workspace.rootPath, checked)
     pushTyped(server, RPC_CHANNELS.pages.GROUPS_CHANGED, { to: 'workspace', workspaceId }, workspaceId, groups)
-    log.info(`Page groups: ${command.type} in ${workspaceId} (${groups.length} groups)`)
+    log.info(`Page groups: ${checked.type} in ${workspaceId} (${groups.length} groups)`)
     return groups
   })
 
