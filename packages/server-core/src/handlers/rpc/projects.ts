@@ -14,6 +14,7 @@ export const HANDLED_CHANNELS = [
   RPC_CHANNELS.projects.UPLOAD_ASSET,
   RPC_CHANNELS.projects.DELETE_ASSET,
   RPC_CHANNELS.projects.SET_MODE,
+  RPC_CHANNELS.projects.REPLACE_ORCHESTRATOR,
   RPC_CHANNELS.projects.GET_STATE,
 ] as const
 
@@ -120,6 +121,36 @@ export function registerProjectsHandlers(server: RpcServer, deps: HandlerDeps): 
     )
     await broadcastChanged(workspaceId, workspace.rootPath)
     log.info(`Project ${projectSlug} mode → ${updated.mode ?? 'standard'}`)
+    return updated
+  })
+
+  // Move the project's orchestrator to a new chat: "Switch provider…" (a connection is chosen) or "Start
+  // fresh orchestrator" (none: the previous connection, model and thinking level carry over). The old chat is
+  // archived. User action only (no agent tool reaches this). Every field is untrusted input.
+  server.handle(RPC_CHANNELS.projects.REPLACE_ORCHESTRATOR, async (
+    _ctx,
+    workspaceId: string,
+    projectSlug: string,
+    opts?: import('@craft-agent/shared/projects').ReplaceOrchestratorOptions,
+  ) => {
+    const workspace = getWorkspaceByNameOrId(workspaceId)
+    if (!workspace) throw new Error(`Workspace not found: ${workspaceId}`)
+    if (typeof projectSlug !== 'string' || !projectSlug) throw new Error('Project not found')
+    if (opts !== undefined && opts !== null && (typeof opts !== 'object' || Array.isArray(opts))) throw new Error('Invalid options.')
+    const text = (value: unknown, label: string): string | undefined => {
+      if (value === undefined || value === null) return undefined
+      if (typeof value !== 'string') throw new Error(`Invalid ${label}.`)
+      return value
+    }
+    // Only a literal `true` asks for the handoff note; a thinking level is checked by the server against the known levels
+    const updated = await deps.sessionManager.replaceProjectOrchestrator(workspace.id, projectSlug, {
+      llmConnection: text(opts?.llmConnection, 'LLM connection'),
+      model: text(opts?.model, 'model'),
+      thinkingLevel: (opts?.thinkingLevel ?? undefined) as import('@craft-agent/shared/projects').ReplaceOrchestratorOptions['thinkingLevel'],
+      handoff: opts?.handoff === true,
+    })
+    await broadcastChanged(workspaceId, workspace.rootPath)
+    log.info(`Project ${projectSlug} orchestrator → ${updated.orchestratorSessionId}`)
     return updated
   })
 

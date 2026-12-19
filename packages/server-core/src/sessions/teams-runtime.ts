@@ -295,7 +295,7 @@ export const MAX_REPORT_CHARS = 12_000
 const INVISIBLE_CHARS = /[\u00AD\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF]/g
 
 /** NFKC (folds fullwidth and other compatibility forms to ASCII) and no invisible characters. */
-function foldReportText(text: string): string {
+export function foldReportText(text: string): string {
   return text.normalize('NFKC').replace(INVISIBLE_CHARS, '')
 }
 

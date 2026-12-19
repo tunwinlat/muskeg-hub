@@ -12,6 +12,7 @@ export type {
   ProjectPromptContext,
   ProjectMode,
   ProjectOrchestrationSettings,
+  ReplaceOrchestratorOptions,
 } from './types.ts';
 
 export {
