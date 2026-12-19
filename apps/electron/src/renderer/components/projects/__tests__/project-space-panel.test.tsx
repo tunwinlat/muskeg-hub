@@ -109,14 +109,37 @@ describe('ProjectSpacePanel (orchestration mode)', () => {
   })
 
   it('A16: no (or archived) orchestrator: command bar with Chat | Map disabled and the Start orchestrator empty state', async () => {
-    for (const sessions of [[], [{ ...ORCH, isArchived: true }]]) {
-      const html = await renderPanel(project(), sessions)
+    // No orchestrator named at all, or one that is loaded but archived (the server may replace it).
+    const cases: [ProjectConfig, SessionMeta[]][] = [
+      [project({ orchestratorSessionId: undefined }), []],
+      [project(), [{ ...ORCH, isArchived: true }]],
+    ]
+    for (const [p, sessions] of cases) {
+      const html = await renderPanel(p, sessions)
       expect(html).toContain('>Acme Website</h1>')
       expect(html).toContain('Start orchestrator')
+      expect(html).not.toContain('role="alert"')
       expect((html.match(/aria-pressed="false" disabled=""/g) ?? []).length).toBe(2)
       expect(html).not.toContain('data-testid="chat-page"')
       expect(html).not.toContain('aria-label="Active teams"')
     }
+  })
+
+  it('lost orchestrator: the project names one that is not loaded, so an alert offers a new one instead of Start orchestrator', async () => {
+    const html = await renderPanel(project(), [])
+    expect(html).toContain('>Acme Website</h1>')
+    expect(html).toContain('role="alert"')
+    expect(html).toContain('couldn’t be loaded')
+    expect(html).toContain('Start a new orchestrator')
+    expect(html).not.toContain('>Start orchestrator<')
+    expect(html).not.toContain('data-testid="chat-page"')
+  })
+
+  it('lost orchestrator with a team session open: a compact alert above the team chat', async () => {
+    const html = await renderPanel(project(), [qa], 's-qa')
+    expect(html).toContain('role="alert"')
+    expect(html).toContain('Start a new orchestrator')
+    expect(html).toContain('data-session="s-qa"')
   })
 
   it('S9: a private orchestrator is treated as no orchestrator', async () => {

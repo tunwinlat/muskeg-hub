@@ -112,11 +112,72 @@ describe('ProjectOrchestration', () => {
     expect(created).toHaveLength(2)
   })
 
-  it('replaces an orchestrator whose session was deleted', async () => {
-    const p = project()
-    await orch.setMode(WS, root, p.slug, 'orchestration')
-    sessions.delete('orch_1')
-    expect((await orch.setMode(WS, root, p.slug, 'orchestration')).orchestratorSessionId).toBe('orch_2')
+  describe('an orchestrator whose session cannot be loaded (issue #185)', () => {
+    const lose = async () => {
+      const p = project()
+      await orch.setMode(WS, root, p.slug, 'orchestration')
+      await orch.setMode(WS, root, p.slug, 'standard')
+      sessions.delete('orch_1') // the transcript is gone: nothing loads under that id
+      return p
+    }
+
+    it('refuses to create a new orchestrator and leaves the project config alone', async () => {
+      const p = await lose()
+      const before = JSON.stringify(loadProject(root, p.slug)!.config)
+      let error: unknown
+      await orch.setMode(WS, root, p.slug, 'orchestration').catch(e => { error = e })
+      expect(error).toBeInstanceOf(OrchestrationError)
+      expect((error as Error).message).toBe(
+        `The orchestrator chat for project "Atlas" (id orch_1) could not be loaded. Its files may be damaged. Start a new orchestrator explicitly to replace it.`,
+      )
+      expect(created).toHaveLength(1) // only the original one
+      expect(JSON.stringify(loadProject(root, p.slug)!.config)).toBe(before)
+    })
+
+    it('ensureOrchestratorSession (agent tools) never replaces it either', async () => {
+      const p = await lose()
+      await expect(orch.ensureOrchestratorSession(WS, root, p.slug, { permissionMode: 'ask' })).rejects.toBeInstanceOf(OrchestrationError)
+      expect(created).toHaveLength(1)
+      expect(loadProject(root, p.slug)!.config.orchestratorSessionId).toBe('orch_1')
+    })
+
+    it('replaceMissingOrchestrator: true creates a new one and records it', async () => {
+      const p = await lose()
+      const config = await orch.setMode(WS, root, p.slug, 'orchestration', undefined, { replaceMissingOrchestrator: true })
+      expect(config).toMatchObject({ mode: 'orchestration', orchestratorSessionId: 'orch_2' })
+      expect(created).toHaveLength(2)
+      expect(loadProject(root, p.slug)!.config.orchestratorSessionId).toBe('orch_2')
+    })
+
+    it('only a literal true counts, and a refusing call does not share a run with a replacing one', async () => {
+      const p = await lose()
+      const results = await Promise.allSettled([
+        orch.setMode(WS, root, p.slug, 'orchestration'),
+        orch.setMode(WS, root, p.slug, 'orchestration', undefined, { replaceMissingOrchestrator: true }),
+      ])
+      expect(results[0]!.status).toBe('rejected')
+      expect(results[1]!.status).toBe('fulfilled')
+      expect(created).toHaveLength(2)
+    })
+
+    it('leaving orchestration is not blocked by it', async () => {
+      const p = project()
+      await orch.setMode(WS, root, p.slug, 'orchestration')
+      sessions.delete('orch_1')
+      expect((await orch.setMode(WS, root, p.slug, 'standard')).mode).toBe('standard')
+    })
+
+    it('a project that never had an orchestrator still gets one', async () => {
+      const p = project()
+      expect((await orch.setMode(WS, root, p.slug, 'orchestration')).orchestratorSessionId).toBe('orch_1')
+    })
+
+    it('an archived orchestrator is still replaced without the option (deliberate)', async () => {
+      const p = project()
+      await orch.setMode(WS, root, p.slug, 'orchestration')
+      sessions.set('orch_1', { ...sessions.get('orch_1')!, isArchived: true })
+      expect((await orch.setMode(WS, root, p.slug, 'orchestration')).orchestratorSessionId).toBe('orch_2')
+    })
   })
 
   it('coalesces concurrent calls into one orchestrator', async () => {

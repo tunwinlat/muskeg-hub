@@ -1,8 +1,8 @@
-import { existsSync, readFileSync, statSync, writeFileSync, unlinkSync, mkdtempSync, renameSync } from 'fs';
+import { existsSync, readFileSync, statSync, writeFileSync, unlinkSync, mkdtempSync } from 'fs';
 import { extname, basename, resolve, join, relative, sep } from 'path';
 import { execSync } from 'child_process';
 import { tmpdir } from 'os';
-import { randomBytes } from 'crypto';
+import { atomicWriteFileSyncDurable } from './atomic-replace.ts';
 
 /**
  * Strip UTF-8 BOM (Byte Order Mark) from a string.
@@ -31,23 +31,20 @@ export function readJsonFileSync<T = unknown>(filePath: string): T {
 
 /**
  * Atomically write a file by writing to a temp file then renaming.
- * This prevents partial writes from corrupting the file on crash/interrupt.
- * Uses write-to-temp-then-rename pattern which is atomic on POSIX systems.
+ * This prevents partial writes from corrupting the file on crash/interrupt: the target keeps its
+ * previous contents until the rename replaces it in one step, and is never deleted first. The temp
+ * file is fsynced before the rename and a rename Windows refuses (EPERM/EBUSY/EACCES) is retried
+ * briefly; see `utils/atomic-replace.ts`. The replacement keeps the target's permission bits (a 0600
+ * file stays 0600 under any umask); `options.mode` is the mode of a file that doesn't exist yet. A
+ * symlink as target is replaced by a regular file (with the mode of a new file): the file it points
+ * to is never written or read, so a planted link can't redirect a write.
  */
-export function atomicWriteFileSync(filePath: string, data: string): void {
+export function atomicWriteFileSync(filePath: string, data: string, options: { mode?: number } = {}): void {
   // Unique temp name per write: a fixed `${filePath}.tmp` lets two concurrent
   // writers to the same target (e.g. a page's refresh script and a host one-shot
   // both regenerating snapshot.json) clobber each other's temp mid-rename,
   // producing a torn/empty file or ENOENT. pid + random keeps them disjoint.
-  const tmpPath = `${filePath}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
-  try {
-    writeFileSync(tmpPath, data);
-    renameSync(tmpPath, filePath);
-  } catch (error) {
-    // Clean up temp file if rename failed
-    try { unlinkSync(tmpPath); } catch {}
-    throw error;
-  }
+  atomicWriteFileSyncDurable(filePath, data, { uniqueTmp: true, mode: options.mode });
 }
 
 export interface FileAttachment {

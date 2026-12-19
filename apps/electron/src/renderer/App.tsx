@@ -39,6 +39,7 @@ import { coerceInputText } from './lib/input-text'
 import { getSessionsToRefreshAfterStaleReconnect, refreshSessionWithRetry, type SessionRefreshResult } from './lib/reconnect-recovery'
 import { formatSessionLoadFailure, shouldTreatSessionLoadFailureAsTransportFallback } from './lib/session-load'
 import { createKeyedBatcher } from './lib/project-move'
+import { dismissFailedStatus } from './lib/failed-status'
 import { extractWorkspaceSlugFromPath } from '@craft-agent/shared/utils/workspace-slug'
 import { DEFAULT_THINKING_LEVEL } from '@craft-agent/shared/agent/thinking-levels'
 import { initRendererPerf } from './lib/perf'
@@ -63,7 +64,8 @@ import {
   type BackgroundTask,
 } from '@/atoms/sessions'
 import { isPrivateLockedError, isPrivateUnlockedFor, privateUnlockedWorkspacesAtom, withoutWorkspaces } from '@/atoms/private-sessions'
-import { fileDataUrlLoader, rethrowReportingPrivateLock, setPrivateLockedFileHandler } from '@/lib/file-loaders'
+import { buildSendAttachments } from '@/lib/send-attachments'
+import { fileDataUrlLoader, loadInlineImage, rethrowReportingPrivateLock, setPrivateLockedFileHandler } from '@/lib/file-loaders'
 import { sourcesAtom } from '@/atoms/sources'
 import { skillsAtom } from '@/atoms/skills'
 import {
@@ -86,6 +88,7 @@ import {
 import { useLinkInterceptor, type FilePreviewState } from '@/hooks/useLinkInterceptor'
 import { useTransportConnectionState } from '@/hooks/useTransportConnectionState'
 import { useStaleSessionRecovery } from '@/hooks/useStaleSessionRecovery'
+import { addCreatedSessionFromMetadata, isSessionOnScreen, refreshOffScreenSessionMetadata } from './lib/background-session-refresh'
 import { TransportConnectionBanner, shouldShowTransportConnectionBanner } from '@/components/app-shell/TransportConnectionBanner'
 import { FileLinkActionMenu } from '@/components/app-shell/FileLinkActionMenu'
 import {
@@ -745,10 +748,19 @@ export default function App() {
     }
   }, [store, syncSessionOptionsFromSession, reconcilePermissionModeState, windowWorkspaceId, windowRemoteWorkspaceId])
 
+  // Sessions no panel shows refresh from metadata only: no transcript fetch in the background (#104)
+  const refreshOffScreenSession = useCallback((sessionId: string) => refreshOffScreenSessionMetadata(store, sessionId, {
+    fetchMetadata: (id) => window.electronAPI.getSessionMetadata(id),
+    onNoLongerProcessing: clearStreamingState,
+  }), [store, clearStreamingState])
+  const isSessionShown = useCallback((sessionId: string) => isSessionOnScreen(store, sessionId), [store])
+
   // Stale session watchdog — catches stuck sessions that the reconnect protocol misses
   const { trackSessionActivity } = useStaleSessionRecovery({
     store,
     refreshSessionFromServer,
+    refreshOffScreenSession,
+    isSessionOnScreen: isSessionShown,
   })
 
   const DRAFT_SAVE_DEBOUNCE_MS = 500
@@ -1091,15 +1103,11 @@ export default function App() {
 
       // Session lifecycle events are handled explicitly (not by the agent event processor).
       if (event.type === 'session_created') {
-        window.electronAPI.getSessionMessages(sessionId)
+        // Metadata only: a branch or import announces a session with a whole transcript, and this
+        // window may never open it (#104). Messages load when a panel shows it.
+        addCreatedSessionFromMetadata(store, sessionId, (id) => window.electronAPI.getSessionMetadata(id))
           .then((createdSession: Session | null) => {
             if (createdSession) {
-              const existingMeta = store.get(sessionMetaMapAtom).has(sessionId)
-              if (existingMeta) {
-                replaceLoadedSession(createdSession)
-              } else {
-                addSession(createdSession)
-              }
               syncSessionOptionsFromSession(createdSession)
               return
             }
@@ -1389,6 +1397,17 @@ export default function App() {
     window.electronAPI.sessionCommand(sessionId, { type: 'unflag' })
   }, [updateSessionById])
 
+  /**
+   * Dismiss a session's "failed" status (the error message stays in the chat). The dismissal shows
+   * at once; the server records it and pushes the stored one in `session_metadata_changed`.
+   */
+  const handleDismissFailedStatus = useCallback((sessionId: string) => {
+    dismissFailedStatus(sessionId, {
+      update: updateSessionById,
+      send: (id, command) => window.electronAPI.sessionCommand(id, command),
+    })
+  }, [updateSessionById])
+
   const handleArchiveSession = useCallback((sessionId: string) => {
     updateSessionById(sessionId, { isArchived: true, archivedAt: Date.now() })
     window.electronAPI.sessionCommand(sessionId, { type: 'archive' })
@@ -1496,28 +1515,11 @@ export default function App() {
         // - Others: Use original FileAttachment
         // - All: Include storedPath so agent knows where files are stored
         // - Resized images: Use resizedBase64 instead of original large base64
-        processedAttachments = await Promise.all(
-          successfulAttachments.map(async (att, i) => {
-            const stored = storedAttachments?.[i]
-            if (!stored) {
-              console.error(`Missing stored attachment at index ${i}`)
-              return att // Fall back to original
-            }
-            // Include storedPath and markdownPath for all attachment types
-            // Agent will use Read tool to access text/office files via these paths
-            // If image was resized/normalized, use the stored base64 + mimeType for Claude API
-            return {
-              ...att,
-              storedPath: stored.storedPath,
-              markdownPath: stored.markdownPath,
-              // Reflect any server-side normalization (e.g. HEIC/HEIF → JPEG) so the
-              // model receives a supported media type instead of silently dropping the image.
-              mimeType: stored.mimeType,
-              // Use resized/normalized base64 when the store produced one
-              base64: stored.resizedBase64 ?? att.base64,
-            }
-          })
-        )
+        // The stored copies lose resizedBase64 here (it is only model input), so the optimistic
+        // message and the payload below stay small
+        const built = buildSendAttachments(successfulAttachments, storedAttachments)
+        processedAttachments = built.modelInput
+        storedAttachments = built.stored
       }
 
       // Step 3: Extract badges from mentions (sources/skills) with embedded icons
@@ -1599,17 +1601,20 @@ export default function App() {
       // Private and locked for this connection (e.g. the unlock expired): lock it here too, so
       // the locked view and PIN prompt replace the chat (#14)
       if (isPrivateLockedError(error)) store.set(markSessionPrivateLockedAtom, sessionId)
+      const errorMessageId = generateMessageId()
       updateSessionById(sessionId, (s) => ({
         isProcessing: false,
         messages: [
           ...s.messages,
           {
-            id: generateMessageId(),
+            id: errorMessageId,
             role: 'error' as const,
             content: `Failed to send message: ${error instanceof Error ? error.message : 'Unknown error'}`,
             timestamp: Date.now()
           }
-        ]
+        ],
+        lastMessageRole: 'error' as const,
+        lastErrorMessageId: errorMessageId,
       }))
     }
   }, [sessionOptions, updateSessionById, skills, sources, windowWorkspaceId, store])
@@ -2042,6 +2047,7 @@ export default function App() {
     onUnflagSession: handleUnflagSession,
     onArchiveSession: handleArchiveSession,
     onUnarchiveSession: handleUnarchiveSession,
+    onDismissFailedStatus: handleDismissFailedStatus,
     onMarkSessionRead: handleMarkSessionRead,
     onMarkSessionUnread: handleMarkSessionUnread,
     onSetActiveViewingSession: handleSetActiveViewingSession,
@@ -2087,6 +2093,7 @@ export default function App() {
     handleUnflagSession,
     handleArchiveSession,
     handleUnarchiveSession,
+    handleDismissFailedStatus,
     handleMarkSessionRead,
     handleMarkSessionUnread,
     handleSetActiveViewingSession,
@@ -2122,6 +2129,8 @@ export default function App() {
     // Read file as data URL (used by image-preview blocks)
     // Cached, deduped and limited to a few reads at a time; PRIVATE_LOCKED locks Private here (#101)
     onReadFileDataUrl: (path: string) => fileDataUrlLoader.load(path),
+    // Inline transcript images: bounded preview for raster files, full-size fallback
+    onReadInlineImage: loadInlineImage,
     // Read file as binary Uint8Array (used by PDF preview blocks)
     onReadFileBinary: (path: string) => window.electronAPI.readFileBinary(path).catch(rethrowReportingPrivateLock),
     // Reveal a file in the system file manager (Finder on macOS, Explorer on Windows, etc.)
@@ -2130,6 +2139,8 @@ export default function App() {
     },
     // Platform-specific file manager name for UI labels
     fileManagerName: getFileManagerName(),
+    // The desktop CSP has no remote media-src: video links open in the system browser. The Web UI plays them inline.
+    playRemoteMediaInline: isWebUI,
     // Hide/show macOS traffic lights when fullscreen overlays are open
     onSetTrafficLightsVisible: (visible: boolean) => {
       window.electronAPI.setTrafficLightsVisible(visible)

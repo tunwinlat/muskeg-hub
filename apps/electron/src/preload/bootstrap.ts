@@ -139,6 +139,9 @@ const crafty: CraftyApi = {
 ;(api as ElectronAPI).importResourceToWorkspace = (targetWorkspaceId, bundle, mode) =>
   ipcRenderer.invoke('server:importResourceToWorkspace', targetWorkspaceId, bundle, mode)
 ;(api as ElectronAPI).copyServerToken = () => ipcRenderer.invoke('server:copyServerToken')
+// Linux sandbox status and "revoke Always" (#117): fixed channels, nothing is passed to main
+;(api as ElectronAPI).getLinuxSandboxStatus = () => ipcRenderer.invoke('linuxSandbox:getStatus')
+;(api as ElectronAPI).revokeLinuxSandboxAlways = () => ipcRenderer.invoke('linuxSandbox:revokeAlways')
 ;(api as ElectronAPI).transferSessionToWorkspace = (sessionId: string, targetWorkspaceId: string, sessionIndex?: number, sessionCount?: number) =>
   ipcRenderer.invoke('session:transferToWorkspace', sessionId, targetWorkspaceId, sessionIndex, sessionCount)
 ;(api as ElectronAPI).onTransferProgress = (cb: (progress: { sessionIndex: number; sessionCount: number; chunkSent: number; chunkTotal: number }) => void) => {

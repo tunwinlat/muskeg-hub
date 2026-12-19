@@ -22,7 +22,7 @@ import {
   statSync,
   unlinkSync,
 } from 'fs';
-import { readdir, unlink } from 'fs/promises';
+import { readdir } from 'fs/promises';
 import { join, basename } from 'path';
 import { getWorkspaceSessionsPath } from '../workspaces/storage.ts';
 import { generateUniqueSessionId } from './slug-generator.ts';
@@ -44,6 +44,7 @@ import { getStatusCategory } from '../statuses/storage.ts';
 import { readSessionHeader, readSessionHeaderAsync, readSessionJsonl } from './jsonl.ts';
 import { mapWithConcurrency } from '../utils/async.ts';
 import { sessionPersistenceQueue } from './persistence-queue.ts';
+import { recoverSessionFolder, recoverSessionFolderAsync } from './recovery.ts';
 
 // Re-export types for convenience
 export type { SessionConfig } from './types.ts';
@@ -376,12 +377,9 @@ export function listSessions(workspaceRootPath: string): SessionMetadata[] {
       const sessionDir = join(sessionsDir, sessionId);
       const jsonlFile = join(sessionDir, 'session.jsonl');
 
-      // Clean up orphaned .tmp files from crashed atomic writes.
-      // These are harmless but waste disk space.
-      const tmpFile = jsonlFile + '.tmp';
-      if (existsSync(tmpFile)) {
-        try { unlinkSync(tmpFile); } catch { /* ignore */ }
-      }
+      // A crashed atomic write can leave a temp file, sometimes the only copy of the transcript:
+      // recover it (or set it aside), never just delete it.
+      recoverSessionFolder(sessionDir);
 
       if (existsSync(jsonlFile)) {
         const header = readSessionHeader(jsonlFile);
@@ -433,8 +431,9 @@ export async function listSessionsAsync(
     const sessionDir = join(sessionsDir, sessionId);
     const jsonlFile = join(sessionDir, 'session.jsonl');
 
-    // Clean up orphaned .tmp files from crashed atomic writes (best-effort).
-    await unlink(jsonlFile + '.tmp').catch(() => { /* usually absent */ });
+    // A crashed atomic write can leave a temp file, sometimes the only copy of the transcript:
+    // recover it (or set it aside), never just delete it. Healthy folders cost two stat calls.
+    await recoverSessionFolderAsync(sessionDir);
 
     // existsSync is metadata-only (no hydration); a dir without a jsonl is an
     // empty session folder, not a skip. The read itself handles eviction/errors.

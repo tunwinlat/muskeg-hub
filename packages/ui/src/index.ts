@@ -22,6 +22,7 @@ export {
   PlatformProvider,
   usePlatform,
   type PlatformActions,
+  type InlineImage,
   type PlatformProviderProps,
   ShikiThemeProvider,
   useShikiTheme,
@@ -71,7 +72,9 @@ export {
 export {
   Markdown,
   MemoizedMarkdown,
+  markdownPropsEqual,
   CodeBlock,
+  clearHighlightCache,
   InlineCode,
   CollapsibleMarkdownProvider,
   useCollapsibleMarkdown,
@@ -291,6 +294,9 @@ export {
 
 // Turn utilities (pure functions)
 export * from './components/chat/turn-utils'
+export { computeHasUserTurnAfter, computeIsLastResponse, reuseUnchangedTurns } from './components/chat/turn-sharing'
+export * from './components/chat/team-report'
+export { TeamReportCard, type TeamReportCardProps } from './components/chat/TeamReportCard'
 
 // Icons
 export {

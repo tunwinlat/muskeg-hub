@@ -191,6 +191,8 @@ export type TeamDelegationReport = {
   startedAt: number;
   updatedAt: number;
   summary?: string;
+  /** status is 'failed' and the user dismissed it in the UI. It still failed: this only says the user looked at it. */
+  dismissed?: boolean;
 });
 
 /** Agent Teams tools (list/assign/delegate/handover/check/read), provided by the session manager. */

@@ -20,7 +20,8 @@ import type { LocalModelSubmitData } from '@/components/onboarding/LocalModelSte
 import type { ApiKeySubmitData } from '@/components/apisetup'
 import type { CustomEndpointConfig } from '@config/llm-connections'
 import type { SetupNeeds, LlmConnectionSetup, ClaudeOAuthIdentityDto } from '../../shared/types'
-import { signOutOfNativeCodex } from '@/lib/native-codex-auth'
+import i18n from 'i18next'
+import { runNativeCodexSignIn, signOutOfNativeCodex } from '@/lib/native-codex-auth'
 
 interface UseOnboardingOptions {
   /** Called when onboarding is complete */
@@ -613,10 +614,10 @@ export function useOnboarding({
         // Re-authenticate: a failed sign-out must not fall through to START_OAUTH, which would
         // see the old account still signed in and report success without a new sign-in.
         if (options?.signOutCodexFirst) {
-          const signOut = await signOutOfNativeCodex(window.electronAPI)
+          const signOut = await signOutOfNativeCodex(window.electronAPI, i18n.t('onboarding.credentials.codexSignOutFallback'))
           if (!isCurrent()) return
           if (!signOut.ok) {
-            setState(s => ({ ...s, credentialStatus: 'error', errorMessage: `Could not sign out of ChatGPT: ${signOut.error}` }))
+            setState(s => ({ ...s, credentialStatus: 'error', errorMessage: i18n.t('onboarding.credentials.codexSignOutFailed', { error: signOut.error }) }))
             return
           }
         }
@@ -625,18 +626,20 @@ export function useOnboarding({
         })
         codexSignInActiveRef.current = true
         try {
-          const result = await window.electronAPI.startCodexOAuth()
-          if (!isCurrent()) return
+          const outcome = await runNativeCodexSignIn(window.electronAPI, {
+            isCurrent,
+            // The server created the connection: refresh the list now, don't wait for the watcher.
+            onConnectionSaved: () => onConfigSaved?.(),
+            messages: {
+              signInFailed: i18n.t('onboarding.credentials.codexSignInFailed'),
+              notReady: i18n.t('onboarding.credentials.codexNotReady'),
+            },
+          })
+          if (!outcome) return
           codexSignInActiveRef.current = false
-          if (!result.success) {
-            setState(s => ({ ...s, credentialStatus: 'error', errorMessage: result.error || 'Codex sign-in failed' }))
-            return
-          }
-          const test = await window.electronAPI.testLlmConnection(result.connectionSlug ?? 'chatgpt-codex-native')
-          if (!isCurrent()) return
-          setState(s => test.success
+          setState(s => outcome.ok
             ? { ...s, credentialStatus: 'success', step: 'complete' }
-            : { ...s, credentialStatus: 'error', errorMessage: test.error || 'Codex is not ready on this server' })
+            : { ...s, credentialStatus: 'error', errorMessage: outcome.error })
         } finally {
           cleanup()
           if (isCurrent()) {
@@ -708,7 +711,7 @@ export function useOnboarding({
         errorMessage: error instanceof Error ? error.message : 'OAuth failed',
       }))
     }
-  }, [state.apiSetupMethod, saveAndValidateConnection, editingSlug, existingSlugs])
+  }, [state.apiSetupMethod, saveAndValidateConnection, editingSlug, existingSlugs, onConfigSaved])
 
   // Map ProviderChoice → ApiSetupMethod and navigate to the right step
   const handleSelectProvider = useCallback((choice: ProviderChoice) => {

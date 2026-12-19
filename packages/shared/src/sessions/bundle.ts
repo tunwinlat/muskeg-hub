@@ -30,9 +30,11 @@ const SKIP_DIRS = new Set(['tmp'])
 
 /**
  * Files to skip when collecting session files for export.
- * session.jsonl is in the bundle as structured data.
+ * session.jsonl is in the bundle as structured data. Its temp files and the damaged copies
+ * startup recovery sets aside (`session.jsonl.corrupt-*`) are never part of it.
  */
-const SKIP_SESSION_FILES = new Set(['session.jsonl', 'session.jsonl.tmp'])
+const SKIP_SESSION_FILES = new Set(['session.jsonl', 'session.jsonl.tmp', 'session.jsonl.header.tmp'])
+const SKIP_SESSION_FILE_PREFIXES = ['session.jsonl.corrupt-']
 
 /**
  * Dispatch mode determines how the imported session relates to the original.
@@ -106,6 +108,7 @@ export function serializeSession(
   const files = collectDirectoryFiles(sessionDir, {
     skipDirs: SKIP_DIRS,
     skipFiles: SKIP_SESSION_FILES,
+    skipFilePrefixes: SKIP_SESSION_FILE_PREFIXES,
   })
 
   // Validate total bundle size

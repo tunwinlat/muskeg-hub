@@ -16,6 +16,8 @@ import { PlatformProvider, type PlatformActions } from '../../context'
 import { TurnCard } from './TurnCard'
 import { UserMessageBubble } from './UserMessageBubble'
 import { SystemMessage } from './SystemMessage'
+import { TeamReportCard } from './TeamReportCard'
+import { normalizeTeamReportMeta } from './team-report'
 import {
   groupMessagesByTurn,
   storedToMessage,
@@ -161,6 +163,15 @@ export function SessionViewer({
             <div className={cn(CHAT_LAYOUT.maxWidth, "mx-auto", CHAT_LAYOUT.containerPadding, CHAT_LAYOUT.messageSpacing)}>
             {turns.map((turn, index) => {
               if (turn.type === 'user') {
+                // Injected by the team runtime, not typed by the user: a card, never the user's bubble
+                const report = normalizeTeamReportMeta(turn.message.teamReport)
+                if (report) {
+                  return (
+                    <div key={turn.message.id} className={CHAT_LAYOUT.userMessagePadding}>
+                      <TeamReportCard content={turn.message.content} report={report} />
+                    </div>
+                  )
+                }
                 return (
                   <div key={turn.message.id} className={CHAT_LAYOUT.userMessagePadding}>
                     <UserMessageBubble

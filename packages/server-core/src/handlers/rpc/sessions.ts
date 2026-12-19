@@ -241,10 +241,10 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
     return sessionManager.getUnreadSummary()
   })
 
-  server.handle(RPC_CHANNELS.sessions.GET_PROVIDER_USAGE, async (ctx, sessionId: string) => {
+  server.handle(RPC_CHANNELS.sessions.GET_PROVIDER_USAGE, async (ctx, sessionId: string, options?: { allowSpawn?: boolean }) => {
     if (typeof sessionId !== 'string' || !sessionId) return null
     guardSession(ctx, sessionId)
-    return sessionManager.getProviderUsage(sessionId)
+    return sessionManager.getProviderUsage(sessionId, { allowSpawn: options?.allowSpawn === true })
   })
 
   server.handle(RPC_CHANNELS.sessions.MARK_ALL_READ, async (_ctx, workspaceId: string) => {
@@ -476,6 +476,9 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
         return sessionManager.markSessionRead(sessionId)
       case 'markUnread':
         return sessionManager.markSessionUnread(sessionId)
+      case 'dismissFailedStatus':
+        // Not in COMMANDS_ALLOWED_WHILE_PRIVATE_LOCKED: a locked connection never sees a private session as failed
+        return sessionManager.dismissFailedStatus(sessionId)
       case 'setActiveViewing':
         // Track which session user is actively viewing (for unread state machine)
         return sessionManager.setActiveViewingSession(sessionId, command.workspaceId)

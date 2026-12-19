@@ -23,11 +23,16 @@ import { MAPPED_VIEW_TEAM_IDLE_HIDE_MS } from '@craft-agent/shared/projects/type
 import { isProjectScoped } from '@craft-agent/shared/projects/visibility'
 import type { AgentTeam, SessionDelegation } from '@craft-agent/shared/teams/types'
 import type { CostMeta, CostRollup } from '@craft-agent/shared/teams/cost'
+import { isDelegationFailureDismissed } from '@craft-agent/shared/sessions/failed-dismissal'
 import type { SessionMeta } from '@/atoms/sessions'
 import { lastActivityOf } from '@/utils/project-space'
 import { buildDelegationRows, humanizeSlug, type DelegatedSession } from '../teams/chat/team-chat-helpers'
 
-export type MappedNodeState = 'needs-input' | 'working' | 'failed' | 'needs-review' | 'stopped' | 'idle'
+/**
+ * `failed-dismissed`: a delegation that failed and the user dismissed (the failure may not be a failure
+ * of the work). It still reads as failed, muted, but waits on nobody: no attention, no pinning.
+ */
+export type MappedNodeState = 'needs-input' | 'working' | 'failed' | 'failed-dismissed' | 'needs-review' | 'stopped' | 'idle'
 
 /**
  * Separator in the key of an assignment node (`${teamSlug}#${leadSessionId}`). A team slug
@@ -70,6 +75,11 @@ export interface MappedNode {
   currentTaskFull?: string
   /** The node's newest session: what click/Enter opens */
   latestSessionId?: string
+  /**
+   * Set while the node is `failed` through its own newest session (a team that only shows a member's
+   * failure has none): the session "Dismiss failed status" acts on.
+   */
+  dismissSessionId?: string
   /** Members only: the session that started the newest session (the lead, or the orchestrator). */
   ownerSessionId?: string
   /**
@@ -181,7 +191,7 @@ const titleOf = (d: SessionDelegation): string => oneLine(d.title || d.task || '
 
 function sessionState(s: DelegatedSession, hasPendingPrompt?: (id: string) => boolean): MappedNodeState {
   if (hasPendingPrompt?.(s.id)) return 'needs-input'
-  if (s.delegation.status === 'failed') return 'failed'
+  if (s.delegation.status === 'failed') return isDelegationFailureDismissed(s) ? 'failed-dismissed' : 'failed'
   if (s.isProcessing || s.delegation.status === 'running') return 'working'
   if (s.delegation.status === 'stopped') return 'stopped'
   if (s.sessionStatus === 'needs-review') return 'needs-review'
@@ -190,7 +200,7 @@ function sessionState(s: DelegatedSession, hasPendingPrompt?: (id: string) => bo
 
 /** Higher = shown first when a node stands for several sessions. */
 const STATE_RANK: Record<MappedNodeState, number> = {
-  'needs-input': 5, working: 4, failed: 3, 'needs-review': 2, stopped: 1, idle: 0,
+  'needs-input': 5, working: 4, failed: 3, 'needs-review': 2, stopped: 1, 'failed-dismissed': 1, idle: 0,
 }
 
 const newestFirst = (a: DelegatedSession, b: DelegatedSession) =>
@@ -221,8 +231,8 @@ function nodeFromSessions(
     if ((st === 'needs-input' || st === 'needs-review') && STATE_RANK[st] > STATE_RANK[state]) state = st
   }
   const running = latestState === 'working' || latestState === 'needs-input'
-  const current = latest && (running || latestState === 'failed')
-    ? (latestState === 'failed' ? (latest.delegation.summary || titleOf(latest.delegation)) : titleOf(latest.delegation))
+  const current = latest && (running || isFailedState(latestState))
+    ? (isFailedState(latestState) ? (latest.delegation.summary || titleOf(latest.delegation)) : titleOf(latest.delegation))
     : ''
   const listed = running ? sorted.filter(s => s !== latest) : sorted
   return {
@@ -230,6 +240,7 @@ function nodeFromSessions(
     state,
     ...(current ? { currentTask: oneLine(current), currentTaskFull: current } : {}),
     ...(latest ? { latestSessionId: latest.id } : {}),
+    ...(latest && latestState === 'failed' ? { dismissSessionId: latest.id } : {}),
     ...(kind === 'member' && latest?.parentSessionId ? { ownerSessionId: latest.parentSessionId } : {}),
     lastActiveAt: sessions.reduce((m, s) => Math.max(m, lastActivityOf(s)), 0),
     recent: listed.slice(0, MAX_RECENT_TASKS).map(s => ({
@@ -252,17 +263,21 @@ function assignmentNode(
   hasPendingPrompt?: (id: string) => boolean,
 ): MappedNode {
   const state = sessionState(lead, hasPendingPrompt)
-  const task = state === 'failed' ? (lead.delegation.summary || titleOf(lead.delegation)) : titleOf(lead.delegation)
+  const task = isFailedState(state) ? (lead.delegation.summary || titleOf(lead.delegation)) : titleOf(lead.delegation)
   return {
     key, kind: 'team', name, ...extra,
     state,
     ...(task ? { currentTask: oneLine(task), currentTaskFull: task } : {}),
     latestSessionId: lead.id,
+    ...(state === 'failed' ? { dismissSessionId: lead.id } : {}),
     lastActiveAt: lastActivityOf(lead),
     recent: [],
     moreTasks: 0,
   }
 }
+
+/** Failed, dismissed or not: the node says why it failed. */
+const isFailedState = (state: MappedNodeState): boolean => state === 'failed' || state === 'failed-dismissed'
 
 /** Members and teams that wait on the user, even though their newest session finished. */
 function waitsOnUser(state: MappedNodeState): boolean {
@@ -326,7 +341,7 @@ export function visibleWorkers(
   const sorted = [...member.workers].sort((a, b) => (rank(b) - rank(a)) || (b.lastActiveAt - a.lastActiveAt) || a.key.localeCompare(b.key))
   const running = sorted.filter(w => w.state === 'working' || w.state === 'needs-input')
   const pinned = sorted.filter(w => w.state === 'failed' || w.state === 'needs-review')
-  const idle = opts.showIdle ? sorted.filter(w => (w.state === 'idle' || w.state === 'stopped') && opts.now - w.lastActiveAt <= idleMs) : []
+  const idle = opts.showIdle ? sorted.filter(w => (w.state === 'idle' || w.state === 'stopped' || w.state === 'failed-dismissed') && opts.now - w.lastActiveAt <= idleMs) : []
   return {
     nodes: [...running.slice(0, MAX_RUNNING_WORKER_NODES), ...pinned, ...idle],
     moreRunning: Math.max(0, running.length - MAX_RUNNING_WORKER_NODES),
@@ -472,6 +487,8 @@ export function buildMappedTree(input: BuildMappedTreeInput): MappedTree {
         kind: 'team',
         teamSlug: slug,
         state,
+        // A failure lifted from a member is dismissed on the member's own card
+        ...(state !== node.state ? { dismissSessionId: undefined } : {}),
         // A delivered assignment is "Delivered", not a bare "Idle" (a failed or awaiting-review one keeps its real state)
         ...(lead?.delegation.status === 'delivered' && state === 'idle' ? { outcome: 'delivered' as const } : {}),
         startedAt: allSessions.reduce((m, s) => Math.min(m, s.delegation.startedAt), Number.POSITIVE_INFINITY),
@@ -664,7 +681,7 @@ export function stateChanges(prev: ReadonlyMap<string, StateSnapshotEntry> | und
   const out: StateChange[] = []
   for (const [key, entry] of next) {
     const before = prev.get(key)
-    if (before ? (before.state !== entry.state || before.outcome !== entry.outcome) : entry.state !== 'idle') {
+    if (before ? (before.state !== entry.state || before.outcome !== entry.outcome) : (entry.state !== 'idle' && entry.state !== 'failed-dismissed')) {
       out.push({
         key, name: entry.name, state: entry.state,
         ...(entry.outcome ? { outcome: entry.outcome } : {}),

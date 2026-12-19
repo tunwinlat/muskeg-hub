@@ -58,6 +58,7 @@ import { PromptBuilder } from './core/prompt-builder.ts';
 import { PathProcessor } from './core/path-processor.ts';
 import { ConfigWatcherManager, type ConfigWatcherManagerCallbacks } from './core/config-watcher-manager.ts';
 import { UsageTracker, type UsageUpdate } from './core/usage-tracker.ts';
+import type { ProviderUsage } from './provider-usage.ts';
 import { PrerequisiteManager } from './core/prerequisite-manager.ts';
 
 // Automation system for agent events
@@ -279,6 +280,8 @@ export abstract class BaseAgent implements AgentBackend {
   onDebug: ((message: string) => void) | null = null;
   onSourceActivationRequest: SourceActivationCallback | null = null;
   onUsageUpdate: ((update: UsageUpdate) => void) | null = null;
+  /** Called when the provider reports new plan usage (Claude rate_limit_event, Codex rateLimits/updated). */
+  onProviderUsageChanged: ((usage: ProviderUsage) => void) | null = null;
   onBackendAuthRequired: ((reason: string) => void) | null = null;
   onSpawnSession: ((request: SpawnSessionRequest) => Promise<SpawnSessionResult>) | null = null;
 

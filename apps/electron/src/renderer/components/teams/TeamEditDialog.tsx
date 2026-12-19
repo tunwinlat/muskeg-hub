@@ -11,7 +11,6 @@ import type { AgentTeam } from '@craft-agent/shared/teams/types'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
-import { Label } from '@/components/ui/label'
 import {
   Select,
   SelectContent,
@@ -27,8 +26,11 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { ChangedOnDiskBanner } from './ChangedOnDiskBanner'
-import { diffTeamDraft, toTeamDraft, type TeamDraft } from './editor-drafts'
+import { diffTeamDraft, teamProblems, toTeamDraft, type TeamDraft } from './editor-drafts'
 import { sameFields, useEditSnapshot } from './edit-snapshot'
+import { clampIcon } from './icon-input'
+import { failureText } from './team-messages'
+import { Field, requiredHint } from './form-controls'
 
 export function TeamEditDialog({
   open,
@@ -50,7 +52,9 @@ export function TeamEditDialog({
   // Portal the lead select into the dialog so it layers above the panel (see ProfileEditor)
   const [selectPortal, setSelectPortal] = React.useState<HTMLDivElement | null>(null)
 
-  const canSave = draft.name.trim().length > 0 && !saving
+  const problems = teamProblems(draft)
+  const canSave = problems.length === 0 && !saving
+  const saveHintId = React.useId()
 
   const save = async () => {
     if (!canSave) return
@@ -59,7 +63,7 @@ export function TeamEditDialog({
     setSaving(true)
     try {
       const result = await window.electronAPI.saveTeam(workspaceId, team.slug, update)
-      if (!result?.success) throw new Error(result?.error || t('teams.saveFailed', 'Could not save'))
+      if (!result?.success) throw new Error(failureText(t, result, t('teams.saveFailed', 'Could not save')))
       toast.success(t('teams.teamSaved', 'Team saved'))
       onOpenChange(false)
     } catch (err) {
@@ -91,35 +95,39 @@ export function TeamEditDialog({
           onSubmit={(e) => { e.preventDefault(); void save() }}
         >
           <div className="grid grid-cols-[4.5rem_minmax(0,1fr)] gap-3">
-            <div className="space-y-1.5">
-              <Label className="text-label-sm font-medium text-secondary">{t('teams.icon', 'Icon')}</Label>
+            <Field label={t('teams.icon', 'Icon')}>
+              {({ id }) => (
+                <Input
+                  id={id}
+                  value={draft.icon}
+                  onChange={(e) => setDraft(d => ({ ...d, icon: clampIcon(e.target.value) }))}
+                  placeholder="🛡️"
+                  className="text-center"
+                />
+              )}
+            </Field>
+            <Field label={t('teams.name', 'Name')} required>
+              {({ id }) => (
+                <Input id={id} value={draft.name} onChange={(e) => setDraft(d => ({ ...d, name: e.target.value }))} aria-required="true" />
+              )}
+            </Field>
+          </div>
+
+          <Field label={t('teams.description', 'Description')}>
+            {({ id }) => (
               <Input
-                value={draft.icon}
-                onChange={(e) => setDraft(d => ({ ...d, icon: e.target.value }))}
-                placeholder="🛡️"
-                maxLength={8}
-                className="text-center"
+                id={id}
+                value={draft.description}
+                onChange={(e) => setDraft(d => ({ ...d, description: e.target.value }))}
+                placeholder={t('teams.teamDescriptionPlaceholder', 'What this team does')}
               />
-            </div>
-            <div className="space-y-1.5">
-              <Label className="text-label-sm font-medium text-secondary">{t('teams.name', 'Name')}</Label>
-              <Input value={draft.name} onChange={(e) => setDraft(d => ({ ...d, name: e.target.value }))} />
-            </div>
-          </div>
+            )}
+          </Field>
 
-          <div className="space-y-1.5">
-            <Label className="text-label-sm font-medium text-secondary">{t('teams.description', 'Description')}</Label>
-            <Input
-              value={draft.description}
-              onChange={(e) => setDraft(d => ({ ...d, description: e.target.value }))}
-              placeholder={t('teams.teamDescriptionPlaceholder', 'What this team does')}
-            />
-          </div>
-
-          <div className="space-y-1.5">
-            <Label className="text-label-sm font-medium text-secondary">{t('teams.lead', 'Team lead')}</Label>
+          <Field label={t('teams.lead', 'Team lead')}>
+            {({ id }) => (
             <Select value={draft.lead} onValueChange={(lead) => setDraft(d => ({ ...d, lead }))}>
-              <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+              <SelectTrigger id={id} className="w-full"><SelectValue placeholder={t('teams.leadPlaceholder', 'Select a lead')} /></SelectTrigger>
               <SelectContent container={selectPortal}>
                 {team.profiles.map(p => (
                   <SelectItem key={p.id} value={p.id}>{p.icon ? `${p.icon} ` : ''}{p.name}</SelectItem>
@@ -129,24 +137,30 @@ export function TeamEditDialog({
                 )}
               </SelectContent>
             </Select>
-          </div>
+            )}
+          </Field>
 
-          <div className="space-y-1.5">
-            <Label className="text-label-sm font-medium text-secondary">{t('teams.charter', 'Charter')}</Label>
-            <Textarea
-              value={draft.charter}
-              onChange={(e) => setDraft(d => ({ ...d, charter: e.target.value }))}
-              placeholder={t('teams.charterPlaceholder', 'Mission, how the team works, hand-off norms…')}
-              className="min-h-40 max-h-[50dvh] font-mono text-label-sm md:text-label-sm"
-            />
-          </div>
+          <Field label={t('teams.charter', 'Charter')}>
+            {({ id }) => (
+              <Textarea
+                id={id}
+                value={draft.charter}
+                onChange={(e) => setDraft(d => ({ ...d, charter: e.target.value }))}
+                placeholder={t('teams.charterPlaceholder', 'Mission, how the team works, hand-off norms…')}
+                className="min-h-40 max-h-[50dvh] font-mono text-label-sm md:text-label-sm"
+              />
+            )}
+          </Field>
         </form>
 
-        <div className="flex justify-end gap-2 border-t border-separator px-5 py-3">
+        <div className="flex items-center justify-end gap-2 border-t border-separator px-5 py-3">
+          {problems.length > 0 && (
+            <p id={saveHintId} className="mr-auto min-w-0 text-label-sm text-tertiary">{requiredHint(t, problems)}</p>
+          )}
           <Button type="button" variant="secondary" onClick={() => onOpenChange(false)} disabled={saving}>
             {t('teams.cancel', 'Cancel')}
           </Button>
-          <Button type="submit" form="team-edit-form" disabled={!canSave}>
+          <Button type="submit" form="team-edit-form" disabled={!canSave} aria-describedby={problems.length > 0 ? saveHintId : undefined}>
             {t('teams.save', 'Save')}
           </Button>
         </div>

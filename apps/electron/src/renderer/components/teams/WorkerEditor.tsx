@@ -17,7 +17,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { useAvailablePermissionModes } from '@/hooks/useAvailablePermissionModes'
-import { Field, ChipPicker } from './ProfileEditor'
+import { Field, ChipPicker } from './form-controls'
 import { ChangedOnDiskBanner } from './ChangedOnDiskBanner'
 import { sameFields, useEditSnapshot } from './edit-snapshot'
 import { formatAge } from './chat/team-chat-helpers'
@@ -42,7 +42,7 @@ export interface WorkerEditorProps {
 }
 
 export function WorkerEditor({ open, onOpenChange, workspaceId, teamSlug, member, worker, setupInfo, onSaved }: WorkerEditorProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const [portal, setPortal] = React.useState<HTMLDivElement | null>(null)
   const live = React.useMemo(() => toWorkerDraft(worker), [worker])
   const { original, draft, setDraft, changedOnDisk, reload, keepEditing } = useEditSnapshot<WorkerDraft>(open, live, sameFields)
@@ -105,49 +105,64 @@ export function WorkerEditor({ open, onOpenChange, workspaceId, teamSlug, member
           className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 pb-5"
           onSubmit={(e) => { e.preventDefault(); void save() }}
         >
-          <Field label={t('teams.name', 'Name')}>
-            <Input value={draft.name} onChange={(e) => set('name', toSingleLine(e.target.value))} maxLength={WORKER_FIELD_LIMITS.name + 20} aria-invalid={problems.includes('name-required') || problems.includes('name-too-long')} />
+          <Field label={t('teams.name', 'Name')} required>
+            {({ id }) => (
+              <Input id={id} value={draft.name} onChange={(e) => set('name', toSingleLine(e.target.value))} maxLength={WORKER_FIELD_LIMITS.name + 20} aria-required="true" aria-invalid={problems.includes('name-required') || problems.includes('name-too-long')} />
+            )}
           </Field>
 
-          <Field label={t('teams.workers.editor.scope', 'Scope')} hint={t('teams.workers.editor.scopeHint', 'One or two sentences: the mechanical work this worker takes.')}>
-            <Input value={draft.scope} onChange={(e) => set('scope', toSingleLine(e.target.value))} maxLength={WORKER_FIELD_LIMITS.scope + 20} aria-invalid={problems.includes('scope-required') || problems.includes('scope-too-long')} />
+          <Field label={t('teams.workers.editor.scope', 'Scope')} hint={t('teams.workers.editor.scopeHint', 'One or two sentences: the mechanical work this worker takes.')} required>
+            {({ id, describedBy }) => (
+              <Input id={id} aria-describedby={describedBy} value={draft.scope} onChange={(e) => set('scope', toSingleLine(e.target.value))} maxLength={WORKER_FIELD_LIMITS.scope + 20} aria-required="true" aria-invalid={problems.includes('scope-required') || problems.includes('scope-too-long')} />
+            )}
           </Field>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <Field label={t('teams.workers.editor.mode', 'Permission mode')} hint={t('teams.workers.editor.modeHint', 'The most it may run in. It is lowered to the member\'s mode and the team ceiling at every start.')}>
-              <Select value={draft.permissionMode} onValueChange={(v) => { if (v) set('permissionMode', v as PermissionMode) }}>
-                <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
-                <SelectContent container={portal}>
-                  {modes.map(m => <SelectItem key={m} value={m}>{t(`mode.${m}`, m)}</SelectItem>)}
-                </SelectContent>
-              </Select>
+              {({ id, describedBy }) => (
+                <Select value={draft.permissionMode} onValueChange={(v) => { if (v) set('permissionMode', v as PermissionMode) }}>
+                  <SelectTrigger id={id} aria-describedby={describedBy} className="w-full"><SelectValue /></SelectTrigger>
+                  <SelectContent container={portal}>
+                    {modes.map(m => <SelectItem key={m} value={m}>{t(`mode.${m}`, m)}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              )}
             </Field>
             <Field label={t('teams.workers.editor.returns', 'Returns')} hint={t('teams.workers.editor.returnsHint', 'The shape of its result.')}>
-              <Select value={draft.returns} onValueChange={(v) => { if (v) set('returns', v as WorkerReturnKind) }}>
-                <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
-                <SelectContent container={portal}>
-                  {RETURN_KINDS.map(k => <SelectItem key={k} value={k}>{t(`teams.workers.returns.${k}`, k)}</SelectItem>)}
-                </SelectContent>
-              </Select>
+              {({ id, describedBy }) => (
+                <Select value={draft.returns} onValueChange={(v) => { if (v) set('returns', v as WorkerReturnKind) }}>
+                  <SelectTrigger id={id} aria-describedby={describedBy} className="w-full"><SelectValue /></SelectTrigger>
+                  <SelectContent container={portal}>
+                    {RETURN_KINDS.map(k => <SelectItem key={k} value={k}>{t(`teams.workers.returns.${k}`, k)}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              )}
             </Field>
           </div>
 
-          <Field label={t('teams.sources', 'Sources')} hint={t('teams.workers.editor.sourcesHint', 'Only sources the member itself has.')}>
-            <ChipPicker
-              options={sourceOptions}
-              selected={draft.sources}
-              onChange={(value) => set('sources', value)}
-              emptyText={t('teams.workers.editor.noSources', 'The member has no sources to share.')}
-            />
+          <Field label={t('teams.sources', 'Sources')} hint={t('teams.workers.editor.sourcesHint', 'Only sources the member itself has.')} group>
+            {({ labelId, describedBy }) => (
+              <ChipPicker
+                labelledBy={labelId}
+                describedBy={describedBy}
+                options={sourceOptions}
+                selected={draft.sources}
+                onChange={(value) => set('sources', value)}
+                emptyText={t('teams.workers.editor.noSources', 'The member has no sources to share.')}
+              />
+            )}
           </Field>
 
           <Field label={t('teams.instructions', 'Instructions')}>
-            <Textarea
-              value={draft.instructions}
-              onChange={(e) => set('instructions', e.target.value)}
-              className="min-h-40 max-h-[50dvh] font-mono text-label-sm md:text-label-sm"
-              aria-invalid={problems.includes('instructions-too-long')}
-            />
+            {({ id }) => (
+              <Textarea
+                id={id}
+                value={draft.instructions}
+                onChange={(e) => set('instructions', e.target.value)}
+                className="min-h-40 max-h-[50dvh] font-mono text-label-sm md:text-label-sm"
+                aria-invalid={problems.includes('instructions-too-long')}
+              />
+            )}
           </Field>
 
           {saveError && (
@@ -170,7 +185,7 @@ export function WorkerEditor({ open, onOpenChange, workspaceId, teamSlug, member
               ) : (
                 <ul className="space-y-1.5">
                   {changesNewestFirst(worker.changes).map((c, i) => {
-                    const age = formatAge(now - Date.parse(c.at))
+                    const age = formatAge(now - Date.parse(c.at), i18n.language)
                     return (
                       <li key={`${c.at}-${i}`} className="text-label-sm">
                         <span className="text-tertiary">

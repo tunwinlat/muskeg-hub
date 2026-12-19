@@ -5,6 +5,8 @@
 # (which must be this repository's Latest release) and checks the result:
 # - Linux: the AppImage run through a real FUSE mount (libfuse2, never extract-and-run), in-place
 #   update, relaunch, data, What's New, "up to date", kill switch.
+# - Linux stock host (#129): to_version's AppImage launched directly on a host with FUSE 3 and no
+#   libfuse2 (Ubuntu 24.04 as most users have it). Fails if it needs libfuse.so.2.
 # - Windows: NSIS install (one-click UI and silent /S), "Restart to update", relaunch, data,
 #   What's New, "up to date", kill switch.
 # Run it after publishing a release (from_tag = the previous release), or in a throwaway rehearsal
@@ -32,6 +34,7 @@ on:
         options:
           - all
           - linux
+          - linux-stock-host
           - windows
 
 permissions:
@@ -50,7 +53,7 @@ env:
 jobs:
   linux:
     name: Linux AppImage (${{ matrix.os }})
-    if: inputs.platforms != 'windows'
+    if: inputs.platforms == 'all' || inputs.platforms == 'linux'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     strategy:
@@ -77,8 +80,9 @@ jobs:
 
       # libfuse2 on purpose (#90): from_tag is the PREVIOUS release, and until a release built with
       # the static type-2 runtime is the previous one its AppImage has the legacy runtime, which dlopens
-      # libfuse.so.2. The new-runtime check (no libfuse2) is in linux-sandbox.yml. Drop libfuse2 here
-      # once from_tag is always a static-runtime release.
+      # libfuse.so.2. The no-libfuse2 launch of to_version's AppImage is the next job ("Linux AppImage on
+      # a stock host", #129), and linux-sandbox.yml builds and launches one without libfuse2 too. Drop
+      # libfuse2 here once from_tag is always a static-runtime release.
       - name: Install libfuse2 and Xvfb
         run: |
           set -euo pipefail
@@ -105,9 +109,51 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
+  linux-stock-host:
+    name: Linux AppImage on a stock host (ubuntu-24.04, no libfuse2)
+    if: inputs.platforms == 'all' || inputs.platforms == 'linux' || inputs.platforms == 'linux-stock-host'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout (verification scripts only)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/release/verify
+
+      # to_version's AppImage: the one a new user downloads. Only step with a token.
+      - name: Fetch to_version's AppImage (only step with a token)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$REPO" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || { echo "::error::bad REPO '$REPO'"; exit 2; }
+          [[ "$TO_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::bad to_version '$TO_VERSION' (want X.Y.Z)"; exit 2; }
+          mkdir -p "$RUNNER_TEMP/dl"
+          gh release download "v$TO_VERSION" --repo "$REPO" --dir "$RUNNER_TEMP/dl" --pattern Muskeg-Hub-x86_64.AppImage --pattern SHA256SUMS
+          cd "$RUNNER_TEMP/dl"
+          grep -F ' Muskeg-Hub-x86_64.AppImage' SHA256SUMS | sha256sum -c -
+          chmod +x Muskeg-Hub-x86_64.AppImage
+
+      # FUSE 3 and /dev/fuse yes, libfuse2 no (purged if the image has it, then asserted absent).
+      - name: Make the runner a stock host (fuse3, no libfuse2)
+        run: bash scripts/release/verify/linux-stock-host-setup.sh
+
+      - name: Launch the AppImage directly (no extract-and-run)
+        run: bash scripts/release/verify/linux-stock-host.sh "$RUNNER_TEMP/dl/Muskeg-Hub-x86_64.AppImage" "$RUNNER_TEMP/evidence"
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: evidence-linux-stock-host
+          path: ${{ runner.temp }}/evidence/
+          if-no-files-found: warn
+          retention-days: 30
+
   windows:
     name: Windows NSIS (${{ matrix.install }} install, ${{ matrix.os }})
-    if: inputs.platforms != 'linux'
+    if: inputs.platforms == 'all' || inputs.platforms == 'windows'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     strategy:
