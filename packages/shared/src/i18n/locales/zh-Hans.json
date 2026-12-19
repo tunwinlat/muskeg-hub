@@ -2527,7 +2527,7 @@
   "teams.profileDescriptionPlaceholder": "用一句话描述此档案的专长",
   "teams.profileSaved": "档案已保存",
   "teams.reload": "重新加载",
-  "teams.report.aria": "来自 {{who}} 的{{title}}：{{outcome}}。并非你所写。",
+  "teams.report.aria": "来自 {{who}} 的{{title}}：{{outcome}}。这不是你写的。",
   "teams.report.from": "{{name}}（{{role}}，{{team}}）",
   "teams.report.open": "打开会话",
   "teams.report.outcome.delivered": "已交付",
