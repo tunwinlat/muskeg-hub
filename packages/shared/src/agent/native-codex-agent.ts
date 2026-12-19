@@ -53,9 +53,9 @@ import { CodexRpcError } from './backend/codex/app-server-client.ts';
 import { CRAFT_CALL_TOOL, CodexTurnEventMapper, fromCodexToolName, tokenTotals, type CodexTokenTotals } from './backend/codex/event-mapper.ts';
 import { getCraftMcpBridgePath, MUSKEG_MCP_SECRET_ENV, MUSKEG_MCP_SERVER_NAME, CraftCodexMcpServer, defaultCraftMcpRuntimeDirs, fromMuskegMcpToolName, toMuskegMcpToolName } from './backend/codex/mcp-server.ts';
 import { unwrapShellCommand } from './backend/codex/command-unwrap.ts';
-import { NATIVE_CODEX_MODEL_PREFIX, NATIVE_CODEX_THREAD_CONFIG, readNativeCodexUsage, startCodexSessionClient } from './backend/codex/session-client.ts';
+import { NATIVE_CODEX_MODEL_PREFIX, NATIVE_CODEX_THREAD_CONFIG, startCodexSessionClient } from './backend/codex/session-client.ts';
 import { enforceCraftRules } from './backend/codex/setup.ts';
-import { codexRateLimitsToUsage, type ProviderUsage } from './provider-usage.ts';
+import { CODEX_USAGE_TTL_MS, codexRateLimitsToUsage, sameProviderUsage, type ProviderUsage } from './provider-usage.ts';
 import { hasMediaModels } from '../media/service.ts';
 import { codexRuntimeStale, shouldRestartCodexRuntime, type CodexRuntimeShape } from './backend/codex/runtime-restart.ts';
 import { getNativeCodexHost, nativeCodexSessionHost } from './backend/codex/session-runtime.ts';
@@ -606,6 +606,8 @@ export class NativeCodexAgent extends BaseAgent {
   /** Codex model slug → supported efforts; '' → the account default model. */
   private modelEfforts?: Promise<Map<string, string[]>>;
   private rateLimits?: CodexRateLimits;
+  /** When `rateLimits` was last reported by the runtime (epoch ms). */
+  private rateLimitsAt = 0;
   private readonly undeliveredSteers: PendingSteer[] = [];
 
   constructor(config: BackendConfig) {
@@ -933,19 +935,40 @@ export class NativeCodexAgent extends BaseAgent {
     return this.rateLimits;
   }
 
-  /** Account usage windows: live from the running app-server, else a short-lived read. */
-  async getProviderUsage(): Promise<ProviderUsage | null> {
+  /** The runtime's last reported rate limits as usage (stamped with when they were reported). */
+  private usageSnapshot(): ProviderUsage | null {
+    return this.rateLimits ? codexRateLimitsToUsage(this.rateLimits, this.rateLimitsAt) : null;
+  }
+
+  private setRateLimits(limits: CodexRateLimits): void {
+    const before = this.usageSnapshot();
+    this.rateLimits = limits;
+    this.rateLimitsAt = Date.now();
+    const after = this.usageSnapshot();
+    if (after && !sameProviderUsage(before, after)) this.onProviderUsageChanged?.(after);
+  }
+
+  /** Whether a running app-server can be asked for the account's rate limits right now. */
+  hasLiveProviderUsage(): boolean {
+    return !!this.client && !this.client.isClosed;
+  }
+
+  /**
+   * Account usage windows. Prefers the snapshot the runtime last pushed (`account/rateLimits/updated`);
+   * with `probe` and an already running app-server, a snapshot older than {@link CODEX_USAGE_TTL_MS}
+   * is refreshed. Never starts a runtime: an idle agent without a snapshot has no usage to report
+   * (the host decides whether to start a short-lived reader on an explicit request).
+   */
+  async getProviderUsage(options: { probe?: boolean } = {}): Promise<ProviderUsage | null> {
+    const snapshot = this.usageSnapshot();
     const client = this.client;
-    if (client && !client.isClosed) {
-      try {
-        const result = object(await client.request('account/rateLimits/read', {}, 15_000));
-        if (result?.rateLimits) this.rateLimits = result.rateLimits as CodexRateLimits;
-      } catch { /* fall back to the last pushed snapshot */ }
-      return codexRateLimitsToUsage(this.rateLimits);
-    }
-    if (this.rateLimits) return codexRateLimitsToUsage(this.rateLimits);
-    const host = getNativeCodexHost();
-    return host ? readNativeCodexUsage(host).catch(() => null) : null;
+    if (!options.probe || !client || client.isClosed) return snapshot;
+    if (snapshot && Date.now() - this.rateLimitsAt < CODEX_USAGE_TTL_MS) return snapshot;
+    try {
+      const result = object(await client.request('account/rateLimits/read', {}, 15_000));
+      if (result?.rateLimits) this.setRateLimits(result.rateLimits as CodexRateLimits);
+    } catch { /* fall back to the last pushed snapshot */ }
+    return this.usageSnapshot();
   }
 
   // ============================================================
@@ -1444,7 +1467,7 @@ export class NativeCodexAgent extends BaseAgent {
     if (method === 'account/rateLimits/updated') {
       const limits = object(p?.rateLimits);
       if (limits && (limits.limitId === undefined || limits.limitId === null || limits.limitId === 'codex')) {
-        this.rateLimits = limits as CodexRateLimits;
+        this.setRateLimits(limits as CodexRateLimits);
       }
     }
 

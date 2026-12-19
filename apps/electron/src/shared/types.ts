@@ -253,7 +253,8 @@ export interface ElectronAPI {
   getSessions(): Promise<Session[]>
   getUnreadSummary(): Promise<UnreadSummary>
   /** Plan usage of the session's provider account (Claude/Codex), or null. */
-  getProviderUsage(sessionId: string): Promise<import('@craft-agent/shared/agent/provider-usage').ProviderUsage | null>
+  /** `allowSpawn`: an explicit request (popover open) may start a short-lived Codex reader when no recent snapshot exists. */
+  getProviderUsage(sessionId: string, options?: { allowSpawn?: boolean }): Promise<import('@craft-agent/shared/agent/provider-usage').ProviderUsage | null>
   markAllSessionsRead(workspaceId: string): Promise<void>
   getSessionMessages(sessionId: string): Promise<Session | null>
   /** One session without its messages (servers before `sessions:getMetadata` reject it). */
@@ -392,6 +393,8 @@ export interface ElectronAPI {
   // Event listeners
   onSessionEvent(callback: (event: SessionEvent) => void): () => void
   onUnreadSummaryChanged(callback: (summary: UnreadSummary) => void): () => void
+  /** A provider reported new plan usage; refetch the chip (payload: the connection slug). */
+  onProviderUsageChanged(callback: (connectionSlug: string) => void): () => void
 
   // File operations
   readFile(path: string): Promise<string>

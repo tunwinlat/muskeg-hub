@@ -70,10 +70,14 @@ export async function getCachedNativeCodexAccountStatus(
   return getNativeCodexAccountStatus({ now })
 }
 
-/** Read the account status from the runtime now (and refresh the cache). */
+/**
+ * Read the account status from the runtime now (and refresh the cache). Skips the TTL, but callers
+ * that arrive while a read is running share it instead of each starting an app-server.
+ */
 export async function getNativeCodexAccountStatus(options: { now?: () => number } = {}): Promise<NativeCodexAccountStatus> {
   const host = getNativeCodexHost()
   if (!host) return { available: false, signedIn: false }
+  if (inflightStatus?.generation === statusGeneration) return inflightStatus.promise
   const generation = statusGeneration
   const promise = readNativeCodexAccountStatus()
   inflightStatus = { promise, generation }

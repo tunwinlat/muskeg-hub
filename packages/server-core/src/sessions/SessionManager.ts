@@ -92,7 +92,9 @@ import { ConfigWatcher, type ConfigWatcherCallbacks } from '@craft-agent/shared/
 import { toolMetadataStore, getLastApiError } from '@craft-agent/shared/interceptor'
 import { isParentTaskTool } from '@craft-agent/shared/utils/toolNames'
 import { getNativeCodexHost, readNativeCodexUsage } from '@craft-agent/shared/agent/codex'
-import type { ProviderUsage } from '@craft-agent/shared/agent/provider-usage'
+import {
+  CODEX_USAGE_TTL_MS, expireProviderUsage, mergeProviderUsage, sameProviderUsage, type ProviderUsage,
+} from '@craft-agent/shared/agent/provider-usage'
 import { redactBrowserPasswordFills } from '@craft-agent/shared/agent'
 import { restoreFiles } from '@craft-agent/shared/utils/bundle-files'
 import { getCredentialManager } from '@craft-agent/shared/credentials'
@@ -3629,39 +3631,139 @@ export class SessionManager implements ISessionManager {
       .sort((a, b) => (b.lastMessageAt ?? 0) - (a.lastMessageAt ?? 0))
   }
 
-  private readonly providerUsageCache = new Map<string, { at: number; value: ProviderUsage | null }>()
-
   /**
-   * Plan usage of the session's provider account (Claude 5-hour/weekly, Codex windows) for the
-   * composer chip. Cached briefly per connection: every session of an account shares it.
+   * Plan usage cache per connection. `value` is the provider's own snapshot and keeps its own
+   * `updatedAt`: a failed refresh never re-stamps it. `checkedAt` throttles refresh attempts (a
+   * timeout counts as an attempt, so an unavailable provider is not asked on every request).
+   * `spawnedAt` throttles short-lived Codex readers.
    */
-  async getProviderUsage(sessionId: string): Promise<ProviderUsage | null> {
-    const managed = this.sessions.get(sessionId)
-    if (!managed) return null
+  private readonly providerUsageCache = new Map<string, { value: ProviderUsage | null; checkedAt: number; spawnedAt?: number }>()
+  /** One fetch per connection at a time: concurrent callers share it. */
+  private readonly providerUsageInflight = new Map<string, { promise: Promise<ProviderUsage | null>; allowSpawn: boolean }>()
+
+  /** Claude snapshots are cheap to re-read; Codex ones are pushed, so a longer cycle is enough. */
+  private static readonly CLAUDE_USAGE_CHECK_MS = 30_000
+  /** Minimum gap between short-lived Codex readers for one connection. */
+  private static readonly CODEX_USAGE_SPAWN_GAP_MS = 60_000
+
+  private usageConnectionSlug(managed: ManagedSession): { slug: string; providerType: 'codex' | 'anthropic' } | null {
     const wsConfig = loadWorkspaceConfig(managed.workspace.rootPath)
     const connection = resolveSessionConnection(managed.llmConnection, wsConfig?.defaults?.defaultLlmConnection)
     if (!connection || (connection.providerType !== 'codex' && connection.providerType !== 'anthropic')) return null
-    const cached = this.providerUsageCache.get(connection.slug)
-    if (cached && Date.now() - cached.at < 30_000) return cached.value
-    let value: ProviderUsage | null = null
+    return { slug: connection.slug, providerType: connection.providerType }
+  }
+
+  /**
+   * An agent reported new plan usage (Claude rate_limit_event, Codex account/rateLimits/updated):
+   * merge it into the connection's cache and tell every client to refetch.
+   */
+  private noteProviderUsage(connectionSlug: string, usage: ProviderUsage): void {
+    const cached = this.providerUsageCache.get(connectionSlug)
+    const merged = mergeProviderUsage(cached?.value, usage)
+    const changed = !sameProviderUsage(cached?.value, merged)
+    this.providerUsageCache.set(connectionSlug, { ...cached, value: merged, checkedAt: Date.now() })
+    if (changed) this.eventSink?.(RPC_CHANNELS.sessions.PROVIDER_USAGE_CHANGED, { to: 'all' }, connectionSlug)
+  }
+
+  /**
+   * Plan usage of the session's provider account (Claude 5-hour/weekly, Codex windows) for the
+   * composer chip. Shared per connection: concurrent calls do one fetch, and a snapshot is only
+   * ever as fresh as the provider's report (expired windows are dropped, never re-stamped).
+   *
+   * Codex is pushed (`PROVIDER_USAGE_CHANGED`), so a request normally just reads what the agents
+   * and the cache hold. A short-lived Codex runtime starts only for an explicit request
+   * (`allowSpawn`, the popover opening) when there is no recent snapshot.
+   */
+  async getProviderUsage(sessionId: string, options: { allowSpawn?: boolean } = {}): Promise<ProviderUsage | null> {
+    const managed = this.sessions.get(sessionId)
+    if (!managed) return null
+    const connection = this.usageConnectionSlug(managed)
+    if (!connection) return null
+    const { slug, providerType } = connection
+    const allowSpawn = options.allowSpawn === true && providerType === 'codex'
+    const present = (value: ProviderUsage | null): ProviderUsage | null =>
+      expireProviderUsage(value) ?? (providerType === 'codex'
+        // Codex without a snapshot yet: an empty one keeps the chip reachable so the popover can load it.
+        ? { provider: 'codex', providerName: 'Codex', windows: [], updatedAt: 0 }
+        : null)
+
+    const now = Date.now()
+    const cached = this.providerUsageCache.get(slug)
+    const snapshotRecent = !!cached?.value && now - cached.value.updatedAt < CODEX_USAGE_TTL_MS
+    const checkedRecently = !!cached && now - cached.checkedAt < (providerType === 'codex' ? CODEX_USAGE_TTL_MS : SessionManager.CLAUDE_USAGE_CHECK_MS)
+    const spawnWanted = allowSpawn && !snapshotRecent
+      && !(cached?.spawnedAt && now - cached.spawnedAt < SessionManager.CODEX_USAGE_SPAWN_GAP_MS)
+    if (checkedRecently && !spawnWanted) return present(cached!.value)
+
+    let pending = this.providerUsageInflight.get(slug)
+    if (pending && (!spawnWanted || pending.allowSpawn)) return present(await pending.promise)
+    if (pending) {
+      // A passive fetch is running and this request may spawn: let it finish, it may have found a snapshot.
+      const value = await pending.promise.catch(() => null)
+      const fresh = this.providerUsageCache.get(slug)
+      if ((value && Date.now() - value.updatedAt < CODEX_USAGE_TTL_MS)
+        || (fresh?.spawnedAt && Date.now() - fresh.spawnedAt < SessionManager.CODEX_USAGE_SPAWN_GAP_MS)) return present(value)
+      pending = this.providerUsageInflight.get(slug)
+      if (pending) return present(await pending.promise)
+    }
+    const promise = this.fetchProviderUsage(managed, slug, providerType, spawnWanted)
+    const entry = { promise, allowSpawn: spawnWanted }
+    this.providerUsageInflight.set(slug, entry)
     try {
-      // Any live agent on the same connection can answer (Claude needs a running query).
+      return present(await promise)
+    } finally {
+      if (this.providerUsageInflight.get(slug) === entry) this.providerUsageInflight.delete(slug)
+    }
+  }
+
+  private async fetchProviderUsage(
+    managed: ManagedSession,
+    slug: string,
+    providerType: 'codex' | 'anthropic',
+    spawn: boolean,
+  ): Promise<ProviderUsage | null> {
+    const cached = this.providerUsageCache.get(slug)
+    let value: ProviderUsage | null = cached?.value ?? null
+    let spawnedAt = cached?.spawnedAt
+    try {
+      // Every agent on the connection shares the account. First read what each already holds
+      // (no process, no query), keeping the most recent snapshot.
       const agents = [managed.agent, ...[...this.sessions.values()]
-        .filter(m => m !== managed && m.llmConnection === connection.slug).map(m => m.agent)]
+        .filter(m => m !== managed && m.llmConnection === slug).map(m => m.agent)]
+        .filter((agent): agent is NonNullable<typeof agent> => !!agent?.getProviderUsage)
+      let best: ProviderUsage | null = null
       for (const agent of agents) {
-        if (!agent?.getProviderUsage) continue
-        value = await agent.getProviderUsage()
-        if (value) break
+        const snapshot = await agent.getProviderUsage!()
+        if (snapshot && (!best || snapshot.updatedAt > best.updatedAt)) best = snapshot
       }
-      if (!value && connection.providerType === 'codex') {
+      const ttl = providerType === 'codex' ? CODEX_USAGE_TTL_MS : SessionManager.CLAUDE_USAGE_CHECK_MS
+      if (!best || Date.now() - best.updatedAt >= ttl) {
+        // Ask one live source (a running query / app-server) for a fresh reading. Agents without
+        // one are skipped, and a timeout makes the agent unavailable for a while (see ClaudeAgent).
+        const live = agents.find(agent => agent.hasLiveProviderUsage?.())
+        if (live) {
+          const probed = await live.getProviderUsage!({ probe: true })
+          if (probed && (!best || probed.updatedAt >= best.updatedAt)) best = probed
+        }
+      }
+      // A complete snapshot replaces the cached one (what it no longer lists is gone), but never an
+      // older one over a newer: two sessions on a connection hold snapshots of different ages.
+      if (best && (!cached?.value || best.updatedAt >= cached.value.updatedAt)) value = best
+      if (spawn && !(best && Date.now() - best.updatedAt < CODEX_USAGE_TTL_MS)) {
         const host = getNativeCodexHost()
-        if (host) value = await readNativeCodexUsage(host)
+        if (host) {
+          spawnedAt = Date.now()
+          const read = await readNativeCodexUsage(host)
+          if (read && (!value || read.updatedAt >= value.updatedAt)) value = read
+        }
       }
     } catch (error) {
-      sessionLog.warn(`Provider usage unavailable for ${connection.slug}: ${error instanceof Error ? error.message : String(error)}`)
+      sessionLog.warn(`Provider usage unavailable for ${slug}: ${error instanceof Error ? error.message : String(error)}`)
     }
-    value ??= cached?.value ?? null
-    this.providerUsageCache.set(connection.slug, { at: Date.now(), value })
+    const changed = !sameProviderUsage(cached?.value, value)
+    // `value` keeps the provider's own `updatedAt` when nothing newer was found: a fallback never refreshes it.
+    this.providerUsageCache.set(slug, { value, checkedAt: Date.now(), ...(spawnedAt !== undefined && { spawnedAt }) })
+    if (changed && value) this.eventSink?.(RPC_CHANNELS.sessions.PROVIDER_USAGE_CHANGED, { to: 'all' }, slug)
     return value
   }
 
@@ -4943,6 +5045,11 @@ export class SessionManager implements ISessionManager {
       // ============================================================
       // Post-construction: debug callback, auth callback, postInit()
       // ============================================================
+
+      if (connection && (connection.providerType === 'anthropic' || connection.providerType === 'codex')) {
+        const usageSlug = connection.slug
+        managed.agent.onProviderUsageChanged = usage => this.noteProviderUsage(usageSlug, usage)
+      }
 
       managed.agent.onDebug = (msg: string) => {
         const marker = '__PERMISSION_BLOCK__'

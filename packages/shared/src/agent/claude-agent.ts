@@ -155,7 +155,7 @@ export type { LoadedSource } from '../sources/types.ts';
 // Re-exported for backwards compatibility with existing imports from claude-agent.ts
 import { AbortReason, type RecoveryMessage } from './core/index.ts';
 import type { PermissionRemember } from './core/permission-remember.ts';
-import { claudeRateLimitEventToUsage, claudeUsageToUsage, type ProviderUsage } from './provider-usage.ts';
+import { claudeRateLimitEventToUsage, claudeUsageToUsage, expireProviderUsage, mergeProviderUsage, sameProviderUsage, type ProviderUsage } from './provider-usage.ts';
 export { AbortReason, type RecoveryMessage };
 
 /** File extensions that can be converted to readable text by CLI tools. */
@@ -640,24 +640,41 @@ export class ClaudeAgent extends BaseAgent {
    */
   private lastProviderUsage: ProviderUsage | null = null;
   private sdkUsageUnavailable = false;
+  /** After a timed-out or failed usage probe, don't ask the query again until this time. */
+  private usageProbeCooldownUntil = 0;
 
   /**
    * Plan usage from the SDK's `rate_limit_event` (sent with replies; carries every unified window).
-   * Works with Craft's OAuth token, which cannot read `/usage` (no profile scope).
+   * Works with Craft's OAuth token, which cannot read `/usage` (no profile scope). An event that
+   * describes a single window (no `unifiedWindows`) merges into the previous snapshot by window id
+   * instead of replacing it, and a change is pushed to the host (`onProviderUsageChanged`).
    */
   private observeRateLimitEvent(message: unknown): void {
     if ((message as { type?: string } | undefined)?.type !== 'rate_limit_event') return;
     const usage = claudeRateLimitEventToUsage((message as { rate_limit_info?: unknown }).rate_limit_info);
-    if (usage) this.lastProviderUsage = usage;
+    if (usage) this.setProviderUsage(mergeProviderUsage(this.lastProviderUsage, usage), usage);
+  }
+
+  /** Keep `merged` as this agent's snapshot; the host gets what was reported (it merges per connection). */
+  private setProviderUsage(merged: ProviderUsage, reported: ProviderUsage = merged): void {
+    const changed = !sameProviderUsage(this.lastProviderUsage, merged);
+    this.lastProviderUsage = merged;
+    if (changed) this.onProviderUsageChanged?.(reported);
+  }
+
+  /** Whether a live query is there to ask for plan usage (and it has not been found unavailable). */
+  hasLiveProviderUsage(): boolean {
+    return !!this.currentQuery && !this.sdkUsageUnavailable && Date.now() >= this.usageProbeCooldownUntil;
   }
 
   /**
-   * Claude plan usage (5-hour / weekly windows) from the live query, as `/usage` shows it. Null for
-   * API-key and third-party sessions; the last value while no query is live.
+   * Claude plan usage (5-hour / weekly windows), as `/usage` shows it. Null for API-key and
+   * third-party sessions. Without `probe` (or without a live query, or after a probe that timed
+   * out) this is the last snapshot from a rate-limit event, minus windows that have since reset.
    */
-  async getProviderUsage(): Promise<ProviderUsage | null> {
+  async getProviderUsage(options: { probe?: boolean } = {}): Promise<ProviderUsage | null> {
     const live = this.currentQuery;
-    if (!live || this.sdkUsageUnavailable) return this.lastProviderUsage;
+    if (!options.probe || !live || !this.hasLiveProviderUsage()) return expireProviderUsage(this.lastProviderUsage);
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const response = await Promise.race([
@@ -666,14 +683,16 @@ export class ClaudeAgent extends BaseAgent {
       ]);
       // Only with a profile-scoped login; Craft's OAuth token reports rate_limits_available=false.
       const fromUsage = response ? claudeUsageToUsage(response) : null;
-      if (fromUsage) this.lastProviderUsage = fromUsage;
+      if (fromUsage) this.setProviderUsage(fromUsage);
       else if (response) this.sdkUsageUnavailable = true; // rely on rate_limit_event from now on
+      else this.usageProbeCooldownUntil = Date.now() + 5 * 60_000; // timed out: unavailable for a while
     } catch (error) {
+      this.usageProbeCooldownUntil = Date.now() + 5 * 60_000;
       debug(`[usage] Could not read Claude plan usage: ${error instanceof Error ? error.message : String(error)}`);
     } finally {
       clearTimeout(timer);
     }
-    return this.lastProviderUsage;
+    return expireProviderUsage(this.lastProviderUsage);
   }
 
   private async syncPersistentModel(model: string | undefined): Promise<void> {

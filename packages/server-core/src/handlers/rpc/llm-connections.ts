@@ -1033,7 +1033,7 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
     return { success: true }
   })
 
-  server.handle(RPC_CHANNELS.codex.GET_AUTH_STATUS, async () => getNativeCodexAccountStatus())
+  server.handle(RPC_CHANNELS.codex.GET_AUTH_STATUS, async () => getCachedNativeCodexAccountStatus())
 
   server.handle(RPC_CHANNELS.codex.LOGOUT, async (): Promise<{ success: boolean; error?: string }> => {
     try {
