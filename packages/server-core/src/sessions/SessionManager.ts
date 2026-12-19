@@ -145,7 +145,7 @@ import type { TeamsCapability, TeamDelegationReport, TeamDelegationStarted } fro
 import { resolveDelegationPermissionMode, setSessionRoleResolver, setWorkerLookup } from '@craft-agent/shared/agent'
 import {
   buildAssignmentMessage, buildChiefContext, buildProfileContext, buildPrivateDelegationReport, buildReportMessage, delegationTitle, describeTeams,
-  describeResolutionFailure, effectiveProfileId, envelopeUntrusted, formatTranscript, neutralizeReportText, isDelegationStalled, leadOf, MAX_DELEGATION_DEPTH, MAX_HANDOVER_CHAIN, MAX_REPORT_ROUNDS, PRIVATE_DELEGATION_NAME, privateDelegationReportHeader, readDelegationReportHeader, resolveProfile, resolveTeam, safeTitle, summarize, TEAM_REPORT_TRUST_LINE, type SkillRef,
+  buildHelperMessage, describeResolutionFailure, effectiveProfileId, envelopeUntrusted, formatTranscript, neutralizeReportText, isDelegationStalled, leadOf, MAX_DELEGATION_DEPTH, MAX_HANDOVER_CHAIN, MAX_REPORT_ROUNDS, PRIVATE_DELEGATION_NAME, privateDelegationReportHeader, readDelegationReportHeader, resolveProfile, resolveTeam, safeTitle, summarize, TEAM_REPORT_TRUST_LINE, type SkillRef,
 } from './teams-runtime'
 import { checkProjectMove, planProjectMove, type ProjectChange, type ProjectMoveNode } from './project-move'
 import { ProjectOrchestration, toOrchestrationSession, runningDelegationsInProject, isBackgroundProjectChild, orchestrationProjectIds, ORCHESTRATOR_NAME_FIXED_ERROR, ORCHESTRATOR_BRANCH_ERROR, type OrchestratorRequester } from './orchestration'
@@ -891,6 +891,8 @@ export interface ManagedSession {
   deferredTeamReports?: string[]
   // Agent Teams: the deferred reports this turn carried (resent on an auth retry)
   turnDeferredReports?: string[]
+  /** Messages this helper (a session spawned by delegated work) has sent its parent that woke it; capped, reset when a person writes (#119). In memory: a restart starts it again. */
+  helperMessageRounds?: number
   // Agent Teams: the user stopped this session; team reports wait for the next message sent to it
   // instead of starting a turn. Persisted (session header), so it holds across a restart.
   stoppedByUser?: boolean
@@ -7802,6 +7804,11 @@ export class SessionManager implements ISessionManager {
     }
     // A team report is not the user answering anything: its turn is not "from the user" (TaskRunner ignores such turns for a step waiting on the user)
     if (!activationResend && !_isAuthRetry) managed.turnFromUser = !options?.hidden && !options?.teamReport
+    // A person typing (a client over the RPC; agent messages come through admitMessage, which carries
+    // no client) ends the automatic report loop: the delegations around this session may wake it again
+    if (rpcContext?.callerClientId !== undefined && !activationResend && !_isAuthRetry && !existingMessageId && !options?.hidden && !options?.teamReport) {
+      this.resetReportRounds(managed)
+    }
     // A message someone sent (not a hidden system nudge) resumes a session the user stopped (#23)
     if (!options?.hidden && !_isAuthRetry && !existingMessageId && managed.stoppedByUser) {
       managed.stoppedByUser = undefined
@@ -10003,6 +10010,7 @@ export class SessionManager implements ISessionManager {
           profile,
           skills: this.profileSkills(root, profile),
           assignedBy: parent ? { sessionId: parent.id, name: parent.name ?? parent.id } : undefined,
+          delegationKind: managed.delegation?.kind,
         })
       }
     } else if (teams.length > 0 && !managed.triggeredBy) {
@@ -10128,7 +10136,11 @@ export class SessionManager implements ISessionManager {
         if (!target || target.workspace.id !== managed.workspace.id) throw new Error(`Session ${sessionId} not found in this workspace.`)
         if (target.isPrivate && !managed.isPrivate) throw new Error('That session is private and can only be read from inside the Private list.')
         await this.ensureMessagesLoaded(target)
-        return formatTranscript(target.name ?? target.id, target.messages as never[], limit ?? 40, maxCharsPerMessage)
+        // What delegated work wrote is another agent's output: data, in the report envelope (#119)
+        const untrusted = target.id !== managed.id && this.inDelegatedLineage(target)
+          ? { sessionId: target.id, outcome: target.delegation?.status ?? 'running' }
+          : undefined
+        return formatTranscript(target.name ?? target.id, target.messages as never[], limit ?? 40, maxCharsPerMessage, untrusted)
       },
     }
   }
@@ -10152,12 +10164,18 @@ export class SessionManager implements ISessionManager {
    * sessions below it. A message to its parent chain or anyone else would arrive as a plain user turn,
    * without the report envelope, badge or round cap; what it has to say goes in its final reply, which
    * is reported automatically. Permanent for the session, so spawning a helper is no way around it (#21, #22).
+   * The one exception: a helper that is not itself delegated may message its direct parent (the member
+   * that spawned it), so it can hand its result back; see the check below.
    */
   private assertMayMessageSession(sender: ManagedSession, targetId: string): void {
     if (!this.inDelegatedLineage(sender)) return
     let current = this.sessions.get(targetId)
     // An unknown target falls through to deliverAgentMessage's own "not found"
     if (!current) return
+    // A helper (a session spawned by delegated work, not delegated itself) may answer the one session
+    // that started it, and only it: its parent's own delegation record, not the helper's, decides what
+    // that parent may do, and nothing above the parent (its lead, siblings, other subtrees) opens up (#119).
+    if (!sender.delegation && sender.parentSessionId === targetId) return
     for (let i = 0; current && i < MAX_DELEGATION_DEPTH + 8; i++) {
       if (current.parentSessionId === sender.id) return
       current = current.parentSessionId ? this.sessions.get(current.parentSessionId) : undefined
@@ -10178,6 +10196,21 @@ export class SessionManager implements ISessionManager {
       throw new Error("Worker tasks aren't reopened; start a new one with delegate_to_worker.")
     }
     this.assertMayMessageSession(sender, sessionId)
+    if (sender.parentSessionId === sessionId && !sender.delegation && this.inDelegatedLineage(sender)) {
+      // A helper answering the session that started it: data in the report envelope, and capped like
+      // a report (member → helper → member would otherwise never end). Past the cap it is recorded
+      // without a turn; a person writing to the session starts the count again.
+      const parent = this.sessions.get(sessionId)
+      const enveloped = buildHelperMessage({ sessionId: sender.id, sessionName: sender.name ?? sender.id, text: message })
+      const rounds = sender.helperMessageRounds ?? 0
+      if (parent && rounds >= MAX_REPORT_ROUNDS) {
+        sessionLog.info(`[teams] ${sender.id} → ${parent.id}: recorded without a turn (message limit of ${MAX_REPORT_ROUNDS} reached)`)
+        await this.deferTeamReport(parent, enveloped, `A session started from here (${sender.id}) sent a message, but it has already woken this session ${MAX_REPORT_ROUNDS} times on its own, so nothing was started automatically. Send a message here (it goes with it), or open that session.`)
+        return { delivery: 'queued' }
+      }
+      sender.helperMessageRounds = rounds + 1
+      return this.deliverAgentMessage(sender, sessionId, enveloped, attachments)
+    }
     return this.deliverAgentMessage(sender, sessionId, message, attachments)
   }
 
@@ -10553,6 +10586,26 @@ export class SessionManager implements ISessionManager {
     } catch (error) {
       // Not admitted: still pending, re-sent at the next startup
       sessionLog.warn(`[teams] Could not report ${child.id} to ${parent.id}:`, error)
+    }
+  }
+
+  /**
+   * The user wrote to `session`: the automatic report-round counter restarts for the delegations that
+   * report to it and for its own delegation (what the user says to a member also steers its work).
+   * The cap exists to stop an agent-only loop (send_agent_message → turn → report → …), and a person
+   * joining it ends that loop; agent messages never reset it. A worker task keeps its single round.
+   */
+  private resetReportRounds(session: ManagedSession): void {
+    const reset = (target: ManagedSession) => {
+      target.helperMessageRounds = undefined
+      const delegation = target.delegation
+      if (!delegation || delegation.kind === 'worker' || !delegation.rounds) return
+      target.delegation = { ...delegation, rounds: 0 }
+      this.persistSession(target)
+    }
+    reset(session)
+    for (const child of this.sessions.values()) {
+      if (child.parentSessionId === session.id) reset(child)
     }
   }
 

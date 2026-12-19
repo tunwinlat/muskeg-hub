@@ -287,6 +287,8 @@ export interface SessionDelegation {
   /**
    * Reports of this delegation admitted to its parent so far (each wakes the parent). Capped at
    * MAX_REPORT_ROUNDS: further reports are recorded without a turn, with a visible notice.
+   * Restarts at 0 when the user writes to the parent or to this session (an agent-only loop is what
+   * the cap stops). Worker tasks never restart.
    */
   rounds?: number;
   /**
