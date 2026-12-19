@@ -243,7 +243,6 @@ export const RPC_CHANNELS = {
   codex: {
     START_OAUTH: 'codex:startOAuth',
     CANCEL_OAUTH: 'codex:cancelOAuth',
-    GET_AUTH_STATUS: 'codex:getAuthStatus',
     LOGOUT: 'codex:logout',
     DEVICE_CODE: 'codex:deviceCode',
   },

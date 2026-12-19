@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import { CodexTurnEventMapper, diffToEdits, displayCommand, fileChangeCards, mcpCallToolName } from './event-mapper.ts';
 import { buildCodexEnv, toNativeCodexModel } from './session-client.ts';
+import { isParentTaskTool } from '../../../utils/toolNames.ts';
 
 const T = '01a263b5-a144-7103-af44-1830a1c1b3e8';
 const TURN = 'turn-1';
@@ -158,4 +159,22 @@ test('a late turn/completed or turn/started of a previous turn does not change t
   expect(mapper.outcome).toBeUndefined();
   mapper.map('turn/completed', { threadId: T, turn: { id: 'turn-2', status: 'completed' } });
   expect(mapper.outcome).toEqual({ status: 'completed' });
+});
+
+test('#38 O4: closeOpenTools closes every sub-agent card with its children first, by toolUseId', () => {
+  const mapper = new CodexTurnEventMapper(T, TURN);
+  const kids = ['a', 'b', 'c'].map(x => `01a263b5-${x.repeat(4)}-7e83-8f01-c164de4d9811`);
+  kids.forEach((id, i) => {
+    mapper.map('item/started', { threadId: T, turnId: TURN, item: { type: 'subAgentActivity', id: `s${i}`, kind: 'started', agentThreadId: id, agentPath: `/root/w${i}` } });
+    mapper.map('item/started', { threadId: id, turnId: 'child-turn', item: { type: 'webSearch', id: `ws${i}`, query: 'q' } });
+  });
+  // One card has an answer to hand back; the others close as interrupted.
+  mapper.map('item/completed', { threadId: kids[1], turnId: 'child-turn', item: { type: 'agentMessage', id: 'm', phase: 'final_answer', text: 'done b' } });
+  const closed = mapper.closeOpenTools('Interrupted.');
+  const ids = closed.map(e => e.type === 'tool_result' && e.toolUseId);
+  expect(ids).toEqual(['ws0', 'ws1', 'ws2', ...kids.map(id => `codex-agent:${id}`)]);
+  const cards = closed.filter(e => e.type === 'tool_result' && isParentTaskTool(e.toolName ?? '')) as Array<{ result: string; isError: boolean }>;
+  expect(cards.map(c => [c.result, c.isError])).toEqual([['Interrupted.', true], ['done b', false], ['Interrupted.', true]]);
+  // Nothing is left open.
+  expect(mapper.closeOpenTools('again')).toEqual([]);
 });

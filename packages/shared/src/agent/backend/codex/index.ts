@@ -6,7 +6,7 @@ export {
   setNativeCodexHost, type NativeCodexHost,
 } from './session-runtime.ts';
 export {
-  buildCodexEnv, listNativeCodexModels, NATIVE_CODEX_MODEL_PREFIX, NATIVE_CODEX_THREAD_CONFIG, readNativeCodexUsage, startCodexSessionClient, toNativeCodexModel,
+  buildCodexEnv, listNativeCodexModels, NATIVE_CODEX_MODEL_PREFIX, NATIVE_CODEX_THREAD_CONFIG, startCodexSessionClient, toNativeCodexModel,
   type CodexSessionClientOptions, type NativeCodexModelInfo,
 } from './session-client.ts';
 export {
@@ -16,4 +16,4 @@ export {
 export { resolveCodexRuntime, type ResolvedCodexRuntime } from './runtime-resolver.ts';
 export { CraftCodexMcpServer, getCraftMcpBridgePath, resolveCraftMcpBridgePath, MUSKEG_MCP_SERVER_NAME, LEGACY_CRAFT_MCP_SERVER_NAME, fromMuskegMcpToolName, toMuskegMcpToolName, type CraftMcpTool } from './mcp-server.ts';
 export { configureNativeCodex, nativeCodexProfileDir, type NativeCodexSetupResult } from './setup.ts';
-export { startCodexDeviceLogin as startNativeCodexDeviceLogin } from './device-login.ts';
+export { closeNativeCodexUtilityClient, nativeCodexUtilityClientIsLive, readNativeCodexUsage, withNativeCodexUtilityClient } from './utility-client.ts';

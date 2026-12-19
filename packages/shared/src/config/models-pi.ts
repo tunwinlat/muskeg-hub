@@ -17,6 +17,7 @@ import { getProviders, getModels } from '@earendil-works/pi-ai/compat';
 import type { Model, Api } from '@earendil-works/pi-ai';
 import type { ModelDefinition } from './models.ts';
 import { fromPiProviderId, toPiProviderId } from './pi-provider-ids.ts';
+import { resolvePiContextWindowOverride } from './pi-context-overrides.ts';
 
 // ============================================
 // PI MODEL DISCOVERY
@@ -35,7 +36,8 @@ function piModelToDefinition(m: Model<Api>): ModelDefinition {
     shortName,
     description: `${m.provider} model via Muskeg Hub Backend`,
     provider: 'pi',
-    contextWindow: m.contextWindow,
+    // The effective window (extended-context override), never the catalog JSON patched in place.
+    contextWindow: resolvePiContextWindowOverride(m.provider, m.id, m.contextWindow) ?? m.contextWindow,
     supportsThinking: m.reasoning,
   };
 }

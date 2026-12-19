@@ -44,7 +44,7 @@ export interface CodexAppServerOptions {
   disabledFeatures?: readonly string[];
   /** Features to turn on for this process (`--enable`). */
   enabledFeatures?: readonly string[];
-  /** Server-request handler. Omitted: every server request is refused (read-only pilot behavior). */
+  /** Server-request handler. Omitted: every server request is refused (fail closed). */
   onServerRequest?: CodexServerRequestHandler;
   /** Aborting closes the process, including while it is still initializing. */
   signal?: AbortSignal;
@@ -210,7 +210,7 @@ export class CodexAppServerClient {
     const { id, method, params } = message;
     if (typeof method === 'string' && (typeof id === 'number' || typeof id === 'string')) {
       if (!this.onServerRequest) {
-        // The read-only pilot cannot grant approvals, call client-side tools, or
+        // Without a handler the client cannot grant approvals, call client-side tools, or
         // silently release extra permissions. All server requests fail closed.
         try { this.write({ id, error: { code: -32601, message: 'Client request not supported' } }); }
         catch { this.close(); }

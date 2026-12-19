@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import {
-  beginNativeCodexAuthChange, getNativeCodexHost, startCodexSessionClient, startNativeCodexDeviceLogin, type NativeCodexHost,
+  beginNativeCodexAuthChange, getNativeCodexHost, startCodexSessionClient, startCodexDeviceLogin, type NativeCodexHost,
 } from '@craft-agent/shared/agent/codex'
 
 /**
@@ -149,7 +149,7 @@ export async function signInNativeCodex(
 
 async function signInWithDeviceCode(onDeviceCode: (code: { userCode: string; verificationUri: string }) => void): Promise<void> {
   await withClient(async client => {
-    const flow = await startNativeCodexDeviceLogin(client)
+    const flow = await startCodexDeviceLogin(client)
     activeLogin = flow
     try {
       onDeviceCode({ userCode: flow.userCode, verificationUri: flow.verificationUrl })

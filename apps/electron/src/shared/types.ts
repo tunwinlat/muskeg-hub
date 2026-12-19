@@ -527,7 +527,6 @@ export interface ElectronAPI {
   // Native Codex (ChatGPT sign-in for the bundled Codex runtime)
   startCodexOAuth(): Promise<{ success: boolean; error?: string; connectionSlug?: string }>
   cancelCodexOAuth(): Promise<{ success: boolean }>
-  getCodexAuthStatus(): Promise<{ available: boolean; signedIn: boolean; plan?: string; workspace?: string; error?: string }>
   logoutCodex(): Promise<{ success: boolean; error?: string }>
   onCodexDeviceCode(callback: (data: { userCode: string; verificationUri: string }) => void): () => void
 

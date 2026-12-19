@@ -7,9 +7,11 @@ import { CONFIG_DIR } from '../../config/paths.ts';
 import { cleanupModeState, setGuardedModeActiveResolver } from '../mode-manager.ts';
 import type { GuardedModeCall, GuardedModeCheck } from '../core/guarded-mode.ts';
 import { permissionsConfigCache } from '../permissions-config.ts';
-import { LEGACY_BRIDGE_NOTE, codexEffort, codexPermissionProfiles, codexPolicy, codexProtectedPaths, codexTurnPermissions, describeAdditionalPermissions, fileChangeChecks, NativeCodexAgent, parseCodexFileChanges, sandboxDenyPaths, serviceSocketDenyPaths, setNativeCodexHost, desktopCredentialDenyPaths, X11_SOCKET_DIR } from '../native-codex-agent.ts';
+import { LEGACY_BRIDGE_NOTE, setNativeCodexCompletionTimeoutForTests, codexEffort, codexPermissionProfiles, codexPolicy, codexProtectedPaths, codexTurnPermissions, describeAdditionalPermissions, fileChangeChecks, NativeCodexAgent, parseCodexFileChanges, sandboxDenyPaths, serviceSocketDenyPaths, setNativeCodexHost, desktopCredentialDenyPaths, X11_SOCKET_DIR } from '../native-codex-agent.ts';
 import { CRAFT_CODEX_RULES } from '../backend/codex/setup.ts';
 import { beginNativeCodexAuthChange, liveNativeCodexClientCount } from '../backend/codex/auth-change.ts';
+import { closeNativeCodexUtilityClient, nativeCodexUtilityClientIsLive, readNativeCodexUsage } from '../backend/codex/utility-client.ts';
+import { getNativeCodexHost } from '../backend/codex/session-runtime.ts';
 import { CodexTurnEventMapper } from '../backend/codex/event-mapper.ts';
 import { EventQueue } from '../backend/event-queue.ts';
 import { hasMediaModels } from '../../media/service.ts';
@@ -38,7 +40,7 @@ const send = value => process.stdout.write(JSON.stringify(value) + '\n');
 const THREAD = '${THREAD}', TURN = '${TURN}', FORK = '${FORK}', GONE = '${GONE}';
 // Behavior switches: files in $CODEX_HOME.
 const flag = name => existsSync(process.env.CODEX_HOME + '/' + name);
-let pendingTool, approvalsLeft = 0;
+let pendingTool, approvalsLeft = 0, threadSeq = 0;
 // Like Codex, the sign-in is read from $CODEX_HOME/auth.json once, at start (null: signed out).
 const authFile = process.env.CODEX_HOME + '/auth.json';
 log({ argv: process.argv.slice(2), pid: process.pid, env: Object.keys(process.env).sort(), tmpdir: process.env.TMPDIR, cwd: process.cwd(), auth: existsSync(authFile) ? readFileSync(authFile, 'utf8') : null });
@@ -49,6 +51,10 @@ createInterface({ input: process.stdin }).on('line', line => {
   const { id, method } = msg;
   if (method === 'initialize') return flag('slow-init') ? setTimeout(() => send({ id, result: {} }), 5000) : send({ id, result: {} });
   if (method === 'model/list' && flag('slow-model-list')) return setTimeout(() => send({ id, result: { data: [] } }), 400);
+  // 'efforts-up-to-high': the session's model offers low, medium and high only.
+  if (method === 'model/list' && flag('efforts-up-to-high')) {
+    return send({ id, result: { data: [{ model: 'gpt-6.2-sol', supportedReasoningEfforts: ['low', 'medium', 'high'].map(reasoningEffort => ({ reasoningEffort })) }] } });
+  }
   if (method === 'thread/resume' && msg.params.threadId === GONE) return setTimeout(() => send({ id, error: { code: -32600, message: 'no rollout found' } }), flag('slow-thread') ? 300 : 0);
   // Like Codex 0.177.1: thread responses report the permission profile they applied.
   // 'legacy-sandbox': as if a config.toml sandbox_mode won over the profile (Codex then reports none).
@@ -100,6 +106,8 @@ createInterface({ input: process.stdin }).on('line', line => {
     done();
     return send({ id, error: { code: -32600, message: 'no active turn to steer' } });
   }
+  // 'unique-threads': every thread/start gets its own id (concurrent completions on one process).
+  if (method === 'thread/start' && flag('unique-threads')) return send({ id, result: { thread: { id: 'thread-' + (++threadSeq) }, ...profile } });
   if (method === 'thread/start' || method === 'thread/resume') return send({ id, result: { thread: { id: THREAD }, ...profile } });
   if (method === 'thread/fork') return send({ id, result: { thread: { id: FORK }, ...profile } });
   if (id === 'tool-1') {
@@ -121,9 +129,14 @@ createInterface({ input: process.stdin }).on('line', line => {
     return;
   }
   if (method === 'turn/start' && msg.params.input[0].text.includes('QUICK')) {
-    send({ id, result: { turn: { id: TURN, status: 'inProgress' } } });
-    send({ method: 'turn/started', params: { threadId: THREAD, turn: { id: TURN, status: 'inProgress' } } });
-    return done();
+    const tid = msg.params.threadId;
+    const go = () => {
+      send({ id, result: { turn: { id: TURN, status: 'inProgress' } } });
+      send({ method: 'turn/started', params: { threadId: tid, turn: { id: TURN, status: 'inProgress' } } });
+      send({ method: 'turn/completed', params: { threadId: tid, turn: { id: TURN, status: 'completed' } } });
+    };
+    // 'slow-quick': the turn takes 600 ms (a completion that is still leasing the process meanwhile).
+    return flag('slow-quick') ? setTimeout(go, 600) : go();
   }
   if (method === 'turn/start' && msg.params.input[0].text.includes('APPROVALS:')) {
     // APPROVALS:[{command}|{path}] → one Codex approval request each, like a real turn escalating.
@@ -157,7 +170,7 @@ createInterface({ input: process.stdin }).on('line', line => {
   if (method === 'turn/start' && msg.params.input[0].text.includes('WAIT_FOR_STEER')) {
     const reply = () => {
       send({ id, result: { turn: { id: TURN, status: 'inProgress' } } });
-      send({ method: 'turn/started', params: { threadId: THREAD, turn: { id: TURN, status: 'inProgress' } } });
+      send({ method: 'turn/started', params: { threadId: msg.params.threadId, turn: { id: TURN, status: 'inProgress' } } });
       // PING_AFTER_START: a server request after the reply. The client reads stdout in order, so its
       // answer (logged above) proves it has processed the turn/start reply.
       if (msg.params.input[0].text.includes('PING_AFTER_START')) send({ id: 'ping-after-start', method: 'craft/test/ping', params: {} });
@@ -237,7 +250,8 @@ beforeEach(() => {
   setNativeCodexHost({ executable, profileDir: profile, pathDirs: [dir], disabledFeatures: ['plugins'] });
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await closeNativeCodexUtilityClient();
   setNativeCodexHost(undefined);
   cleanupModeState(SESSION);
   if (originalConfigDir === undefined) delete process.env.CRAFT_CONFIG_DIR;
@@ -2510,4 +2524,241 @@ test('rechecks Codex deny profiles when the set changes while the thread is load
   } finally {
     agent.destroy();
   }
+});
+
+// ---------------------------------------------------------------------------------------------
+// #38: Native Codex cleanup (effort clamp, shared utility client, branch preflight idle, decline)
+// ---------------------------------------------------------------------------------------------
+
+test('#38 L8: every effort level is clamped to the efforts the model supports', () => {
+  const upToHigh = ['low', 'medium', 'high'];
+  expect(codexEffort('xhigh', upToHigh)).toBe('high');
+  expect(codexEffort('max', upToHigh)).toBe('high');
+  expect(codexEffort('ultra', upToHigh)).toBe('high');
+  expect(codexEffort('max', ['low', 'medium', 'high', 'xhigh'])).toBe('xhigh');
+  expect(codexEffort('xhigh', ['low', 'medium', 'high', 'xhigh', 'max'])).toBe('xhigh');
+  // A level below the model's range moves up to its lowest one.
+  expect(codexEffort('off', ['medium', 'high'])).toBe('medium');
+  expect(codexEffort('low', ['medium', 'high'])).toBe('medium');
+  // Unknown list (model/list failed or empty): the level is sent as it is.
+  expect(codexEffort('max', [])).toBe('max');
+  expect(codexEffort('xhigh')).toBe('xhigh');
+});
+
+test('#38 L8: a turn at xhigh/max is sent as the model\'s highest supported effort', async () => {
+  writeFileSync(join(profile, 'efforts-up-to-high'), '');
+  for (const level of ['xhigh', 'max'] as const) {
+    const agent = agentFor({ thinkingLevel: level });
+    try {
+      await collectEvents(agent.chat('QUICK'));
+    } finally {
+      agent.destroy();
+    }
+  }
+  const efforts = messages().filter(m => m.method === 'turn/start').map(m => m.params.effort);
+  expect(efforts).toEqual(['high', 'high']);
+});
+
+test('#38 O1: titles and call_llm share one utility app-server instead of starting one per call', async () => {
+  const a = agentFor();
+  const b = agentFor();
+  try {
+    await Promise.all([a.queryLlm({ prompt: 'QUICK one' }), b.queryLlm({ prompt: 'QUICK two' })]);
+    expect(await a.runMiniCompletion('QUICK three')).toBeNull(); // fake server sends no agentMessage: empty text
+    const log = messages();
+    expect(clientStarts()).toHaveLength(1);
+    const threads = log.filter(m => m.method === 'thread/start');
+    expect(threads).toHaveLength(3);
+    // Every call is still its own read-only ephemeral thread whose approvals are refused.
+    for (const thread of threads) {
+      expect(thread.params).toMatchObject({ ephemeral: true, approvalPolicy: 'untrusted', permissions: 'muskeg-explore' });
+    }
+    // Finished threads are unloaded so the long-lived process does not keep them.
+    await waitFor(() => messages().filter(m => m.method === 'thread/unsubscribe').length === 3);
+    expect(messages().filter(m => m.method === 'thread/unsubscribe')).toHaveLength(3);
+    expect(nativeCodexUtilityClientIsLive()).toBe(true);
+    expect(liveNativeCodexClientCount()).toBe(1);
+  } finally {
+    a.destroy();
+    b.destroy();
+  }
+});
+
+test('#36/#38: the on-demand usage read runs on the shared utility app-server, not on a process of its own', async () => {
+  const agent = agentFor();
+  try {
+    const host = getNativeCodexHost()!; // the configured host object, as the session manager passes it
+    // An idle agent has no usage to report and starts nothing for it (#178).
+    expect(await agent.getProviderUsage()).toBeNull();
+    expect(agent.hasLiveProviderUsage()).toBe(false);
+    expect(existsSync(join(profile, 'log.jsonl'))).toBe(false); // no app-server was started
+
+    // The popover read and a title completion share one process, however they interleave.
+    await Promise.all([readNativeCodexUsage(host), agent.queryLlm({ prompt: 'QUICK one' }), readNativeCodexUsage(host)]);
+    await readNativeCodexUsage(host);
+    expect(clientStarts()).toHaveLength(1);
+    expect(messages().filter(m => m.method === 'account/rateLimits/read')).toHaveLength(3);
+    expect(nativeCodexUtilityClientIsLive()).toBe(true);
+    expect(liveNativeCodexClientCount()).toBe(1);
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('#38 O1: a sign-in change closes the shared utility app-server and the next call starts a new one', async () => {
+  const agent = agentFor();
+  try {
+    await agent.queryLlm({ prompt: 'QUICK before' });
+    const [first] = clientStarts();
+    expect(alive(first!.pid)).toBe(true);
+    const change = await beginNativeCodexAuthChange();
+    try {
+      await change.closeOtherClients();
+    } finally {
+      change.end();
+    }
+    expect(alive(first!.pid)).toBe(false);
+    expect(nativeCodexUtilityClientIsLive()).toBe(false);
+    await agent.queryLlm({ prompt: 'QUICK after' });
+    const starts = clientStarts();
+    expect(starts).toHaveLength(2);
+    expect(alive(starts[1]!.pid)).toBe(true);
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('#38 O1: a changed host never reuses the old utility app-server', async () => {
+  const agent = agentFor();
+  try {
+    await agent.queryLlm({ prompt: 'QUICK before' });
+    const [first] = clientStarts();
+    const executable = join(dir, 'codex');
+    setNativeCodexHost({ executable, profileDir: profile, pathDirs: [dir], disabledFeatures: ['plugins'] });
+    await agent.queryLlm({ prompt: 'QUICK after' });
+    expect(clientStarts()).toHaveLength(2);
+    await waitFor(() => !alive(first!.pid));
+    expect(alive(first!.pid)).toBe(false);
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('#38 L4: a branch preflight that no message follows arms the idle timer', async () => {
+  const branch = agentFor({
+    session: createMockSession({
+      id: SESSION, workspaceRootPath: join(dir, 'workspace'), workingDirectory: join(dir, 'project'),
+      branchFromSdkSessionId: `codex:${THREAD}`, branchFromSdkTurnId: TURN, branchFromMessageId: 'm1',
+    }),
+  });
+  try {
+    await branch.ensureBranchReady();
+    const internals = branch as unknown as { client?: { isClosed: boolean }; idleTimer?: unknown };
+    expect(internals.client).toBeDefined();
+    expect(internals.idleTimer).toBeDefined();
+  } finally {
+    branch.destroy();
+  }
+});
+
+test('#38 L5: file changes of an interrupted turn are dropped when the turn settles', async () => {
+  const agent = agentFor();
+  liveTurn(agent);
+  const internals = agent as unknown as { fileChanges: Map<string, unknown>; active: unknown; settle(active: unknown): void };
+  internals.fileChanges.set('never-completed', [{ path: '/p/x', kind: { type: 'add' } }]);
+  try {
+    internals.settle(internals.active);
+    expect(internals.fileChanges.size).toBe(0);
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('#38 L6: item/tool/requestUserInput gets an empty answer, not an RPC error', async () => {
+  const agent = agentFor();
+  liveTurn(agent);
+  try {
+    const answer = await serverRequest(agent, 'item/tool/requestUserInput', { isBlocking: true, questions: [{ id: 'q1', header: 'h', question: 'Which?' }] });
+    expect(answer).toEqual({ answers: {} });
+    // Still no grant: permission requests answer with nothing, and unknown requests are refused.
+    expect(await serverRequest(agent, 'item/permissions/requestApproval', { permissions: { network: { enabled: true } } }))
+      .toEqual({ permissions: {}, scope: 'turn' });
+    await expect(serverRequest(agent, 'account/something/else', {})).rejects.toThrow('does not support');
+  } finally {
+    agent.destroy();
+  }
+});
+
+describe('#38 O1: a timed-out completion does not take the shared utility app-server down', () => {
+  afterEach(() => setNativeCodexCompletionTimeoutForTests());
+  const turnStarts = () => (existsSync(join(profile, 'log.jsonl')) ? messages().filter(m => m.method === 'turn/start').length : 0);
+  const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+  test('only the timed-out thread is interrupted and unloaded; a concurrent completion still finishes', async () => {
+    writeFileSync(join(profile, 'unique-threads'), '');
+    writeFileSync(join(profile, 'slow-quick'), '');
+    const slow = agentFor();
+    const quick = agentFor();
+    try {
+      setNativeCodexCompletionTimeoutForTests(1000);
+      // The first never ends on its own and times out at 1000 ms. The second starts at ~600 ms and takes
+      // 600 ms, so it is leasing the same process when the first one times out.
+      const stuck = slow.queryLlm({ prompt: 'WAIT_FOR_STEER stuck' }).then(() => 'resolved', (error: Error) => error.message);
+      await waitFor(() => turnStarts() === 1);
+      await sleep(600);
+      const other = await quick.queryLlm({ prompt: 'QUICK other' });
+      expect(other.model).toBe('codex/gpt-6.2-sol');
+      expect(await stuck).toContain('timed out');
+      const interrupt = messages().filter(m => m.method === 'turn/interrupt');
+      expect(interrupt).toHaveLength(1);
+      expect(interrupt[0]!.params).toMatchObject({ threadId: 'thread-1', turnId: TURN });
+      await waitFor(() => messages().some(m => m.method === 'thread/unsubscribe' && m.params.threadId === 'thread-1'));
+      expect(messages().some(m => m.method === 'thread/unsubscribe' && m.params.threadId === 'thread-1')).toBe(true);
+      // One process, still alive, and it serves the next call.
+      expect(clientStarts()).toHaveLength(1);
+      expect(alive(clientStarts()[0]!.pid)).toBe(true);
+      expect(nativeCodexUtilityClientIsLive()).toBe(true);
+      await quick.queryLlm({ prompt: 'QUICK again' });
+      expect(clientStarts()).toHaveLength(1);
+    } finally {
+      slow.destroy();
+      quick.destroy();
+    }
+  }, 30_000);
+
+  test('the process is closed when the interrupt is not answered', async () => {
+    writeFileSync(join(profile, 'unique-threads'), '');
+    writeFileSync(join(profile, 'ignore-interrupt'), '');
+    const slow = agentFor();
+    const other = agentFor();
+    try {
+      setNativeCodexCompletionTimeoutForTests(1000);
+      const stuck = slow.queryLlm({ prompt: 'WAIT_FOR_STEER stuck' }).then(() => 'resolved', (error: Error) => error.message);
+      await waitFor(() => turnStarts() === 1);
+      await sleep(600);
+      // A second lease, so the single-lease shortcut is not what closes the process.
+      const lingering = other.queryLlm({ prompt: 'WAIT_FOR_STEER also stuck' }).then(() => 'resolved', (error: Error) => error.message);
+      // The interrupt is never answered: the call waits for it (5 s), then closes the process.
+      expect(await stuck).toContain('timed out');
+      expect(messages().some(m => m.method === 'turn/interrupt')).toBe(true);
+      expect(nativeCodexUtilityClientIsLive()).toBe(false);
+      expect(alive(clientStarts()[0]!.pid)).toBe(false);
+      expect(await lingering).toContain('timed out');
+    } finally {
+      slow.destroy();
+      other.destroy();
+    }
+  }, 30_000);
+
+  test('a timed-out completion that is the only user closes the process', async () => {
+    const only = agentFor();
+    try {
+      setNativeCodexCompletionTimeoutForTests(400);
+      await expect(only.queryLlm({ prompt: 'WAIT_FOR_STEER alone' })).rejects.toThrow('timed out');
+      expect(nativeCodexUtilityClientIsLive()).toBe(false);
+      expect(messages().some(m => m.method === 'turn/interrupt')).toBe(false);
+    } finally {
+      only.destroy();
+    }
+  });
 });

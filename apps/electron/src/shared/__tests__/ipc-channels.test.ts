@@ -76,7 +76,6 @@ const EXPECTED_CHANNELS: string[] = [
   'chatgpt:startOAuth',
   'codex:cancelOAuth',
   'codex:deviceCode',
-  'codex:getAuthStatus',
   'codex:logout',
   'codex:startOAuth',
   'copilot:cancelOAuth',

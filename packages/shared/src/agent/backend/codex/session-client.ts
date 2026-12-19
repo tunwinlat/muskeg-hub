@@ -4,7 +4,6 @@ import type { ModelDefinition } from '../../../config/models.ts';
 import { CodexAppServerClient, type CodexServerRequestHandler } from './app-server-client.ts';
 import type { NativeCodexHost } from './session-runtime.ts';
 import { isNativeCodexAuthChangeBlocking, NATIVE_CODEX_AUTH_CHANGE_WAIT_MS, trackNativeCodexClient, waitForNativeCodexAuthChange } from './auth-change.ts';
-import { codexRateLimitsToUsage, type ProviderUsage } from '../../provider-usage.ts';
 
 /** Craft model IDs for Native Codex are `codex/<codex model slug>`. */
 export const NATIVE_CODEX_MODEL_PREFIX = 'codex/';
@@ -147,17 +146,6 @@ async function readContextWindows(profileDir: string): Promise<Record<string, nu
     return windows;
   } catch {
     return {};
-  }
-}
-
-/** Current account usage windows, read with a short-lived runtime (no chat needed). */
-export async function readNativeCodexUsage(host: NativeCodexHost): Promise<ProviderUsage | null> {
-  const client = await startCodexSessionClient(host, tmpdir(), undefined, { restricted: true });
-  try {
-    const result = object(await client.request('account/rateLimits/read', {}, 30_000));
-    return codexRateLimitsToUsage(result?.rateLimits);
-  } finally {
-    await client.closeAndWait();
   }
 }
 

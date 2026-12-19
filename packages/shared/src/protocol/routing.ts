@@ -337,7 +337,6 @@ export const REMOTE_ELIGIBLE_CHANNELS = new Set<string>([
   // codex — native Codex sign-in on the workspace server (owns the Codex profile)
   RPC_CHANNELS.codex.START_OAUTH,
   RPC_CHANNELS.codex.CANCEL_OAUTH,
-  RPC_CHANNELS.codex.GET_AUTH_STATUS,
   RPC_CHANNELS.codex.LOGOUT,
   RPC_CHANNELS.codex.DEVICE_CODE,
 

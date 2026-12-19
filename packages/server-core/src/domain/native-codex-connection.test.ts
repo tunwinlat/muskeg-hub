@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import type { StoredConfig } from '@craft-agent/shared/config'
-import { NATIVE_CODEX_CONNECTION_SLUG, prepareNativeCodexConnection } from '../native-codex-default'
+import { NATIVE_CODEX_MODEL_ID } from '@craft-agent/shared/config'
+import { NATIVE_CODEX_CONNECTION_SLUG, prepareNativeCodexConnection } from './native-codex-connection'
 
 function existing(): StoredConfig {
   return {
@@ -13,7 +14,7 @@ function existing(): StoredConfig {
   }
 }
 
-const settings = { connected: true, normalSessionBackendReady: true, makeDefault: true, now: 10 }
+const settings = { makeDefault: true, now: 10 }
 
 test('switches only the new-session default and keeps independent Pi and Claude connections', () => {
   const before = existing()
@@ -22,7 +23,7 @@ test('switches only the new-session default and keeps independent Pi and Claude 
   expect(after.defaultLlmConnection).toBe(NATIVE_CODEX_CONNECTION_SLUG)
   expect(after.llmConnections?.slice(0, 2)).toEqual(before.llmConnections)
   expect(after.llmConnections?.at(-1)).toMatchObject({
-    slug: NATIVE_CODEX_CONNECTION_SLUG, providerType: 'codex', authType: 'none', defaultModel: 'codex/auto',
+    slug: NATIVE_CODEX_CONNECTION_SLUG, providerType: 'codex', authType: 'none', defaultModel: NATIVE_CODEX_MODEL_ID,
   })
   expect(prepareNativeCodexConnection(after, settings)).toEqual(after)
 })
@@ -34,10 +35,8 @@ test('registers native Codex without overriding the default when not explicitly 
   expect(after.defaultLlmConnection).toBe('chatgpt-pi')
 })
 
-test('rejects a beta-only or signed-out runtime and never repurposes a conflicting slug', () => {
+test('never repurposes a conflicting slug', () => {
   const before = existing()
-  expect(() => prepareNativeCodexConnection(before, { ...settings, normalSessionBackendReady: false })).toThrow('normal sessions')
-  expect(() => prepareNativeCodexConnection(before, { ...settings, connected: false })).toThrow('signed in')
   before.llmConnections![0]!.slug = NATIVE_CODEX_CONNECTION_SLUG
   expect(() => prepareNativeCodexConnection(before, settings)).toThrow('already in use')
 })

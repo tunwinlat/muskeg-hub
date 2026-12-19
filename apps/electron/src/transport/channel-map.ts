@@ -23,7 +23,6 @@ export const CHANNEL_MAP = {
   // Native Codex sign-in
   startCodexOAuth: invoke(RPC_CHANNELS.codex.START_OAUTH),
   cancelCodexOAuth: invoke(RPC_CHANNELS.codex.CANCEL_OAUTH),
-  getCodexAuthStatus: invoke(RPC_CHANNELS.codex.GET_AUTH_STATUS),
   logoutCodex: invoke(RPC_CHANNELS.codex.LOGOUT),
   onCodexDeviceCode: listener(RPC_CHANNELS.codex.DEVICE_CODE),
   getProviderUsage: invoke(RPC_CHANNELS.sessions.GET_PROVIDER_USAGE),
