@@ -9,7 +9,7 @@ import type { StoredAttachment } from '@craft-agent/core/types'
 import { readFileAttachment, validateImageForClaudeAPI, IMAGE_LIMITS } from '@craft-agent/shared/utils'
 import { getSessionAttachmentsPath, validateSessionId } from '@craft-agent/shared/sessions'
 import { getWorkspaceByNameOrId } from '@craft-agent/shared/config'
-import { resizeImageForAPI, inspectImageBuffer, isHeicMime, isHeicBuffer, decodeHeicToJpeg, thumbnailCache, buildImagePreview, clampImagePreviewSize, assertImagePixelsWithinLimit, assertDimensionsWithinLimit, IMAGE_PREVIEW_MAX_SOURCE_BYTES, isImageTooLargeError } from '@craft-agent/server-core/services'
+import { resizeImageForAPI, inspectImageBuffer, isHeicMime, isHeicBuffer, decodeHeicToJpeg, thumbnailCache, buildImagePreview, clampImagePreviewSize, assertImagePixelsWithinLimit, assertDimensionsWithinLimit, readImageBytesWithinLimit, isImageTooLargeError } from '@craft-agent/server-core/services'
 import { sanitizeFilename, withValidatedFile, getWorkspaceAllowedDirs } from '@craft-agent/server-core/handlers'
 import { MarkItDown } from 'markitdown-js'
 import type { RpcServer } from '@craft-agent/server-core/transport'
@@ -137,11 +137,10 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
         const dataUrl = await thumbnailCache.get(file.path, `preview:${size}`, async () => {
           // Header only: refuse an over-cap image before decoding it. A file with a known image signature
           // whose size can't be read is refused too; only unrecognised files (SVG/ICO/...) pass on.
-          await assertImagePixelsWithinLimit(file.handle, { allowUnknown: true })
+          // Read once from the verified handle, never from the path again, and check those same bytes
+          const source = await readImageBytesWithinLimit(file.handle)
+          await assertImagePixelsWithinLimit(source, { allowUnknown: true })
           const processor = deps.platform.imageProcessor
-          // Read from the verified handle only, never from the path again
-          if (file.stats.size > BigInt(IMAGE_PREVIEW_MAX_SOURCE_BYTES)) throw new Error('Image is too large to preview')
-          const source = await file.handle.readFile()
           if (processor.metadataIsHeaderOnly && !isHeicBuffer(source)) {
             // The header can understate (GIF frame past its screen, AVIF decoy `ispe`): ask the decoder's own
             // size, which doesn't decode pixels here. Skipped where getMetadata would itself decode (Electron's

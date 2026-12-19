@@ -200,9 +200,11 @@ export interface ImageHeaderRead {
 /**
  * Read the first bytes of an image: which format it claims to be and the dimensions its header gives.
  * Pass an already verified handle to read from that exact file (it is left open); a path is opened
- * and closed here.
+ * and closed here. Pass the file's bytes to check exactly the bytes a decoder will get.
  */
-export async function readImageHeader(source: string | FileHandle): Promise<ImageHeaderRead> {
+export async function readImageHeader(source: string | FileHandle | Buffer): Promise<ImageHeaderRead> {
+  // Bytes already read: scan all of them, so a size past the first 512 KB still counts
+  if (Buffer.isBuffer(source)) return { kind: detectImageHeaderKind(source), size: parseImageHeaderSize(source) }
   const owned = typeof source === 'string'
   const handle = owned ? await open(source, 'r') : source
   try {

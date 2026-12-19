@@ -78,9 +78,9 @@ export function clampImagePreviewSize(maxSize: unknown): number {
  * more forgiving than our parsers (libjpeg skips junk between markers), so "can't parse" must not
  * mean "can't be a bomb".
  */
-export async function assertImagePixelsWithinLimit(source: string | FileHandle, opts: { allowUnknown: true }): Promise<{ width: number; height: number } | null>
-export async function assertImagePixelsWithinLimit(source: string | FileHandle, opts?: { allowUnknown?: boolean }): Promise<{ width: number; height: number }>
-export async function assertImagePixelsWithinLimit(source: string | FileHandle, opts?: { allowUnknown?: boolean }): Promise<{ width: number; height: number } | null> {
+export async function assertImagePixelsWithinLimit(source: string | FileHandle | Buffer, opts: { allowUnknown: true }): Promise<{ width: number; height: number } | null>
+export async function assertImagePixelsWithinLimit(source: string | FileHandle | Buffer, opts?: { allowUnknown?: boolean }): Promise<{ width: number; height: number }>
+export async function assertImagePixelsWithinLimit(source: string | FileHandle | Buffer, opts?: { allowUnknown?: boolean }): Promise<{ width: number; height: number } | null> {
   const { kind, size } = await readImageHeader(source)
   if (!size) {
     if (opts?.allowUnknown && kind === null) return null
@@ -88,6 +88,22 @@ export async function assertImagePixelsWithinLimit(source: string | FileHandle, 
   }
   if (size.width * size.height > IMAGE_PREVIEW_MAX_PIXELS) throw imageTooLargeError()
   return size
+}
+
+/**
+ * Read a verified handle's whole file, refusing more than `maxBytes` even when it grows after a stat.
+ * Check the pixel cap on these bytes and decode the same bytes: a second read could see a rewritten file.
+ */
+export async function readImageBytesWithinLimit(handle: FileHandle, maxBytes = IMAGE_PREVIEW_MAX_SOURCE_BYTES): Promise<Buffer> {
+  const { size } = await handle.stat()
+  if (size > maxBytes) throw new Error('Image is too large to preview')
+  const buf = Buffer.alloc(size + 1) // one spare byte detects a file that grew
+  let total = 0
+  for (let n = 1; n > 0 && total < buf.length; total += n) {
+    ;({ bytesRead: n } = await handle.read(buf, total, buf.length - total, total))
+  }
+  if (total > size) throw new Error('Image changed while it was read')
+  return buf.subarray(0, total)
 }
 
 /** Throws `IMAGE_TOO_LARGE` when the decoder's own dimensions exceed the cap (the header can understate them). */
@@ -153,8 +169,8 @@ export async function buildImagePreview(
   if (info.size > IMAGE_PREVIEW_MAX_SOURCE_BYTES) {
     throw new Error(`Image is too large to preview (${Math.round(info.size / 1024 / 1024)} MB)`)
   }
-  await assertImagePixelsWithinLimit(source) // header only: nothing decodes an over-cap image
-  const bytes = fromHandle ? await source.readFile() : await readFile(source)
+  const bytes = fromHandle ? await readImageBytesWithinLimit(source) : await readFile(source)
+  await assertImagePixelsWithinLimit(bytes) // header only, on the bytes decoded below: nothing decodes an over-cap image
   const meta = await imageProcessor.getMetadata(bytes)
   if (!meta || !(meta.width > 0) || !(meta.height > 0)) throw new Error('Not a valid image')
   // The header can understate (a GIF whose frame outgrows its screen, an AVIF with a decoy ispe): trust the
