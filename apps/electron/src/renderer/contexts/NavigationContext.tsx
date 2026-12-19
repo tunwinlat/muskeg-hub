@@ -54,6 +54,7 @@ import {
 import { routes, type Route, type ViewRoute } from '../../shared/routes'
 import { parsePermissionMode } from '@craft-agent/shared/agent/mode-types'
 import { NAVIGATE_EVENT, type NavigateOptions } from '../lib/navigate'
+import { recordHistoryPush, recordHistoryReplace } from '../lib/history-routes'
 import { normalizePanelRouteForReconcile } from './navigation-reconcile'
 import { buildSemanticHistoryKey, canRunInitialRestore } from './navigation-history'
 import { sessionRouteForFilter } from '@/lib/private-navigation'
@@ -234,6 +235,10 @@ export function NavigationProvider({
   // and focusedPanelIdAtom) into a single pushState via microtask debounce
   const pendingPushRef = useRef(false)
 
+  // Set by `navigate(route, { replaceHistory: true })`: the next semantic change replaces the
+  // current history entry instead of pushing a new one
+  const replaceNextPushRef = useRef(false)
+
   // Flag: workspace switch was triggered by popstate (URL already correct)
   const isPopstateSwitchRef = useRef(false)
 
@@ -320,14 +325,22 @@ export function NavigationProvider({
 
     const urlStr = url.toString()
 
+    if (push && replaceNextPushRef.current) {
+      // The compact back button replaces the entry instead of stacking the list on the session (#41)
+      replaceNextPushRef.current = false
+      push = false
+    }
+
     if (push) {
       const seq = nextHistorySeqRef.current++
       history.pushState({ seq }, '', urlStr)
+      recordHistoryPush(historySeqRef.current, seq, focusedPanel.route)
       historySeqRef.current = seq
       historyMaxSeqRef.current = seq // Forward history discarded by browser
       updateCanGoBackForward()
     } else {
       history.replaceState({ ...history.state, seq: historySeqRef.current }, '', urlStr)
+      recordHistoryReplace(historySeqRef.current, focusedPanel.route)
     }
 
     // Persist per-workspace URL for workspace switch restoration
@@ -947,6 +960,13 @@ export function NavigationProvider({
         return
       }
 
+      if (options?.replaceHistory) {
+        replaceNextPushRef.current = true
+        // The history push is queued as a microtask by the atom update below; drop the flag after
+        // it when the route turned out not to change anything
+        setTimeout(() => { replaceNextPushRef.current = false }, 0)
+      }
+
       // Compact layout: choosing a list (sidebar drawer, back button) shows the list itself rather
       // than auto-opening its first item, which would hide the list on a phone
       if (parsed.type !== 'action' && !options?.newPanel && store.get(compactLayoutAtom)) {
@@ -1113,6 +1133,7 @@ export function NavigationProvider({
       // Push a new history entry for the workspace switch
       const seq = nextHistorySeqRef.current++
       history.pushState({ seq }, '', url.toString())
+      recordHistoryPush(historySeqRef.current, seq, undefined)
       historySeqRef.current = seq
       historyMaxSeqRef.current = seq
       updateCanGoBackForward()
@@ -1256,10 +1277,10 @@ export function NavigationProvider({
 
   useEffect(() => {
     const handleNavigateEvent = (event: Event) => {
-      const customEvent = event as CustomEvent<{ route: Route; newPanel?: boolean; targetLaneId?: 'main' }>
+      const customEvent = event as CustomEvent<{ route: Route; newPanel?: boolean; targetLaneId?: 'main'; replaceHistory?: boolean }>
       if (customEvent.detail?.route) {
-        const { route: r, newPanel, targetLaneId } = customEvent.detail
-        navigate(r, newPanel ? { newPanel, targetLaneId } : undefined)
+        const { route: r, newPanel, targetLaneId, replaceHistory } = customEvent.detail
+        navigate(r, newPanel ? { newPanel, targetLaneId } : replaceHistory ? { replaceHistory } : undefined)
       }
     }
 

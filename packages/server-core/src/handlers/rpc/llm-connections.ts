@@ -17,7 +17,7 @@ import type { HandlerDeps } from '../handler-deps'
 import { randomUUID } from 'node:crypto'
 import { CLIENT_OPEN_EXTERNAL } from '@craft-agent/server-core/transport'
 import { loadStoredConfig, saveConfig, MediaApiSchema } from '@craft-agent/shared/config'
-import { discoverMediaModels, mediaApiFor, mediaPathOverrideError, MEDIA_ROLES, type MediaApiConfig, type MediaModelDefinition } from '@craft-agent/shared/media'
+import { discoverMediaModels, invalidateMediaToolCaches, mediaApiFor, mediaPathOverrideError, MEDIA_ROLES, type MediaApiConfig, type MediaModelDefinition } from '@craft-agent/shared/media'
 import { NATIVE_CODEX_CONNECTION_SLUG, prepareNativeCodexConnection } from '../../webui/native-codex-default'
 import {
   cancelNativeCodexSignIn, getCachedNativeCodexAccountStatus, getNativeCodexAccountStatus, signInNativeCodex, signOutNativeCodex,
@@ -558,22 +558,19 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
     try {
       // Check if this is an update or create
       const existing = getLlmConnection(connection.slug)
-      // New or changed media settings are validated (#31). Unchanged stored ones are passed through, so a
-      // rename or vision toggle (which resend the whole connection) still works; call() re-checks at use.
-      if (connection?.mediaApi !== undefined && JSON.stringify(connection.mediaApi) !== JSON.stringify(existing?.mediaApi)) {
-        const api = parseMediaApi(connection.mediaApi, connection.baseUrl)
-        if (api.error) return { success: false, error: api.error }
-      }
       if (existing) {
-        // Update existing connection (can't change slug)
-        const { slug: _slug, ...updates } = connection
+        // Update existing connection (can't change slug). Media models and their API change only through
+        // SET_MEDIA: a client with a stale connection cache resends the whole object, and must not write
+        // old values back (#42 L3).
+        const { slug: _slug, mediaModels: _mediaModels, mediaApi: _mediaApi, ...updates } = connection
         const success = updateLlmConnection(connection.slug, updates)
         if (!success) {
           return { success: false, error: 'Failed to update connection' }
         }
       } else {
-        // Create new connection
-        const success = addLlmConnection(connection)
+        // Create new connection (media settings come later, through SET_MEDIA)
+        const { mediaModels: _mediaModels, mediaApi: _mediaApi, ...fresh } = connection
+        const success = addLlmConnection(fresh)
         if (!success) {
           return { success: false, error: 'Connection with this slug already exists' }
         }
@@ -732,6 +729,8 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
       .map(m => ({ id: m.id.trim(), role: m.role, ...(m.name && { name: m.name }), ...(m.defaults && { defaults: m.defaults }) }))
     const ok = updateLlmConnection(slug, { mediaModels: models.length ? models : undefined, mediaApi: api.mediaApi })
     if (!ok) return { success: false, error: 'Failed to update connection' }
+    // Open sessions rebuild their tool set on the next message, so the media tools appear or go (#42 M6).
+    invalidateMediaToolCaches()
     pushTyped(server, RPC_CHANNELS.llmConnections.CHANGED, { to: 'all' })
     return { success: true }
   })
@@ -756,10 +755,19 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
     return loadStoredConfig()?.defaultMediaConnection ?? null
   })
 
-  server.handle(RPC_CHANNELS.llmConnections.SET_DEFAULT_MEDIA, async (_ctx, slug: string | null): Promise<{ success: boolean }> => {
+  // Result: `{ success: true }`, or `{ success: false, error }` (human-readable) when the config can't be
+  // read, the slug names no connection, or that connection has no media models. `null` clears the default.
+  server.handle(RPC_CHANNELS.llmConnections.SET_DEFAULT_MEDIA, async (_ctx, slug: string | null): Promise<{ success: boolean; error?: string }> => {
     const current = loadStoredConfig()
-    if (!current) return { success: false }
+    if (!current) return { success: false, error: 'Settings could not be read.' }
+    if (slug) {
+      if (typeof slug !== 'string') return { success: false, error: 'Invalid connection.' }
+      const connection = current.llmConnections?.find(c => c.slug === slug)
+      if (!connection) return { success: false, error: 'Connection not found' }
+      if (!(connection.mediaModels?.length)) return { success: false, error: `${connection.name} has no media models set up.` }
+    }
     saveConfig({ ...current, defaultMediaConnection: slug || undefined })
+    pushTyped(server, RPC_CHANNELS.llmConnections.CHANGED, { to: 'all' })
     return { success: true }
   })
 

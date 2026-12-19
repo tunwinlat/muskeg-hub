@@ -110,6 +110,13 @@ export interface PlatformActions {
   fileManagerName?: string
 
   /**
+   * Whether remote media (an https video in a `video-preview` block) can be played inline after the
+   * user clicks. Default (unset): yes. The desktop renderer's CSP only allows `media-src 'self' blob:`,
+   * so it sets `false`; the block then offers "Open video in browser" through `onOpenUrl` instead.
+   */
+  playRemoteMediaInline?: boolean
+
+  /**
    * Show/hide macOS traffic light buttons (close/minimize/maximize).
    * Used to hide them when fullscreen overlays are open to prevent accidental clicks.
    * No-op on non-macOS platforms or in web viewer.
