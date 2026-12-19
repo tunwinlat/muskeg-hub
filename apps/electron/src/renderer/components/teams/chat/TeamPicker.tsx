@@ -18,6 +18,7 @@ import { PanelHeaderCenterButton } from '@/components/ui/PanelHeaderCenterButton
 import { updateSessionMetaAtom, type SessionMeta } from '@/atoms/sessions'
 import { useTeams } from '@/atoms/teams'
 import { cn } from '@/lib/utils'
+import { teamIssueTexts } from '../team-messages'
 import { canChangeTeam, canSelectTeam, resolveTeamBinding, shouldShowTeamPicker, teamLead } from './team-chat-helpers'
 
 export interface TeamPickerProps {
@@ -213,7 +214,7 @@ function teamOption(team: AgentTeam, currentSlug: string | null, t: (key: string
       ? (unavailable
         ? t('teams.picker.noLeadUnavailable', 'No lead profile: set a lead in Settings → Agent Teams to use this team')
         : t('teams.picker.noLead', 'This team has no lead profile'))
-      : team.issues && team.issues.length > 0 ? team.issues[0] : undefined,
+      : team.issues && team.issues.length > 0 ? teamIssueTexts((key, options) => t(key, String(options?.defaultValue ?? ''), options), team)[0] : undefined,
     unavailable,
   }
 }

@@ -14,7 +14,7 @@ import { stringify as stringifyYaml } from 'yaml';
 import { atomicWriteFileSync } from '../utils/files.ts';
 import { THINKING_LEVEL_IDS, isValidThinkingLevel, type ThinkingLevel } from '../agent/thinking-levels.ts';
 import { archiveMemberWorkers, parseWorkersConfig, serializeWorkersConfig } from './workers-storage.ts';
-import type { AgentTeam, AgentTeamUpdate, TeamProfile, TeamProfileUpdate } from './types.ts';
+import type { AgentTeam, AgentTeamUpdate, TeamMessageInfo, TeamProfile, TeamProfileUpdate } from './types.ts';
 
 export const TEAMS_DIR_NAME = 'teams';
 export const TEAM_FILE = 'TEAM.md';
@@ -24,10 +24,24 @@ export const PROFILES_DIR_NAME = 'profiles';
 const ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
 export class TeamStorageError extends Error {
-  constructor(message: string) {
+  /** Stable code of the message (`teams.messages.<code>` on the client); absent = English text only. */
+  readonly code?: string;
+  readonly params?: Record<string, string | number>;
+
+  constructor(message: string, info?: TeamMessageInfo) {
     super(message);
     this.name = 'TeamStorageError';
+    if (info) {
+      this.code = info.code;
+      if (info.params) this.params = info.params;
+    }
   }
+}
+
+/** The translatable part of an error, if it is a TeamStorageError that carries a code. */
+export function teamErrorInfo(error: unknown): TeamMessageInfo | undefined {
+  if (!(error instanceof TeamStorageError) || !error.code) return undefined;
+  return error.params ? { code: error.code, params: error.params } : { code: error.code };
 }
 
 // ============================================================
@@ -60,13 +74,13 @@ export function getTeamsDir(workspaceRoot: string): string {
 
 function assertSlug(slug: unknown): asserts slug is string {
   if (!isValidTeamSlug(slug)) {
-    throw new TeamStorageError(`Invalid team slug "${String(slug)}" (use lowercase letters, digits and hyphens)`);
+    throw new TeamStorageError(`Invalid team slug "${String(slug)}" (use lowercase letters, digits and hyphens)`, { code: 'invalidTeamSlug', params: { slug: String(slug) } });
   }
 }
 
 function assertProfileId(id: unknown): asserts id is string {
   if (!isValidProfileId(id)) {
-    throw new TeamStorageError(`Invalid profile id "${String(id)}" (use lowercase letters, digits and hyphens)`);
+    throw new TeamStorageError(`Invalid profile id "${String(id)}" (use lowercase letters, digits and hyphens)`, { code: 'invalidProfileId', params: { id: String(id) } });
   }
 }
 
@@ -154,23 +168,34 @@ export function serializeMarkdown(data: Record<string, unknown>, body: string): 
 // Load
 // ============================================================
 
-function loadProfile(teamDir: string, profileId: string, issues: string[]): TeamProfile {
+/** Load problems: the English text plus, where there is one, its translatable code (same index). */
+class IssueCollector {
+  readonly messages: string[] = [];
+  readonly codes: Array<TeamMessageInfo | null> = [];
+
+  add(message: string, info?: TeamMessageInfo): void {
+    this.messages.push(message);
+    this.codes.push(info ?? null);
+  }
+}
+
+function loadProfile(teamDir: string, profileId: string, issues: IssueCollector): TeamProfile {
   const filePath = join(teamDir, PROFILES_DIR_NAME, `${profileId}.md`);
   const parsed = readMarkdownFile(filePath);
   const where = `profiles/${profileId}.md`;
-  if (parsed.error) issues.push(`${where}: ${parsed.error}`);
+  if (parsed.error) issues.add(`${where}: ${parsed.error}`, { code: 'fileError', params: { file: where, error: parsed.error } });
   const d = parsed.data;
 
   const name = asString(d.name);
-  if (!name && !parsed.error) issues.push(`${where}: missing "name"`);
+  if (!name && !parsed.error) issues.add(`${where}: missing "name"`, { code: 'missingField', params: { file: where, field: 'name' } });
   const role = asString(d.role);
-  if (!role && !parsed.error) issues.push(`${where}: missing "role"`);
+  if (!role && !parsed.error) issues.add(`${where}: missing "role"`, { code: 'missingField', params: { file: where, field: 'role' } });
 
   let thinkingLevel: ThinkingLevel | undefined;
   const rawThinking = asString(d.thinkingLevel);
   if (rawThinking) {
     if (isValidThinkingLevel(rawThinking)) thinkingLevel = rawThinking;
-    else issues.push(`${where}: invalid thinkingLevel "${rawThinking}" (expected one of ${THINKING_LEVEL_IDS.join(', ')})`);
+    else issues.add(`${where}: invalid thinkingLevel "${rawThinking}" (expected one of ${THINKING_LEVEL_IDS.join(', ')})`, { code: 'invalidThinkingLevelIn', params: { file: where, value: rawThinking, expected: THINKING_LEVEL_IDS.join(', ') } });
   }
 
   return {
@@ -199,23 +224,23 @@ export function loadTeam(workspaceRoot: string, slug: string): AgentTeam | null 
     return null;
   }
 
-  const issues: string[] = [];
+  const issues = new IssueCollector();
   const teamFile = join(teamDir, TEAM_FILE);
   let data: Record<string, unknown> = {};
   let charter = '';
   if (!existsSync(teamFile)) {
-    issues.push(`${TEAM_FILE} is missing`);
+    issues.add(`${TEAM_FILE} is missing`, { code: 'teamFileMissing', params: { file: TEAM_FILE } });
   } else {
     const parsed = readMarkdownFile(teamFile);
-    if (parsed.error) issues.push(`${TEAM_FILE}: ${parsed.error}`);
+    if (parsed.error) issues.add(`${TEAM_FILE}: ${parsed.error}`, { code: 'fileError', params: { file: TEAM_FILE, error: parsed.error } });
     data = parsed.data;
     charter = parsed.body;
   }
 
   const name = asString(data.name);
-  if (!name && existsSync(teamFile)) issues.push(`${TEAM_FILE}: missing "name"`);
+  if (!name && existsSync(teamFile)) issues.add(`${TEAM_FILE}: missing "name"`, { code: 'missingField', params: { file: TEAM_FILE, field: 'name' } });
   const lead = asString(data.lead) ?? '';
-  if (!lead && existsSync(teamFile)) issues.push(`${TEAM_FILE}: missing "lead"`);
+  if (!lead && existsSync(teamFile)) issues.add(`${TEAM_FILE}: missing "lead"`, { code: 'missingField', params: { file: TEAM_FILE, field: 'lead' } });
 
   // Profiles
   const profiles: TeamProfile[] = [];
@@ -224,12 +249,12 @@ export function loadTeam(workspaceRoot: string, slug: string): AgentTeam | null 
   try {
     files = existsSync(profilesDir) ? readdirSync(profilesDir).filter(f => f.endsWith('.md')).sort() : [];
   } catch (error) {
-    issues.push(`${PROFILES_DIR_NAME}/: cannot read directory: ${(error as Error).message}`);
+    issues.add(`${PROFILES_DIR_NAME}/: cannot read directory: ${(error as Error).message}`, { code: 'profilesDirUnreadable', params: { dir: `${PROFILES_DIR_NAME}/`, error: (error as Error).message } });
   }
   for (const file of files) {
     const id = file.slice(0, -3);
     if (!isValidProfileId(id)) {
-      issues.push(`profiles/${file}: invalid profile id (file names must be lowercase letters, digits and hyphens)`);
+      issues.add(`profiles/${file}: invalid profile id (file names must be lowercase letters, digits and hyphens)`, { code: 'invalidProfileFileName', params: { file: `profiles/${file}` } });
       continue;
     }
     profiles.push(loadProfile(teamDir, id, issues));
@@ -238,7 +263,7 @@ export function loadTeam(workspaceRoot: string, slug: string): AgentTeam | null 
   if (lead) {
     const leadIndex = profiles.findIndex(p => p.id === lead);
     if (leadIndex === -1) {
-      issues.push(`Lead profile "${lead}" not found (expected profiles/${lead}.md)`);
+      issues.add(`Lead profile "${lead}" not found (expected profiles/${lead}.md)`, { code: 'leadNotFound', params: { lead } });
     } else if (leadIndex > 0) {
       profiles.unshift(...profiles.splice(leadIndex, 1));
     }
@@ -257,9 +282,12 @@ export function loadTeam(workspaceRoot: string, slug: string): AgentTeam | null 
   if (data.workers !== undefined && data.workers !== null) {
     const parsedWorkers = parseWorkersConfig(data.workers);
     team.workers = parsedWorkers.config;
-    issues.push(...parsedWorkers.issues);
+    for (const issue of parsedWorkers.issues) issues.add(issue);
   }
-  if (issues.length > 0) team.issues = issues;
+  if (issues.messages.length > 0) {
+    team.issues = issues.messages;
+    team.issueCodes = issues.codes;
+  }
   return team;
 }
 
@@ -346,7 +374,7 @@ export function saveTeam(workspaceRoot: string, slug: string, update: AgentTeamU
 export function deleteTeam(workspaceRoot: string, slug: string): void {
   assertSlug(slug);
   const teamDir = getTeamDir(workspaceRoot, slug);
-  if (!existsSync(teamDir)) throw new TeamStorageError(`Team "${slug}" not found`);
+  if (!existsSync(teamDir)) throw new TeamStorageError(`Team "${slug}" not found`, { code: 'teamNotFound', params: { slug } });
   rmSync(teamDir, { recursive: true, force: true });
 }
 
@@ -364,7 +392,7 @@ function applyProfileUpdate(data: Record<string, unknown>, update: TeamProfileUp
       data[key] = asStringList(value);
     } else if (key === 'thinkingLevel') {
       if (value && !isValidThinkingLevel(value)) {
-        throw new TeamStorageError(`Invalid thinkingLevel "${String(value)}" (expected one of ${THINKING_LEVEL_IDS.join(', ')})`);
+        throw new TeamStorageError(`Invalid thinkingLevel "${String(value)}" (expected one of ${THINKING_LEVEL_IDS.join(', ')})`, { code: 'invalidThinkingLevel', params: { value: String(value), expected: THINKING_LEVEL_IDS.join(', ') } });
       }
       data[key] = value;
     } else {
@@ -390,18 +418,18 @@ export type AddProfileInput = TeamProfileUpdate & { id?: string; name: string; r
 export function addProfile(workspaceRoot: string, slug: string, input: AddProfileInput): string {
   assertSlug(slug);
   const teamDir = getTeamDir(workspaceRoot, slug);
-  if (!existsSync(teamDir)) throw new TeamStorageError(`Team "${slug}" not found`);
+  if (!existsSync(teamDir)) throw new TeamStorageError(`Team "${slug}" not found`, { code: 'teamNotFound', params: { slug } });
   const name = asString(input.name);
   const role = asString(input.role);
-  if (!name) throw new TeamStorageError('Profile name is required');
-  if (!role) throw new TeamStorageError('Profile role is required');
+  if (!name) throw new TeamStorageError('Profile name is required', { code: 'profileNameRequired' });
+  if (!role) throw new TeamStorageError('Profile role is required', { code: 'profileRoleRequired' });
 
   let id: string;
   if (input.id !== undefined && input.id !== '') {
     assertProfileId(input.id);
     id = input.id;
     if (existsSync(getProfilePath(workspaceRoot, slug, id))) {
-      throw new TeamStorageError(`Profile "${id}" already exists in team "${slug}"`);
+      throw new TeamStorageError(`Profile "${id}" already exists in team "${slug}"`, { code: 'profileExists', params: { id, slug } });
     }
   } else {
     const base = toKebabId(name) || 'member';
@@ -427,9 +455,9 @@ export function addProfile(workspaceRoot: string, slug: string, input: AddProfil
 export function saveProfile(workspaceRoot: string, slug: string, profileId: string, update: TeamProfileUpdate): void {
   assertSlug(slug);
   const filePath = getProfilePath(workspaceRoot, slug, profileId);
-  if (!existsSync(filePath)) throw new TeamStorageError(`Profile "${profileId}" not found in team "${slug}"`);
-  if (update.name !== undefined && !asString(update.name)) throw new TeamStorageError('Profile name cannot be empty');
-  if (update.role !== undefined && !asString(update.role)) throw new TeamStorageError('Profile role cannot be empty');
+  if (!existsSync(filePath)) throw new TeamStorageError(`Profile "${profileId}" not found in team "${slug}"`, { code: 'profileNotFound', params: { id: profileId, slug } });
+  if (update.name !== undefined && !asString(update.name)) throw new TeamStorageError('Profile name cannot be empty', { code: 'profileNameEmpty' });
+  if (update.role !== undefined && !asString(update.role)) throw new TeamStorageError('Profile role cannot be empty', { code: 'profileRoleEmpty' });
 
   const parsed = readMarkdownFile(filePath);
   const data = parsed.error ? {} : parsed.data;
@@ -445,10 +473,10 @@ export function saveProfile(workspaceRoot: string, slug: string, profileId: stri
 export function deleteProfile(workspaceRoot: string, slug: string, profileId: string): void {
   assertSlug(slug);
   const filePath = getProfilePath(workspaceRoot, slug, profileId);
-  if (!existsSync(filePath)) throw new TeamStorageError(`Profile "${profileId}" not found in team "${slug}"`);
+  if (!existsSync(filePath)) throw new TeamStorageError(`Profile "${profileId}" not found in team "${slug}"`, { code: 'profileNotFound', params: { id: profileId, slug } });
   const team = loadTeam(workspaceRoot, slug);
   if (team?.lead === profileId) {
-    throw new TeamStorageError(`"${profileId}" is the team lead; make another profile the lead before deleting it`);
+    throw new TeamStorageError(`"${profileId}" is the team lead; make another profile the lead before deleting it`, { code: 'leadCannotBeDeleted', params: { id: profileId } });
   }
   // Archive before unlinking, so a crash in between leaves archived workers of a live member
   // (harmless) rather than active workers of a missing one. Never blocks the delete: worker files are

@@ -3,7 +3,7 @@ import { getWorkspaceByNameOrId } from '@craft-agent/shared/config'
 import { PERMISSION_MODE_ORDER } from '@craft-agent/shared/agent/modes'
 import type {
   AgentTeam, AgentTeamUpdate, MemberWorkersInfo, TeamProfileUpdate, TeamSetupInfo, TeamWorker, TeamWorkersInfo, TeamWorkerUserUpdate,
-  WorkerTierCheck,
+  TeamMutationResult, WorkerTierCheck,
 } from '@craft-agent/shared/teams'
 import type { RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handler-deps'
@@ -22,7 +22,7 @@ export const HANDLED_CHANNELS = [
   RPC_CHANNELS.teams.PRUNE_WORKERS,
 ] as const
 
-type MutationResult = { success: boolean; error?: string }
+type MutationResult = TeamMutationResult
 
 /** Worker storage, tiers and connections the worker RPCs use; tests pass fakes. */
 export interface TeamsWorkersApi {
@@ -159,7 +159,9 @@ export function registerTeamsHandlers(
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       log?.warn(`${tag}: ${message}`)
-      return { success: false, error: message }
+      // The code lets the client translate the message; the English text stays as the fallback
+      const info = teams.teamErrorInfo(error)
+      return { success: false, error: message, ...(info ? { errorCode: info.code, ...(info.params ? { errorParams: info.params } : {}) } : {}) }
     }
     await pushTeamsChanged(workspace.id, workspace.rootPath)
     return { success: true }
@@ -217,7 +219,7 @@ export function registerTeamsHandlers(
       workspaceId: string,
       teamSlug: string,
       profile: TeamProfileUpdate & { id?: string; name: string; role: string },
-    ): Promise<{ success: boolean; profileId?: string; error?: string }> => {
+    ): Promise<TeamMutationResult & { profileId?: string }> => {
       let profileId: string | undefined
       const result = await mutate('TEAMS_ADD_PROFILE', workspaceId, (root, t) => {
         if (!profile || typeof profile !== 'object') throw new t.TeamStorageError('Profile is required')

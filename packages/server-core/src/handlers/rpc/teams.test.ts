@@ -54,6 +54,15 @@ describe('teams:deleteTeam', () => {
     expect(stopCalls).toEqual([['ws-1', 'field-research']])
   })
 
+  it('sends the stable code and parameters of a failure next to its English text (#39)', async () => {
+    const result = await deleteTeam(ctx, 'ws-1', 'no-such-team') as { success: boolean; error?: string; errorCode?: string; errorParams?: Record<string, string> }
+    expect(result).toEqual({ success: false, error: 'Team "no-such-team" not found', errorCode: 'teamNotFound', errorParams: { slug: 'no-such-team' } })
+    // A failure without a code stays English-only: no errorCode key at all
+    const unknownWorkspace = await deleteTeam(ctx, 'ws-unknown', 'x') as Record<string, unknown>
+    expect(unknownWorkspace.success).toBe(false)
+    expect('errorCode' in unknownWorkspace).toBe(false)
+  })
+
   it('stops nothing when the delete fails (unknown team or workspace)', async () => {
     expect((await deleteTeam(ctx, 'ws-1', 'no-such-team') as { success: boolean }).success).toBe(false)
     expect((await deleteTeam(ctx, 'ws-unknown', 'field-research') as { success: boolean }).success).toBe(false)

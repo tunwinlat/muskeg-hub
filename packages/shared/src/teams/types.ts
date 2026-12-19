@@ -50,6 +50,24 @@ export interface TeamProfile {
   path: string;
 }
 
+/**
+ * A team message a client can translate: a stable `code` plus the values the sentence mentions.
+ * The English text always travels with it (`TeamStorageError.message`, `AgentTeam.issues`), so
+ * a client that doesn't know the code just shows that.
+ */
+export interface TeamMessageInfo {
+  code: string;
+  params?: Record<string, string | number>;
+}
+
+/** Result of a team or profile mutation RPC. `errorCode`/`errorParams` are `TeamMessageInfo` of `error`. */
+export interface TeamMutationResult {
+  success: boolean;
+  error?: string;
+  errorCode?: string;
+  errorParams?: Record<string, string | number>;
+}
+
 export interface AgentTeam {
   /** Folder name under teams/ (kebab-case). */
   slug: string;
@@ -64,8 +82,13 @@ export interface AgentTeam {
   profiles: TeamProfile[];
   /** Absolute path of the team folder. */
   path: string;
-  /** Problems found while loading (missing lead, unknown connection, bad frontmatter...). */
+  /** Problems found while loading (missing lead, unknown connection, bad frontmatter...). English text. */
   issues?: string[];
+  /**
+   * Stable code + parameters for each entry of `issues` (same index; `null` = no code, show the English
+   * text). Lets a client translate the message (`teams.messages.<code>`); see `TeamMessageInfo`.
+   */
+  issueCodes?: Array<TeamMessageInfo | null>;
   /**
    * TEAM.md `workers:` block (team workers, docs/design/team-workers.md). Absent = workers off.
    * An unparseable block loads as `{ ...DEFAULTS, enabled: false }` with an issue (fail closed).

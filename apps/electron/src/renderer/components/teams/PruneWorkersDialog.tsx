@@ -30,7 +30,7 @@ export interface PruneWorkersDialogProps {
 }
 
 export function PruneWorkersDialog({ open, onOpenChange, workspaceId, teamSlug, items, memberId, memberName, onDone }: PruneWorkersDialogProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const [daysText, setDaysText] = React.useState(String(PRUNE_DEFAULT_DAYS))
   const [deleteForever, setDeleteForever] = React.useState(false)
   const [busy, setBusy] = React.useState(false)
@@ -102,7 +102,7 @@ export function PruneWorkersDialog({ open, onOpenChange, workspaceId, teamSlug, 
               {candidates.map(c => {
                 const key = pruneKey(c)
                 const id = `prune-${key}`
-                const age = c.lastUsedAt === undefined ? null : formatAge(now - c.lastUsedAt)
+                const age = c.lastUsedAt === undefined ? null : formatAge(now - c.lastUsedAt, i18n.language)
                 return (
                   <li key={key} className="flex items-start gap-2 rounded-md px-1 py-1.5 hover:bg-fill-hover">
                     <input id={id} type="checkbox" className="mt-1 size-4" checked={selected.has(key)} onChange={() => toggle(c)} />

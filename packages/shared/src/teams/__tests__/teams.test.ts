@@ -8,6 +8,8 @@ import {
   deleteTeam,
   loadTeam,
   loadTeams,
+  teamErrorInfo,
+  TeamStorageError,
   saveProfile,
   saveTeam,
   toKebabId,
@@ -268,5 +270,51 @@ describe('getTeamSetupInfo', () => {
     writeFileSync(join(root, 'config.json'), JSON.stringify({ id: 'ws', name: 'WS', defaults: { defaultLlmConnection: 'local' } }));
     const info = getTeamSetupInfo(root, opts);
     expect(info.connections.find(c => c.isDefault)?.slug).toBe('local');
+  });
+});
+
+describe('stable message codes (#39)', () => {
+  it('mutation errors carry a code and parameters next to the English text', () => {
+    saveTeam(root, 'blue', { name: 'Blue', description: 'd', lead: 'x' });
+    const fail = (fn: () => void) => { try { fn(); } catch (e) { return e; } throw new Error('expected a failure'); };
+
+    const missing = fail(() => addProfile(root, 'nope', { name: 'A', role: 'B' }));
+    expect(missing).toBeInstanceOf(TeamStorageError);
+    expect((missing as Error).message).toBe('Team "nope" not found');
+    expect(teamErrorInfo(missing)).toEqual({ code: 'teamNotFound', params: { slug: 'nope' } });
+
+    expect(teamErrorInfo(fail(() => addProfile(root, 'blue', { name: '', role: 'B' })))).toEqual({ code: 'profileNameRequired' });
+    expect(teamErrorInfo(fail(() => saveProfile(root, 'blue', 'ghost', {})))).toEqual({ code: 'profileNotFound', params: { id: 'ghost', slug: 'blue' } });
+    expect(teamErrorInfo(fail(() => saveTeam(root, 'Bad Slug', { name: 'x' })))?.code).toBe('invalidTeamSlug');
+    expect(teamErrorInfo(fail(() => addProfile(root, 'blue', { name: 'A', role: 'B', thinkingLevel: 'extreme' as never })))?.code).toBe('invalidThinkingLevel');
+  });
+
+  it('teamErrorInfo is undefined for an uncoded or foreign error', () => {
+    expect(teamErrorInfo(new TeamStorageError('plain'))).toBeUndefined();
+    expect(teamErrorInfo(new Error('x'))).toBeUndefined();
+    expect(teamErrorInfo(undefined)).toBeUndefined();
+  });
+
+  it('load issues carry codes at the same index as the English issues', () => {
+    mkdirSync(join(root, 'teams', 'broken', 'profiles'), { recursive: true });
+    writeFileSync(join(root, 'teams', 'broken', 'TEAM.md'), '---\ndescription: d\n---\nbody');
+    writeFileSync(join(root, 'teams', 'broken', 'profiles', 'Bad Name.md'), 'x');
+    writeFileSync(join(root, 'teams', 'broken', 'profiles', 'ok.md'), '---\nthinkingLevel: extreme\n---\nhi');
+    const broken = loadTeam(root, 'broken')!;
+    expect(broken.issueCodes).toHaveLength(broken.issues!.length);
+    const byCode = (code: string) => broken.issueCodes!.findIndex(c => c?.code === code);
+    expect(broken.issues![byCode('invalidProfileFileName')]).toContain('Bad Name.md');
+    expect(broken.issueCodes![byCode('invalidThinkingLevelIn')]!.params).toMatchObject({ file: 'profiles/ok.md', value: 'extreme' });
+    const missing = broken.issueCodes!.filter(c => c?.code === 'missingField').map(c => c!.params!.field);
+    expect(missing).toContain('name');
+    expect(missing).toContain('lead');
+    expect(missing).toContain('role');
+  });
+
+  it('a clean team has no issues and no codes', () => {
+    makeTeam();
+    const team = loadTeam(root, 'cyber-security')!;
+    expect(team.issues).toBeUndefined();
+    expect(team.issueCodes).toBeUndefined();
   });
 });

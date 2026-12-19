@@ -30,7 +30,7 @@ export { PERMISSION_MODE_CONFIG } from '@craft-agent/shared/agent/modes';
 // Thinking level types
 import type { ThinkingLevel } from '@craft-agent/shared/agent/thinking-levels';
 import type { MediaRoleChoices } from '@craft-agent/shared/media/types';
-import type { AgentTeam, AgentTeamUpdate, TeamProfileUpdate, TeamSetupInfo, TeamWorkersInfo, TeamWorkerUserUpdate } from '@craft-agent/shared/teams/types';
+import type { AgentTeam, AgentTeamUpdate, TeamMutationResult, TeamProfileUpdate, TeamSetupInfo, TeamWorkersInfo, TeamWorkerUserUpdate } from '@craft-agent/shared/teams/types';
 export type { AgentTeam, AgentTeamUpdate, TeamProfile, TeamProfileUpdate, TeamSetupInfo, SessionDelegation, SessionTeamBinding, TeamWorkersInfo, TeamWorkerUserUpdate, TeamWorker, WorkerStats, WorkerTierCheck, MemberWorkersInfo, TeamWorkersConfig } from '@craft-agent/shared/teams/types';
 export type { ThinkingLevel };
 export { THINKING_LEVELS, DEFAULT_THINKING_LEVEL } from '@craft-agent/shared/agent/thinking-levels';
@@ -606,13 +606,13 @@ export interface ElectronAPI {
   // Agent Teams (per workspace)
   listTeams(workspaceId: string): Promise<AgentTeam[]>
   getTeamSetupInfo(workspaceId: string): Promise<TeamSetupInfo>
-  saveTeam(workspaceId: string, teamSlug: string, update: AgentTeamUpdate): Promise<{ success: boolean; error?: string }>
-  deleteTeam(workspaceId: string, teamSlug: string): Promise<{ success: boolean; error?: string }>
+  saveTeam(workspaceId: string, teamSlug: string, update: AgentTeamUpdate): Promise<TeamMutationResult>
+  deleteTeam(workspaceId: string, teamSlug: string): Promise<TeamMutationResult>
   /** Creates profiles/{id}.md (id derived from name when omitted). */
-  addTeamProfile(workspaceId: string, teamSlug: string, profile: TeamProfileUpdate & { id?: string; name: string; role: string }): Promise<{ success: boolean; profileId?: string; error?: string }>
-  saveTeamProfile(workspaceId: string, teamSlug: string, profileId: string, update: TeamProfileUpdate): Promise<{ success: boolean; error?: string }>
+  addTeamProfile(workspaceId: string, teamSlug: string, profile: TeamProfileUpdate & { id?: string; name: string; role: string }): Promise<TeamMutationResult & { profileId?: string }>
+  saveTeamProfile(workspaceId: string, teamSlug: string, profileId: string, update: TeamProfileUpdate): Promise<TeamMutationResult>
   /** The lead can't be deleted (make another profile the lead first). */
-  deleteTeamProfile(workspaceId: string, teamSlug: string, profileId: string): Promise<{ success: boolean; error?: string }>
+  deleteTeamProfile(workspaceId: string, teamSlug: string, profileId: string): Promise<TeamMutationResult>
   /** Team workers (settings): every member's workers with stats, running counts and the tier check. */
   listTeamWorkers(workspaceId: string, teamSlug: string): Promise<TeamWorkersInfo>
   /** User edit of a worker file (also archive and restore through `status`); `revision` from the listing. */
