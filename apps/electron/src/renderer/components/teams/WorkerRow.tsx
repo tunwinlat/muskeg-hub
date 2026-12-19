@@ -25,7 +25,7 @@ export interface WorkerRowProps {
 }
 
 export function WorkerRow({ worker, now, onOpen, onArchive, onRestore, onDelete, busy }: WorkerRowProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const [menuOpen, setMenuOpen] = React.useState(false)
   const afterMenu = (action: () => void) => () => {
     setMenuOpen(false)
@@ -37,7 +37,7 @@ export function WorkerRow({ worker, now, onOpen, onArchive, onRestore, onDelete,
   const lastText = last === undefined
     ? t('teams.workers.neverUsed', 'Never used')
     : (() => {
-        const age = formatAge(now - last)
+        const age = formatAge(now - last, i18n.language)
         return t('teams.workers.lastUsed', 'Last used {{when}}', { when: age ? t('teams.activity.ago', '{{age}} ago', { age }) : t('teams.activity.justNow', 'just now') })
       })()
   const ranOn = lastRanOn(worker)

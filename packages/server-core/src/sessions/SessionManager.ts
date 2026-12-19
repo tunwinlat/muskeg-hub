@@ -76,6 +76,11 @@ import {
   type SessionStatus,
   type SessionHeader,
   pickSessionFields,
+  isDelegationFailed,
+  isDelegationFailureDismissed,
+  type FailedStatusDismissal,
+  stripResizedBase64,
+  stripResizedBase64InPlace,
 } from '@craft-agent/shared/sessions'
 import { serializeHeaderCredential, loadWorkspaceSources, loadAllSources, getSourcesBySlugs, isSourceUsable, type LoadedSource, type McpServerConfig, getSourcesNeedingAuth, getSourceCredentialManager, TokenRefreshManager } from '@craft-agent/shared/sources'
 import { buildTaskSessionContext, isTaskPrivate, listPrivateTaskSlugs, listTaskSlugs, loadTaskSpec, parseTaskSpec, setTaskPrivate, taskDir, taskSubtasks, taskYamlPath, uniqueTaskSlug, type TaskSpec } from '@craft-agent/shared/tasks'
@@ -92,7 +97,9 @@ import { ConfigWatcher, type ConfigWatcherCallbacks } from '@craft-agent/shared/
 import { toolMetadataStore, getLastApiError } from '@craft-agent/shared/interceptor'
 import { isParentTaskTool } from '@craft-agent/shared/utils/toolNames'
 import { getNativeCodexHost, readNativeCodexUsage } from '@craft-agent/shared/agent/codex'
-import type { ProviderUsage } from '@craft-agent/shared/agent/provider-usage'
+import {
+  CODEX_USAGE_TTL_MS, expireProviderUsage, mergeProviderUsage, sameProviderUsage, type ProviderUsage,
+} from '@craft-agent/shared/agent/provider-usage'
 import { redactBrowserPasswordFills } from '@craft-agent/shared/agent'
 import { restoreFiles } from '@craft-agent/shared/utils/bundle-files'
 import { getCredentialManager } from '@craft-agent/shared/credentials'
@@ -108,7 +115,7 @@ import { getToolIconsDir, getMiniModel } from '@craft-agent/shared/config'
 import { getDefaultSummarizationModel } from '@craft-agent/shared/config/models'
 import type { SummarizeCallback } from '@craft-agent/shared/sources'
 import { type ThinkingLevel, DEFAULT_THINKING_LEVEL, normalizeThinkingLevel } from '@craft-agent/shared/agent/thinking-levels'
-import { MEDIA_ROLES, mediaChoices, sanitizeMediaSelection, type MediaModelChoice, type MediaRole, type MediaRoleChoices, type MediaSelection } from '@craft-agent/shared/media'
+import { MEDIA_ROLES, loadMediaConfig, mediaChoices, pruneStaleMediaSelection, sanitizeMediaSelection, type MediaModelChoice, type MediaRole, type MediaRoleChoices, type MediaSelection } from '@craft-agent/shared/media'
 import { evaluateAutoLabels, autoLabelMatchToEntry, newAutoLabelEntries, type AutoLabelMatch } from '@craft-agent/shared/labels/auto'
 import { evaluateSemanticLabelsForMessage } from '../decisions/semantic-labels'
 import { classifyTurnOutcome, TURN_OUTCOME_ATTENTION_STATUS } from '../decisions/turn-outcome'
@@ -132,19 +139,20 @@ import { AutomationSystem, createPromptHistoryEntry, appendAutomationHistoryEntr
 import { buildBackendRuntimeSignature, buildRestartRequiredSignature, filterAttachmentsForModelInput } from './runtime-config'
 import { validateArchiveTarget } from './archive-guards'
 import { spawnedSessionOptions, spawnRequestError } from './spawn-options'
-import { loadTeams, validateTeam, getTeamSetupInfo } from '@craft-agent/shared/teams'
+import { loadTeamsCached, invalidateTeamsCache, validateTeam, getTeamSetupInfo } from '@craft-agent/shared/teams'
 import {
   buildProjectStateDigest, decideProjectStateSend, loadOrchestratorProject, updateProjectStateForSession,
 } from './project-state.ts'
 import { decideCodexCompact, resolveAutoCompactWindow, resolveReportMaxChars } from '@craft-agent/shared/projects'
 import type { TeamReportMeta } from '@craft-agent/core/types'
-import type { AgentTeam, SessionDelegation, SessionTeamBinding, TeamProfile } from '@craft-agent/shared/teams/types'
+import type { AgentTeam, PreTeamSettings, SessionDelegation, SessionTeamBinding, TeamProfile } from '@craft-agent/shared/teams/types'
 import type { TeamsCapability, TeamDelegationReport, TeamDelegationStarted } from '@craft-agent/session-tools-core'
 import { resolveDelegationPermissionMode, setSessionRoleResolver, setWorkerLookup } from '@craft-agent/shared/agent'
 import {
   buildAssignmentMessage, buildChiefContext, buildProfileContext, buildPrivateDelegationReport, buildReportMessage, delegationTitle, describeTeams,
-  describeResolutionFailure, effectiveProfileId, envelopeUntrusted, formatTranscript, neutralizeReportText, isDelegationStalled, leadOf, MAX_DELEGATION_DEPTH, MAX_HANDOVER_CHAIN, MAX_REPORT_ROUNDS, PRIVATE_DELEGATION_NAME, privateDelegationReportHeader, readDelegationReportHeader, resolveProfile, resolveTeam, safeTitle, summarize, TEAM_REPORT_TRUST_LINE, type SkillRef,
+  buildHelperMessage, describeResolutionFailure, effectiveProfileId, envelopeUntrusted, formatTranscript, neutralizeReportText, isDelegationStalled, leadOf, MAX_DELEGATION_DEPTH, MAX_HANDOVER_CHAIN, MAX_REPORT_ROUNDS, PRIVATE_DELEGATION_NAME, privateDelegationReportHeader, readDelegationReportHeader, resolveProfile, resolveTeam, safeTitle, summarize, TEAM_REPORT_TRUST_LINE, type SkillRef,
 } from './teams-runtime'
+import { recordTeamsPush, shouldSkipWatcherTeamsPush } from './teams-broadcast'
 import { checkProjectMove, planProjectMove, type ProjectChange, type ProjectMoveNode } from './project-move'
 import { ProjectOrchestration, toOrchestrationSession, runningDelegationsInProject, isBackgroundProjectChild, orchestrationProjectIds, ORCHESTRATOR_NAME_FIXED_ERROR, ORCHESTRATOR_BRANCH_ERROR, type OrchestratorRequester } from './orchestration'
 import { listSessionsForCaller, sessionInfoExtras, type QueryProject } from './session-query'
@@ -881,6 +889,8 @@ export interface ManagedSession {
   delegation?: SessionDelegation
   // Agent Teams: fingerprint of the team context last sent (re-sent when it changes)
   teamContextFingerprint?: string
+  // Agent Teams: the settings before the team lead's were applied (restored when the team is cleared or switched)
+  preTeamSettings?: PreTeamSettings
   // Agent Teams: the team context this turn carried (resent on an auth retry)
   turnTeamContext?: string | null
   // Agent Teams: team reports/notices recorded without a turn, passed on with the next turn. A cache
@@ -889,6 +899,8 @@ export interface ManagedSession {
   deferredTeamReports?: string[]
   // Agent Teams: the deferred reports this turn carried (resent on an auth retry)
   turnDeferredReports?: string[]
+  /** Messages this helper (a session spawned by delegated work) has sent its parent that woke it; capped, reset when a person writes (#119). In memory: a restart starts it again. */
+  helperMessageRounds?: number
   // Agent Teams: the user stopped this session; team reports wait for the next message sent to it
   // instead of starting a turn. Persisted (session header), so it holds across a restart.
   stoppedByUser?: boolean
@@ -906,6 +918,10 @@ export interface ManagedSession {
   lastMessageRole?: 'user' | 'assistant' | 'plan' | 'tool' | 'error'
   // ID of the last final (non-intermediate) assistant message - pre-computed for unread detection
   lastFinalMessageId?: string
+  // ID of the latest error message in the session (keys failedDismissal; derived from the header, kept current at each error)
+  lastErrorMessageId?: string
+  // The user dismissed the session's failed status (persisted, keyed to the failure it covered)
+  failedDismissal?: FailedStatusDismissal
   // Turn baseline: last final assistant message ID at turn start (runtime-only, not persisted)
   turnStartFinalMessageId?: string
   // External session metadata updates seen while processing (applied after turn stop)
@@ -1301,6 +1317,7 @@ function managedToSession(m: ManagedSession, overrides?: Partial<Session>): Sess
     tokenUsage: m.tokenUsage,
     messageCount: m.messageCount,
     lastFinalMessageId: m.lastFinalMessageId,
+    lastErrorMessageId: m.lastErrorMessageId,
     // Runtime-only fields
     workspaceId: m.workspace.id,
     workspaceName: m.workspace.name,
@@ -1312,6 +1329,7 @@ function managedToSession(m: ManagedSession, overrides?: Partial<Session>): Sess
     branchFromSessionId: m.branchFromSessionPath ? basename(m.branchFromSessionPath) : undefined,
     // Server-side team bookkeeping, not for the renderer
     stoppedByUser: undefined,
+    preTeamSettings: undefined,
     ...overrides,
   } as Session
 }
@@ -1473,6 +1491,8 @@ export function canSteerTextPayload(
 export class SessionManager implements ISessionManager {
   private sessions: Map<string, ManagedSession> = new Map()
   private pendingPrivateWrites = new WeakSet<ManagedSession>()
+  /** Whether Private is on per workspace root, valid while config.json's file identity is unchanged (see privateSessionsEnabled). */
+  private privateEnabledCache = new Map<string, { signature: string; enabled: boolean }>()
   private pendingAgentTaskSlugs = new Map<string, Set<string>>()
   /** Recently deleted private sessions → workspace id (bounded), see getSessionPrivacy. */
   private deletedPrivateSessions: Map<string, string> = new Map()
@@ -2643,6 +2663,10 @@ export class SessionManager implements ISessionManager {
       // Agent Teams: teams/ changed on disk (created by the popup agent or edited in settings)
       onTeamsChange: (_watcherWorkspaceId, teams) => {
         sessionLog.info(`Teams changed in ${workspaceRootPath} (${teams.length} teams)`)
+        // The files changed: whatever was cached is out of date
+        invalidateTeamsCache(workspaceRootPath)
+        // A write through the settings RPCs already pushed this (#39): one broadcast per mutation
+        if (shouldSkipWatcherTeamsPush(workspaceId, teams)) return
         this.eventSink?.(RPC_CHANNELS.teams.CHANGED, { to: 'workspace', workspaceId }, workspaceId, teams)
       },
       onSourcesListChange: async (sources: LoadedSource[]) => {
@@ -3627,39 +3651,139 @@ export class SessionManager implements ISessionManager {
       .sort((a, b) => (b.lastMessageAt ?? 0) - (a.lastMessageAt ?? 0))
   }
 
-  private readonly providerUsageCache = new Map<string, { at: number; value: ProviderUsage | null }>()
-
   /**
-   * Plan usage of the session's provider account (Claude 5-hour/weekly, Codex windows) for the
-   * composer chip. Cached briefly per connection: every session of an account shares it.
+   * Plan usage cache per connection. `value` is the provider's own snapshot and keeps its own
+   * `updatedAt`: a failed refresh never re-stamps it. `checkedAt` throttles refresh attempts (a
+   * timeout counts as an attempt, so an unavailable provider is not asked on every request).
+   * `spawnedAt` throttles short-lived Codex readers.
    */
-  async getProviderUsage(sessionId: string): Promise<ProviderUsage | null> {
-    const managed = this.sessions.get(sessionId)
-    if (!managed) return null
+  private readonly providerUsageCache = new Map<string, { value: ProviderUsage | null; checkedAt: number; spawnedAt?: number }>()
+  /** One fetch per connection at a time: concurrent callers share it. */
+  private readonly providerUsageInflight = new Map<string, { promise: Promise<ProviderUsage | null>; allowSpawn: boolean }>()
+
+  /** Claude snapshots are cheap to re-read; Codex ones are pushed, so a longer cycle is enough. */
+  private static readonly CLAUDE_USAGE_CHECK_MS = 30_000
+  /** Minimum gap between short-lived Codex readers for one connection. */
+  private static readonly CODEX_USAGE_SPAWN_GAP_MS = 60_000
+
+  private usageConnectionSlug(managed: ManagedSession): { slug: string; providerType: 'codex' | 'anthropic' } | null {
     const wsConfig = loadWorkspaceConfig(managed.workspace.rootPath)
     const connection = resolveSessionConnection(managed.llmConnection, wsConfig?.defaults?.defaultLlmConnection)
     if (!connection || (connection.providerType !== 'codex' && connection.providerType !== 'anthropic')) return null
-    const cached = this.providerUsageCache.get(connection.slug)
-    if (cached && Date.now() - cached.at < 30_000) return cached.value
-    let value: ProviderUsage | null = null
+    return { slug: connection.slug, providerType: connection.providerType }
+  }
+
+  /**
+   * An agent reported new plan usage (Claude rate_limit_event, Codex account/rateLimits/updated):
+   * merge it into the connection's cache and tell every client to refetch.
+   */
+  private noteProviderUsage(connectionSlug: string, usage: ProviderUsage): void {
+    const cached = this.providerUsageCache.get(connectionSlug)
+    const merged = mergeProviderUsage(cached?.value, usage)
+    const changed = !sameProviderUsage(cached?.value, merged)
+    this.providerUsageCache.set(connectionSlug, { ...cached, value: merged, checkedAt: Date.now() })
+    if (changed) this.eventSink?.(RPC_CHANNELS.sessions.PROVIDER_USAGE_CHANGED, { to: 'all' }, connectionSlug)
+  }
+
+  /**
+   * Plan usage of the session's provider account (Claude 5-hour/weekly, Codex windows) for the
+   * composer chip. Shared per connection: concurrent calls do one fetch, and a snapshot is only
+   * ever as fresh as the provider's report (expired windows are dropped, never re-stamped).
+   *
+   * Codex is pushed (`PROVIDER_USAGE_CHANGED`), so a request normally just reads what the agents
+   * and the cache hold. A short-lived Codex runtime starts only for an explicit request
+   * (`allowSpawn`, the popover opening) when there is no recent snapshot.
+   */
+  async getProviderUsage(sessionId: string, options: { allowSpawn?: boolean } = {}): Promise<ProviderUsage | null> {
+    const managed = this.sessions.get(sessionId)
+    if (!managed) return null
+    const connection = this.usageConnectionSlug(managed)
+    if (!connection) return null
+    const { slug, providerType } = connection
+    const allowSpawn = options.allowSpawn === true && providerType === 'codex'
+    const present = (value: ProviderUsage | null): ProviderUsage | null =>
+      expireProviderUsage(value) ?? (providerType === 'codex'
+        // Codex without a snapshot yet: an empty one keeps the chip reachable so the popover can load it.
+        ? { provider: 'codex', providerName: 'Codex', windows: [], updatedAt: 0 }
+        : null)
+
+    const now = Date.now()
+    const cached = this.providerUsageCache.get(slug)
+    const snapshotRecent = !!cached?.value && now - cached.value.updatedAt < CODEX_USAGE_TTL_MS
+    const checkedRecently = !!cached && now - cached.checkedAt < (providerType === 'codex' ? CODEX_USAGE_TTL_MS : SessionManager.CLAUDE_USAGE_CHECK_MS)
+    const spawnWanted = allowSpawn && !snapshotRecent
+      && !(cached?.spawnedAt && now - cached.spawnedAt < SessionManager.CODEX_USAGE_SPAWN_GAP_MS)
+    if (checkedRecently && !spawnWanted) return present(cached!.value)
+
+    let pending = this.providerUsageInflight.get(slug)
+    if (pending && (!spawnWanted || pending.allowSpawn)) return present(await pending.promise)
+    if (pending) {
+      // A passive fetch is running and this request may spawn: let it finish, it may have found a snapshot.
+      const value = await pending.promise.catch(() => null)
+      const fresh = this.providerUsageCache.get(slug)
+      if ((value && Date.now() - value.updatedAt < CODEX_USAGE_TTL_MS)
+        || (fresh?.spawnedAt && Date.now() - fresh.spawnedAt < SessionManager.CODEX_USAGE_SPAWN_GAP_MS)) return present(value)
+      pending = this.providerUsageInflight.get(slug)
+      if (pending) return present(await pending.promise)
+    }
+    const promise = this.fetchProviderUsage(managed, slug, providerType, spawnWanted)
+    const entry = { promise, allowSpawn: spawnWanted }
+    this.providerUsageInflight.set(slug, entry)
     try {
-      // Any live agent on the same connection can answer (Claude needs a running query).
+      return present(await promise)
+    } finally {
+      if (this.providerUsageInflight.get(slug) === entry) this.providerUsageInflight.delete(slug)
+    }
+  }
+
+  private async fetchProviderUsage(
+    managed: ManagedSession,
+    slug: string,
+    providerType: 'codex' | 'anthropic',
+    spawn: boolean,
+  ): Promise<ProviderUsage | null> {
+    const cached = this.providerUsageCache.get(slug)
+    let value: ProviderUsage | null = cached?.value ?? null
+    let spawnedAt = cached?.spawnedAt
+    try {
+      // Every agent on the connection shares the account. First read what each already holds
+      // (no process, no query), keeping the most recent snapshot.
       const agents = [managed.agent, ...[...this.sessions.values()]
-        .filter(m => m !== managed && m.llmConnection === connection.slug).map(m => m.agent)]
+        .filter(m => m !== managed && m.llmConnection === slug).map(m => m.agent)]
+        .filter((agent): agent is NonNullable<typeof agent> => !!agent?.getProviderUsage)
+      let best: ProviderUsage | null = null
       for (const agent of agents) {
-        if (!agent?.getProviderUsage) continue
-        value = await agent.getProviderUsage()
-        if (value) break
+        const snapshot = await agent.getProviderUsage!()
+        if (snapshot && (!best || snapshot.updatedAt > best.updatedAt)) best = snapshot
       }
-      if (!value && connection.providerType === 'codex') {
+      const ttl = providerType === 'codex' ? CODEX_USAGE_TTL_MS : SessionManager.CLAUDE_USAGE_CHECK_MS
+      if (!best || Date.now() - best.updatedAt >= ttl) {
+        // Ask one live source (a running query / app-server) for a fresh reading. Agents without
+        // one are skipped, and a timeout makes the agent unavailable for a while (see ClaudeAgent).
+        const live = agents.find(agent => agent.hasLiveProviderUsage?.())
+        if (live) {
+          const probed = await live.getProviderUsage!({ probe: true })
+          if (probed && (!best || probed.updatedAt >= best.updatedAt)) best = probed
+        }
+      }
+      // A complete snapshot replaces the cached one (what it no longer lists is gone), but never an
+      // older one over a newer: two sessions on a connection hold snapshots of different ages.
+      if (best && (!cached?.value || best.updatedAt >= cached.value.updatedAt)) value = best
+      if (spawn && !(best && Date.now() - best.updatedAt < CODEX_USAGE_TTL_MS)) {
         const host = getNativeCodexHost()
-        if (host) value = await readNativeCodexUsage(host)
+        if (host) {
+          spawnedAt = Date.now()
+          const read = await readNativeCodexUsage(host)
+          if (read && (!value || read.updatedAt >= value.updatedAt)) value = read
+        }
       }
     } catch (error) {
-      sessionLog.warn(`Provider usage unavailable for ${connection.slug}: ${error instanceof Error ? error.message : String(error)}`)
+      sessionLog.warn(`Provider usage unavailable for ${slug}: ${error instanceof Error ? error.message : String(error)}`)
     }
-    value ??= cached?.value ?? null
-    this.providerUsageCache.set(connection.slug, { at: Date.now(), value })
+    const changed = !sameProviderUsage(cached?.value, value)
+    // `value` keeps the provider's own `updatedAt` when nothing newer was found: a fallback never refreshes it.
+    this.providerUsageCache.set(slug, { value, checkedAt: Date.now(), ...(spawnedAt !== undefined && { spawnedAt }) })
+    if (changed && value) this.eventSink?.(RPC_CHANNELS.sessions.PROVIDER_USAGE_CHANGED, { to: 'all' }, slug)
     return value
   }
 
@@ -4791,6 +4915,8 @@ export class SessionManager implements ISessionManager {
 
       const onSdkSessionIdCleared = () => {
         managed.sdkSessionId = undefined
+        // The new SDK session starts without the old one's history, team context included: send it again
+        managed.teamContextFingerprint = undefined
         sessionLog.info(`SDK session ID cleared for ${managed.id} (resume recovery)`)
         this.persistSession(managed)
         sessionPersistenceQueue.flush(managed.id)
@@ -4801,6 +4927,7 @@ export class SessionManager implements ISessionManager {
         managed.branchFromSdkSessionId = undefined
         managed.branchFromSdkCwd = undefined
         managed.branchFromSdkTurnId = undefined
+        managed.teamContextFingerprint = undefined
         sessionLog.info(`Branch fork invalidated for ${managed.id}: cleared all fork metadata`)
         this.persistSession(managed)
         sessionPersistenceQueue.flush(managed.id)
@@ -4941,6 +5068,11 @@ export class SessionManager implements ISessionManager {
       // ============================================================
       // Post-construction: debug callback, auth callback, postInit()
       // ============================================================
+
+      if (connection && (connection.providerType === 'anthropic' || connection.providerType === 'codex')) {
+        const usageSlug = connection.slug
+        managed.agent.onProviderUsageChanged = usage => this.noteProviderUsage(usageSlug, usage)
+      }
 
       managed.agent.onDebug = (msg: string) => {
         const marker = '__PERMISSION_BLOCK__'
@@ -6041,6 +6173,80 @@ export class SessionManager implements ISessionManager {
       const watcher = this.configWatchers.get(managed.workspace.rootPath)
       watcher?.notifyFileChange(`sessions/${sessionId}/session.jsonl`)
     }
+  }
+
+  /**
+   * Record that an error message was just added to the session: it is now the latest error and the
+   * session's last message. Keeps what a failed-status dismissal is keyed to current in memory
+   * (the header gets the same value from the messages on save).
+   */
+  private noteErrorMessage(managed: ManagedSession, message: Message): void {
+    managed.lastMessageRole = 'error'
+    managed.lastErrorMessageId = message.id
+  }
+
+  /**
+   * Dismiss the session's "failed" status: an error as the last message and/or a failed delegation.
+   * Records `failedDismissal` keyed to the failure being dismissed (see sessions/failed-dismissal.ts),
+   * persists it with the session header and pushes `session_metadata_changed` to every client.
+   *
+   * The error is keyed only by the id of the persisted last message when that is an error: the id
+   * that survives a restart. The caller supplies nothing. A client's live error message carries a
+   * local id, so the event always carries `lastErrorMessageId` with the dismissal: the client
+   * adopts the id the dismissal is keyed to and the two cannot diverge. An error that was only
+   * displayed and never persisted (e.g. a failed queued-message replay) is not dismissed here.
+   *
+   * Returns `{ dismissed: false }` and changes nothing when there is nothing failing to dismiss
+   * (unknown session, no error, delegation not failed, or already dismissed).
+   */
+  async dismissFailedStatus(sessionId: string): Promise<{ dismissed: boolean }> {
+    const managed = this.sessions.get(sessionId)
+    if (!managed) return { dismissed: false }
+    await this.ensureMessagesLoaded(managed)
+
+    const prev = managed.failedDismissal
+
+    // The error being dismissed: the persisted last message, when it is an error
+    let serverErrorId: string | undefined
+    if (managed.messagesLoaded && managed.messages.length > 0) {
+      const last = managed.messages.findLast(m => m.role !== 'status')
+      serverErrorId = last?.role === 'error' ? last.id : undefined
+    } else if (managed.lastMessageRole === 'error') {
+      serverErrorId = managed.lastErrorMessageId
+    }
+    const errorId = serverErrorId
+    const errorFailing = errorId !== undefined && prev?.errorMessageId !== errorId
+
+    const delegationFailing = isDelegationFailed({ delegation: managed.delegation, failedDismissal: prev })
+
+    if (!errorFailing && !delegationFailing) return { dismissed: false }
+
+    // Keep what an earlier dismissal covered for the kind of failure that is not being dismissed now
+    const errorMessageId = errorFailing ? errorId : prev?.errorMessageId
+    const delegationFailedAt = delegationFailing ? managed.delegation?.updatedAt : prev?.delegationFailedAt
+    const failedDismissal: FailedStatusDismissal = { dismissedAt: Date.now() }
+    if (errorMessageId !== undefined) failedDismissal.errorMessageId = errorMessageId
+    if (delegationFailedAt !== undefined) failedDismissal.delegationFailedAt = delegationFailedAt
+    managed.failedDismissal = failedDismissal
+    // A session that failed before lastErrorMessageId existed: derive it now so every client can match the key
+    if (serverErrorId) managed.lastErrorMessageId = serverErrorId
+    // Always with the dismissal: a client's live error message has a local id, and it must adopt the
+    // id the dismissal is keyed to (the server's)
+    const lastErrorMessageId = errorId ?? managed.lastErrorMessageId
+    const changes: { failedDismissal: FailedStatusDismissal; lastErrorMessageId?: string } = {
+      failedDismissal,
+      ...(lastErrorMessageId !== undefined && { lastErrorMessageId }),
+    }
+
+    // Persist in-memory state directly to avoid race with pending queue writes
+    this.persistSession(managed)
+    await this.flushSession(managed.id)
+    this.sendEvent({ type: 'session_metadata_changed', sessionId, changes }, managed.workspace.id)
+    // Workaround: Bun's fs.watch({ recursive: true }) on Linux doesn't track
+    // directories created after the watcher started.
+    // https://github.com/oven-sh/bun/issues/15939
+    this.configWatchers.get(managed.workspace.rootPath)?.notifyFileChange(`sessions/${sessionId}/session.jsonl`)
+    return { dismissed: true }
   }
 
   async unflagSession(sessionId: string): Promise<void> {
@@ -7674,6 +7880,9 @@ export class SessionManager implements ISessionManager {
     }
     rpcContext?.authorizeAdmission?.()
     this.setLastMessageClientId(sessionId, rpcContext?.callerClientId)
+    // The renderer's store result carries `resizedBase64` (already folded into `attachments` as the
+    // model input); the recorded message, the queue and the retry copy keep only the metadata.
+    storedAttachments = stripResizedBase64(storedAttachments)
 
     // Source-activation auto-retry dedup (craft-agents-oss#804). When the server
     // has just scheduled or committed a "[<slug> activated]" retry, drop a matching
@@ -7693,6 +7902,11 @@ export class SessionManager implements ISessionManager {
     }
     // A team report is not the user answering anything: its turn is not "from the user" (TaskRunner ignores such turns for a step waiting on the user)
     if (!activationResend && !_isAuthRetry) managed.turnFromUser = !options?.hidden && !options?.teamReport
+    // A person typing (a client over the RPC; agent messages come through admitMessage, which carries
+    // no client) ends the automatic report loop: the delegations around this session may wake it again
+    if (rpcContext?.callerClientId !== undefined && !activationResend && !_isAuthRetry && !existingMessageId && !options?.hidden && !options?.teamReport) {
+      this.resetReportRounds(managed)
+    }
     // A message someone sent (not a hidden system nudge) resumes a session the user stopped (#23)
     if (!options?.hidden && !_isAuthRetry && !existingMessageId && managed.stoppedByUser) {
       managed.stoppedByUser = undefined
@@ -8206,9 +8420,11 @@ export class SessionManager implements ISessionManager {
                 errorCanRetry: false,
               }
               managed.messages.push(errorMessage)
+              this.noteErrorMessage(managed, errorMessage)
               this.sendEvent({
                 type: 'typed_error',
                 sessionId,
+                messageId: errorMessage.id,
                 error: {
                   code: isImageError ? 'image_too_large' as const : 'invalid_request' as const,
                   title: errorMessage.errorTitle!,
@@ -8495,11 +8711,13 @@ export class SessionManager implements ISessionManager {
           errorCode: failureErrorCode,
         }
         managed.messages.push(failedMessage)
+        this.noteErrorMessage(managed, failedMessage)
         this.sendEvent({
           type: 'error',
           sessionId,
           error: 'Authentication failed. Please check your credentials.',
           timestamp: failedMessage.timestamp,
+          messageId: failedMessage.id,
         }, workspaceId)
         this.onProcessingStopped(sessionId, 'error')
       }
@@ -9700,11 +9918,31 @@ export class SessionManager implements ISessionManager {
     }
   }
 
+  /**
+   * Whether the workspace has a Private PIN. The config is parsed once and the answer is reused
+   * until config.json changes on disk (a rewrite, by the PIN handlers or by hand, changes its
+   * inode / mtime / size), so moving many sessions does not re-read and re-parse it each time.
+   */
+  private privateSessionsEnabled(workspaceRootPath: string): boolean {
+    let signature = 'missing'
+    try {
+      const stat = statSync(join(workspaceRootPath, 'config.json'))
+      signature = `${stat.ino}:${stat.mtimeMs}:${stat.size}`
+    } catch {
+      // No config: not enabled
+    }
+    const cached = this.privateEnabledCache.get(workspaceRootPath)
+    if (cached && cached.signature === signature) return cached.enabled
+    const enabled = !!loadWorkspaceConfig(workspaceRootPath)?.privateSessions
+    this.privateEnabledCache.set(workspaceRootPath, { signature, enabled })
+    return enabled
+  }
+
   /** Move a session and its descendants together within their workspace. */
   async setSessionPrivate(sessionId: string, isPrivate: boolean, authorizeRelease?: (id: string) => void): Promise<void> {
     const root = this.sessions.get(sessionId)
     if (!root) throw new Error(`Session ${sessionId} not found`)
-    if (isPrivate && !loadWorkspaceConfig(root.workspace.rootPath)?.privateSessions) {
+    if (isPrivate && !this.privateSessionsEnabled(root.workspace.rootPath)) {
       throw new Error('Private sessions are not enabled for this workspace. Turn them on in Workspace settings.')
     }
 
@@ -9783,16 +10021,29 @@ export class SessionManager implements ISessionManager {
       throw new Error('The team is fixed once the conversation starts. Start a new session to talk to another team.')
     }
     if (!teamSlug) {
+      // Clearing the team puts back what the session had before the lead's settings were applied
+      await this.restorePreTeamSettings(managed)
       managed.team = undefined
       managed.teamContextFingerprint = undefined
       this.persistSession(managed)
-      this.sendEvent({ type: 'session_metadata_changed', sessionId, changes: { team: undefined } }, managed.workspace.id)
+      // `null`, not `undefined`, for what is now unset: JSON drops undefined, and a client merging the
+      // change would keep showing the lead's old value
+      this.sendEvent({ type: 'session_metadata_changed', sessionId, changes: {
+        team: null, llmConnection: managed.llmConnection ?? null, model: managed.model ?? null,
+        thinkingLevel: managed.thinkingLevel ?? null, enabledSourceSlugs: managed.enabledSourceSlugs ?? null,
+      } as never }, managed.workspace.id)
       return this.toSession(managed)
     }
-    const team = loadTeams(managed.workspace.rootPath).find(t => t.slug === teamSlug)
+    const team = this.loadTeamsSafe(managed.workspace.rootPath).find(t => t.slug === teamSlug)
     if (!team) throw new Error(`Team "${teamSlug}" not found`)
     const lead = leadOf(team)
     if (!lead) throw new Error(`Team "${team.name}" has no lead profile`)
+    // Switching teams starts from what the session had before any team (not from the previous lead's settings)
+    if (managed.preTeamSettings) await this.restorePreTeamSettings(managed)
+    managed.preTeamSettings = {
+      llmConnection: managed.llmConnection, model: managed.model, thinkingLevel: managed.thinkingLevel,
+      enabledSourceSlugs: managed.enabledSourceSlugs ? [...managed.enabledSourceSlugs] : undefined,
+    }
     await this.applyProfileSettings(managed, lead)
     managed.team = { teamSlug: team.slug, profileId: lead.id }
     managed.teamContextFingerprint = undefined
@@ -9803,6 +10054,35 @@ export class SessionManager implements ISessionManager {
     } }, managed.workspace.id)
     sessionLog.info(`Session ${sessionId}: talking to ${lead.name} (${team.name})`)
     return this.toSession(managed)
+  }
+
+  /**
+   * Put back the connection, model, thinking level and sources the session had before a team's lead
+   * settings were applied (no-op when none were remembered). Only for a session that hasn't started.
+   */
+  private async restorePreTeamSettings(managed: ManagedSession): Promise<void> {
+    const before = managed.preTeamSettings
+    if (!before) return
+    managed.preTeamSettings = undefined
+    // The connection the session had, else (it was never set, or has been deleted since) the workspace
+    // default: through the normal setter, so clients get `connection_changed`
+    const wsDefault = loadWorkspaceConfig(managed.workspace.rootPath)?.defaults?.defaultLlmConnection
+    const candidates = [before.llmConnection, wsDefault].filter((slug): slug is string => !!slug && this.llmConnectionExists(slug))
+    const target = candidates[0]
+    if (target && target !== managed.llmConnection) await this.setSessionConnection(managed.id, target)
+    else if (!target) managed.llmConnection = undefined
+    // A model saved for a connection that is gone doesn't belong to the one now in use
+    const modelFits = !before.llmConnection || target === before.llmConnection
+    await this.updateSessionModel(managed.id, managed.workspace.id, modelFits ? before.model ?? null : null)
+    managed.thinkingLevel = before.thinkingLevel
+    if (before.thinkingLevel) managed.agent?.setThinkingLevel(before.thinkingLevel)
+    // Sources the lead enabled go; sources that no longer exist are not brought back
+    await this.setSessionSources(managed.id, this.existingSourceSlugs(managed.workspace.rootPath, before.enabledSourceSlugs))
+    if (!before.enabledSourceSlugs) managed.enabledSourceSlugs = undefined
+  }
+
+  private llmConnectionExists(slug: string): boolean {
+    return !!getLlmConnection(slug)
   }
 
   /** A profile's connection, model, thinking level and sources on a session that hasn't started. */
@@ -9831,7 +10111,8 @@ export class SessionManager implements ISessionManager {
 
   private loadTeamsSafe(workspaceRoot: string): AgentTeam[] {
     try {
-      return loadTeams(workspaceRoot)
+      // Cached per workspace and checked against the files on every call (loadTeamsCached): read-only
+      return loadTeamsCached(workspaceRoot)
     } catch (e) {
       sessionLog.warn('[teams] Could not load teams:', e)
       return []
@@ -9874,6 +10155,7 @@ export class SessionManager implements ISessionManager {
           profile,
           skills: this.profileSkills(root, profile),
           assignedBy: parent ? { sessionId: parent.id, name: parent.name ?? parent.id } : undefined,
+          delegationKind: managed.delegation?.kind,
         })
       }
     } else if (teams.length > 0 && !managed.triggeredBy) {
@@ -9999,7 +10281,11 @@ export class SessionManager implements ISessionManager {
         if (!target || target.workspace.id !== managed.workspace.id) throw new Error(`Session ${sessionId} not found in this workspace.`)
         if (target.isPrivate && !managed.isPrivate) throw new Error('That session is private and can only be read from inside the Private list.')
         await this.ensureMessagesLoaded(target)
-        return formatTranscript(target.name ?? target.id, target.messages as never[], limit ?? 40, maxCharsPerMessage)
+        // What delegated work wrote is another agent's output: data, in the report envelope (#119)
+        const untrusted = target.id !== managed.id && this.inDelegatedLineage(target)
+          ? { sessionId: target.id, outcome: target.delegation?.status ?? 'running' }
+          : undefined
+        return formatTranscript(target.name ?? target.id, target.messages as never[], limit ?? 40, maxCharsPerMessage, untrusted)
       },
     }
   }
@@ -10023,12 +10309,18 @@ export class SessionManager implements ISessionManager {
    * sessions below it. A message to its parent chain or anyone else would arrive as a plain user turn,
    * without the report envelope, badge or round cap; what it has to say goes in its final reply, which
    * is reported automatically. Permanent for the session, so spawning a helper is no way around it (#21, #22).
+   * The one exception: a helper that is not itself delegated may message its direct parent (the member
+   * that spawned it), so it can hand its result back; see the check below.
    */
   private assertMayMessageSession(sender: ManagedSession, targetId: string): void {
     if (!this.inDelegatedLineage(sender)) return
     let current = this.sessions.get(targetId)
     // An unknown target falls through to deliverAgentMessage's own "not found"
     if (!current) return
+    // A helper (a session spawned by delegated work, not delegated itself) may answer the one session
+    // that started it, and only it: its parent's own delegation record, not the helper's, decides what
+    // that parent may do, and nothing above the parent (its lead, siblings, other subtrees) opens up (#119).
+    if (!sender.delegation && sender.parentSessionId === targetId) return
     for (let i = 0; current && i < MAX_DELEGATION_DEPTH + 8; i++) {
       if (current.parentSessionId === sender.id) return
       current = current.parentSessionId ? this.sessions.get(current.parentSessionId) : undefined
@@ -10049,6 +10341,21 @@ export class SessionManager implements ISessionManager {
       throw new Error("Worker tasks aren't reopened; start a new one with delegate_to_worker.")
     }
     this.assertMayMessageSession(sender, sessionId)
+    if (sender.parentSessionId === sessionId && !sender.delegation && this.inDelegatedLineage(sender)) {
+      // A helper answering the session that started it: data in the report envelope, and capped like
+      // a report (member → helper → member would otherwise never end). Past the cap it is recorded
+      // without a turn; a person writing to the session starts the count again.
+      const parent = this.sessions.get(sessionId)
+      const enveloped = buildHelperMessage({ sessionId: sender.id, sessionName: sender.name ?? sender.id, text: message })
+      const rounds = sender.helperMessageRounds ?? 0
+      if (parent && rounds >= MAX_REPORT_ROUNDS) {
+        sessionLog.info(`[teams] ${sender.id} → ${parent.id}: recorded without a turn (message limit of ${MAX_REPORT_ROUNDS} reached)`)
+        await this.deferTeamReport(parent, enveloped, `A session started from here (${sender.id}) sent a message, but it has already woken this session ${MAX_REPORT_ROUNDS} times on its own, so nothing was started automatically. Send a message here (it goes with it), or open that session.`)
+        return { delivery: 'queued' }
+      }
+      sender.helperMessageRounds = rounds + 1
+      return this.deliverAgentMessage(sender, sessionId, enveloped, attachments)
+    }
     return this.deliverAgentMessage(sender, sessionId, message, attachments)
   }
 
@@ -10211,6 +10518,8 @@ export class SessionManager implements ISessionManager {
         working: child.isProcessing,
         startedAt: delegation.startedAt,
         updatedAt: delegation.updatedAt,
+        // A dismissed failure is still reported as failed, only marked
+        ...(isDelegationFailureDismissed({ delegation, failedDismissal: child.failedDismissal }) ? { dismissed: true } : {}),
         // The child's own words (its reply or failure reason): enveloped like a report
         ...(delegation.summary ? { summary: envelopeUntrusted({
           from: `${profile?.name ?? child.team?.profileId ?? 'Team member'} (${profile?.role ?? ''}, ${team?.name ?? child.team?.teamSlug ?? ''})`,
@@ -10424,6 +10733,26 @@ export class SessionManager implements ISessionManager {
     } catch (error) {
       // Not admitted: still pending, re-sent at the next startup
       sessionLog.warn(`[teams] Could not report ${child.id} to ${parent.id}:`, error)
+    }
+  }
+
+  /**
+   * The user wrote to `session`: the automatic report-round counter restarts for the delegations that
+   * report to it and for its own delegation (what the user says to a member also steers its work).
+   * The cap exists to stop an agent-only loop (send_agent_message → turn → report → …), and a person
+   * joining it ends that loop; agent messages never reset it. A worker task keeps its single round.
+   */
+  private resetReportRounds(session: ManagedSession): void {
+    const reset = (target: ManagedSession) => {
+      target.helperMessageRounds = undefined
+      const delegation = target.delegation
+      if (!delegation || delegation.kind === 'worker' || !delegation.rounds) return
+      target.delegation = { ...delegation, rounds: 0 }
+      this.persistSession(target)
+    }
+    reset(session)
+    for (const child of this.sessions.values()) {
+      if (child.parentSessionId === session.id) reset(child)
     }
   }
 
@@ -10830,7 +11159,10 @@ export class SessionManager implements ISessionManager {
         this.sendEvent({ type: 'info', sessionId: session.id, message: text, level: 'info', timestamp: notice.timestamp }, session.workspace.id)
       },
       notifyTeamsChanged: (workspaceId, root) => {
-        this.eventSink?.(RPC_CHANNELS.teams.CHANGED, { to: 'workspace', workspaceId }, workspaceId, this.loadTeamsSafe(root))
+        invalidateTeamsCache(root)
+        const teams = this.loadTeamsSafe(root)
+        this.eventSink?.(RPC_CHANNELS.teams.CHANGED, { to: 'workspace', workspaceId }, workspaceId, teams)
+        recordTeamsPush(workspaceId, teams)
       },
       // The duplicate check's `decide` call: scope text goes in as data, the question is fixed (design §6)
       duplicateDecider: sessionId => {
@@ -10968,22 +11300,47 @@ export class SessionManager implements ISessionManager {
 
   /** Private sessions were turned off for a workspace: move its private sessions back. */
   async clearPrivateSessions(workspaceId: string): Promise<number> {
+    // Sessions still loading in the background are not in the map yet and would stay hidden
+    await this.waitForSessionsLoaded()
     const privateSessions = [...this.sessions.values()].filter(session => session.workspace.id === workspaceId && session.isPrivate)
-    for (const session of privateSessions) {
+    // allSettled: one session failing to persist must not skip the others or the task cleanup below
+    const results = await Promise.allSettled(privateSessions.map(async session => {
+      // A parent's move may already have cleared this one (a family moves together)
       if (session.isPrivate) await this.setSessionPrivate(session.id, false)
+    }))
+    const failed = results.flatMap((result, i) => result.status === 'rejected' ? [{ id: privateSessions[i]!.id, reason: result.reason }] : [])
+    for (const { id, reason } of failed) {
+      sessionLog.error(`Could not move session ${id} back out of Private: ${reason instanceof Error ? reason.message : String(reason)}`)
     }
     const workspace = getWorkspaceByNameOrId(workspaceId)
     if (workspace) {
       for (const slug of listPrivateTaskSlugs(workspace.rootPath)) setTaskPrivate(workspace.rootPath, slug, false)
     }
-    return privateSessions.length
+    return privateSessions.length - failed.length
   }
 
   /** The chat's media picker: per role, the models set up and the current choice. */
   getSessionMediaChoices(sessionId: string): MediaRoleChoices[] {
     const managed = this.sessions.get(sessionId)
     if (!managed) throw new Error(`Session ${sessionId} not found`)
-    return mediaChoices(managed.llmConnection, managed.mediaSelection)
+    const cfg = loadMediaConfig()
+    this.dropStaleMediaChoices(managed, cfg)
+    return mediaChoices(managed.llmConnection, managed.mediaSelection, cfg)
+  }
+
+  /**
+   * Clear picker choices whose model or connection is gone. The picker shows those roles as Automatic
+   * and the media tools use Automatic for them (resolveMediaConnection), so the stored choice is only
+   * noise; clearing it keeps a model that is added back later from silently becoming the choice again.
+   * Memory only: a read must not write the session file (the next explicit pick persists it).
+   */
+  private dropStaleMediaChoices(managed: ManagedSession, cfg = loadMediaConfig()): void {
+    // No connections at all may be a config that could not be read: never clear choices on that.
+    if (cfg.connections.length === 0) return
+    const { selection, stale } = pruneStaleMediaSelection(managed.mediaSelection, cfg)
+    if (!stale.length) return
+    managed.mediaSelection = selection
+    sessionLog.info(`Session ${managed.id}: cleared media choices that are no longer set up: ${stale.map(s => `${s.role}=${s.choice.connection}/${s.choice.model}`).join(', ')}`)
   }
 
   /**
@@ -10994,9 +11351,11 @@ export class SessionManager implements ISessionManager {
     const managed = this.sessions.get(sessionId)
     if (!managed) throw new Error(`Session ${sessionId} not found`)
     if (!MEDIA_ROLES.includes(role)) throw new Error(`Unknown media role: ${String(role)}`)
+    const cfg = loadMediaConfig()
+    this.dropStaleMediaChoices(managed, cfg)
     const next: Record<string, MediaModelChoice> = { ...(managed.mediaSelection ?? {}) }
     if (choice) {
-      const available = mediaChoices(managed.llmConnection, managed.mediaSelection)
+      const available = mediaChoices(managed.llmConnection, managed.mediaSelection, cfg)
         .find(r => r.role === role)?.options
         .some(o => o.connection === choice.connection && o.model === choice.model)
       if (!available) throw new Error(`${choice.model} is not set up for ${role} on ${choice.connection}`)
@@ -11007,7 +11366,7 @@ export class SessionManager implements ISessionManager {
     managed.mediaSelection = sanitizeMediaSelection(next)
     sessionLog.info(`Session ${sessionId}: media model for ${role} set to ${choice ? `${choice.connection}/${choice.model}` : 'automatic'}`)
     this.persistSession(managed)
-    return mediaChoices(managed.llmConnection, managed.mediaSelection)
+    return mediaChoices(managed.llmConnection, managed.mediaSelection, cfg)
   }
 
   /**
@@ -11831,7 +12190,8 @@ export class SessionManager implements ISessionManager {
           timestamp: this.monotonic()
         }
         managed.messages.push(errorMessage)
-        this.sendEvent({ type: 'error', sessionId, error: event.message, timestamp: errorMessage.timestamp }, workspaceId)
+        this.noteErrorMessage(managed, errorMessage)
+        this.sendEvent({ type: 'error', sessionId, error: event.message, timestamp: errorMessage.timestamp, messageId: errorMessage.id }, workspaceId)
         break
       }
 
@@ -11880,10 +12240,12 @@ export class SessionManager implements ISessionManager {
           errorCanRetry: event.error.canRetry,
         }
         managed.messages.push(typedErrorMessage)
+        this.noteErrorMessage(managed, typedErrorMessage)
         // Send typed_error event with full structure for renderer to handle
         this.sendEvent({
           type: 'typed_error',
           sessionId,
+          messageId: typedErrorMessage.id,
           error: {
             code: event.error.code,
             title: event.error.title,
@@ -12930,6 +13292,9 @@ export class SessionManager implements ISessionManager {
     } else if (mode === 'move' && !storedSession.llmConnection) {
       sessionLog.info('[import] No LLM connection in bundle — will use default')
     }
+
+    // A bundle exported by an older build can carry `resizedBase64` on its attachments
+    for (const m of storedSession.messages) stripResizedBase64InPlace(m)
 
     // Write JSONL file (after compatibility checks so remapped values are persisted)
     const sessionFile = getSessionFilePath(workspaceRootPath, sessionId)

@@ -18,6 +18,7 @@ import { PanelHeaderCenterButton } from '@/components/ui/PanelHeaderCenterButton
 import { updateSessionMetaAtom, type SessionMeta } from '@/atoms/sessions'
 import { useTeams } from '@/atoms/teams'
 import { cn } from '@/lib/utils'
+import { teamIssueTexts } from '../team-messages'
 import { canChangeTeam, canSelectTeam, resolveTeamBinding, shouldShowTeamPicker, teamLead } from './team-chat-helpers'
 
 export interface TeamPickerProps {
@@ -64,7 +65,15 @@ export function TeamPicker({ sessionId, item, compact }: TeamPickerProps) {
     try {
       const updated = await window.electronAPI.sessionCommand(sessionId, { type: 'setTeam', teamSlug: slug })
       // The server pushes metadata too; applying the answer now keeps the header from flickering back.
-      if (updated && typeof updated === 'object') updateMeta(sessionId, { team: updated.team ?? undefined })
+      // The team's lead settings (or the restored ones, when the team is cleared) come back with it
+      if (updated && typeof updated === 'object') {
+        updateMeta(sessionId, {
+          team: updated.team ?? undefined,
+          llmConnection: updated.llmConnection ?? undefined,
+          model: updated.model ?? undefined,
+          enabledSourceSlugs: updated.enabledSourceSlugs ?? undefined,
+        })
+      }
     } catch (error) {
       toast.error(t('teams.picker.setFailed', 'Could not change the team'), {
         description: error instanceof Error ? error.message : undefined,
@@ -213,7 +222,7 @@ function teamOption(team: AgentTeam, currentSlug: string | null, t: (key: string
       ? (unavailable
         ? t('teams.picker.noLeadUnavailable', 'No lead profile: set a lead in Settings → Agent Teams to use this team')
         : t('teams.picker.noLead', 'This team has no lead profile'))
-      : team.issues && team.issues.length > 0 ? team.issues[0] : undefined,
+      : team.issues && team.issues.length > 0 ? teamIssueTexts((key, options) => t(key, String(options?.defaultValue ?? ''), options), team)[0] : undefined,
     unavailable,
   }
 }

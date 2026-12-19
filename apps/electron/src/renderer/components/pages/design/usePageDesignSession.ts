@@ -10,11 +10,13 @@ import {
 } from '@/atoms/page-design'
 import {
   PAGE_DESIGN_LIMITS,
+  resolvePageDesignKey,
   toRestoreItem,
   type PageDesignAnnotation,
   type PageDesignFrameMessage,
   type PageDesignHostMessage,
   type PageDesignKey,
+  type PageDesignKeyAction,
   type PageDesignRect,
   type PageDesignTool,
   type PageDesignViewport,
@@ -46,7 +48,11 @@ export interface PageDesignSession {
   undo: () => void
   /** Forget every annotation and the note (after sending) */
   clear: () => void
-  /** A design shortcut, from the frame or from the host's own keyboard handling */
+  /**
+   * A design shortcut from the host's own keyboard handling (a real keydown in
+   * the app). Keys the frame reports go through `frame.onMessage` instead, and
+   * those can never send.
+   */
   handleKey: (key: PageDesignKey, mod: boolean) => void
   /**
    * Before a screenshot: the frame brings one mark into view and hides all marks.
@@ -183,16 +189,19 @@ export function usePageDesignSession({ workspaceId, pageSlug, active, onSend }: 
     [removeAnnotation],
   )
 
-  const handleKey = React.useCallback(
-    (key: PageDesignKey, mod: boolean) => {
-      if (key === 'Escape') closeEditor({ discardEmpty: true })
-      else if (mod && key === 'z') undo()
-      else if (mod && key === 'Enter') latest.current.onSend()
-      else if (!mod && key === 'v') setTool('browse')
-      else if (!mod && key === 'c') setTool('comment')
-      else if (!mod && key === 'b') setTool('brush')
+  const runKeyAction = React.useCallback(
+    (action: PageDesignKeyAction | null) => {
+      if (action === 'close') closeEditor({ discardEmpty: true })
+      else if (action === 'undo') undo()
+      else if (action === 'send') latest.current.onSend()
+      else if (action === 'browse' || action === 'comment' || action === 'brush') setTool(action)
     },
     [closeEditor, undo],
+  )
+
+  const handleKey = React.useCallback(
+    (key: PageDesignKey, mod: boolean) => runKeyAction(resolvePageDesignKey(key, mod, 'host')),
+    [runKeyAction],
   )
 
   const onMessage = React.useCallback(
@@ -231,14 +240,15 @@ export function usePageDesignSession({ workspaceId, pageSlug, active, onSend }: 
           if (latest.current.annotations.some(a => a.id === message.id)) setActiveId(message.id)
           break
         case 'key':
-          handleKey(message.key, message.mod)
+          // From the frame, so page-controlled: it can switch tools, close or undo, never send.
+          runKeyAction(resolvePageDesignKey(message.key, message.mod, 'frame'))
           break
         case 'shot':
           if (pendingShot.current?.id === message.id) pendingShot.current.settle(message.rect)
           break
       }
     },
-    [post, updateDraft, handleKey, t],
+    [post, updateDraft, runKeyAction, t],
   )
 
   const onConnect = React.useCallback((sender: ((message: PageDesignHostMessage) => void) | null) => {

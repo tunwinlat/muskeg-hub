@@ -33,6 +33,7 @@ import {
   Tag,
   Send,
   FolderKanban,
+  BellOff,
 } from 'lucide-react'
 import { useMenuComponents } from '@/components/ui/menu-context'
 import { getStateColor, getStateIcon, type SessionStatusId } from '@/config/session-status-config'
@@ -46,6 +47,7 @@ import { MessagingSessionMenuItem } from '@/components/messaging/MessagingSessio
 import { SendCraftyHereMenuItem } from '@/components/crafty/SendCraftyHereMenuItem'
 import { useSessionMenuActions } from '@/hooks/useSessionMenuActions'
 import { usePrivateSessionMove } from '@/hooks/usePrivateSessionMove'
+import { canDismissFailedStatus } from '@/lib/failed-status'
 
 import { ProjectMenuItems, type SessionMenuProjectOption } from './ProjectMenuItems'
 import { projectMoveLockKey } from './project-move-lock-text'
@@ -81,6 +83,8 @@ export interface SessionMenuProps {
   onArchive: () => void
   onUnarchive: () => void
   onMarkUnread: () => void
+  /** Dismiss the failed status; the item shows only while the session is failed and not yet dismissed */
+  onDismissFailed?: () => void
   onSessionStatusChange: (state: SessionStatusId) => void
   onOpenInNewWindow: () => void
   onSendToWorkspace?: () => void
@@ -102,6 +106,7 @@ export function SessionMenu({
   onArchive,
   onUnarchive,
   onMarkUnread,
+  onDismissFailed,
   onSessionStatusChange,
   onOpenInNewWindow,
   onSendToWorkspace,
@@ -284,6 +289,14 @@ export function SessionMenu({
         <MenuItem onClick={onMarkUnread}>
           <MailOpen className="h-3.5 w-3.5" />
           <span className="flex-1">{t("sessionMenu.markAsUnread")}</span>
+        </MenuItem>
+      )}
+
+      {/* Dismiss failed status: an error can end a turn after the work got done. The error stays in the chat. */}
+      {onDismissFailed && canDismissFailedStatus(item) && (
+        <MenuItem onClick={onDismissFailed}>
+          <BellOff className="h-3.5 w-3.5" />
+          <span className="flex-1">{t("sessionMenu.dismissFailed")}</span>
         </MenuItem>
       )}
 

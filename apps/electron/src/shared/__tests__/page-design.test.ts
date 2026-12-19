@@ -8,10 +8,12 @@ import {
   PAGE_DESIGN_CHANNEL,
   PAGE_DESIGN_LIMITS,
   buildDesignFeedbackMessage,
+  buildDesignFeedbackSessionOptions,
   buildDesignFrameHtml,
   buildPageDesignHostMessage,
   designAgentSource,
   parsePageDesignMessage,
+  resolvePageDesignKey,
   toRestoreItem,
   type PageDesignAnnotation,
   type PageDesignElementInfo,
@@ -277,10 +279,15 @@ describe('buildDesignFrameHtml', () => {
 
   it('static pages: a policy before the agent allows only the agent nonce', () => {
     const html = buildDesignFrameHtml(PAGE, { token: TOKEN, scriptNonce: NONCE })
-    const policy = `<meta http-equiv="Content-Security-Policy" content="script-src 'nonce-${NONCE}'">`
+    const policy = `<meta http-equiv="Content-Security-Policy" content="script-src 'nonce-${NONCE}'; object-src 'none'; frame-src 'none'; form-action 'none'">`
     expect(html.startsWith(`<!doctype html>${policy}<script nonce="${NONCE}">(`)).toBe(true)
     // The page's own script tag is untouched: it carries no nonce, so the policy blocks it.
     expect(html).toContain('<script>window.pageRan = true</script>')
+  })
+
+  it('static pages: the policy also blocks plugins, nested frames and form posts', () => {
+    const html = buildDesignFrameHtml(PAGE, { token: TOKEN, scriptNonce: NONCE })
+    for (const directive of ["object-src 'none'", "frame-src 'none'", "form-action 'none'"]) expect(html).toContain(directive)
   })
 
   it('refuses a token or nonce that could break out of the markup', () => {
@@ -479,5 +486,71 @@ describe('buildDesignFeedbackMessage', () => {
   it('omits the digest and viewport attributes it does not have', () => {
     const { text } = buildDesignFeedbackMessage({ page: { name: 'P', slug: 'p' }, annotations: [], note: 'n', badgeLabel: 'b' })
     expect(text.split('\n')[0]).toBe('<page_design_feedback page="p" name="P">')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Send is host-only: a page script can post anything the frame can
+
+describe('send shortcut is host-only', () => {
+  it('the parser refuses a forged Enter key message, with the right token', () => {
+    expect(parsePageDesignMessage(frame('key', { key: 'Enter', mod: true, shift: false }), TOKEN)).toBeNull()
+    expect(parsePageDesignMessage(frame('key', { key: 'Enter', mod: false }), TOKEN)).toBeNull()
+  })
+
+  it('a forged created message then mod+Enter from the frame cannot send', () => {
+    const sent: string[] = []
+    // What usePageDesignSession does with each frame message, minus React.
+    const deliver = (raw: unknown) => {
+      const message = parsePageDesignMessage(raw, TOKEN)
+      if (message?.type !== 'key') return
+      if (resolvePageDesignKey(message.key, message.mod, 'frame') === 'send') sent.push('send')
+    }
+    const target = { viewport, element: element() }
+    expect(parsePageDesignMessage(frame('created', { id: 'a1', kind: 'element', target }), TOKEN)?.type).toBe('created')
+    deliver(frame('key', { key: 'Enter', mod: true, shift: false }))
+    expect(sent).toEqual([])
+  })
+
+  it('the frame can still switch tools, close and undo', () => {
+    expect(resolvePageDesignKey('v', false, 'frame')).toBe('browse')
+    expect(resolvePageDesignKey('c', false, 'frame')).toBe('comment')
+    expect(resolvePageDesignKey('b', false, 'frame')).toBe('brush')
+    expect(resolvePageDesignKey('Escape', false, 'frame')).toBe('close')
+    expect(resolvePageDesignKey('z', true, 'frame')).toBe('undo')
+  })
+
+  it('even a hand-built Enter key from the frame resolves to nothing', () => {
+    expect(resolvePageDesignKey('Enter', true, 'frame')).toBeNull()
+    expect(resolvePageDesignKey('Enter', false, 'frame')).toBeNull()
+  })
+
+  it('the host keyboard sends on mod+Enter only', () => {
+    expect(resolvePageDesignKey('Enter', true, 'host')).toBe('send')
+    expect(resolvePageDesignKey('Enter', false, 'host')).toBeNull()
+  })
+
+  it('the agent inside the frame no longer forwards Enter', () => {
+    expect(designAgentSource()).not.toContain("key === 'Enter'")
+  })
+})
+
+describe('buildDesignFeedbackSessionOptions', () => {
+  it('pins Ask when the decision model is off', () => {
+    expect(buildDesignFeedbackSessionOptions({ name: 'Feedback', guardedModeAvailable: false }).permissionMode).toBe('ask')
+  })
+
+  it('pins Guarded when the decision model is on', () => {
+    expect(buildDesignFeedbackSessionOptions({ name: 'Feedback', guardedModeAvailable: true }).permissionMode).toBe('guarded')
+  })
+
+  it('never leaves the mode unset or Execute, and keeps the thinking level and project', () => {
+    for (const guardedModeAvailable of [true, false]) {
+      const options = buildDesignFeedbackSessionOptions({ name: 'Feedback', projectId: 'p1', guardedModeAvailable })
+      expect(['ask', 'guarded']).toContain(options.permissionMode)
+      expect(options.projectId).toBe('p1')
+      expect(options.thinkingLevel).toBe('medium')
+    }
+    expect('projectId' in buildDesignFeedbackSessionOptions({ name: 'Feedback', guardedModeAvailable: false })).toBe(false)
   })
 })

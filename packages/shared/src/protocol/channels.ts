@@ -22,6 +22,8 @@ export const RPC_CHANNELS = {
     GET_UNREAD_SUMMARY: 'sessions:getUnreadSummary',
     // Plan usage of the session's provider account (composer usage chip)
     GET_PROVIDER_USAGE: 'sessions:getProviderUsage',
+    // Push: a provider reported new plan usage (payload: the connection slug); chips refetch
+    PROVIDER_USAGE_CHANGED: 'sessions:providerUsageChanged',
     MARK_ALL_READ: 'sessions:markAllRead',
     UNREAD_SUMMARY_CHANGED: 'sessions:unreadSummaryChanged',
     CREATE: 'sessions:create',
@@ -108,6 +110,8 @@ export const RPC_CHANNELS = {
     READ: 'file:read',
     READ_DATA_URL: 'file:readDataUrl',
     READ_PREVIEW_DATA_URL: 'file:readPreviewDataUrl',
+    /** Bounded inline preview (JPEG or PNG, default 720 px, clamped 64-1280) with source dimensions; see ImagePreviewResult */
+    READ_IMAGE_PREVIEW: 'file:readImagePreview',
     READ_BINARY: 'file:readBinary',
     OPEN_DIALOG: 'file:openDialog',
     READ_ATTACHMENT: 'file:readAttachment',

@@ -95,6 +95,8 @@ export type ErrorCode =
   | 'BROWSER_REMOTE_EVALUATE_BLOCKED'
   /** The session is private and this connection has not unlocked Private for its workspace. */
   | 'PRIVATE_LOCKED'
+  /** `file:readImagePreview` / `file:readPreviewDataUrl`: the image has more pixels than the server will decode. */
+  | 'IMAGE_TOO_LARGE'
 
 const KNOWN_ERROR_CODES: ReadonlySet<string> = new Set<ErrorCode>([
   'HANDLER_ERROR',
@@ -116,6 +118,7 @@ const KNOWN_ERROR_CODES: ReadonlySet<string> = new Set<ErrorCode>([
   'BROWSER_REMOTE_UPLOAD_NOT_SUPPORTED',
   'BROWSER_REMOTE_EVALUATE_BLOCKED',
   'PRIVATE_LOCKED',
+  'IMAGE_TOO_LARGE',
 ])
 
 export function isErrorCode(value: unknown): value is ErrorCode {

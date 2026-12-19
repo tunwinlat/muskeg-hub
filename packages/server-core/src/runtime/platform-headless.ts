@@ -75,6 +75,7 @@ export function createHeadlessPlatform(options?: { appVersion?: string }): Platf
     appVersion: process.env.CRAFT_VERSION || options?.appVersion || '0.0.0-dev',
 
     imageProcessor: {
+      metadataIsHeaderOnly: true, // sharp's metadata() reads the header only (HEIC is decoded by ensureDecodableImage first)
       async getMetadata(buffer) {
         const sharp = (await import('sharp')).default
         const decodable = await ensureDecodableImage(buffer)

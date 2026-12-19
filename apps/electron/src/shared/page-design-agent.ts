@@ -728,7 +728,8 @@ export function designAgent(TOKEN: string): void {
       if (tool === 'browse' && typing) return
       const mod = event.metaKey || event.ctrlKey
       const key = event.key
-      const known = key === 'Escape' || (mod && (key === 'Enter' || key.toLowerCase() === 'z')) || (!mod && !event.altKey && /^[vcb]$/i.test(key))
+      // Send (mod+Enter) is the host's alone: the frame never reports it.
+      const known = key === 'Escape' || (mod && key.toLowerCase() === 'z') || (!mod && !event.altKey && /^[vcb]$/i.test(key))
       if (!known) return
       if (tool !== 'browse') swallow(event, true)
       post('key', { key: key.length === 1 ? key.toLowerCase() : key, mod, shift: event.shiftKey })

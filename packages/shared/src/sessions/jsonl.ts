@@ -20,6 +20,7 @@ import { safeJsonParse } from '../utils/files.ts';
 import { withTimeout } from '../utils/async.ts';
 import { atomicWriteFileSyncDurable, beginAtomicWrite, replaceFile, syncFile } from '../utils/atomic-replace.ts';
 import { pickSessionFields } from './utils.ts';
+import { stripResizedBase64InPlace } from './strip-resized-base64.ts';
 
 /**
  * Per-file backstop timeout for an async session-header read. Resident 8 KiB
@@ -434,6 +435,7 @@ export function createSessionHeader(session: StoredSession): SessionHeader {
     preview: extractPreview(session.messages),
     tokenUsage: session.tokenUsage,
     lastFinalMessageId: extractLastFinalMessageId(session.messages),
+    lastErrorMessageId: extractLastErrorMessageId(session.messages),
   } as SessionHeader;
 }
 
@@ -463,6 +465,19 @@ function extractLastFinalMessageId(messages: StoredMessage[]): string | undefine
     if (msg?.type === 'assistant' && !msg.isIntermediate) {
       return msg.id;
     }
+  }
+  return undefined;
+}
+
+/**
+ * Extract the ID of the latest error message. A failed-status dismissal is keyed to it, so a later
+ * error (a new id) shows as failed again. Computed from the messages on every save, which also
+ * fills it in for sessions saved before the field existed.
+ */
+function extractLastErrorMessageId(messages: StoredMessage[]): string | undefined {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i];
+    if (msg?.type === 'error') return msg.id;
   }
   return undefined;
 }
@@ -563,7 +578,8 @@ function parseMessagesResilient(lines: string[]): StoredMessage[] {
   const messages: StoredMessage[] = [];
   for (const line of lines) {
     try {
-      messages.push(JSON.parse(line) as StoredMessage);
+      // Files written before `resizedBase64` was dropped still carry it; nothing reads it (see strip-resized-base64.ts)
+      messages.push(stripResizedBase64InPlace(JSON.parse(line) as StoredMessage));
     } catch {
       // Corrupted/truncated line (likely from a crash during write).
       // Skip it and continue — losing one message is better than losing all.

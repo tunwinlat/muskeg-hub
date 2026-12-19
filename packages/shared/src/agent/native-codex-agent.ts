@@ -53,10 +53,11 @@ import { CodexRpcError } from './backend/codex/app-server-client.ts';
 import { CRAFT_CALL_TOOL, CodexTurnEventMapper, fromCodexToolName, tokenTotals, type CodexTokenTotals } from './backend/codex/event-mapper.ts';
 import { getCraftMcpBridgePath, MUSKEG_MCP_SECRET_ENV, MUSKEG_MCP_SERVER_NAME, CraftCodexMcpServer, defaultCraftMcpRuntimeDirs, fromMuskegMcpToolName, toMuskegMcpToolName } from './backend/codex/mcp-server.ts';
 import { unwrapShellCommand } from './backend/codex/command-unwrap.ts';
-import { NATIVE_CODEX_MODEL_PREFIX, NATIVE_CODEX_THREAD_CONFIG, readNativeCodexUsage, startCodexSessionClient } from './backend/codex/session-client.ts';
+import { NATIVE_CODEX_MODEL_PREFIX, NATIVE_CODEX_THREAD_CONFIG, startCodexSessionClient } from './backend/codex/session-client.ts';
 import { enforceCraftRules } from './backend/codex/setup.ts';
-import { codexRateLimitsToUsage, type ProviderUsage } from './provider-usage.ts';
+import { CODEX_USAGE_TTL_MS, codexRateLimitsToUsage, sameProviderUsage, type ProviderUsage } from './provider-usage.ts';
 import { hasMediaModels } from '../media/service.ts';
+import { codexRuntimeStale, shouldRestartCodexRuntime, type CodexRuntimeShape } from './backend/codex/runtime-restart.ts';
 import { getNativeCodexHost, nativeCodexSessionHost } from './backend/codex/session-runtime.ts';
 import { getSessionToolProxyDefs, SESSION_TOOL_NAMES } from './backend/pi/session-tool-defs.ts';
 import { AbortReason, type BackendConfig, type ChatOptions, type PendingSteer, type RedirectMetadata, type SdkMcpServerConfig } from './backend/types.ts';
@@ -575,6 +576,8 @@ export class NativeCodexAgent extends BaseAgent {
   private clientStartAbort?: AbortController;
   /** Env profile, cwd, and private TMPDIR of the running app-server. */
   private clientProfile?: EnvProfile;
+  /** Whether media models were set up when the app-server started (Codex's built-in image_generation is off then). */
+  private clientMediaOn?: boolean;
   private clientCwd?: string;
   private clientPrivateFolders: readonly string[] = [];
   private clientTmpDir?: string;
@@ -599,6 +602,8 @@ export class NativeCodexAgent extends BaseAgent {
   /** Codex model slug → supported efforts; '' → the account default model. */
   private modelEfforts?: Promise<Map<string, string[]>>;
   private rateLimits?: CodexRateLimits;
+  /** When `rateLimits` was last reported by the runtime (epoch ms). */
+  private rateLimitsAt = 0;
   private readonly undeliveredSteers: PendingSteer[] = [];
 
   constructor(config: BackendConfig) {
@@ -681,6 +686,12 @@ export class NativeCodexAgent extends BaseAgent {
   }
 
   /** A Codex turn (or compaction) is running in the app-server. */
+  /** What the running app-server was started with (undefined: none yet). */
+  private runtimeShape(): CodexRuntimeShape | undefined {
+    if (this.clientProfile === undefined || this.clientCwd === undefined || this.clientMediaOn === undefined) return undefined;
+    return { profile: this.clientProfile, cwd: this.clientCwd, mediaOn: this.clientMediaOn };
+  }
+
   private turnInFlight(): boolean {
     const active = this.active;
     return !!active && !active.settled && (!!active.turnId || active.acceptAnyTurn === true);
@@ -705,7 +716,9 @@ export class NativeCodexAgent extends BaseAgent {
     if (this.client && !this.client.isClosed) {
       // Changes to the env, project cwd or Private deny list require a fresh app-server.
       // Restart between turns and resume the same thread.
-      if ((this.clientProfile === profile && this.clientCwd === cwd && this.matchesPrivateFolders(privateFolders)) || this.turnInFlight()) return this.client;
+      // Media models added or removed in Settings change whether Codex's built-in image_generation is
+      // on, and that is fixed when the app-server starts (#42): restart between turns, the thread resumes.
+      if (!shouldRestartCodexRuntime(this.runtimeShape(), { profile, cwd, mediaOn: hasMediaModels() }, this.matchesPrivateFolders(privateFolders), this.turnInFlight())) return this.client;
       this.debug(`Restarting the Codex app-server (${profile} env, cwd ${cwd})`);
       this.closeClient();
     }
@@ -718,13 +731,14 @@ export class NativeCodexAgent extends BaseAgent {
     const generation = this.clientGeneration;
     const startAbort = new AbortController();
     this.clientStartAbort = startAbort;
+    const mediaOn = hasMediaModels();
     const starting = (async () => {
       // With Craft media models set up, images come from the user's chosen provider (generate_image /
       // edit_image), not Codex's built-in image generation, which Craft neither shows nor saves.
       // A team worker session also runs with the built-in sub-agents off (a worker never delegates)
       const sessionHost = nativeCodexSessionHost(host, {
         worker: this.isWorkerSession(),
-        extraDisabled: hasMediaModels() ? ['image_generation'] : [],
+        extraDisabled: mediaOn ? ['image_generation'] : [],
       });
       // Private TMPDIR (short path: unix sockets are limited to ~108 chars). It is a writable root in
       // Ask/Guarded, so /tmp itself never has to be.
@@ -762,6 +776,7 @@ export class NativeCodexAgent extends BaseAgent {
       });
       this.client = client;
       this.clientProfile = profile;
+      this.clientMediaOn = mediaOn;
       this.clientCwd = cwd;
       this.clientPrivateFolders = privateFolders;
       this.clientTmpDir = tmpDir;
@@ -916,19 +931,40 @@ export class NativeCodexAgent extends BaseAgent {
     return this.rateLimits;
   }
 
-  /** Account usage windows: live from the running app-server, else a short-lived read. */
-  async getProviderUsage(): Promise<ProviderUsage | null> {
+  /** The runtime's last reported rate limits as usage (stamped with when they were reported). */
+  private usageSnapshot(): ProviderUsage | null {
+    return this.rateLimits ? codexRateLimitsToUsage(this.rateLimits, this.rateLimitsAt) : null;
+  }
+
+  private setRateLimits(limits: CodexRateLimits): void {
+    const before = this.usageSnapshot();
+    this.rateLimits = limits;
+    this.rateLimitsAt = Date.now();
+    const after = this.usageSnapshot();
+    if (after && !sameProviderUsage(before, after)) this.onProviderUsageChanged?.(after);
+  }
+
+  /** Whether a running app-server can be asked for the account's rate limits right now. */
+  hasLiveProviderUsage(): boolean {
+    return !!this.client && !this.client.isClosed;
+  }
+
+  /**
+   * Account usage windows. Prefers the snapshot the runtime last pushed (`account/rateLimits/updated`);
+   * with `probe` and an already running app-server, a snapshot older than {@link CODEX_USAGE_TTL_MS}
+   * is refreshed. Never starts a runtime: an idle agent without a snapshot has no usage to report
+   * (the host decides whether to start a short-lived reader on an explicit request).
+   */
+  async getProviderUsage(options: { probe?: boolean } = {}): Promise<ProviderUsage | null> {
+    const snapshot = this.usageSnapshot();
     const client = this.client;
-    if (client && !client.isClosed) {
-      try {
-        const result = object(await client.request('account/rateLimits/read', {}, 15_000));
-        if (result?.rateLimits) this.rateLimits = result.rateLimits as CodexRateLimits;
-      } catch { /* fall back to the last pushed snapshot */ }
-      return codexRateLimitsToUsage(this.rateLimits);
-    }
-    if (this.rateLimits) return codexRateLimitsToUsage(this.rateLimits);
-    const host = getNativeCodexHost();
-    return host ? readNativeCodexUsage(host).catch(() => null) : null;
+    if (!options.probe || !client || client.isClosed) return snapshot;
+    if (snapshot && Date.now() - this.rateLimitsAt < CODEX_USAGE_TTL_MS) return snapshot;
+    try {
+      const result = object(await client.request('account/rateLimits/read', {}, 15_000));
+      if (result?.rateLimits) this.setRateLimits(result.rateLimits as CodexRateLimits);
+    } catch { /* fall back to the last pushed snapshot */ }
+    return this.usageSnapshot();
   }
 
   // ============================================================
@@ -1221,7 +1257,7 @@ export class NativeCodexAgent extends BaseAgent {
       const mode = this.permissionManager.getPermissionMode();
       const samePrivateFolders = this.matchesPrivateFolders(folders);
       const sameClient = this.client === client && !client.isClosed
-        && this.clientProfile === envProfileFor(mode) && this.clientCwd === cwd && samePrivateFolders;
+        && !codexRuntimeStale(this.runtimeShape(), { profile: envProfileFor(mode), cwd, mediaOn: hasMediaModels() }, samePrivateFolders);
       const sameProfiles = sameClient && this.loadedPermissionProfiles === JSON.stringify(this.permissionProfiles(cwd));
       if (sameProfiles) return { client, threadId };
       if (attempt >= MAX_RUNTIME_RESTARTS) {
@@ -1444,7 +1480,7 @@ export class NativeCodexAgent extends BaseAgent {
     if (method === 'account/rateLimits/updated') {
       const limits = object(p?.rateLimits);
       if (limits && (limits.limitId === undefined || limits.limitId === null || limits.limitId === 'codex')) {
-        this.rateLimits = limits as CodexRateLimits;
+        this.setRateLimits(limits as CodexRateLimits);
       }
     }
 

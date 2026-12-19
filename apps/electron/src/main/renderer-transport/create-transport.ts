@@ -20,6 +20,7 @@ import {
   registerRemoteBrowserInvoke,
   type CapabilityDeps,
 } from './capabilities'
+import { endpointKey } from '../remote-tls/cert-trust'
 import type { TransportHandle } from './types'
 
 export interface CreateTransportDeps {
@@ -34,6 +35,14 @@ export interface CreateTransportDeps {
   capabilities: CapabilityDeps
   /** Override in tests; defaults to `new WsRpcClient`. */
   createWsClient?: (url: string, options: WsRpcClientOptions) => WsRpcClient
+  /**
+   * A socket for a remote (non-loopback) server: system proxy and certificate pin check, see
+   * `remote-tls/`. Without it a remote URL gets a plain socket with normal certificate
+   * verification, which refuses a self-signed server.
+   */
+  createRemoteWebSocket?: (url: string) => WebSocket | undefined
+  /** Called when the user trusts a server certificate, so a client that was refused retries at once. */
+  onCertificateTrusted?: (listener: (endpoint: string) => void) => () => void
 }
 
 function isLoopbackWs(url: string): boolean {
@@ -59,8 +68,25 @@ export function loopbackWebSocket(url: string): WebSocket | undefined {
 
 /** Throws with a user-readable message when the configuration is unusable. */
 export function createTransport(webContentsId: number, deps: CreateTransportDeps): TransportHandle {
-  const makeClient = deps.createWsClient ??
-    ((url, options) => new WsRpcClient(url, { webSocketFactory: loopbackWebSocket, ...options }))
+  const webSocketFactory = (url: string): WebSocket | undefined =>
+    loopbackWebSocket(url) ?? deps.createRemoteWebSocket?.(url)
+  const stopWatchingTrust: Array<() => void> = []
+  const baseMakeClient = deps.createWsClient ??
+    ((url, options) => new WsRpcClient(url, { webSocketFactory, ...options }))
+  // A client the user has just trusted a certificate for stops waiting out its reconnect backoff.
+  const makeClient = (url: string, options: WsRpcClientOptions): WsRpcClient => {
+    const client = baseMakeClient(url, options)
+    if (options.mode === 'remote' && deps.onCertificateTrusted) {
+      let endpoint: string | null = null
+      try { endpoint = endpointKey(url) } catch { /* an unusable URL never connects anyway */ }
+      if (endpoint) {
+        stopWatchingTrust.push(deps.onCertificateTrusted((trusted) => {
+          if (trusted === endpoint && client.getConnectionState().status !== 'connected') client.reconnectNow()
+        }))
+      }
+    }
+    return client
+  }
   const serverUrl = deps.env.CRAFT_SERVER_URL
 
   if (serverUrl) {
@@ -90,10 +116,8 @@ export function createTransport(webContentsId: number, deps: CreateTransportDeps
       autoReconnect: true,
       mode: 'remote',
       clientCapabilities: [...LOCAL_CLIENT_CAPABILITIES],
-      // The user configured this exact server. A self-signed or private-CA certificate has always
-      // been accepted for it: the renderer's socket relied on main's `certificate-error` handler
-      // for CRAFT_SERVER_URL (index.ts), which no longer applies now that the socket is in main.
-      tlsRejectUnauthorized: false,
+      // Certificates are verified normally. A self-signed or private-CA server connects once the
+      // user has confirmed its fingerprint (remote-tls/cert-trust.ts).
     })
     registerBaseCapabilities(wsClient, webContentsId, deps.capabilities)
     registerRemoteBrowserInvoke(wsClient, serverUrl, undefined, deps.capabilities)
@@ -103,7 +127,7 @@ export function createTransport(webContentsId: number, deps: CreateTransportDeps
       client: wsClient,
       isClientOnly: true,
       onAvailabilityMayChange: (callback) => wsClient.onConnectionStateChanged(() => callback()),
-      destroy: () => wsClient.destroy(),
+      destroy: () => { stopWatchingTrust.forEach(stop => stop()); wsClient.destroy() },
     }
   }
 
@@ -138,7 +162,6 @@ export function createTransport(webContentsId: number, deps: CreateTransportDeps
       autoReconnect: true,
       mode: 'remote',
       clientCapabilities: [...LOCAL_CLIENT_CAPABILITIES],
-      tlsRejectUnauthorized: false,
     })
     registerRemoteBrowserInvoke(initialWorkspaceClient, remoteConfig.url, remoteConfig.remoteWorkspaceId, deps.capabilities)
     initialWorkspaceClient.connect()
@@ -161,7 +184,6 @@ export function createTransport(webContentsId: number, deps: CreateTransportDeps
       autoReconnect: true,
       mode: 'remote',
       clientCapabilities: [...LOCAL_CLIENT_CAPABILITIES],
-      tlsRejectUnauthorized: false,
     })
     registerRemoteBrowserInvoke(remoteClient, remoteServer.url, remoteServer.remoteWorkspaceId, deps.capabilities)
     return remoteClient
@@ -183,6 +205,6 @@ export function createTransport(webContentsId: number, deps: CreateTransportDeps
       const offLocal = localClient.onConnectionStateChanged(() => callback())
       return () => { offRouted(); offLocal() }
     },
-    destroy: () => routedClient.destroy(),
+    destroy: () => { stopWatchingTrust.forEach(stop => stop()); routedClient.destroy() },
   }
 }

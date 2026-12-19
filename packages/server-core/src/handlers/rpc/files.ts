@@ -1,20 +1,21 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { writeFile, unlink, mkdir, readdir, stat } from 'fs/promises'
-import { isAbsolute, join, resolve, dirname, parse as parsePath } from 'path'
+import { isAbsolute, join, resolve, dirname, extname, parse as parsePath } from 'path'
 import { homedir } from 'os'
 import { validatePathFormat } from '../../utils/path-validation'
 import { randomUUID } from 'crypto'
-import { RPC_CHANNELS, isPrivateSession, type FileAttachment, type DirectoryListingResult, type SendMessageOptions } from '@craft-agent/shared/protocol'
+import { RPC_CHANNELS, isPrivateSession, type FileAttachment, type ImagePreviewResult, type DirectoryListingResult, type SendMessageOptions } from '@craft-agent/shared/protocol'
 import type { StoredAttachment } from '@craft-agent/core/types'
 import { readFileAttachment, validateImageForClaudeAPI, IMAGE_LIMITS } from '@craft-agent/shared/utils'
 import { getSessionAttachmentsPath, validateSessionId } from '@craft-agent/shared/sessions'
 import { getWorkspaceByNameOrId } from '@craft-agent/shared/config'
-import { resizeImageForAPI, inspectImageBuffer, isHeicMime, isHeicBuffer, decodeHeicToJpeg, thumbnailCache } from '@craft-agent/server-core/services'
+import { resizeImageForAPI, inspectImageBuffer, isHeicMime, isHeicBuffer, decodeHeicToJpeg, thumbnailCache, buildImagePreview, clampImagePreviewSize, assertImagePixelsWithinLimit, assertDimensionsWithinLimit, IMAGE_PREVIEW_MAX_SOURCE_BYTES, isImageTooLargeError } from '@craft-agent/server-core/services'
 import { sanitizeFilename, withValidatedFile, getWorkspaceAllowedDirs } from '@craft-agent/server-core/handlers'
 import { MarkItDown } from 'markitdown-js'
 import type { RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handler-deps'
 import { recordPublicUpload } from './public-attachments'
+import { logFileRead } from './file-read-log'
 import { requestClientOpenFileDialog } from '@craft-agent/server-core/transport'
 import {
   assertCanSeeSession,
@@ -27,10 +28,28 @@ import {
   privateUnlocks as defaultPrivateUnlocks,
 } from '../../sessions/private-access'
 
+/** The file extension only: enough to debug a preview, with no path or file name in the log. */
+function pathExtension(path: unknown): string {
+  return typeof path === 'string' ? extname(path).toLowerCase().slice(0, 8) : ''
+}
+
+/**
+ * What to log when a preview fails: the error code (ENOENT, EACCES) or its message when that carries
+ * no path, plus the extension. System and sharp errors quote the path ("ENOENT: ..., open '/x'",
+ * "Input file is missing: /x"), and a file name can expose a Private session's content.
+ */
+function describePreviewFailure(error: unknown, path: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code
+  const message = error instanceof Error ? error.message : ''
+  const detail = typeof code === 'string' ? code : (message && !/[\\/]/.test(message) ? message : (error instanceof Error ? error.name : 'unknown'))
+  return `${detail} (${pathExtension(path) || 'no extension'})`
+}
+
 export const HANDLED_CHANNELS = [
   RPC_CHANNELS.file.READ,
   RPC_CHANNELS.file.READ_DATA_URL,
   RPC_CHANNELS.file.READ_PREVIEW_DATA_URL,
+  RPC_CHANNELS.file.READ_IMAGE_PREVIEW,
   RPC_CHANNELS.file.READ_BINARY,
   RPC_CHANNELS.file.OPEN_DIALOG,
   RPC_CHANNELS.file.READ_ATTACHMENT,
@@ -70,9 +89,13 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
   // Returns data:{mime};base64,{content} — used by ImagePreviewOverlay and markdown image blocks.
   server.handle(RPC_CHANNELS.file.READ_DATA_URL, async (ctx, path: string) => {
     try {
+      const startedAt = performance.now()
       const workspaceId = ctx.workspaceId ?? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
-      const { buffer, safePath } = await withValidatedFile(path, getWorkspaceAllowedDirs(workspaceId),
-        async ({ handle, path: safePath }) => ({ buffer: await handle.readFile(), safePath }), target => guardPath(ctx, target))
+      const { buffer, safePath, checkMs } = await withValidatedFile(path, getWorkspaceAllowedDirs(workspaceId),
+        async ({ handle, path: safePath }) => {
+          const checkMs = performance.now() - startedAt
+          return { buffer: await handle.readFile(), safePath, checkMs }
+        }, target => guardPath(ctx, target))
       const ext = safePath.split('.').pop()?.toLowerCase() ?? ''
 
       // Map previewable image extensions to MIME types.
@@ -90,7 +113,9 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
       }
       const mime = mimeMap[ext] || 'application/octet-stream'
       const base64 = buffer.toString('base64')
-      return `data:${mime};base64,${base64}`
+      const dataUrl = `data:${mime};base64,${base64}`
+      logFileRead(deps.platform.logger, { rpc: 'readDataUrl', path: safePath, bytes: dataUrl.length, ms: performance.now() - startedAt, checkMs })
+      return dataUrl
     } catch (error) {
       if (isPrivateLockedError(error)) throw error
       const message = error instanceof Error ? error.message : 'Unknown error'
@@ -103,22 +128,69 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
   // Returns a PNG data URL resized to fit within maxSize×maxSize.
   server.handle(RPC_CHANNELS.file.READ_PREVIEW_DATA_URL, async (ctx, path: string, maxSize = 64) => {
     try {
+      const startedAt = performance.now()
       const workspaceId = ctx.workspaceId ?? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
       const size = Number.isFinite(maxSize) ? Math.max(16, Math.min(256, Math.floor(maxSize))) : 64
-      return await withValidatedFile(path, getWorkspaceAllowedDirs(workspaceId), file =>
-        thumbnailCache.get(file.path, `preview:${size}`, async () => {
-          const preview = await deps.platform.imageProcessor.process(await file.handle.readFile(), {
+      const { dataUrl, safePath, checkMs } = await withValidatedFile(path, getWorkspaceAllowedDirs(workspaceId), async file => {
+        const checkMs = performance.now() - startedAt
+        // Guarded above; the cache only skips re-decoding an unchanged file
+        const dataUrl = await thumbnailCache.get(file.path, `preview:${size}`, async () => {
+          // Header only: refuse an over-cap image before decoding it. A file with a known image signature
+          // whose size can't be read is refused too; only unrecognised files (SVG/ICO/...) pass on.
+          await assertImagePixelsWithinLimit(file.handle, { allowUnknown: true })
+          const processor = deps.platform.imageProcessor
+          // Read from the verified handle only, never from the path again
+          if (file.stats.size > BigInt(IMAGE_PREVIEW_MAX_SOURCE_BYTES)) throw new Error('Image is too large to preview')
+          const source = await file.handle.readFile()
+          if (processor.metadataIsHeaderOnly && !isHeicBuffer(source)) {
+            // The header can understate (GIF frame past its screen, AVIF decoy `ispe`): ask the decoder's own
+            // size, which doesn't decode pixels here. Skipped where getMetadata would itself decode (Electron's
+            // nativeImage, HEIC): there the header gate above is the only protection.
+            const meta = await processor.getMetadata(source)
+            if (meta) assertDimensionsWithinLimit(meta)
+          }
+          const preview = await processor.process(source, {
             resize: { width: size, height: size },
             fit: 'inside',
             format: 'png',
           })
           return `data:image/png;base64,${preview.toString('base64')}`
-        }, file.stats), target => guardPath(ctx, target))
+        }, file.stats)
+        return { dataUrl, safePath: file.path, checkMs }
+      }, target => guardPath(ctx, target))
+      logFileRead(deps.platform.logger, { rpc: `readPreviewDataUrl:${size}`, path: safePath, bytes: dataUrl.length, ms: performance.now() - startedAt, checkMs })
+      return dataUrl
+    } catch (error) {
+      if (isPrivateLockedError(error) || isImageTooLargeError(error)) throw error
+      const message = error instanceof Error ? error.message : 'Unknown error'
+      deps.platform.logger.error('readFilePreviewDataUrl error:', describePreviewFailure(error, path))
+      throw new Error(`Failed to read file preview: ${message}`)
+    }
+  })
+
+  // Read an image as a bounded inline preview (default 720 px, clamped to 64-1280) for transcript
+  // images. Unlike readPreviewDataUrl it keeps JPEG photos as JPEG and reports the source dimensions
+  // so the renderer can reserve the aspect ratio; the encoding rule is in services/image-preview.ts.
+  server.handle(RPC_CHANNELS.file.READ_IMAGE_PREVIEW, async (ctx, path: string, maxSize?: number): Promise<ImagePreviewResult> => {
+    try {
+      const workspaceId = ctx.workspaceId ?? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
+      const size = clampImagePreviewSize(maxSize)
+      // Guarded; the cache only skips re-decoding an unchanged file. It holds the result as JSON.
+      const json = await withValidatedFile(path, getWorkspaceAllowedDirs(workspaceId), file =>
+        thumbnailCache.get(file.path, `inline:${size}`, async () =>
+          JSON.stringify(await buildImagePreview(file.handle, size, deps.platform.imageProcessor)), file.stats),
+        target => guardPath(ctx, target))
+      return JSON.parse(json) as ImagePreviewResult
     } catch (error) {
       if (isPrivateLockedError(error)) throw error
+      // Over the pixel cap: an expected refusal, rethrown with its code. Log the extension, never the path.
+      if (isImageTooLargeError(error)) {
+        deps.platform.logger.warn('readImagePreview refused: IMAGE_TOO_LARGE', pathExtension(path))
+        throw error
+      }
       const message = error instanceof Error ? error.message : 'Unknown error'
-      deps.platform.logger.error('readFilePreviewDataUrl error:', message)
-      throw new Error(`Failed to read file preview: ${message}`)
+      deps.platform.logger.error('readImagePreview error:', describePreviewFailure(error, path))
+      throw new Error(`Failed to read image preview: ${message}`)
     }
   })
 

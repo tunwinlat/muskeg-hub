@@ -7,6 +7,7 @@ import {
   type LlmConnectionWithStatus,
 } from '@config/llm-connections'
 import { useOptionalAppShellContext } from '@/context/AppShellContext'
+import { connectionSavePayload } from '@/lib/connection-save'
 
 const NO_CONNECTIONS: LlmConnectionWithStatus[] = []
 
@@ -40,8 +41,7 @@ export function useModelVisionToggle(source?: {
     const conn = llmConnections.find(c => c.slug === connectionSlug)
     if (!conn) return
     try {
-      const { isAuthenticated: _a, authError: _b, isDefault: _c, ...bare } = conn
-      const updated = setModelSupportsImages(bare as LlmConnection, modelId, enabled)
+      const updated = setModelSupportsImages(connectionSavePayload(conn) as LlmConnection, modelId, enabled)
       const result = await window.electronAPI.saveLlmConnection(updated)
       if (!result.success) {
         console.error('Failed to toggle model vision:', result.error)

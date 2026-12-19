@@ -2,7 +2,7 @@ export { SessionManager, setSessionPlatform, setSessionRuntimeHooks, sanitizeFor
 export type { SessionCompletionEvent } from './SessionManager'
 export {
   PRIVATE_UNLOCK_TTL_MS, PRIVATE_LOCKED_MESSAGE, PrivateUnlockStore, privateUnlocks, privateLockedError,
-  canSeeSession, assertCanSeeSession, redactPrivateSession, sessionForViewer, isPathInLockedPrivateSession, assertPathVisible,
+  canSeeSession, assertCanSeeSession, redactPrivateSession, redactBrowserPaneInfo, LOCKED_BROWSER_KEEP, LOCKED_BROWSER_BLANK, sessionForViewer, isPathInLockedPrivateSession, assertPathVisible,
   lockedPrivateSessionFolders, canonicalPath, foldPath, isInsideAnyFolder, isPrivateLockedError,
   sessionsLoaded, lockedFoldersFor, assertPathReadable,
 } from './private-access'

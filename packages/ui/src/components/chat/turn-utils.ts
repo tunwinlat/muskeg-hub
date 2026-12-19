@@ -10,6 +10,7 @@ import { isParentTaskTool } from '@craft-agent/shared/utils/toolNames'
 import { storedToMessage } from '@craft-agent/core'
 
 export { storedToMessage }
+import { reuseUnchangedTurns } from './turn-sharing'
 import type { ActivityItem, ActivityStatus, ActivityType, ResponseContent, TodoItem } from './TurnCard'
 
 // Re-export ActivityItem for consumers
@@ -341,6 +342,12 @@ export interface GroupTurnsOptions {
    * Mirrors the messaging-gateway/renderer.ts lastAssistantText fallback.
    */
   isSessionProcessing?: boolean
+  /**
+   * The previous result for the same session. Turns that did not change are returned as the same
+   * object (and the whole array as the same array when nothing changed), so memoized TurnCards
+   * skip re-rendering. Safe to pass a stale or unrelated list: equality is verified per turn.
+   */
+  previousTurns?: readonly Turn[]
 }
 
 /**
@@ -669,7 +676,7 @@ export function groupMessagesByTurn(messages: Message[], options: GroupTurnsOpti
   // Flush any remaining turn
   flushCurrentTurn()
 
-  return turns
+  return reuseUnchangedTurns(turns, options.previousTurns)
 }
 
 /**

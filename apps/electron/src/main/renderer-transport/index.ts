@@ -12,6 +12,7 @@ import type { WindowManager } from '../window-manager'
 import type { CraftyController } from '../crafty/controller'
 import type { BrowserPaneManager } from '../browser-pane-manager'
 import type { RemoteBrowserAuthorization } from '../remote-browser-authorization'
+import { getRemoteTls } from '../remote-tls/registry'
 import { createTransport } from './create-transport'
 import { RendererTransportManager } from './manager'
 import type { CapabilityDeps } from './capabilities'
@@ -87,6 +88,8 @@ export function initRendererTransport(options: RendererTransportOptions): Render
         return getWorkspaceByNameOrId(workspaceId)?.remoteServer ?? null
       },
       capabilities,
+      createRemoteWebSocket: (url) => getRemoteTls()?.createWebSocket(url),
+      onCertificateTrusted: (listener) => getRemoteTls()?.trust.onTrusted(listener) ?? (() => {}),
     }),
     openExternal: (url) => shell.openExternal(url),
     vcredist: () => ({

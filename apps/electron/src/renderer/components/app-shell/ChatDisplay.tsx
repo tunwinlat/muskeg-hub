@@ -37,7 +37,8 @@ import type { PermissionMode } from "@craft-agent/shared/agent/modes"
 import type { ThinkingLevel } from "@craft-agent/shared/agent/thinking-levels"
 import {
   TurnCard,
-  groupMessagesByTurn,
+  computeHasUserTurnAfter,
+  computeIsLastResponse,
   formatTurnAsMarkdown,
   formatActivityAsMarkdown,
   getAssistantTurnUiKey,
@@ -56,6 +57,7 @@ import { MemoizedAuthRequestCard } from "@/components/chat/AuthRequestCard"
 import { ChatInputZone, type StructuredInputState, type StructuredResponse, type PermissionResponse, type AdminApprovalResponse } from "./input"
 import type { RichTextInputHandle } from "@/components/ui/rich-text-input"
 import { useBackgroundTasks } from "@/hooks/useBackgroundTasks"
+import { useGroupedTurns } from "@/hooks/useGroupedTurns"
 import type { BackgroundTask } from "@/atoms/sessions"
 import type { BackgroundTaskOutput } from "@craft-agent/shared/protocol"
 import { agentDocument } from "./BackgroundTaskChip"
@@ -354,6 +356,10 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
 }, ref) {
   const { t } = useTranslation()
 
+  // One grouping pass per render, shared by search, pagination and rendering. Unchanged turns keep
+  // their object identity across message updates, so memoized TurnCards skip re-rendering.
+  const allTurns = useGroupedTurns(session?.id, session?.messages, session?.isProcessing)
+
   // Panel focus state (for multi-panel auto-scroll behavior)
   const appShellContext = useAppShellContext()
   const isFocusedPanel = appShellContext?.isFocusedPanel ?? true
@@ -509,6 +515,9 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
       shouldScrollToMatchRef.current = true
     }
 
+    // Searching starts: the open-at-latest pin must not pull the view off a match
+    if (isSearchActive) pinToBottomUntilRef.current = 0
+
     setCurrentMatchIndex(0)
   }, [session?.id, searchQuery, isSearchActive])
 
@@ -531,7 +540,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     if (!searchQuery.trim() || !session?.messages) return []
     const startTime = performance.now()
     const query = searchQuery.toLowerCase()
-    const turns = groupMessagesByTurn(session.messages, { isSessionProcessing: session.isProcessing })
+    const turns = allTurns
     const matches: { matchId: string; turnId: string; turnIndex: number; matchIndexInTurn: number }[] = []
 
     for (let turnIndex = 0; turnIndex < turns.length; turnIndex++) {
@@ -572,7 +581,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
       }
     }
     return matches
-  }, [searchQuery, session?.messages, session?.isProcessing, countOccurrences])
+  }, [searchQuery, session?.messages, allTurns, countOccurrences])
 
   // Auto-expand pagination when search is active to show all matching turns
   // This ensures match count is stable and all matches are highlightable from the start
@@ -584,7 +593,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
       (min, m) => m.turnIndex < min ? m.turnIndex : min,
       matchingOccurrences[0]!.turnIndex
     )
-    const totalTurns = groupMessagesByTurn(session?.messages || [], { isSessionProcessing: session?.isProcessing }).length
+    const totalTurns = allTurns.length
 
     // Calculate how many turns we need to show to include all matches
     // totalTurns - visibleTurnCount = startIndex, so we need visibleTurnCount = totalTurns - earliestMatchTurnIndex + buffer
@@ -593,7 +602,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     if (requiredVisibleCount > visibleTurnCount) {
       setVisibleTurnCount(requiredVisibleCount)
     }
-  }, [isSearchActive, matchingOccurrences, session?.messages, session?.isProcessing, visibleTurnCount])
+  }, [isSearchActive, matchingOccurrences, allTurns, visibleTurnCount])
 
   // Extract unique turn IDs that have matches (for highlighting)
   const matchingTurnIds = useMemo(() => {
@@ -1318,12 +1327,6 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     return undefined
   }, [pendingPermission, pendingCredential])
 
-  // Memoize turn grouping - avoids O(n) iteration on every render/keystroke
-  const allTurns = React.useMemo(() => {
-    if (!session) return []
-    return groupMessagesByTurn(session.messages, { isSessionProcessing: session.isProcessing })
-  }, [session?.messages, session?.isProcessing])
-
   // Keep ref in sync for scroll handler
   totalTurnCountRef.current = allTurns.length
 
@@ -1331,6 +1334,9 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   const startIndex = Math.max(0, allTurns.length - visibleTurnCount)
   const turns = allTurns.slice(startIndex)
   const hasMoreAbove = startIndex > 0
+  // O(n) per render instead of a slice().some() per turn (O(n^2) over the mounted turns)
+  const hasUserTurnAfter = computeHasUserTurnAfter(turns)
+  const isLastResponseFlags = computeIsLastResponse(turns)
 
   // Open every session at its latest message. ScrollOnMount alone missed sessions whose messages
   // arrive after the transcript mounts (always in compact mode, whose wrapper keeps its key) and
@@ -1340,8 +1346,8 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     const id = session?.id ?? null
     if (!id || messagesLoading || !hasTurns || pinnedSessionRef.current === id) return
     pinnedSessionRef.current = id
-    // An active in-chat search scrolls to its first match instead.
-    if (isSearchActive) return
+    // An active in-chat search scrolls to its first match instead; drop a pin left by the session before
+    if (isSearchActive) { pinToBottomUntilRef.current = 0; return }
     const viewport = scrollViewportRef.current
     if (!viewport) return
     isStickToBottomRef.current = true
@@ -1585,7 +1591,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                     // Auth-request turns - render inline auth UI
                     if (turn.type === 'auth-request') {
                       // Interactive only if no user message follows
-                      const isAuthInteractive = !turns.slice(index + 1).some(t => t.type === 'user')
+                      const isAuthInteractive = !hasUserTurnAfter[index]
                       return (
                         <TurnFrame
                           key={turnKey}
@@ -1605,7 +1611,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                     }
 
                     // Check if this is the last response (for Accept Plan button visibility)
-                    const isLastResponse = index === turns.length - 1 || !turns.slice(index + 1).some(t => t.type === 'user')
+                    const isLastResponse = isLastResponseFlags[index] ?? true
 
                     // Assistant turns - render with TurnCard (buffered streaming)
                     const assistantUiKey = getAssistantTurnUiKey(turn, index)

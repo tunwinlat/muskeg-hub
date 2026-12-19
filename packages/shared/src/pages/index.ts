@@ -108,6 +108,7 @@ export {
 // Groups (library organization): pure rules + pages/groups.json storage
 export {
   applyPageGroupCommand,
+  parsePageGroupCommand,
   prunePageGroups,
   normalizePageGroupName,
   emptyPageGroupsFile,

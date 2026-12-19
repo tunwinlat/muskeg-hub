@@ -461,8 +461,18 @@ export interface AgentBackend {
   /** Transfer undelivered text steers to the host before handoff/teardown. */
   takePendingSteers?(): PendingSteer[];
 
-  /** Subscription plan usage for the composer's usage chip; null when not applicable. */
-  getProviderUsage?(): Promise<ProviderUsage | null>;
+  /**
+   * Subscription plan usage for the composer's usage chip; null when not applicable. Returns the
+   * last reported snapshot (never spawns a process). With `probe` a backend that has a live
+   * source may ask it for a fresh reading, bounded by its own timeout.
+   */
+  getProviderUsage?(options?: { probe?: boolean }): Promise<ProviderUsage | null>;
+
+  /** Whether `getProviderUsage({ probe: true })` has a live source to ask right now. */
+  hasLiveProviderUsage?(): boolean;
+
+  /** Host callback: the provider reported new plan usage (drives the chip's push event). */
+  onProviderUsageChanged?: ((usage: ProviderUsage) => void) | null;
 
   /**
    * Run a simple text completion using the backend's auth infrastructure.

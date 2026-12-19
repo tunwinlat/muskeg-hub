@@ -92,6 +92,8 @@ export interface AppShellContextType {
   onUnflagSession: (sessionId: string) => void
   onArchiveSession: (sessionId: string) => void
   onUnarchiveSession: (sessionId: string) => void
+  /** Dismiss a session's failed status (the error stays in the chat); the server records it */
+  onDismissFailedStatus: (sessionId: string) => void
   onMarkSessionRead: (sessionId: string) => void
   onMarkSessionUnread: (sessionId: string) => void
   /** Track which session user is viewing (for unread state machine) */

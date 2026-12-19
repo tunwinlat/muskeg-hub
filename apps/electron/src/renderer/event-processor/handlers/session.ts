@@ -151,6 +151,9 @@ export function handleError(
       session: {
         ...session,
         messages: [...messagesWithFailedTools, errorMessage],
+        // The new error is the latest failure: keys a dismissal, and shows the session as failed again
+        lastMessageRole: 'error',
+        lastErrorMessageId: errorMessage.id,
         isProcessing: false,
         currentStatus: undefined,  // Clear any lingering status
       },
@@ -202,6 +205,9 @@ export function handleTypedError(
       session: {
         ...session,
         messages: [...messagesWithFailedTools, errorMessage],
+        // The new error is the latest failure: keys a dismissal, and shows the session as failed again
+        lastMessageRole: 'error',
+        lastErrorMessageId: errorMessage.id,
         isProcessing: false,
         currentStatus: undefined,  // Clear any lingering status
       },

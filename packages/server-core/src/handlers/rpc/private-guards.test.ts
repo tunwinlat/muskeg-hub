@@ -63,6 +63,7 @@ function harness(getMetadata = async () => ({ width: 8, height: 8 })) {
     updateShare: record('updateShare', { success: true }),
     revokeShare: record('revokeShare', { success: true }),
     archiveSession: record('archiveSession'),
+    dismissFailedStatus: record('dismissFailedStatus', { dismissed: true }),
     refreshTitle: record('refreshTitle'),
     async continueSessionInNewSession(...args: unknown[]) { calls.push({ method: 'continueSessionInNewSession', args }); return { sessionId: 'continued' } },
     async createSession(workspaceId: string, options?: { isPrivate?: boolean; branchFromSessionId?: string }) {
@@ -89,7 +90,8 @@ function harness(getMetadata = async () => ({ width: 8, height: 8 })) {
       { sessionId: 'pub', workspaceId: 'ws', workspaceName: 'W', title: 'Public', status: 'processing', createdAt: 1 },
     ],
   }
-  const log = { info() {}, warn() {}, error() {}, debug() {} }
+  const debugLogs: unknown[][] = []
+  const log = { info() {}, warn() {}, error() {}, debug: (...args: unknown[]) => { debugLogs.push(args) } }
   const imageCalls: string[] = []
   const imageProcessor = {
     getMetadata,
@@ -119,7 +121,7 @@ function harness(getMetadata = async () => ({ width: 8, height: 8 })) {
     const err = await promise.then(() => null, (e: unknown) => e as Error & { code?: string })
     expect(err?.code).not.toBe('PRIVATE_LOCKED')
   }
-  return { call, calls, imageCalls, store, locked, notLocked, advance: (ms: number) => { now += ms }, sessions }
+  return { call, calls, imageCalls, debugLogs, store, locked, notLocked, advance: (ms: number) => { now += ms }, sessions }
 }
 
 const UNLOCKED = 'conn-unlocked'
@@ -241,6 +243,18 @@ describe('sessions:command', () => {
     expect(calls.map(c => c.method)).toEqual(['shareToViewer', 'updateShare', 'revokeShare', 'archiveSession'])
   })
 
+  it('dismissFailedStatus needs an unlocked connection (a locked one never sees the session as failed)', async () => {
+    const { call, calls, locked } = unlockedHarness()
+    await locked(call(LOCKED, RPC_CHANNELS.sessions.COMMAND, 'priv', { type: 'dismissFailedStatus' }))
+    expect(calls).toEqual([])
+    expect(await call(UNLOCKED, RPC_CHANNELS.sessions.COMMAND, 'priv', { type: 'dismissFailedStatus', errorMessageId: 'e1' })).toEqual({ dismissed: true })
+    // A caller-supplied extra field is not forwarded: the server keys the dismissal on its own state
+    expect(calls).toEqual([{ method: 'dismissFailedStatus', args: ['priv'] }])
+    // A public session needs no unlock
+    await call(LOCKED, RPC_CHANNELS.sessions.COMMAND, 'pub', { type: 'dismissFailedStatus' })
+    expect(calls[1]).toEqual({ method: 'dismissFailedStatus', args: ['pub'] })
+  })
+
   it('refuses other content commands (refreshTitle, continueInNewSession, rename) by default', async () => {
     const { call, calls, locked } = unlockedHarness()
     await locked(call(LOCKED, RPC_CHANNELS.sessions.COMMAND, 'priv', { type: 'refreshTitle' }))
@@ -326,6 +340,80 @@ describe('other session reads', () => {
     advance(PRIVATE_UNLOCK_TTL_MS)
     await locked(call(UNLOCKED, RPC_CHANNELS.file.READ_PREVIEW_DATA_URL, pic, 64))
     expect(imageCalls).toHaveLength(1)
+  })
+
+  it('inline image previews: a locked connection is refused even when an unlocked one just cached the same file (guard before cache)', async () => {
+    const { call, locked, imageCalls, sessions, advance } = unlockedHarness()
+    const pic = join(sessions.get('priv')!.sessionFolderPath as string, 'inline.bmp')
+    // The pixel cap reads the real header before the (mocked) processor runs: a minimal 4x4 BMP header
+    // (BMP is re-encoded rather than passed through, so the mocked processor's output is what returns)
+    const header = Buffer.alloc(54)
+    header.write('BM', 0, 'latin1'); header.writeUInt32LE(40, 14); header.writeInt32LE(4, 18); header.writeInt32LE(4, 22)
+    writeFileSync(pic, header)
+    const preview = await call(UNLOCKED, RPC_CHANNELS.file.READ_IMAGE_PREVIEW, pic) as { dataUrl: string; sourceWidth: number }
+    expect(preview.dataUrl).toBe(`data:image/png;base64,${Buffer.from('PIXELS').toString('base64')}`)
+    expect(preview.sourceWidth).toBe(8)
+    expect(await call(UNLOCKED, RPC_CHANNELS.file.READ_IMAGE_PREVIEW, pic)).toEqual(preview)
+    expect(imageCalls).toHaveLength(1) // second request served from the cache
+    await locked(call(LOCKED, RPC_CHANNELS.file.READ_IMAGE_PREVIEW, pic))
+    await locked(call(LOCKED, RPC_CHANNELS.file.READ_IMAGE_PREVIEW, pic, 1280))
+    // The unlock lapsing makes the same, now-cached, request refused too
+    advance(PRIVATE_UNLOCK_TTL_MS)
+    await locked(call(UNLOCKED, RPC_CHANNELS.file.READ_IMAGE_PREVIEW, pic))
+    expect(imageCalls).toHaveLength(1)
+  })
+
+  it('file read debug log carries the extension, a keyed path id, size and timing, and a refused read logs nothing (#104)', async () => {
+    const { call, locked, debugLogs, sessions } = unlockedHarness()
+    const folderPath = sessions.get('priv')!.sessionFolderPath as string
+    const pic = join(folderPath, 'pic.png')
+    writeFileSync(pic, 'png-bytes')
+
+    await locked(call(LOCKED, RPC_CHANNELS.file.READ_DATA_URL, pic))
+    await locked(call(LOCKED, RPC_CHANNELS.file.READ_PREVIEW_DATA_URL, pic, 64))
+    expect(debugLogs.filter(l => l[0] === '[file-read]')).toEqual([])
+
+    const dataUrl = await call(UNLOCKED, RPC_CHANNELS.file.READ_DATA_URL, pic) as string
+    await call(UNLOCKED, RPC_CHANNELS.file.READ_PREVIEW_DATA_URL, pic, 64)
+    const reads = debugLogs.filter(l => l[0] === '[file-read]').map(l => l[1] as Record<string, unknown>)
+    expect(reads.map(r => r.rpc)).toEqual(['readDataUrl', 'readPreviewDataUrl:64'])
+    expect(reads[0]!.bytes).toBe(dataUrl.length)
+    for (const r of reads) {
+      expect(r.ext).toBe('.png')
+      expect(r.id).toMatch(/^[0-9a-f]{10}$/)
+      expect(r.file).toBeUndefined()
+      expect(typeof r.ms).toBe('number')
+      expect(typeof r.checkMs).toBe('number')
+    }
+    // Neither the folder (session id, workspace layout), the file name nor any content reaches the log
+    const logged = JSON.stringify(debugLogs)
+    expect(logged).not.toContain(folderPath)
+    expect(logged).not.toContain('png-bytes')
+    expect(logged).not.toContain(Buffer.from('png-bytes').toString('base64'))
+  })
+
+  it('file read debug log never contains the file name, and repeat reads of one file share an id (#104)', async () => {
+    const { call, debugLogs, sessions } = unlockedHarness()
+    const folderPath = sessions.get('priv')!.sessionFolderPath as string
+    const secretName = 'c0ffee00-1111-2222-3333-444455556666_Holiday Album Scan.png'
+    const other = 'other-image.png'
+    writeFileSync(join(folderPath, secretName), 'png-bytes')
+    writeFileSync(join(folderPath, other), 'png-bytes')
+
+    await call(UNLOCKED, RPC_CHANNELS.file.READ_DATA_URL, join(folderPath, secretName))
+    await call(UNLOCKED, RPC_CHANNELS.file.READ_DATA_URL, join(folderPath, secretName))
+    await call(UNLOCKED, RPC_CHANNELS.file.READ_PREVIEW_DATA_URL, join(folderPath, secretName), 64)
+    await call(UNLOCKED, RPC_CHANNELS.file.READ_DATA_URL, join(folderPath, other))
+
+    const logged = JSON.stringify(debugLogs)
+    for (const part of [secretName, 'Holiday Album', 'Scan.png', 'c0ffee00', other, 'other-image', folderPath]) {
+      expect(logged).not.toContain(part)
+    }
+    const reads = debugLogs.filter(l => l[0] === '[file-read]').map(l => l[1] as Record<string, unknown>)
+    expect(reads).toHaveLength(4)
+    expect(reads[0]!.id).toBe(reads[1]!.id)
+    expect(reads[0]!.id).toBe(reads[2]!.id)
+    expect(reads[3]!.id).not.toBe(reads[0]!.id)
   })
 
   it('fs:search never lists files of a locked private session', async () => {
