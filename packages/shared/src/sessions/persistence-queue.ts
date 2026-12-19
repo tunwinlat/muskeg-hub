@@ -1,10 +1,10 @@
-import { writeFile, rename, unlink } from 'fs/promises'
 import { dirname } from 'path'
 import type { StoredSession, SessionHeader } from './types.js'
 import { getSessionFilePath, ensureSessionsDir, ensureSessionDir } from './storage.js'
 import { toPortablePath } from '../utils/paths.js'
 import { createSessionHeader, makeSessionPathPortable, readSessionHeader, rewriteSessionHeader } from './jsonl.js'
 import { debug } from '../utils/debug.js'
+import { atomicWriteFile } from '../utils/atomic-replace.js'
 
 interface PendingWrite {
   data: StoredSession
@@ -157,22 +157,19 @@ class SessionPersistenceQueue {
         ...persistableMessages.map(m => makeSessionPathPortable(JSON.stringify(m), sessionDir)),
       ]
 
-      // Atomic write: write to .tmp then rename over the real file.
-      // If the process crashes mid-write, only the .tmp is corrupted —
-      // the original session.jsonl remains intact.
+      // Atomic write: write to .tmp, fsync it, then rename over the real file. rename() replaces
+      // the target in one step, so a crash at any point leaves session.jsonl with its previous
+      // contents (at worst a stale .tmp remains, which startup recovery handles). The original
+      // is never deleted first: a kill between a delete and the rename loses the transcript.
       //
       // Update signature BEFORE the write so that fs.watch events fired
-      // during unlink/rename are correctly identified as self-writes.
+      // during the rename are correctly identified as self-writes.
       // Without this, onSessionMetadataChange sees the stale signature
       // and reverts in-memory metadata on idle sessions.
       const finalSignature = getHeaderMetadataSignature(header)
       this.lastWrittenHeaderSignature.set(sessionId, finalSignature)
 
-      const tmpFile = filePath + '.tmp'
-      await writeFile(tmpFile, lines.join('\n') + '\n', 'utf-8')
-      // On Windows, rename fails if target exists. Delete first for cross-platform compatibility.
-      try { await unlink(filePath) } catch { /* ignore if doesn't exist */ }
-      await rename(tmpFile, filePath)
+      await atomicWriteFile(filePath, lines.join('\n') + '\n')
       debug(`[PersistenceQueue] Wrote session ${sessionId}`)
     } catch (error) {
       console.error(`[PersistenceQueue] Failed to write session ${sessionId}:`, error)

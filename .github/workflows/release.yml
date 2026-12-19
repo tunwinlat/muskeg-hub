@@ -179,7 +179,8 @@ jobs:
       # The only step that sees a token: @vscode/ripgrep's postinstall downloads rg through the
       # GitHub API and hits the anonymous rate limit on shared runner IPs without one. It is this
       # job's GITHUB_TOKEN (contents: read on a public repo). The build scripts' own
-      # `bun install --frozen-lockfile` then finds everything installed and runs no postinstall.
+      # `bun install --frozen-lockfile` then finds everything already installed, so nothing is
+      # downloaded again. It still runs the postinstall script, including `deps:check`.
       - name: Install dependencies
         env:
           GITHUB_TOKEN: ${{ github.token }}

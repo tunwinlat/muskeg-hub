@@ -826,7 +826,7 @@ export interface ElectronAPI {
   uploadProjectAsset(workspaceId: string, projectSlug: string, input: { filename: string; base64?: string; text?: string; sourcePath?: string }): Promise<import('@craft-agent/shared/projects/types').ProjectAsset>
   deleteProjectAsset(workspaceId: string, projectSlug: string, filename: string): Promise<void>
   /** Switch a project between 'standard' and 'orchestration'. Entering orchestration ensures a live orchestrator session. */
-  setProjectMode(workspaceId: string, projectSlug: string, mode: import('@craft-agent/shared/projects/types').ProjectMode): Promise<import('@craft-agent/shared/projects/types').ProjectConfig>
+  setProjectMode(workspaceId: string, projectSlug: string, mode: import('@craft-agent/shared/projects/types').ProjectMode, opts?: { replaceMissingOrchestrator?: boolean }): Promise<import('@craft-agent/shared/projects/types').ProjectConfig>
   /** The project's STATE.md ledger (read-only). `markdown` is null when the project has none yet or it can't be read safely. Refetch on mount and after the orchestrator's turn; there is no change event. */
   getProjectState(workspaceId: string, projectIdOrSlug: string): Promise<{ markdown: string | null }>
   onProjectsChanged(callback: (workspaceId: string, projects: unknown) => void): () => void

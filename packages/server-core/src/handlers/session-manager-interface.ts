@@ -332,7 +332,7 @@ export interface ISessionManager {
    * orchestrator session exists). Throws on an unknown project or mode, or an archived project.
    * The caller broadcasts `projects:changed`.
    */
-  setProjectMode(workspaceId: string, projectSlug: string, mode: import('@craft-agent/shared/projects').ProjectMode): Promise<import('@craft-agent/shared/projects').ProjectConfig>
+  setProjectMode(workspaceId: string, projectSlug: string, mode: import('@craft-agent/shared/projects').ProjectMode, requester?: undefined, opts?: { replaceMissingOrchestrator?: boolean }): Promise<import('@craft-agent/shared/projects').ProjectConfig>
   /**
    * Bring the orchestrators of the workspace's orchestration projects to their fixed names
    * ("<Project> · Orchestrator"), e.g. after a project rename (`renamed` carries the previous project name).

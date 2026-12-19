@@ -502,7 +502,7 @@ export const RPC_CHANNELS = {
     LIST_ASSETS: 'projects:listAssets',
     UPLOAD_ASSET: 'projects:uploadAsset',
     DELETE_ASSET: 'projects:deleteAsset',
-    /** (workspaceId, projectSlug, mode: ProjectMode) → ProjectConfig. Entering 'orchestration' ensures an orchestrator session exists. */
+    /** (workspaceId, projectSlug, mode: ProjectMode, opts?: { replaceMissingOrchestrator?: boolean }) → ProjectConfig. Entering 'orchestration' ensures an orchestrator session exists. When the project names an orchestrator session that can't be loaded it fails, unless `opts.replaceMissingOrchestrator` is true (then a new orchestrator replaces it). */
     SET_MODE: 'projects:setMode',
     /** (workspaceId, projectIdOrSlug) → { markdown: string | null }. Read-only STATE.md ledger of the project; null when there is none (or it can't be read safely). The path comes from the project config only. */
     GET_STATE: 'projects:getState',

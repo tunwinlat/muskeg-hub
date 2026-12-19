@@ -5,9 +5,9 @@
  * Format: Line 1 = SessionHeader, Lines 2+ = StoredMessage (one per line)
  */
 
-import { openSync, readSync, closeSync, statSync, readFileSync, writeFileSync, renameSync, unlinkSync, existsSync, createWriteStream } from 'fs';
+import { openSync, readSync, closeSync, statSync, readFileSync, createWriteStream } from 'fs';
 import type { Stats } from 'fs';
-import { open, stat, readFile, writeFile, rename, unlink } from 'fs/promises';
+import { open, stat, readFile, writeFile, unlink } from 'fs/promises';
 import type { FileHandle } from 'fs/promises';
 import { pipeline } from 'stream/promises';
 import { dirname } from 'path';
@@ -18,6 +18,7 @@ import { toPortablePath, expandPath, normalizePath } from '../utils/paths.ts';
 import { debug } from '../utils/debug.ts';
 import { safeJsonParse } from '../utils/files.ts';
 import { withTimeout } from '../utils/async.ts';
+import { atomicWriteFileSyncDurable, beginAtomicWrite, replaceFile, syncFile } from '../utils/atomic-replace.ts';
 import { pickSessionFields } from './utils.ts';
 
 /**
@@ -185,6 +186,57 @@ export function readSessionHeader(sessionFile: string): SessionHeader | null {
 }
 
 /**
+ * What a session file's first line says about it, for recovery of leftover temp files.
+ *  - `valid`: the first line parses as a session header (an object with a string `id`)
+ *  - `invalid`: there is a first line or none, but it doesn't parse (truncated, empty, garbage)
+ *  - `missing`: no such file
+ *  - `unreadable`: it couldn't be read (I/O error, cloud-evicted): says nothing about its content,
+ *    so callers must leave it and everything depending on it alone
+ */
+export type SessionHeaderState = 'valid' | 'invalid' | 'missing' | 'unreadable';
+
+function headerStateFromLine(line: string, sessionFile: string): SessionHeaderState {
+  try {
+    const header = parseHeaderLine(line, sessionFile) as unknown;
+    return header && typeof header === 'object' && typeof (header as { id?: unknown }).id === 'string'
+      ? 'valid'
+      : 'invalid';
+  } catch {
+    return 'invalid';
+  }
+}
+
+/** Classify a session file by its header line. Reads only the first line. */
+export function inspectSessionHeaderFile(sessionFile: string): SessionHeaderState {
+  let fd: number | undefined;
+  try {
+    if (isLikelyEvicted(statSync(sessionFile))) return 'unreadable';
+    fd = openSync(sessionFile, 'r');
+    return headerStateFromLine(readFirstLineSync(fd), sessionFile);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'unreadable';
+  } finally {
+    if (fd !== undefined) {
+      try { closeSync(fd); } catch { /* already closed */ }
+    }
+  }
+}
+
+/** Async {@link inspectSessionHeaderFile}. */
+export async function inspectSessionHeaderFileAsync(sessionFile: string): Promise<SessionHeaderState> {
+  let handle: FileHandle | undefined;
+  try {
+    if (isLikelyEvicted(await stat(sessionFile))) return 'unreadable';
+    handle = await open(sessionFile, 'r');
+    return headerStateFromLine(await readFirstLineAsync(handle), sessionFile);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'unreadable';
+  } finally {
+    await handle?.close().catch(() => { /* already closed */ });
+  }
+}
+
+/**
  * Read full session from JSONL file.
  * Parses header and all message lines.
  */
@@ -244,32 +296,8 @@ export function writeSessionJsonl(sessionFile: string, session: StoredSession): 
     ...session.messages.map(m => makeSessionPathPortable(JSON.stringify(m), sessionDir)),
   ];
 
-  const tmpFile = sessionFile + '.tmp';
-  writeFileSync(tmpFile, lines.join('\n') + '\n');
-  // On Windows, rename fails if target exists. Delete first for cross-platform compatibility.
-  try { unlinkSync(sessionFile); } catch { /* ignore if doesn't exist */ }
-  renameSync(tmpFile, sessionFile);
-}
-
-/** Errors with which Windows refuses to rename over a file another process holds open, or a read-only one. */
-const REPLACE_REFUSED_CODES = new Set(['EPERM', 'EACCES', 'EBUSY', 'EEXIST']);
-
-/**
- * Move a finished temp file over `target` in one step, so a reader finds the old file or the new
- * one, never none: a chat whose messages load while its file is missing loads empty, and its next
- * save drops the transcript. Node and Bun replace an existing file on every platform. Windows can
- * refuse while another process holds the file open, or when it's read-only; only then is the file
- * deleted first.
- */
-async function replaceFile(tmpFile: string, target: string): Promise<void> {
-  try {
-    await rename(tmpFile, target);
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (process.platform !== 'win32' || !code || !REPLACE_REFUSED_CODES.has(code)) throw error;
-    await unlink(target).catch(() => { /* missing, or locked: the rename reports it */ });
-    await rename(tmpFile, target);
-  }
+  // Never delete the old file first: rename() replaces it in one step (see utils/atomic-replace.ts)
+  atomicWriteFileSyncDurable(sessionFile, lines.join('\n') + '\n');
 }
 
 /**
@@ -277,14 +305,29 @@ async function replaceFile(tmpFile: string, target: string): Promise<void> {
  * streamed: a metadata change on a session whose messages aren't loaded then neither parses nor
  * holds its transcript. A key set to `undefined` is removed. The header is patched as stored
  * (portable paths stay as they are), so patch only fields that hold no paths. Atomic: the new file is
- * written to a temp file, which then replaces it (`replaceFile`); `beforeReplace` gets the new header,
- * as the header readers will return it, just before that. Returns false when the file or its header
+ * written to a temp file, which then replaces it in one step (`replaceFile`, which never deletes the
+ * original first); `beforeReplace` gets the new header, as the header readers will return it, just
+ * before that. Returns false when the file or its header
  * can't be read; throws when writing fails.
  *
  * Callers inside the app go through `sessionPersistenceQueue.patchHeader`, which orders this after
  * the session's queued writes.
  */
 export async function rewriteSessionHeader(
+  sessionFile: string,
+  patch: Partial<Record<keyof SessionHeader, unknown>>,
+  beforeReplace?: (header: SessionHeader) => void,
+): Promise<boolean> {
+  // Startup recovery leaves the temp of a write going on in this process alone
+  const end = beginAtomicWrite(sessionFile);
+  try {
+    return await rewriteSessionHeaderUnguarded(sessionFile, patch, beforeReplace);
+  } finally {
+    end();
+  }
+}
+
+async function rewriteSessionHeaderUnguarded(
   sessionFile: string,
   patch: Partial<Record<keyof SessionHeader, unknown>>,
   beforeReplace?: (header: SessionHeader) => void,
@@ -316,6 +359,7 @@ export async function rewriteSessionHeader(
         createWriteStream(tmpFile, { flags: 'a' }),
       );
     }
+    await syncFile(tmpFile);
   } catch (error) {
     await unlink(tmpFile).catch(() => { /* never written */ });
     throw error;
@@ -327,8 +371,9 @@ export async function rewriteSessionHeader(
     beforeReplace?.(parseHeaderLine(headerLine, sessionFile));
     await replaceFile(tmpFile, sessionFile);
   } catch (error) {
-    // When Windows deleted the file before a rename that still failed, the temp is the only copy left
-    if (existsSync(sessionFile)) await unlink(tmpFile).catch(() => { /* already gone */ });
+    // The replace never deletes the original, so the temp is only a redundant copy; startup
+    // recovery removes a stray one if this cleanup is missed
+    await unlink(tmpFile).catch(() => { /* already gone */ });
     throw error;
   }
   return true;

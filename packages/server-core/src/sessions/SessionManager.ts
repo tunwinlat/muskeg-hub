@@ -3583,12 +3583,13 @@ export class SessionManager implements ISessionManager {
    * Switch a project's mode (the `projects:setMode` RPC and `create_project`). Entering orchestration
    * makes sure an orchestrator session exists. Without a requester (a user action) the orchestrator
    * gets the workspace defaults; with one it is never looser than the requester's permission mode.
-   * The caller broadcasts `projects:changed`.
+   * `opts.replaceMissingOrchestrator` is for the user action only: it lets a lost orchestrator chat be
+   * replaced (see `SetModeOptions`). The caller broadcasts `projects:changed`.
    */
-  async setProjectMode(workspaceId: string, projectSlug: string, mode: import('@craft-agent/shared/projects').ProjectMode, requester?: OrchestratorRequester): Promise<import('@craft-agent/shared/projects').ProjectConfig> {
+  async setProjectMode(workspaceId: string, projectSlug: string, mode: import('@craft-agent/shared/projects').ProjectMode, requester?: OrchestratorRequester, opts?: { replaceMissingOrchestrator?: boolean }): Promise<import('@craft-agent/shared/projects').ProjectConfig> {
     const workspace = getWorkspaceByNameOrId(workspaceId)
     if (!workspace) throw new Error(`Workspace not found: ${workspaceId}`)
-    return this.orchestration.setMode(workspace.id, workspace.rootPath, projectSlug, mode, requester)
+    return this.orchestration.setMode(workspace.id, workspace.rootPath, projectSlug, mode, requester, opts)
   }
 
   getRunningProjectDelegations(workspaceId: string, projectId: string): string[] {
