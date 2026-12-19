@@ -1,8 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it, jest } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, it, jest, spyOn } from 'bun:test'
 import { mkdtempSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { resolveBackendContext } from '@craft-agent/shared/agent/backend'
+import * as storage from '@craft-agent/shared/config/storage'
 import { loadWorkspaceConfig } from '@craft-agent/shared/workspaces'
 import { SessionManager, createManagedSession } from './SessionManager.ts'
 import { buildRestartRequiredSignature } from './runtime-config.ts'
@@ -102,6 +103,7 @@ describe('refreshConnectionRuntime', () => {
   })
 
   afterEach(() => {
+    jest.restoreAllMocks()
     rmSync(tmpRoot, { recursive: true, force: true })
   })
 
@@ -202,6 +204,25 @@ describe('refreshConnectionRuntime', () => {
     // pi_compat connection with explicit per-model `supportsImages`, the
     // helper must forward that field on `customModels` so the Pi subprocess
     // can re-register the model with `input: ['text', 'image']`.
+    //
+    // The connection is seeded explicitly: `refreshConnectionRuntime` reads it from
+    // the stored config, and a clean machine has no 'slug-A' connection (the payload
+    // then carries no `runtime` at all).
+    const connection = {
+      slug: 'slug-A',
+      name: 'Slug A',
+      providerType: 'pi_compat',
+      authType: 'api_key',
+      baseUrl: 'http://localhost:8080/v1',
+      models: [
+        { id: 'vision-model', supportsImages: true },
+        { id: 'text-model', supportsImages: false },
+        { id: 'sized-model', contextWindow: 32000 },
+        'plain-model',
+      ],
+      createdAt: 1,
+    }
+    spyOn(storage, 'getLlmConnection').mockImplementation(((slug: string) => (slug === 'slug-A' ? connection : null)) as never)
     const agent = createAgentStub()
     injectSession(sm, 'shape-check', tmpRoot, 'slug-A', agent)
 
@@ -210,21 +231,20 @@ describe('refreshConnectionRuntime', () => {
     expect(agent.updateRuntimeConfig).toHaveBeenCalledTimes(1)
     const payload = agent.updateRuntimeConfig.mock.calls[0]?.[0]
     expect(payload).toBeDefined()
-    expect(payload).toMatchObject({
-      model: expect.any(String),
-      runtime: expect.any(Object),
-    })
+    // Plain assertions: Bun's toMatchObject with asymmetric matchers rewrites the
+    // received object's fields, which would hide the values checked below.
+    expect(typeof payload.model).toBe('string')
+    expect(payload.providerType).toBe('pi_compat')
+    expect(payload.authType).toBe('api_key')
+    expect(payload.runtime).toBeDefined()
     // The runtime envelope mirrors what `pi-agent.ts:requestRuntimeConfigUpdate`
     // unpacks — `customModels` shape preserves `supportsImages` when set.
-    if (payload.runtime?.customModels) {
-      for (const m of payload.runtime.customModels) {
-        if (typeof m === 'object') {
-          expect(typeof m.id).toBe('string')
-          if ('supportsImages' in m) {
-            expect(typeof m.supportsImages).toBe('boolean')
-          }
-        }
-      }
-    }
+    expect(payload.runtime.baseUrl).toBe('http://localhost:8080/v1')
+    expect(payload.runtime.customModels).toEqual([
+      { id: 'vision-model', supportsImages: true },
+      { id: 'text-model', supportsImages: false },
+      { id: 'sized-model', contextWindow: 32000 },
+      'plain-model',
+    ])
   })
 })
