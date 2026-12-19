@@ -10,6 +10,7 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import type { Session } from '../../shared/types'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
+import i18n from 'i18next'
 
 /**
  * Draw a badge onto an icon image using Canvas
@@ -227,10 +228,11 @@ export function useNotifications({
 
     // Get session title for notification (private sessions don't reveal their title or content)
     const isPrivate = (session as { isPrivate?: boolean }).isPrivate === true
-    const title = isPrivate ? 'Private session' : session.name || 'New message'
+    const title = isPrivate ? i18n.t('session.privateTitle') : session.name || i18n.t('private.notification.newMessage')
 
     // Get message preview (truncate if needed)
-    let body = isPrivate ? 'Muskeg Hub has a new message for you' : messagePreview || 'Muskeg Hub has a new message for you'
+    const fallbackBody = i18n.t('private.notification.body')
+    let body = isPrivate ? fallbackBody : messagePreview || fallbackBody
     if (body.length > 100) {
       body = body.substring(0, 97) + '...'
     }

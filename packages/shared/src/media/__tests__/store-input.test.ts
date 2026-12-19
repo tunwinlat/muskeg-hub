@@ -60,6 +60,7 @@ afterAll(() => {
 afterEach(() => {
   process.env.HOME = originalHome;
   rmSync(join(data, 'media', 'index.json'), { force: true });
+  rmSync(join(data, 'media', 'index.jsonl'), { force: true });
 });
 
 const store = () => new MediaStore(data);

@@ -91,7 +91,7 @@ To build an installer, run `bun run electron:dist:mac`, `electron:dist:win` or `
 
 > **Document tools need `uv`.** The built-in document tools (`markitdown`, `pdf-tool`, `docx-tool`, `xlsx-tool`, `pptx-tool`, `img-tool`, `doc-diff`, `ical-tool`) run Python through [uv](https://docs.astral.sh/uv/getting-started/installation/), which the installers don't include. Install `uv` and restart the app; on Linux and macOS, start it from a session that has `uv` on its `PATH`. The first run downloads Python 3.12 and the tools' packages, so it needs network access.
 
-> **Linux AppImage.** It needs no extra packages: from the first release built with the static runtime, it starts on hosts without `libfuse2` (for example Ubuntu 24.04 and later). Earlier AppImages needed `libfuse2` (`libfuse2t64` on Ubuntu 24.04) or `APPIMAGE_EXTRACT_AND_RUN=1`. If you already run an older AppImage and in-app updates are on, it can update itself to this version; if it won't start, install that package once first. It runs with Chromium's sandbox on. On Ubuntu 23.10 and later (including 24.04), AppArmor blocks the user namespaces the sandbox needs until you allow the app. See [Linux AppImage and the Chromium sandbox](#linux-appimage-and-the-chromium-sandbox).
+> **Linux AppImage.** It needs no extra packages: from the first release built with the static runtime, it starts on hosts without `libfuse2` (for example Ubuntu 24.04 and later). AppImages from 1.0.2 and earlier need `libfuse2` or `APPIMAGE_EXTRACT_AND_RUN=1`: see [Older AppImages need libfuse2](#older-appimages-need-libfuse2). If you already run an older AppImage and in-app updates are on, it can update itself to this version; if it won't start, install `libfuse2` once first. It runs with Chromium's sandbox on. On Ubuntu 23.10 and later (including 24.04), AppArmor blocks the user namespaces the sandbox needs until you allow the app. See [Linux AppImage and the Chromium sandbox](#linux-appimage-and-the-chromium-sandbox).
 
 On first launch:
 
@@ -107,6 +107,21 @@ MUSKEG_SERVER_URL=wss://example.ts.net:9100 MUSKEG_SERVER_TOKEN=<token> bun run 
 ```
 
 ![The Settings window with the settings categories in a sidebar](docs/images/settings.png)
+
+#### Older AppImages need libfuse2
+
+AppImages from 1.0.2 and earlier fail on a fresh Linux host with `dlopen(): error loading libfuse.so.2` and "AppImages require FUSE to run." Their runtime loads the old FUSE 2 library, which current distributions no longer install by default (they ship FUSE 3). Install it once:
+
+| Distribution | Command |
+|---|---|
+| Debian 12, Ubuntu 22.04 and earlier | `sudo apt install libfuse2` |
+| Debian 13 and later, Kali, Ubuntu 24.04 and later | `sudo apt install libfuse2t64` |
+| Fedora | `sudo dnf install fuse-libs` |
+| Arch | `sudo pacman -S fuse2` |
+
+Installing `libfuse2` next to FUSE 3 is safe. Don't remove `fuse3`: other programs use it. The first release built with the static runtime doesn't need the package.
+
+If you can't install it, `APPIMAGE_EXTRACT_AND_RUN=1 ./Muskeg-Hub-x86_64.AppImage` starts the app without FUSE. It unpacks about 350 MB into `/tmp` on every launch, so it is slow to start and uses that much temporary space each time. Use it only as a stopgap.
 
 #### Linux AppImage and the Chromium sandbox
 

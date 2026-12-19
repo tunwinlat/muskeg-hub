@@ -1,6 +1,7 @@
 import { useCallback } from 'react'
 import { useAtomValue, useSetAtom } from 'jotai'
 import { toast } from 'sonner'
+import i18n from 'i18next'
 import {
   isPrivateLockedError,
   isPrivateUnlockedFor,
@@ -43,11 +44,11 @@ export async function runPrivateMove(
   const next = item.isPrivate !== true
   try {
     await api.sessionCommand(item.id, { type: 'setPrivate', isPrivate: next })
-    notify.success(next ? 'Moved to Private' : 'Moved out of Private')
+    notify.success(i18n.t(next ? 'private.move.toPrivate' : 'private.move.outOfPrivate'))
     return 'moved'
   } catch (error) {
     if (!next && isPrivateLockedError(error)) return 'locked'
-    notify.error(next ? 'Could not move to Private' : 'Could not move out of Private', {
+    notify.error(i18n.t(next ? 'private.move.failedTo' : 'private.move.failedOut'), {
       description: error instanceof Error ? error.message : String(error),
     })
     return 'failed'
