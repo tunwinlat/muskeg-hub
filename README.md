@@ -221,6 +221,25 @@ VITE_CRAFT_WEBUI_SAME_ORIGIN=true bun run webui:build
 
 The browser then connects to the page's own host and port, using `wss` under HTTPS. The proxy must forward WebSocket upgrades. Without this setting, the browser uses the URL from `/api/config`, which you can set with `MUSKEG_WEBUI_WS_URL`.
 
+**Session cookie `Secure` flag.** By default the server decides per request: the cookie is `Secure` when the request arrived over HTTPS, judged from `X-Forwarded-Proto` or the TLS socket. That depends on the proxy forwarding the header correctly. When the public origin is HTTPS, set the flag explicitly so a missing or wrong header can't downgrade it:
+
+```bash
+MUSKEG_WEBUI_SECURE_COOKIE=true
+```
+
+Don't set it to `true` when the page is served over plain HTTP from a host other than localhost: browsers drop a `Secure` cookie there, so sign-in appears to succeed and then fails. A typical systemd drop-in for a server behind an HTTPS proxy (the paths and origin are examples):
+
+```ini
+# /etc/systemd/system/muskeg-hub.service.d/webui.conf
+[Service]
+Environment=CRAFT_WEBUI_SECURE_COOKIE=true
+Environment=CRAFT_WEBUI_PUBLIC_URL=https://example.ts.net
+Environment=CRAFT_WEBUI_TRUSTED_PROXIES=127.0.0.1
+Environment=CRAFT_WEBUI_ALLOWED_ORIGINS=https://example.ts.net
+```
+
+At startup the server logs `CRAFT_WEBUI_URL=` with the address it actually bound (`MUSKEG_RPC_HOST`), for example `http://127.0.0.1:9100`. Behind a proxy that is the internal address, not the public origin.
+
 **WebSocket Origin check.** A WebSocket that authenticates with the Web UI session cookie (no bearer token) must come from the page that serves the Web UI. The server compares the `Origin` header with the browser-facing host. That host is the first value of `X-Forwarded-Host`, otherwise `Forwarded: host=`, otherwise `Host`. If a scheme is known from `X-Forwarded-Proto` or the TLS socket, it must match too. A missing, `null` or different Origin is rejected with close code `4003`. This blocks cross-site WebSocket hijacking from sites that share the cookie, such as sibling subdomains or other ports on the same host. Bearer-token clients (desktop app, CLI) are not affected.
 
 A proxy that preserves `Host` or sets `X-Forwarded-Host` needs no extra configuration. If the page is served from a different origin than its WebSocket endpoint, list the page's origin. This applies, for example, to a separate-origin build, a separate `MUSKEG_WEBUI_WS_URL` host, or the Vite dev server:
@@ -495,7 +514,7 @@ A few places still use the `CRAFT_*` form:
 | `MUSKEG_WEBUI_DIR` | — | Built Web UI assets (`apps/webui/dist`). Setting it enables the Web UI |
 | `MUSKEG_WEBUI_PASSWORD` | the token | Login password. You can also supply it as `MUSKEG_WEBUI_PASSWORD_FILE` or a systemd credential |
 | `MUSKEG_WEBUI_SESSION_SECRET` | derived from the token | Key for signing session cookies. You can also supply it as a `_FILE` or a systemd credential |
-| `MUSKEG_WEBUI_SECURE_COOKIE` | automatic | `true` or `false` override for the cookie's `Secure` flag |
+| `MUSKEG_WEBUI_SECURE_COOKIE` | automatic | `true` or `false` override for the cookie's `Secure` flag. Unset, the server infers it per request from `X-Forwarded-Proto` or the TLS socket. Set `true` explicitly behind an HTTPS proxy |
 | `MUSKEG_WEBUI_WS_URL` | — | Browser-facing `ws://` or `wss://` URL returned by `/api/config` |
 | `MUSKEG_WEBUI_ALLOWED_ORIGINS` | own origin only | Extra origins allowed to open cookie-authenticated WebSockets |
 | `MUSKEG_WEBUI_PUBLIC_URL` | — | The Web UI's public origin, `https://host[:port]` (`http` only on localhost). Source sign-in from the Web UI redirects to `<origin>/api/oauth/callback`; register that URI in each OAuth app. Origin only: a Web UI under a path prefix isn't supported. Unset: Web UI source sign-in is refused |
