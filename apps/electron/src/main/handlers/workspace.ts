@@ -3,6 +3,8 @@ import { getPrimaryDeepLinkScheme } from '@craft-agent/shared/branding'
 import type { RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from './handler-deps'
 import { validateRemoteUrl, validateToken } from './remote-validation'
+import { endpointKey } from '../remote-tls/cert-trust'
+import { getRemoteTls } from '../remote-tls/registry'
 import { windowCaptureClip, type WindowRegionCapture } from '../../shared/window-capture'
 
 export const GUI_HANDLED_CHANNELS = [
@@ -26,29 +28,52 @@ export const GUI_HANDLED_CHANNELS = [
  */
 export async function connectToRemote(url: string, token: string, workspaceId?: string, opts?: { requestTimeout?: number }) {
   const { WsRpcClient } = await import('../../transport/client')
-  const client = new WsRpcClient(url, {
-    token,
-    workspaceId,
-    autoReconnect: false,
-    tlsRejectUnauthorized: false,
-    requestTimeout: opts?.requestTimeout,
-  })
+  const remoteTls = getRemoteTls()
 
-  const connected = await new Promise<boolean>((resolve) => {
-    const timeout = setTimeout(() => resolve(false), 10_000)
-    const unsub = client.onConnectionStateChanged((state) => {
-      if (state.status === 'connected') {
-        clearTimeout(timeout)
-        unsub()
-        resolve(true)
-      } else if (state.status === 'failed') {
-        clearTimeout(timeout)
-        unsub()
-        resolve(false)
-      }
+  const attempt = async () => {
+    const client = new WsRpcClient(url, {
+      token,
+      workspaceId,
+      autoReconnect: false,
+      requestTimeout: opts?.requestTimeout,
+      // System proxy and certificate pinning (remote-tls/). Certificates are verified normally;
+      // a self-signed server needs the user's confirmation of its fingerprint.
+      webSocketFactory: remoteTls ? (target) => remoteTls.createWebSocket(target) : undefined,
     })
-    client.connect()
-  })
+
+    const connected = await new Promise<boolean>((resolve) => {
+      const timeout = setTimeout(() => resolve(false), 10_000)
+      const unsub = client.onConnectionStateChanged((state) => {
+        if (state.status === 'connected') {
+          clearTimeout(timeout)
+          unsub()
+          resolve(true)
+        } else if (state.status === 'failed') {
+          clearTimeout(timeout)
+          unsub()
+          resolve(false)
+        }
+      })
+      client.connect()
+    })
+    return { client, connected }
+  }
+
+  let { client, connected } = await attempt()
+
+  if (!connected && remoteTls) {
+    // A refused certificate is the one failure the user can fix on the spot: ask, then retry once.
+    let endpoint: string | null = null
+    try { endpoint = endpointKey(url) } catch { /* not a usable URL */ }
+    const refusal = endpoint ? remoteTls.trust.takeRejection(endpoint) : undefined
+    if (refusal && (await remoteTls.trust.requestTrust(refusal, { explicit: true }))) {
+      client.destroy()
+      ;({ client, connected } = await attempt())
+    } else if (refusal) {
+      client.destroy()
+      return { client: null, error: refusal.message }
+    }
+  }
 
   if (!connected) {
     const error = client.getConnectionState().lastError?.message ?? 'Connection failed'

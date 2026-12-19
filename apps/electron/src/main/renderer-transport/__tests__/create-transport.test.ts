@@ -38,8 +38,8 @@ describe('createTransport: thin client', () => {
     expect(made[0].url).toBe('wss://server.example.com')
     expect(made[0].options).toMatchObject({ token: 'remote-token', workspaceId: 'ws-env', webContentsId: 5, mode: 'remote', autoReconnect: true })
     expect(made[0].options.clientCapabilities).toEqual([...LOCAL_CLIENT_CAPABILITIES])
-    // A self-signed / private-CA server the user configured keeps working (as with the renderer's old socket)
-    expect(made[0].options.tlsRejectUnauthorized).toBe(false)
+    // Certificate verification is never switched off; a self-signed server needs a confirmed pin (remote-tls/)
+    expect(made[0].options.tlsRejectUnauthorized).toBeUndefined()
     expect(made[0].connected).toBe(1)
     expect(made[0].capabilities.has(CLIENT_OPEN_EXTERNAL)).toBe(true)
     expect(made[0].capabilities.has(CLIENT_BROWSER_INVOKE)).toBe(true)
@@ -99,7 +99,8 @@ describe('createTransport: local server', () => {
     const handle = createTransport(5, deps)
     expect(made.map(c => c.url).sort()).toEqual(['ws://127.0.0.1:4321', 'wss://remote.example.com'])
     const remote = made.find(c => c.url.startsWith('wss'))!
-    expect(remote.options).toMatchObject({ token: 'rt', workspaceId: 'rw', mode: 'remote', tlsRejectUnauthorized: false })
+    expect(remote.options).toMatchObject({ token: 'rt', workspaceId: 'rw', mode: 'remote' })
+    expect(remote.options.tlsRejectUnauthorized).toBeUndefined()
     expect(remote.capabilities.has(CLIENT_BROWSER_INVOKE)).toBe(true)
     handle.destroy()
     expect(made.every(c => c.destroyed === 1)).toBe(true)
@@ -137,5 +138,56 @@ describe('tokens stay in main', () => {
     expect(json).not.toContain('local-secret-token')
     expect(json).not.toContain('remote-secret-token')
     void manager.dispose()
+  })
+})
+
+describe('createTransport: certificate trust', () => {
+  function withTrust() {
+    const listeners = new Set<(endpoint: string) => void>()
+    const extra = {
+      onCertificateTrusted: (listener: (endpoint: string) => void) => {
+        listeners.add(listener)
+        return () => { listeners.delete(listener) }
+      },
+    }
+    return { listeners, extra, fire: (endpoint: string) => listeners.forEach(l => l(endpoint)) }
+  }
+
+  const refuse = (clients: FakeWs[]) => clients.forEach(c => c.setState({ ...c.getConnectionState(), status: 'failed' }))
+
+  it('reconnects a refused thin client when its certificate is trusted, and only that one', () => {
+    const { extra, fire } = withTrust()
+    const { deps, made } = build({ ...extra, env: { CRAFT_SERVER_URL: 'wss://Server.example.com:9100' } })
+    createTransport(5, deps)
+    refuse(made)
+    fire('other.example.com:9100')
+    expect(made[0].reconnects).toBe(0)
+    fire('server.example.com:9100')
+    expect(made[0].reconnects).toBe(1)
+  })
+
+  it('leaves a connected client alone', () => {
+    const { extra, fire } = withTrust()
+    const { deps, made } = build({ ...extra, env: { CRAFT_SERVER_URL: 'wss://server.example.com' } })
+    createTransport(5, deps)
+    made[0].setState({ ...made[0].getConnectionState(), status: 'connected' })
+    fire('server.example.com:443')
+    expect(made[0].reconnects).toBe(0)
+  })
+
+  it('does not watch for the local server, and stops watching on destroy()', () => {
+    const { extra, listeners, fire } = withTrust()
+    const { deps, made } = build({
+      ...extra,
+      getRemoteServer: () => ({ url: 'wss://remote.example.com', token: 'rt', remoteWorkspaceId: 'rw' }),
+    })
+    const handle = createTransport(5, deps)
+    refuse(made)
+    expect(listeners.size).toBe(1)
+    fire('remote.example.com:443')
+    expect(made.find(c => c.url.startsWith('wss'))!.reconnects).toBe(1)
+    expect(made.find(c => c.url.startsWith('ws:'))!.reconnects).toBe(0)
+    handle.destroy()
+    expect(listeners.size).toBe(0)
   })
 })

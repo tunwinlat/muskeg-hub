@@ -1,0 +1,85 @@
+/**
+ * connectToRemote (used by "test connection" when a workspace is added, by transfers and by
+ * Crafty): a refused server certificate is the one failure the user can fix on the spot, so it asks
+ * once and retries once. Declining, or no way to ask, keeps the connection refused.
+ */
+
+import { afterEach, describe, expect, it } from 'bun:test'
+import { CertificateTrust, MemoryPinStore, type PeerCertificateInfo, type TrustPromptRequest } from '../../remote-tls/cert-trust'
+import { setRemoteTls } from '../../remote-tls/registry'
+import { connectToRemote } from '../workspace'
+
+const FP = 'AA:'.repeat(31) + 'AA'
+const URL_ = 'wss://server.example.com:9100'
+const ENDPOINT = 'server.example.com:9100'
+const SELF_SIGNED: PeerCertificateInfo = { authorized: false, authorizationError: 'DEPTH_ZERO_SELF_SIGNED_CERT', fingerprint256: FP }
+
+/** A socket that fails to connect straight away, the way ws does when the certificate is refused. */
+function failingSocket(message: string): WebSocket {
+  const socket: Record<string, unknown> = { readyState: 0, close() {}, send() {} }
+  setTimeout(() => {
+    const onerror = socket.onerror as ((event: unknown) => void) | undefined
+    const onclose = socket.onclose as ((event: unknown) => void) | undefined
+    onerror?.({ message })
+    onclose?.({ code: 1006, reason: '' })
+  }, 0)
+  return socket as unknown as WebSocket
+}
+
+function install(answer: boolean | 'no-prompter') {
+  const asked: TrustPromptRequest[] = []
+  const trust = new CertificateTrust({
+    store: new MemoryPinStore(),
+    prompter: answer === 'no-prompter' ? undefined : { confirm: async (request) => { asked.push(request); return answer } },
+  })
+  let sockets = 0
+  setRemoteTls({
+    trust,
+    createWebSocket: () => {
+      sockets++
+      // Mimic the socket layer: the check refuses and records why, unless a pin now exists.
+      try {
+        trust.check(ENDPOINT, SELF_SIGNED)
+      } catch (err) {
+        return failingSocket((err as Error).message)
+      }
+      return failingSocket('connected, but this fake never completes the handshake')
+    },
+  })
+  return { asked, trust, sockets: () => sockets }
+}
+
+afterEach(() => setRemoteTls(null))
+
+describe('connectToRemote with a refused certificate', () => {
+  it('asks the user, and retries once after they trust it', async () => {
+    const { asked, sockets, trust } = install(true)
+    const result = await connectToRemote(URL_, 'token')
+    expect(asked).toHaveLength(1)
+    expect(asked[0]).toMatchObject({ endpoint: ENDPOINT, fingerprint256: FP, changed: false })
+    expect(sockets()).toBe(2)
+    expect(trust.isPinned(ENDPOINT, FP)).toBe(true)
+    // The fake never finishes the handshake, so the retry fails for that reason, not the certificate.
+    expect(result.client).toBeNull()
+    expect(result.error).not.toContain('is not trusted')
+  })
+
+  it('does not retry, and reports the certificate error, when the user declines', async () => {
+    const { asked, sockets, trust } = install(false)
+    const result = await connectToRemote(URL_, 'token')
+    expect(asked).toHaveLength(1)
+    expect(sockets()).toBe(1)
+    expect(trust.isPinned(ENDPOINT, FP)).toBe(false)
+    expect(result.client).toBeNull()
+    expect(result.error).toContain('is not trusted')
+    expect(result.error).toContain(FP)
+  })
+
+  it('reports the certificate error when there is no way to ask', async () => {
+    const { sockets } = install('no-prompter')
+    const result = await connectToRemote(URL_, 'token')
+    expect(sockets()).toBe(1)
+    expect(result.client).toBeNull()
+    expect(result.error).toContain('is not trusted')
+  })
+})
