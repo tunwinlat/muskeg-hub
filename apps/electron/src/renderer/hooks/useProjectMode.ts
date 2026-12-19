@@ -9,10 +9,40 @@ import { useCallback, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useAtomValue } from 'jotai'
 import { toast } from 'sonner'
-import type { ProjectConfig, ProjectMode } from '@craft-agent/shared/projects/types'
+import type { ProjectConfig, ProjectMode, ReplaceOrchestratorOptions } from '@craft-agent/shared/projects/types'
 import { useAppShellContext } from '@/context/AppShellContext'
 import { sessionMetaMapAtom } from '@/atoms/sessions'
 import { isOrchestratorMissing } from '@/utils/project-space'
+import type { ElectronAPI } from '../../shared/types'
+
+type ProjectApi = Pick<ElectronAPI, 'setProjectMode' | 'replaceProjectOrchestrator'>
+
+/**
+ * "Start fresh orchestrator" call. The server archives the old chat and creates the new one on the
+ * previous orchestrator's connection, model and thinking level (no handoff note: the user asked for a
+ * clean start). An orchestrator that can't be loaded has nothing to archive or inherit from: the
+ * server is told to replace it.
+ */
+export async function runStartFresh(api: ProjectApi, workspaceId: string, slug: string, orchestratorMissing: boolean): Promise<void> {
+  if (orchestratorMissing) {
+    await api.setProjectMode(workspaceId, slug, 'orchestration', { replaceMissingOrchestrator: true })
+    return
+  }
+  await api.replaceProjectOrchestrator(workspaceId, slug, { handoff: false })
+}
+
+/** The connection, model and thinking level a "Switch provider…" moves the orchestrator to. */
+export type SwitchProviderChoice = Required<Pick<ReplaceOrchestratorOptions, 'llmConnection' | 'model' | 'thinkingLevel'>>
+
+/** "Switch provider…" call: archive + recreate on the chosen values, with a handoff note. */
+export async function runSwitchProvider(api: ProjectApi, workspaceId: string, slug: string, choice: SwitchProviderChoice): Promise<void> {
+  await api.replaceProjectOrchestrator(workspaceId, slug, {
+    llmConnection: choice.llmConnection,
+    model: choice.model,
+    thinkingLevel: choice.thinkingLevel,
+    handoff: true,
+  })
+}
 
 export interface UseProjectModeResult {
   busy: boolean
@@ -21,11 +51,18 @@ export interface UseProjectModeResult {
   /** Empty state: (re)enter orchestration, which creates an orchestrator when none is live. */
   startOrchestrator: (project: Pick<ProjectConfig, 'slug'>) => Promise<boolean>
   /**
-   * "Start fresh orchestrator": after a confirmation, archive the current orchestrator (it stays
-   * readable under Sessions) and enter orchestration again, which creates a new one. When the
-   * orchestrator session can't be loaded there is nothing to archive: the server is told to replace it.
+   * "Start fresh orchestrator": after a confirmation, the server archives the current orchestrator
+   * (it stays readable under Sessions) and creates a new one on the same connection, model and
+   * thinking level. When the orchestrator session can't be loaded there is nothing to archive or
+   * inherit: the server is told to replace it.
    */
   startFresh: (project: Pick<ProjectConfig, 'slug' | 'orchestratorSessionId'>) => Promise<boolean>
+  /**
+   * "Switch provider…" (confirmed in its dialog): the server archives the current orchestrator and
+   * creates the new one on the chosen connection, model and thinking level, with a handoff note.
+   * Refusals (running delegations, a mid-turn orchestrator, an unknown connection) come back as a toast.
+   */
+  switchProvider: (project: Pick<ProjectConfig, 'slug'>, choice: SwitchProviderChoice) => Promise<boolean>
   /**
    * Orphaned project (its orchestrator chat couldn't be loaded): after a confirmation, ask the server
    * to create a new orchestrator in its place. Nothing else is touched.
@@ -78,19 +115,16 @@ export function useProjectMode(): UseProjectModeResult {
   const startFresh = useCallback(
     async (project: Pick<ProjectConfig, 'slug' | 'orchestratorSessionId'>) => {
       if (!window.confirm(`${t('projectSpace.startFreshTitle')}\n\n${t('projectSpace.startFreshDesc')}`)) return false
-      return guarded('projectSpace.startFailed', async ws => {
-        if (isOrchestratorMissing(project, metaMap)) {
-          // Nothing to archive (the session can't be loaded): the server replaces it on request
-          await setModeReplacing(ws, project.slug)
-          return
-        }
-        if (project.orchestratorSessionId) {
-          await window.electronAPI.sessionCommand(project.orchestratorSessionId, { type: 'archive' })
-        }
-        await window.electronAPI.setProjectMode(ws, project.slug, 'orchestration')
-      })
+      return guarded('projectSpace.startFailed', ws =>
+        runStartFresh(window.electronAPI, ws, project.slug, isOrchestratorMissing(project, metaMap)))
     },
-    [guarded, t, metaMap, setModeReplacing],
+    [guarded, t, metaMap],
+  )
+
+  const switchProvider = useCallback(
+    (project: Pick<ProjectConfig, 'slug'>, choice: SwitchProviderChoice) =>
+      guarded('projectSpace.switchProvider.failed', ws => runSwitchProvider(window.electronAPI, ws, project.slug, choice)),
+    [guarded],
   )
 
   const replaceMissingOrchestrator = useCallback(
@@ -101,5 +135,5 @@ export function useProjectMode(): UseProjectModeResult {
     [guarded, t, setModeReplacing],
   )
 
-  return { busy, setMode, startOrchestrator, startFresh, replaceMissingOrchestrator }
+  return { busy, setMode, startOrchestrator, startFresh, switchProvider, replaceMissingOrchestrator }
 }

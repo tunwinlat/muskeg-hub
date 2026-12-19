@@ -5,14 +5,14 @@
  *
  * Project name (h1; the orchestrator's title is always derived: "<Project> · Orchestrator") · an
  * "Orchestrator" badge · working folder · Chat | Map · Sessions · ⋯ (Project settings, Switch to
- * standard mode, Start fresh orchestrator). Below 40rem (the panel container) the badge and Sessions
+ * standard mode, Switch provider…, Start fresh orchestrator). Below 40rem (the panel container) the badge and Sessions
  * lose their text and the folder hides; name, Chat | Map and ⋯ stay.
  *
  * Tab order: back button (when on a team session) → Chat | Map → Sessions → ⋯ → window controls.
  */
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
-import { ArrowLeft, ListTree, MoreHorizontal, Network, ArrowLeftRight, RotateCcw, Settings2 } from 'lucide-react'
+import { ArrowLeft, ListTree, MoreHorizontal, Network, ArrowLeftRight, RotateCcw, Settings2, Shuffle } from 'lucide-react'
 import type { ProjectConfig } from '@craft-agent/shared/projects/types'
 import { orchestratorSessionName } from '@craft-agent/shared/projects/orchestrator-name'
 import { useAppShellContext } from '@/context/AppShellContext'
@@ -45,6 +45,8 @@ export interface OrchestratorCommandBarProps {
   onOpenSettings: () => void
   onSwitchToStandard: () => void
   onStartFresh: () => void
+  /** Opens the "Switch provider…" dialog; the item is shown when given and needs a loaded orchestrator */
+  onSwitchProvider?: () => void
   /**
    * The bar is the window's panel header (sidebar toggle, back button in compact mode). False when a
    * team session's own chat header sits right below it and already carries those controls.
@@ -57,7 +59,7 @@ const lastSegment = (path: string) => path.replace(/[\\/]+$/, '').split(/[\\/]/)
 export function OrchestratorCommandBar({
   project, onOrchestrator, view, hasOrchestrator, onViewChange, onBackToOrchestrator,
   drawerOpen, drawerId, onToggleDrawer, sessionsButtonRef, chatToggleRef,
-  busy, onOpenSettings, onSwitchToStandard, onStartFresh, windowControls = true,
+  busy, onOpenSettings, onSwitchToStandard, onStartFresh, onSwitchProvider, windowControls = true,
 }: OrchestratorCommandBarProps) {
   const { t } = useTranslation()
   const { rightSidebarButton, leadingAction, isCompactMode } = useAppShellContext()
@@ -128,6 +130,12 @@ export function OrchestratorCommandBar({
             <ArrowLeftRight className="h-3.5 w-3.5" />
             <span className="flex-1">{t('orchestrator.switch.toStandard')}</span>
           </StyledDropdownMenuItem>
+          {onSwitchProvider && (
+            <StyledDropdownMenuItem disabled={busy || !hasOrchestrator} onClick={onSwitchProvider}>
+              <Shuffle className="h-3.5 w-3.5" />
+              <span className="flex-1">{t('projectSpace.switchProvider.menu')}</span>
+            </StyledDropdownMenuItem>
+          )}
           <StyledDropdownMenuItem disabled={busy} onClick={onStartFresh}>
             <RotateCcw className="h-3.5 w-3.5" />
             <span className="flex-1">{t('projectSpace.startFresh')}</span>

@@ -30,6 +30,7 @@ import { buildSessionDrawer, findOrchestrator, isOrchestratorMissing, selectProj
 import { MappedView } from './MappedView'
 import { ProjectSessionsDrawer } from './ProjectSessionsDrawer'
 import { OrchestratorCommandBar, type SpaceView } from './OrchestratorCommandBar'
+import { SwitchProviderDialog } from './SwitchProviderDialog'
 import { OrchestratorStrip } from './OrchestratorStrip'
 import { OrchestratorLedger } from './OrchestratorLedger'
 import { NeedsInputBanner } from './NeedsInputBanner'
@@ -61,6 +62,7 @@ export function ProjectSpacePanel({ project, sessionId }: ProjectSpacePanelProps
   // A team or member session is open: it brings its own chat header
   const teamSessionOpen = !!sessionId && sessionId !== orchestratorId
 
+  const [switchOpen, setSwitchOpen] = React.useState(false)
   const [drawerOpen, setDrawerOpen] = React.useState(false)
   const drawerId = React.useId()
   const sessionsButtonRef = React.useRef<HTMLButtonElement>(null)
@@ -116,8 +118,17 @@ export function ProjectSpacePanel({ project, sessionId }: ProjectSpacePanelProps
         onOpenSettings={() => navigate(routes.view.projects(project.slug))}
         onSwitchToStandard={() => void switchToStandard()}
         onStartFresh={() => void startFresh(project)}
+        onSwitchProvider={orchestratorId ? () => setSwitchOpen(true) : undefined}
         // A team session below has its own chat header, which already carries the window controls
         windowControls={!teamSessionOpen}
+      />
+
+      <SwitchProviderDialog
+        project={project}
+        open={switchOpen && !!orchestratorId}
+        onOpenChange={setSwitchOpen}
+        // The old orchestrator is archived: a route that still names it would show it as a team session
+        onSwitched={() => { if (sessionId && sessionId === orchestratorId) navigate(routes.view.projectSpace(project.slug)) }}
       />
 
       <NeedsInputBanner sessions={blocked.map(s => ({ id: s.id, title: getSessionTitle(s) }))} onOpen={open} />

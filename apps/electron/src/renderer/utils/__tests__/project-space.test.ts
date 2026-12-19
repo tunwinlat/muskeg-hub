@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import type { SessionMeta } from '@/atoms/sessions'
 import {
   buildSessionDrawer, countsAsProjectUnread, findOrchestrator, isOrchestratorMissing, projectNeedsInputMap, projectOfSession, projectUnreadMap,
-  orchestratorTitleFor, selectProjectListSessions, selectProjectSessions, sessionsNeedingInput,
+  orchestratorTitleFor, selectProjectListSessions, canSwitchProvider, providerChoiceChanged, runningDelegationIds, selectProjectSessions, sessionsNeedingInput,
 } from '../project-space'
 
 const mk = (id: string, extra: Partial<SessionMeta> = {}): SessionMeta => ({ id, workspaceId: 'w', ...extra })
@@ -197,4 +197,34 @@ test('isOrchestratorMissing: only an orchestrator id that is not loaded at all c
   // No orchestrator was ever set: the plain "No orchestrator" empty state, not a loss
   expect(isOrchestratorMissing({}, metaMap())).toBe(false)
   expect(isOrchestratorMissing({ orchestratorSessionId: undefined }, metaMap())).toBe(false)
+})
+
+test('runningDelegationIds lists only running delegations of that project', () => {
+  const metas = [
+    mk('a', { projectId: 'p2', delegation: del('running') }),
+    mk('b', { projectId: 'p2', delegation: del('delivered') }),
+    mk('c', { projectId: 'p1', delegation: del('running') }),
+    mk('d', { projectId: 'p2' }),
+  ]
+  expect(runningDelegationIds(metas, 'p2')).toEqual(['a'])
+  expect(runningDelegationIds(metas, 'gone')).toEqual([])
+})
+
+test('canSwitchProvider: orchestration project with a loadable orchestrator only', () => {
+  const orch = mk('orch', { projectId: 'p2' })
+  expect(canSwitchProvider(P2, metaMap(orch))).toBe(true)
+  expect(canSwitchProvider(P2, metaMap())).toBe(false) // lost orchestrator
+  expect(canSwitchProvider(P2, metaMap(mk('orch', { projectId: 'p2', isArchived: true })))).toBe(false)
+  expect(canSwitchProvider({ ...P2, mode: 'standard' }, metaMap(orch))).toBe(false)
+  expect(canSwitchProvider(P1, metaMap(orch))).toBe(false)
+})
+
+test('providerChoiceChanged: confirm needs a complete choice that differs from the current one', () => {
+  const cur = { llmConnection: 'a', model: 'm1', thinkingLevel: 'medium' }
+  expect(providerChoiceChanged(cur, { ...cur })).toBe(false)
+  expect(providerChoiceChanged(cur, { ...cur, llmConnection: 'b' })).toBe(true)
+  expect(providerChoiceChanged(cur, { ...cur, model: 'm2' })).toBe(true)
+  expect(providerChoiceChanged(cur, { ...cur, thinkingLevel: 'high' })).toBe(true)
+  expect(providerChoiceChanged(cur, { ...cur, model: '' })).toBe(false)
+  expect(providerChoiceChanged(cur, { llmConnection: '', model: '', thinkingLevel: '' })).toBe(false)
 })
