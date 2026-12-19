@@ -1,4 +1,7 @@
-import { describe, expect, it } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import {
   APPARMOR_CURRENT_PATHS,
   ENV_ELECTRON_DISABLE_SANDBOX,
@@ -7,15 +10,22 @@ import {
   SYSCTL_RESTRICT_USERNS,
   applyDecision,
   buildDialogContent,
+  dialogTranslator,
   evaluateSandbox,
   gatherHostFacts,
+  getLinuxSandboxStatus,
   namespaceSandboxUnavailable,
   parseAppArmorProfile,
+  resolveDialogLanguage,
+  revokeAlwaysChoice,
   type DialogChoice,
   type FactsIO,
   type HostFacts,
+  type LinuxSandboxStatus,
   type PreflightDeps,
+  type StartupSandboxRecord,
 } from '../linux-sandbox'
+import { SUPPORTED_LANGUAGE_CODES } from '@craft-agent/shared/i18n'
 
 const facts = (over: Partial<HostFacts> = {}): HostFacts => ({
   platform: 'linux',
@@ -318,5 +328,283 @@ describe('buildDialogContent', () => {
     expect(c.buttons).toHaveLength(3)
     expect(c.detail).toContain('AppArmor')
     expect(c.detail).toContain(ENV_ELECTRON_DISABLE_SANDBOX)
+  })
+})
+
+describe('decision codes (#117)', () => {
+  it('each proceed branch carries the code Settings explains it with', () => {
+    expect(evaluateSandbox(facts({ platform: 'darwin' }))).toMatchObject({ code: 'not-applicable', unsandboxed: false })
+    expect(evaluateSandbox(facts({ isPackaged: false }))).toMatchObject({ code: 'not-applicable' })
+    expect(evaluateSandbox(facts())).toMatchObject({ code: 'sandbox-enabled', unsandboxed: false })
+    expect(evaluateSandbox(facts({ env: { [ENV_ELECTRON_DISABLE_SANDBOX]: '1' } }))).toMatchObject({ code: 'env-disabled', unsandboxed: true })
+    expect(evaluateSandbox(facts({ ...FLAG, restrictUserns: '1', markerPresent: true }))).toMatchObject({ code: 'always-saved', unsandboxed: true })
+    expect(evaluateSandbox(facts({ ...FLAG, restrictUserns: '0', usernsProbe: 'ok' }))).toMatchObject({ code: 'flag-allowed-host', unsandboxed: true })
+  })
+})
+
+describe('applyDecision records how the process started (#117)', () => {
+  const record = (over: Partial<HostFacts>, choice: DialogChoice = 'quit') => {
+    const recorded: StartupSandboxRecord[] = []
+    const f = facts(over)
+    const deps: PreflightDeps = {
+      recordStatus: (r) => void recorded.push(r),
+      showDialog: () => choice,
+      writeMarker: () => {},
+      exit: () => {},
+      log: { info: () => {}, warn: () => {} },
+      stderr: () => {},
+    }
+    applyDecision(evaluateSandbox(f), f.env, deps)
+    return recorded
+  }
+  const restricted = { ...FLAG, restrictUserns: '1', usernsProbe: 'fail' as const }
+
+  it('sandboxed start', () => {
+    expect(record({})).toEqual([{ applicable: true, sandboxed: true, code: 'sandbox-enabled' }])
+  })
+  it('a start where the preflight does not apply is recorded as not applicable', () => {
+    expect(record({ platform: 'darwin' })).toEqual([{ applicable: false, sandboxed: true, code: 'not-applicable' }])
+  })
+  it('saved choice', () => {
+    expect(record({ ...restricted, markerPresent: true })).toEqual([{ applicable: true, sandboxed: false, code: 'always-saved' }])
+  })
+  it('"this time" and "always" from the dialog', () => {
+    expect(record(restricted, 'this-time')).toEqual([{ applicable: true, sandboxed: false, code: 'chose-this-time' }])
+    expect(record(restricted, 'always')).toEqual([{ applicable: true, sandboxed: false, code: 'chose-always' }])
+  })
+  it('records nothing when the user quits', () => {
+    expect(record(restricted, 'quit')).toEqual([])
+  })
+})
+
+describe('getLinuxSandboxStatus', () => {
+  const rec: StartupSandboxRecord = { applicable: true, sandboxed: false, code: 'always-saved' }
+  const status = (over: Partial<Parameters<typeof getLinuxSandboxStatus>[0]> = {}) =>
+    getLinuxSandboxStatus({ platform: 'linux', record: rec, markerPath: '/path/to/allow-no-sandbox', exists: () => true, ...over })
+
+  it('reports the startup record and whether the marker is saved right now', () => {
+    expect(status()).toEqual({ applicable: true, sandboxed: false, code: 'always-saved', alwaysSaved: true })
+    expect(status({ exists: () => false })).toMatchObject({ alwaysSaved: false, sandboxed: false })
+  })
+  it('looks only at the path main gave it', () => {
+    const seen: string[] = []
+    status({ exists: (p) => (seen.push(p), true) })
+    expect(seen).toEqual(['/path/to/allow-no-sandbox'])
+  })
+  it('exposes nothing off Linux, before the preflight ran, or where it did not apply', () => {
+    const none: LinuxSandboxStatus = { applicable: false, sandboxed: false, code: 'not-applicable', alwaysSaved: false }
+    for (const platform of ['darwin', 'win32'] as const) expect(status({ platform })).toEqual(none)
+    expect(status({ record: null })).toEqual(none)
+    expect(status({ record: { applicable: false, sandboxed: true, code: 'not-applicable' } })).toEqual(none)
+  })
+  it('does not touch the file system when it does not apply', () => {
+    let touched = 0
+    status({ platform: 'darwin', exists: () => (touched++, true) })
+    expect(touched).toBe(0)
+  })
+  it('an unreadable directory reads as "not saved", not an error', () => {
+    expect(status({ exists: () => { throw new Error('EACCES') } }).alwaysSaved).toBe(false)
+  })
+  it('the result has a fixed shape: no path, no environment', () => {
+    expect(Object.keys(status()).sort()).toEqual(['alwaysSaved', 'applicable', 'code', 'sandboxed'])
+  })
+})
+
+describe('revokeAlwaysChoice', () => {
+  const rec: StartupSandboxRecord = { applicable: true, sandboxed: false, code: 'always-saved' }
+  const run = (over: Partial<Parameters<typeof revokeAlwaysChoice>[0]> = {}) => {
+    const removed: string[] = []
+    const logs: string[] = []
+    const result = revokeAlwaysChoice({
+      platform: 'linux',
+      record: rec,
+      markerPath: '/path/to/allow-no-sandbox',
+      remove: (p) => void removed.push(p),
+      log: { info: (m) => void logs.push(`info ${m}`), warn: (m) => void logs.push(`warn ${m}`) },
+      ...over,
+    })
+    return { result, removed, logs }
+  }
+
+  it("removes the marker at main's own path", () => {
+    const { result, removed } = run()
+    expect(result).toEqual({ ok: true, removed: true })
+    expect(removed).toEqual(['/path/to/allow-no-sandbox'])
+  })
+  it('with nothing saved it is a no-op that succeeds', () => {
+    const { result, logs } = run({ remove: () => { throw Object.assign(new Error('gone'), { code: 'ENOENT' }) } })
+    expect(result).toEqual({ ok: true, removed: false })
+    expect(logs).toEqual([])
+  })
+  it('a failed delete is reported, not thrown', () => {
+    const { result, logs } = run({ remove: () => { throw Object.assign(new Error('read-only'), { code: 'EROFS' }) } })
+    expect(result).toEqual({ ok: false, removed: false })
+    expect(logs[0]).toContain('warn')
+  })
+  it('refuses off Linux and where the preflight did not apply, without touching anything', () => {
+    for (const over of [
+      { platform: 'darwin' as const },
+      { platform: 'win32' as const },
+      { record: null },
+      { record: { applicable: false, sandboxed: true, code: 'not-applicable' as const } },
+    ]) {
+      const { result, removed } = run(over)
+      expect(result).toEqual({ ok: false, removed: false })
+      expect(removed).toEqual([])
+    }
+  })
+  it('revoking twice: the second is a no-op', () => {
+    let present = true
+    const remove = () => {
+      if (!present) throw Object.assign(new Error('gone'), { code: 'ENOENT' })
+      present = false
+    }
+    expect(run({ remove }).result).toEqual({ ok: true, removed: true })
+    expect(run({ remove }).result).toEqual({ ok: true, removed: false })
+  })
+})
+
+describe('dialog language (#117)', () => {
+  it('uses the saved UI language when it is supported', () => {
+    expect(resolveDialogLanguage('de', 'ja-JP')).toBe('de')
+    expect(resolveDialogLanguage('zh-Hans', 'en-US')).toBe('zh-Hans')
+  })
+  it('falls back to the OS locale', () => {
+    expect(resolveDialogLanguage(undefined, 'de-DE')).toBe('de')
+    expect(resolveDialogLanguage(null, 'es_MX')).toBe('es')
+    expect(resolveDialogLanguage(undefined, 'ja')).toBe('ja')
+    expect(resolveDialogLanguage(undefined, 'pl-PL')).toBe('pl')
+  })
+  it('maps simplified Chinese locales to zh-Hans', () => {
+    for (const l of ['zh', 'zh-CN', 'zh-SG', 'zh-Hans', 'zh-Hans-CN', 'zh_CN']) expect(resolveDialogLanguage(undefined, l)).toBe('zh-Hans')
+  })
+  it('ends in English for anything unsupported or odd', () => {
+    for (const l of [undefined, null, '', 'fr-FR', 'zh-TW', 'xx', '../../etc/passwd', 'constructor']) {
+      expect(resolveDialogLanguage(undefined, l)).toBe('en')
+    }
+    expect(resolveDialogLanguage('not-a-language', 'fr')).toBe('en')
+    expect(resolveDialogLanguage('__proto__', undefined)).toBe('en')
+  })
+
+  it('every locale has every dialog string, and each keeps the placeholders and the brand', () => {
+    for (const code of SUPPORTED_LANGUAGE_CODES) {
+      const c = buildDialogContent(dialogTranslator(code))
+      for (const text of [c.title, c.message, c.detail, ...c.buttons]) {
+        expect(text.length).toBeGreaterThan(0)
+        expect(text).not.toContain('dialog.linuxSandbox') // a missing key renders as itself
+      }
+      expect(c.title).toContain('Muskeg Hub')
+      expect(c.message).toContain('Muskeg Hub')
+      expect(c.detail).toContain('AppArmor')
+      expect(c.detail).toContain(`${ENV_ELECTRON_DISABLE_SANDBOX}=1`)
+      expect(c.detail).toContain('https://github.com/tunwinlat/muskeg-hub#linux-appimage-and-the-chromium-sandbox')
+      expect(c.detail).not.toContain('{{')
+      expect(new Set(c.buttons).size).toBe(3)
+    }
+  })
+  it('is really translated, not English in every language', () => {
+    const en = buildDialogContent(dialogTranslator('en'))
+    const de = buildDialogContent(dialogTranslator('de'))
+    expect(de.buttons[0]).not.toBe(en.buttons[0])
+    expect(de.detail).not.toBe(en.detail)
+  })
+  it('the English text is unchanged (CI looks for it on screen and on stderr)', () => {
+    const c = buildDialogContent(dialogTranslator('en'))
+    expect(c.title).toBe('Muskeg Hub cannot use its security sandbox')
+    expect(c.message).toBe('Muskeg Hub cannot use its security sandbox on this computer.')
+    expect(c.buttons).toEqual(['Quit', 'Continue without the sandbox this time', 'Always continue without the sandbox'])
+  })
+  it('stderr stays English whatever language the dialog is in', () => {
+    let stderr = ''
+    let shown = ''
+    const f = facts({ ...FLAG, restrictUserns: '1', usernsProbe: 'fail' })
+    applyDecision(evaluateSandbox(f), f.env, {
+      translate: dialogTranslator('de'),
+      showDialog: (c) => { shown = c.title; return 'quit' },
+      writeMarker: () => {},
+      exit: () => {},
+      log: { info: () => {}, warn: () => {} },
+      stderr: (m) => void (stderr += m),
+    })
+    expect(shown).toBe(buildDialogContent(dialogTranslator('de')).title)
+    expect(stderr).toContain('Muskeg Hub cannot use its security sandbox')
+    expect(stderr).not.toContain(shown)
+  })
+})
+
+describe('revokeAlwaysChoice on a real disk', () => {
+  let dir: string
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'sandbox-revoke-'))
+  })
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  const rec: StartupSandboxRecord = { applicable: true, sandboxed: false, code: 'always-saved' }
+  const revoke = (markerPath: string) => {
+    const logs: string[] = []
+    const result = revokeAlwaysChoice({
+      platform: 'linux',
+      record: rec,
+      markerPath,
+      remove: unlinkSync,
+      log: { info: (m) => void logs.push(m), warn: (m) => void logs.push(m) },
+    })
+    return { result, logs }
+  }
+
+  it('deletes a plain marker file, and a second revoke is a no-op', () => {
+    const marker = join(dir, MARKER_FILE)
+    writeFileSync(marker, 'x')
+    expect(revoke(marker).result).toEqual({ ok: true, removed: true })
+    expect(existsSync(marker)).toBe(false)
+    expect(revoke(marker).result).toEqual({ ok: true, removed: false })
+  })
+
+  it('a missing marker in a missing folder is a no-op too', () => {
+    expect(revoke(join(dir, 'nope', MARKER_FILE)).result).toEqual({ ok: true, removed: false })
+  })
+
+  it('a symlink at the marker path: the link is removed and the target is left intact', () => {
+    const target = join(dir, 'precious.txt')
+    writeFileSync(target, 'keep me')
+    const marker = join(dir, MARKER_FILE)
+    symlinkSync(target, marker)
+    expect(revoke(marker).result).toEqual({ ok: true, removed: true })
+    expect(lstatSync(dir).isDirectory()).toBe(true)
+    expect(existsSync(marker)).toBe(false)
+    expect(readFileSync(target, 'utf8')).toBe('keep me')
+  })
+
+  it('a dangling symlink is removed as well', () => {
+    const marker = join(dir, MARKER_FILE)
+    symlinkSync(join(dir, 'gone'), marker)
+    expect(revoke(marker).result).toEqual({ ok: true, removed: true })
+    expect(() => lstatSync(marker)).toThrow()
+  })
+
+  it('a directory at the marker path: refused, and nothing inside it is deleted', () => {
+    const marker = join(dir, MARKER_FILE)
+    mkdirSync(marker)
+    const inner = join(marker, 'child.txt')
+    writeFileSync(inner, 'still here')
+    const { result } = revoke(marker)
+    expect(result).toEqual({ ok: false, removed: false })
+    expect(lstatSync(marker).isDirectory()).toBe(true)
+    expect(readFileSync(inner, 'utf8')).toBe('still here')
+  })
+
+  it('the log names the marker file and the error code, not the folder it lives in', () => {
+    const marker = join(dir, MARKER_FILE)
+    writeFileSync(marker, 'x')
+    const removed = revoke(marker)
+    expect(removed.logs.join('\n')).toContain(MARKER_FILE)
+    expect(removed.logs.join('\n')).not.toContain(dir)
+
+    mkdirSync(marker)
+    const refused = revoke(marker)
+    expect(refused.logs.join('\n')).toContain(MARKER_FILE)
+    expect(refused.logs.join('\n')).not.toContain(dir)
   })
 })

@@ -50,7 +50,7 @@ const CONNECTIONS = [{
 mock.module('../../config/storage.ts', () => ({
   getLlmConnections: () => CONNECTIONS,
   getLlmConnection: (slug: string) => CONNECTIONS.find(c => c.slug === slug) ?? null,
-  loadStoredConfig: () => ({ defaultLlmConnection: 'local' }),
+  loadStoredConfig: () => ({ llmConnections: CONNECTIONS, defaultLlmConnection: 'local' }),
 }));
 mock.module('../../credentials/manager.ts', () => ({
   getCredentialManager: () => ({ getLlmApiKey: async () => 'test-key' }),

@@ -181,21 +181,87 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
   // Private sessions (PIN-guarded list per workspace)
   // ============================================================
 
-  const loadPrivate = async (workspaceId: string) => {
+  type WorkspacesModule = typeof import('@craft-agent/shared/workspaces')
+
+  /** Synchronous, so a caller that already holds the module can read and write the config with no await in between. */
+  const loadPrivateSync = (ws: WorkspacesModule, workspaceId: string) => {
     const workspace = getWorkspaceOrThrow(workspaceId)
-    const { loadWorkspaceConfig, saveWorkspaceConfig } = await import('@craft-agent/shared/workspaces')
-    const config = loadWorkspaceConfig(workspace.rootPath)
+    const config = ws.loadWorkspaceConfig(workspace.rootPath)
     if (!config) throw new Error(`Failed to load workspace config: ${workspaceId}`)
-    return { workspace, config, save: () => saveWorkspaceConfig(workspace.rootPath, config) }
+    return { workspace, config, save: () => ws.saveWorkspaceConfig(workspace.rootPath, config) }
+  }
+
+  /** A legacy hash re-hashed on unlock: (workspace, old hash) → new hash. The same PIN, so a check that verified the old hash is still good. */
+  const migratedHashes = new Map<string, string>()
+  const migrationKey = (workspaceId: string, hash: string) => `${workspaceId} ${hash}`
+
+  /** Whether the PIN stored now is the one a check verified (unchanged, or only re-hashed from it). */
+  const isSameStoredPin = (workspaceId: string, verifiedHash: string | undefined, currentHash: string | undefined) =>
+    verifiedHash !== undefined && currentHash !== undefined
+    && (currentHash === verifiedHash || migratedHashes.get(migrationKey(workspaceId, verifiedHash)) === currentHash)
+
+  const STALE_PIN: PrivatePinResult = {
+    ok: false,
+    code: 'wrong_pin',
+    error: 'The PIN changed while it was being checked. Try again.',
+  }
+
+  /**
+   * Check a PIN for this connection.
+   *
+   * The scrypt check takes a while, so a PIN change or disable can finish while it runs. Everything
+   * after it (compare the stored hash with the one that verified, save a migrated hash, run `commit`)
+   * is one synchronous block, so nothing can land in between: a stale check is refused, and a
+   * re-hash of the old PIN can never overwrite a newer PIN or bring Private back after a disable.
+   * `commit` runs inside that block, only for a check that passed and is still current.
+   *
+   * A legacy-parameter hash is saved re-hashed to the current parameters on success.
+   */
+  const checkPin = async (
+    ctx: { clientId: string },
+    workspaceId: string,
+    pin: unknown,
+    commit?: (current: ReturnType<typeof loadPrivateSync>) => void,
+  ) => {
+    const ws = await import('@craft-agent/shared/workspaces')
+    const loaded = loadPrivateSync(ws, workspaceId)
+    const verifiedHash = loaded.config.privateSessions?.pinHash
+    const result = await ws.checkPrivatePin(loaded.workspace.id, String(pin ?? ''), loaded.config.privateSessions, { clientKey: ctx.clientId })
+    if (!result.ok) return { workspace: loaded.workspace, verifiedHash, result: result as PrivatePinResult }
+    // --- no await from here to the return ---
+    const current = loadPrivateSync(ws, workspaceId)
+    const currentHash = current.config.privateSessions?.pinHash
+    if (!isSameStoredPin(current.workspace.id, verifiedHash, currentHash)) {
+      return { workspace: current.workspace, verifiedHash, result: STALE_PIN }
+    }
+    if (result.rehash && currentHash === verifiedHash) {
+      if (migratedHashes.size > 64) migratedHashes.clear()
+      migratedHashes.set(migrationKey(current.workspace.id, verifiedHash!), result.rehash.pinHash)
+      current.config.privateSessions = result.rehash
+      current.save()
+      deps.platform.logger.info(`Private sessions PIN hash upgraded to current parameters for workspace ${workspaceId}`)
+    }
+    commit?.(current)
+    return { workspace: current.workspace, verifiedHash, result: { ok: true } as PrivatePinResult }
   }
 
   server.handle(RPC_CHANNELS.workspace.PRIVATE_ENABLE, async (_ctx, workspaceId: string, pin: string): Promise<PrivatePinResult> => {
-    const { hashPrivatePin, isValidPrivatePin } = await import('@craft-agent/shared/workspaces')
-    if (!isValidPrivatePin(pin)) return { ok: false, error: 'The PIN must be exactly 6 digits.' }
-    const { config, save } = await loadPrivate(workspaceId)
-    if (config.privateSessions) return { ok: false, error: 'Private sessions are already on. Change the PIN instead.' }
-    config.privateSessions = hashPrivatePin(pin)
-    save()
+    const ws = await import('@craft-agent/shared/workspaces')
+    if (!ws.isValidPrivatePin(pin)) return { ok: false, code: 'invalid_format', error: 'The PIN must be exactly 6 digits.' }
+    const alreadyOn: PrivatePinResult = { ok: false, code: 'already_enabled', error: 'Private sessions are already on. Change the PIN instead.' }
+    if (loadPrivateSync(ws, workspaceId).config.privateSessions) return alreadyOn
+    let hashed
+    try {
+      hashed = await ws.hashPrivatePin(pin)
+    } catch (error) {
+      if (error instanceof ws.PrivatePinBusyError) return ws.busyResult()
+      throw error
+    }
+    // The hash took a while: re-check, with no await before the save, that nobody enabled Private meanwhile
+    const fresh = loadPrivateSync(ws, workspaceId)
+    if (fresh.config.privateSessions) return alreadyOn
+    fresh.config.privateSessions = hashed
+    fresh.save()
     deps.platform.logger.info(`Private sessions enabled for workspace ${workspaceId}`)
     return { ok: true }
   })
@@ -203,10 +269,7 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
   // The right PIN unlocks Private for this connection only (a window / web tab), with a sliding TTL.
   // The unlock is keyed by the workspace's id as stored, whatever name/id form the caller used.
   server.handle(RPC_CHANNELS.workspace.PRIVATE_UNLOCK, async (ctx, workspaceId: string, pin: string): Promise<PrivatePinResult> => {
-    const { checkPrivatePin } = await import('@craft-agent/shared/workspaces')
-    const { workspace, config } = await loadPrivate(workspaceId)
-    const result = checkPrivatePin(workspace.id, String(pin ?? ''), config.privateSessions)
-    if (result.ok) privateUnlocks.unlock(ctx.clientId, workspace.id)
+    const { result } = await checkPin(ctx, workspaceId, pin, current => privateUnlocks.unlock(ctx.clientId, current.workspace.id))
     return result
   })
 
@@ -218,28 +281,37 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
     if (workspace && workspace.id !== workspaceId) privateUnlocks.lock(ctx.clientId, workspace.id)
   })
 
-  server.handle(RPC_CHANNELS.workspace.PRIVATE_CHANGE_PIN, async (_ctx, workspaceId: string, pin: string, newPin: string): Promise<PrivatePinResult> => {
-    const { checkPrivatePin, hashPrivatePin, isValidPrivatePin } = await import('@craft-agent/shared/workspaces')
-    if (!isValidPrivatePin(newPin)) return { ok: false, error: 'The new PIN must be exactly 6 digits.' }
-    const { workspace, config, save } = await loadPrivate(workspaceId)
-    const check = checkPrivatePin(workspace.id, String(pin ?? ''), config.privateSessions)
+  server.handle(RPC_CHANNELS.workspace.PRIVATE_CHANGE_PIN, async (ctx, workspaceId: string, pin: string, newPin: string): Promise<PrivatePinResult> => {
+    const ws = await import('@craft-agent/shared/workspaces')
+    if (!ws.isValidPrivatePin(newPin)) return { ok: false, code: 'invalid_format', error: 'The new PIN must be exactly 6 digits.' }
+    const { workspace, verifiedHash, result: check } = await checkPin(ctx, workspaceId, pin)
     if (!check.ok) return check
-    config.privateSessions = hashPrivatePin(newPin)
-    save()
+    let hashed
+    try {
+      hashed = await ws.hashPrivatePin(newPin)
+    } catch (error) {
+      if (error instanceof ws.PrivatePinBusyError) return ws.busyResult()
+      throw error
+    }
+    // No await from here to the end: the PIN must still be the one that was verified
+    const current = loadPrivateSync(ws, workspaceId)
+    if (!current.config.privateSessions) return { ok: false, code: 'not_enabled', error: 'Private sessions are not enabled for this workspace.' }
+    if (!isSameStoredPin(workspace.id, verifiedHash, current.config.privateSessions.pinHash)) return STALE_PIN
+    current.config.privateSessions = hashed
+    current.save()
     // Unlocks made with the old PIN end, on every connection (this one included)
     privateUnlocks.lockWorkspace(workspace.id)
     deps.platform.logger.info(`Private sessions PIN changed for workspace ${workspaceId}`)
     return { ok: true }
   })
 
-  server.handle(RPC_CHANNELS.workspace.PRIVATE_DISABLE, async (_ctx, workspaceId: string, pin: string): Promise<PrivatePinResult & { moved?: number }> => {
-    const { checkPrivatePin } = await import('@craft-agent/shared/workspaces')
-    const { workspace, config, save } = await loadPrivate(workspaceId)
-    const check = checkPrivatePin(workspace.id, String(pin ?? ''), config.privateSessions)
+  server.handle(RPC_CHANNELS.workspace.PRIVATE_DISABLE, async (ctx, workspaceId: string, pin: string): Promise<PrivatePinResult & { moved?: number }> => {
+    const { workspace, result: check } = await checkPin(ctx, workspaceId, pin, current => {
+      delete current.config.privateSessions
+      current.save()
+      privateUnlocks.lockWorkspace(current.workspace.id)
+    })
     if (!check.ok) return check
-    delete config.privateSessions
-    save()
-    privateUnlocks.lockWorkspace(workspace.id)
     // Nothing stays hidden behind a PIN that no longer exists
     const moved = await deps.sessionManager.clearPrivateSessions(workspace.id)
     deps.platform.logger.info(`Private sessions disabled for workspace ${workspaceId}; ${moved} session(s) moved back`)

@@ -33,6 +33,8 @@ export interface NavigateOptions {
   targetLaneId?: 'main'
   /** Skip auto-selecting first item when navigating to a list view (used when closing panels) */
   skipAutoSelect?: boolean
+  /** Replace the current history entry instead of pushing a new one (the compact back button) */
+  replaceHistory?: boolean
 }
 
 /**
