@@ -14,6 +14,13 @@ export interface Logger {
 }
 
 export interface ImageProcessor {
+  /**
+   * True when `getMetadata` reads the dimensions without decoding pixels (sharp). Electron's
+   * `nativeImage` decodes the whole bitmap to answer, so it leaves this unset and callers must
+   * not use `getMetadata` as a pre-decode size check.
+   */
+  readonly metadataIsHeaderOnly?: boolean
+
   /** Get image dimensions. Returns null if buffer is not a valid image. */
   getMetadata(buffer: Buffer): Promise<{ width: number; height: number } | null>
 

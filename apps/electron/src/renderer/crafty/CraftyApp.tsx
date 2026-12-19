@@ -40,6 +40,7 @@ import { sessionTitle, targetSession } from './target'
 import { OneShotCard, type OneShot } from './OneShotCard'
 import { CraftyPie, type PieRelease } from './pie/CraftyPie'
 import type { PieAction } from './pie/slots'
+import { buildSendAttachments } from '../lib/send-attachments'
 
 const crafty = window.electronAPI.crafty!
 
@@ -113,14 +114,10 @@ function frameStyle(placement: Placement): CSSProperties {
 async function attachScreenshots(sessionId: string, screenshots: CraftyScreenshot[]): Promise<{ attachments?: FileAttachment[]; stored?: StoredAttachment[] }> {
   if (screenshots.length === 0) return {}
   const stored = await Promise.all(screenshots.map(shot => window.electronAPI.storeAttachment(sessionId, shot.attachment, { publicSessionOnly: true })))
-  // The stored path for the agent, the normalized image for the model
-  const attachments = screenshots.map((shot, i) => ({
-    ...shot.attachment,
-    storedPath: stored[i].storedPath,
-    mimeType: stored[i].mimeType,
-    base64: stored[i].resizedBase64 ?? shot.attachment.base64,
-  }))
-  return { attachments, stored }
+  // The stored path for the agent, the normalized image for the model; the stored records
+  // drop the resized copy (model input only)
+  const built = buildSendAttachments(screenshots.map(shot => shot.attachment), stored)
+  return { attachments: built.modelInput, stored: built.stored }
 }
 
 /** Over something of the window's (the panel, its menus), not the empty page around it. */

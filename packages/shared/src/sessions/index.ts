@@ -29,6 +29,8 @@ export {
   isDelegationFailed,
   canDismissFailedStatus,
 } from './failed-dismissal.ts';
+// Stored attachment helpers
+export { stripResizedBase64, stripResizedBase64InPlace } from './strip-resized-base64.ts';
 
 // Field constants
 export { SESSION_PERSISTENT_FIELDS } from './types.ts';

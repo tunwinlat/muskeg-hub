@@ -49,7 +49,7 @@ import { HeaderIconButton } from "@/components/ui/HeaderIconButton"
 import { ProjectListModeMenu } from "@/components/projects/ProjectListModeMenu"
 import { resolveInheritedFilterParams, type FilterMode } from "./inherited-filter-params"
 import { Separator } from "@/components/ui/separator"
-import { Tooltip, TooltipTrigger, TooltipContent, DocumentFormattedMarkdownOverlay } from "@craft-agent/ui"
+import { Tooltip, TooltipTrigger, TooltipContent, DocumentFormattedMarkdownOverlay, clearHighlightCache } from "@craft-agent/ui"
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -1677,6 +1677,8 @@ function AppShellContent({
     redactLockedPrivateSessions()
     // Loaded images of private sessions must not stay in memory either (#101)
     clearFileLoaderCaches()
+    // ...and so must their highlighted code blocks
+    clearHighlightCache()
     for (const request of relocked) {
       requestedPrivateLocks.current.set(request, retryPrivateLock({
         lock: () => window.electronAPI.lockPrivateSessions(request.workspaceId, request.lockGrantId),

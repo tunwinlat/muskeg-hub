@@ -79,6 +79,8 @@ import {
   isDelegationFailed,
   isDelegationFailureDismissed,
   type FailedStatusDismissal,
+  stripResizedBase64,
+  stripResizedBase64InPlace,
 } from '@craft-agent/shared/sessions'
 import { serializeHeaderCredential, loadWorkspaceSources, loadAllSources, getSourcesBySlugs, isSourceUsable, type LoadedSource, type McpServerConfig, getSourcesNeedingAuth, getSourceCredentialManager, TokenRefreshManager } from '@craft-agent/shared/sources'
 import { buildTaskSessionContext, isTaskPrivate, listPrivateTaskSlugs, listTaskSlugs, loadTaskSpec, parseTaskSpec, setTaskPrivate, taskDir, taskSubtasks, taskYamlPath, uniqueTaskSlug, type TaskSpec } from '@craft-agent/shared/tasks'
@@ -7878,6 +7880,9 @@ export class SessionManager implements ISessionManager {
     }
     rpcContext?.authorizeAdmission?.()
     this.setLastMessageClientId(sessionId, rpcContext?.callerClientId)
+    // The renderer's store result carries `resizedBase64` (already folded into `attachments` as the
+    // model input); the recorded message, the queue and the retry copy keep only the metadata.
+    storedAttachments = stripResizedBase64(storedAttachments)
 
     // Source-activation auto-retry dedup (craft-agents-oss#804). When the server
     // has just scheduled or committed a "[<slug> activated]" retry, drop a matching
@@ -13287,6 +13292,9 @@ export class SessionManager implements ISessionManager {
     } else if (mode === 'move' && !storedSession.llmConnection) {
       sessionLog.info('[import] No LLM connection in bundle — will use default')
     }
+
+    // A bundle exported by an older build can carry `resizedBase64` on its attachments
+    for (const m of storedSession.messages) stripResizedBase64InPlace(m)
 
     // Write JSONL file (after compatibility checks so remapped values are persisted)
     const sessionFile = getSessionFilePath(workspaceRootPath, sessionId)
