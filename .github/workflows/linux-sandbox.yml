@@ -17,6 +17,7 @@ on:
       - "apps/electron/src/main/linux-sandbox*.ts"
       - "apps/electron/src/main/index.ts"
       - "scripts/release/verify/linux-sandbox.sh"
+      - "scripts/release/verify/linux-stock-host*.sh"
       - "README.md"
       - "scripts/install-app.sh"
       - ".github/workflows/linux-sandbox.yml"
@@ -94,6 +95,12 @@ jobs:
           fi
           echo "libfuse.so.2 not resolvable"
 
+      # #129: before the sandbox cases, the plain launch on this stock host (FUSE 3, no libfuse2): the
+      # runtime must mount through FUSE and the app must stay up, so a legacy runtime fails with its own
+      # symptoms (dlopen error, no mount) instead of as a confusing sandbox failure.
+      - name: Stock-host launch
+        run: bash scripts/release/verify/linux-stock-host.sh apps/electron/release/Muskeg-Hub-x86_64.AppImage "$RUNNER_TEMP/evidence-stock-host"
+
       - name: Sandbox check
         env:
           MODE: assert
@@ -105,6 +112,8 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-sandbox-evidence
-          path: ${{ runner.temp }}/evidence
+          path: |
+            ${{ runner.temp }}/evidence
+            ${{ runner.temp }}/evidence-stock-host
           if-no-files-found: warn
           retention-days: 14

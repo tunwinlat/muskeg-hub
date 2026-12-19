@@ -16,6 +16,10 @@
  *   - storage.ts (where isSourceUsable is defined)
  *   - credential-manager.ts (state-setting operations, inverse check)
  *   - server-builder.ts (documented exceptions for OAuth providers)
+ *   - test files (they assert the stored flag itself)
+ *
+ * Writes (`source.config.isAuthenticated = false`) are not checks and are allowed:
+ * the in-memory state is mirrored after a disk write (see token-refresh-manager.ts).
  *
  * Bad:
  *   source.config.isAuthenticated
@@ -54,8 +58,8 @@ module.exports = {
     const filename = context.filename || context.getFilename()
     const basename = filename.split('/').pop() || ''
 
-    // Allow in specific files
-    if (allowedFiles.includes(basename)) {
+    // Allow in specific files and in tests, which assert the stored flag directly
+    if (allowedFiles.includes(basename) || /\.test\.tsx?$/.test(basename) || filename.includes('/__tests__/')) {
       return {}
     }
 
@@ -67,6 +71,11 @@ module.exports = {
           node.property.type === 'Identifier' &&
           node.property.name === 'isAuthenticated'
         ) {
+          // Writing the flag is state-setting, not an auth check
+          const parent = node.parent
+          if (parent && parent.type === 'AssignmentExpression' && parent.left === node) {
+            return
+          }
           // Check if accessed via .config.isAuthenticated pattern
           if (
             node.object.type === 'MemberExpression' &&

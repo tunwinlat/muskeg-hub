@@ -41,4 +41,4 @@ export {
   DEFAULT_WORKSPACES_DIR,
 } from './storage.ts';
 
-export { checkPrivatePin, hashPrivatePin, isValidPrivatePin, type PinCheck, type PrivateSessionsConfig } from './private-pin.ts';
+export { PrivatePinBusyError, busyResult, checkPrivatePin, hashPrivatePin, isValidPrivatePin, type PinCheck, type PrivateSessionsConfig } from './private-pin.ts';

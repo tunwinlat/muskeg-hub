@@ -471,6 +471,7 @@ export default function ProjectInfoPage({ projectSlug }: ProjectInfoPageProps) {
                     aria-label={t('projectInfo.openLocation')}
                     tooltip
                     icon={<FolderOpen className="size-3.5" />}
+                    // eslint-disable-next-line craft-links/no-direct-file-open -- directories can't be previewed in-app
                     onClick={() => window.electronAPI.openFile(project.folderPath)}
                   />
                 </div>
