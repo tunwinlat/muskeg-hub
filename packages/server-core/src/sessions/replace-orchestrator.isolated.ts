@@ -163,12 +163,16 @@ it('sessions that reported to the old orchestrator now report to the new one, an
   expect(h.runtime.sessions.get(lead.id)!.parentSessionId).toBe(newId)
   expect(h.runtime.sessions.get(spawned.id)!.parentSessionId).toBe(newId)
   expect(h.runtime.sessions.get(subtask.id)!.parentSessionId).toBe(oldId)
+  // Only the parent moves: the moved lead keeps its delegation record, in memory and on disk
+  const movedDelegation = { kind: 'team', status: 'delivered', title: 't', task: 't', startedAt: 1, updatedAt: 2, depth: 1, rounds: 0 }
+  expect(h.runtime.sessions.get(lead.id)!.delegation).toMatchObject(movedDelegation)
   expect(h.events.filter(e => e.type === 'session_metadata_changed' && e.changes?.parentSessionId === newId).map(e => e.sessionId).sort())
     .toEqual([lead.id, spawned.id].sort())
 
   // Persisted in the session files, not only in memory
   await h.manager.flushAllSessions()
   expect(loadStoredSession(h.workspace.rootPath, lead.id)!.parentSessionId).toBe(newId)
+  expect(loadStoredSession(h.workspace.rootPath, lead.id)!.delegation).toMatchObject(movedDelegation)
   expect(loadStoredSession(h.workspace.rootPath, subtask.id)!.parentSessionId).toBe(oldId)
 
   // Reports the old chat held for its next turn are the new one's now
