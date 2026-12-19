@@ -215,3 +215,24 @@ export function projectNeedsInputMap(
   }
   return out
 }
+
+/** Ids of the project's sessions whose delegation is still working (the server refuses "Switch provider" while any run). */
+export function runningDelegationIds(metas: Iterable<SessionMeta>, projectId: string): string[] {
+  const ids: string[] = []
+  for (const s of metas) {
+    if (s.projectId === projectId && s.delegation?.status === 'running') ids.push(s.id)
+  }
+  return ids
+}
+
+/** "Switch provider…" is offered only for an orchestration project whose orchestrator chat is loaded. */
+export const canSwitchProvider = (project: ProjectLike, metaById: ReadonlyMap<string, SessionMeta>): boolean =>
+  isOrchestrationProject(project as ProjectConfig) && !!findOrchestrator(project, metaById)
+
+export interface ProviderChoice { llmConnection: string; model: string; thinkingLevel: string }
+
+/** True when `next` names a complete choice that differs from the orchestrator's current one. */
+export function providerChoiceChanged(current: ProviderChoice, next: ProviderChoice): boolean {
+  if (!next.llmConnection || !next.model || !next.thinkingLevel) return false
+  return next.llmConnection !== current.llmConnection || next.model !== current.model || next.thinkingLevel !== current.thinkingLevel
+}

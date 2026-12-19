@@ -507,6 +507,8 @@ export const RPC_CHANNELS = {
     DELETE_ASSET: 'projects:deleteAsset',
     /** (workspaceId, projectSlug, mode: ProjectMode, opts?: { replaceMissingOrchestrator?: boolean }) → ProjectConfig. Entering 'orchestration' ensures an orchestrator session exists. When the project names an orchestrator session that can't be loaded it fails, unless `opts.replaceMissingOrchestrator` is true (then a new orchestrator replaces it). */
     SET_MODE: 'projects:setMode',
+    /** (workspaceId, projectSlug, opts?: ReplaceOrchestratorOptions) → ProjectConfig. Archives the project's current orchestrator and starts a new one ("Switch provider…" / "Start fresh orchestrator"), keeping the fixed name and project linkage. Refused while the project has running delegations. */
+    REPLACE_ORCHESTRATOR: 'projects:replaceOrchestrator',
     /** (workspaceId, projectIdOrSlug) → { markdown: string | null }. Read-only STATE.md ledger of the project; null when there is none (or it can't be read safely). The path comes from the project config only. */
     GET_STATE: 'projects:getState',
     CHANGED: 'projects:changed',

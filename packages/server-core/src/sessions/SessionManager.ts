@@ -154,7 +154,8 @@ import {
 } from './teams-runtime'
 import { recordTeamsPush, shouldSkipWatcherTeamsPush } from './teams-broadcast'
 import { checkProjectMove, planProjectMove, type ProjectChange, type ProjectMoveNode } from './project-move'
-import { ProjectOrchestration, toOrchestrationSession, runningDelegationsInProject, isBackgroundProjectChild, orchestrationProjectIds, ORCHESTRATOR_NAME_FIXED_ERROR, ORCHESTRATOR_BRANCH_ERROR, type OrchestratorRequester } from './orchestration'
+import { ProjectOrchestration, OrchestrationError, toOrchestrationSession, runningDelegationsInProject, isBackgroundProjectChild, orchestrationProjectIds, ORCHESTRATOR_NAME_FIXED_ERROR, ORCHESTRATOR_BRANCH_ERROR, type OrchestratorRequester, type OrchestratorSettings } from './orchestration'
+import { buildHandoffNote } from './orchestrator-handoff'
 import { listSessionsForCaller, sessionInfoExtras, type QueryProject } from './session-query'
 import { createProjectFromTool, CREATE_PROJECT_RATE, SlidingWindowLimiter } from './create-project'
 import { canInspectSession } from './session-access'
@@ -1510,7 +1511,20 @@ export class SessionManager implements ISessionManager {
     orchestratorRoleChanged: (sessionId) => this.emitBranchingCapability(sessionId),
     skippedOrchestratorName: (sessionId, keptName, fixedName) =>
       sessionLog.info(`[orchestrator] Session ${sessionId} keeps its name "${keptName}" (fixed name would be "${fixedName}"): not a name the app gave`),
+    replacement: {
+      listSessions: () => Array.from(this.sessions.values(), toOrchestrationSession),
+      settingsOf: (sessionId) => this.orchestratorSettingsOf(sessionId),
+      validateChoice: (workspaceId, choice) => this.validateOrchestratorChoice(workspaceId, choice),
+      busyReason: (sessionId) => this.orchestratorBusyReason(sessionId),
+      archiveSession: (sessionId) => this.archiveSession(sessionId),
+      unarchiveSession: (sessionId) => this.unarchiveSession(sessionId),
+      adoptChildren: (workspaceId, oldId, newId, projectId) => this.adoptOrchestratorChildren(workspaceId, oldId, newId, projectId),
+      recordHandoff: (oldId, newId, projectName) => this.recordOrchestratorHandoff(oldId, newId, projectName),
+      setReplacing: (sessionId, on) => { if (on) this.replacingOrchestrators.add(sessionId); else this.replacingOrchestrators.delete(sessionId) },
+    },
   })
+  /** Orchestrators being replaced right now (`projects:replaceOrchestrator`): they take no new turn until the switch is done or undone. */
+  private readonly replacingOrchestrators = new Set<string>()
   /** create_project calls per session (an agent can't flood the workspace with projects) and names being created right now. */
   private readonly projectCreateLimiter = new SlidingWindowLimiter(CREATE_PROJECT_RATE.max, CREATE_PROJECT_RATE.windowMs)
   private readonly pendingProjectNames = new Set<string>()
@@ -3614,6 +3628,130 @@ export class SessionManager implements ISessionManager {
     const workspace = getWorkspaceByNameOrId(workspaceId)
     if (!workspace) throw new Error(`Workspace not found: ${workspaceId}`)
     return this.orchestration.setMode(workspace.id, workspace.rootPath, projectSlug, mode, requester, opts)
+  }
+
+  /**
+   * Move a project's orchestrator to a new chat (`projects:replaceOrchestrator`): "Switch provider…"
+   * when `opts.llmConnection` is set, "Start fresh orchestrator" otherwise (the previous connection,
+   * model and thinking level carry over). User action only. See `ProjectOrchestration.replaceOrchestrator`
+   * for the refusals. The caller broadcasts `projects:changed`.
+   */
+  async replaceProjectOrchestrator(workspaceId: string, projectSlug: string, opts?: import('@craft-agent/shared/projects').ReplaceOrchestratorOptions): Promise<import('@craft-agent/shared/projects').ProjectConfig> {
+    const workspace = getWorkspaceByNameOrId(workspaceId)
+    if (!workspace) throw new Error(`Workspace not found: ${workspaceId}`)
+    return this.orchestration.replaceOrchestrator(workspace.id, workspace.rootPath, projectSlug, opts)
+  }
+
+  private orchestratorSettingsOf(sessionId: string): OrchestratorSettings {
+    const managed = this.sessions.get(sessionId)
+    return {
+      permissionMode: managed?.permissionMode,
+      llmConnection: managed?.llmConnection,
+      model: managed?.model,
+      thinkingLevel: managed?.thinkingLevel,
+    }
+  }
+
+  /** Check a user's connection / model / thinking-level choice for a new orchestrator (untrusted input). */
+  private validateOrchestratorChoice(workspaceId: string, choice: { llmConnection?: string; model?: unknown; thinkingLevel?: unknown }): void {
+    const workspace = getWorkspaceByNameOrId(workspaceId)
+    let connection: ReturnType<typeof getLlmConnection> = null
+    if (choice.llmConnection !== undefined) {
+      if (typeof choice.llmConnection !== 'string' || !choice.llmConnection.trim() || choice.llmConnection.length > 200 || /[\u0000-\u001F\u007F-\u009F\u2028\u2029]/.test(choice.llmConnection)) {
+        throw new OrchestrationError('Invalid LLM connection.')
+      }
+      connection = getLlmConnection(choice.llmConnection)
+      // The name is untrusted: it is not echoed back
+      if (!connection) throw new OrchestrationError('That LLM connection was not found. Choose another provider.')
+    } else if (workspace) {
+      connection = resolveSessionConnection(undefined, loadWorkspaceConfig(workspace.rootPath)?.defaults?.defaultLlmConnection)
+    }
+    if (choice.model !== undefined) {
+      const model = choice.model
+      if (typeof model !== 'string' || !model.trim() || model.length > 200 || /[\u0000-\u001F\u007F-\u009F\u2028\u2029]/.test(model)) {
+        throw new OrchestrationError('Invalid model.')
+      }
+      const offered = connection?.models?.map(entry => (typeof entry === 'string' ? entry : entry.id))
+      if (offered && offered.length > 0 && !offered.includes(model)) {
+        throw new OrchestrationError(`Model "${model}" is not available on connection "${connection!.name ?? connection!.slug}". Choose one of its models.`)
+      }
+    }
+    if (choice.thinkingLevel !== undefined && !normalizeThinkingLevel(choice.thinkingLevel)) {
+      throw new OrchestrationError('Invalid thinking level.')
+    }
+  }
+
+  /** Why the orchestrator can't be replaced now (a turn in flight or queued, work it started still running), or null. */
+  private orchestratorBusyReason(sessionId: string): string | null {
+    const managed = this.sessions.get(sessionId)
+    if (!managed) return null
+    if (managed.isProcessing || managed.messageQueue.length > 0 || managed.agent?.isProcessing()) {
+      return 'The orchestrator is working on a turn right now. Stop it or wait until it finishes, then try again: its turn could still start delegations.'
+    }
+    if (this.hasRunningDelegations(sessionId)) {
+      return 'The orchestrator has running delegations. Stop them or wait until they finish, then switch the orchestrator.'
+    }
+    return null
+  }
+
+  /**
+   * The old orchestrator was replaced: the sessions that reported to it (leads, helpers, anything it
+   * started in this project, and any delegation that names it) now report to the new one, because a
+   * report to an archived chat is only recorded, never read. Reports the old chat was holding for its
+   * next turn go along. Returns the ids moved.
+   */
+  private async adoptOrchestratorChildren(workspaceId: string, oldId: string, newId: string, projectId: string): Promise<string[]> {
+    const moved: ManagedSession[] = []
+    for (const child of this.sessions.values()) {
+      if (child.workspace.id !== workspaceId || child.parentSessionId !== oldId || child.id === newId) continue
+      // A task's subtasks (kanban) hang off the old chat for their own reasons: only the project's team moves
+      if (!child.delegation && child.projectId !== projectId) continue
+      child.parentSessionId = newId
+      moved.push(child)
+    }
+
+    const oldSession = this.sessions.get(oldId)
+    const newSession = this.sessions.get(newId)
+    if (oldSession && newSession) {
+      const held = this.readDeferredTeamReports(oldSession)
+      if (held.length > 0) {
+        this.writeDeferredTeamReports(newSession, [...this.readDeferredTeamReports(newSession), ...held].slice(-SessionManager.MAX_DEFERRED_TEAM_REPORTS))
+        this.writeDeferredTeamReports(oldSession, [])
+      }
+    }
+
+    if (moved.length === 0) return []
+    const root = moved[0]!.workspace.rootPath
+    const watcher = this.configWatchers.get(root)
+    await mapWithConcurrency(moved, PROJECT_MOVE_WRITE_CONCURRENCY, async (child) => {
+      if (child.messagesLoaded) {
+        this.persistSession(child)
+        await this.flushSession(child.id)
+      } else {
+        // Read when the patch runs, so a later change to the same chat can't be overwritten
+        await sessionPersistenceQueue.patchHeader(child.workspace.rootPath, child.id, () => ({ parentSessionId: child.parentSessionId }))
+      }
+      this.sendEvent({ type: 'session_metadata_changed', sessionId: child.id, changes: { parentSessionId: newId } }, child.workspace.id)
+      watcher?.notifyFileChange(`sessions/${child.id}/session.jsonl`)
+    })
+    return moved.map(child => child.id)
+  }
+
+  /**
+   * Leave the new orchestrator a handoff note without starting a turn: it is recorded like a team
+   * report held for the chat's next turn, so it reaches the model as turn context (a data envelope, see
+   * `orchestrator-handoff.ts`) with the user's first message, not as something the user wrote.
+   */
+  private async recordOrchestratorHandoff(oldId: string, newId: string, projectName: string): Promise<boolean> {
+    const previous = this.sessions.get(oldId)
+    const next = this.sessions.get(newId)
+    // An orchestrator is never private; refuse anyway, so a note can't carry private content out or into one
+    if (!previous || !next || previous.isPrivate || next.isPrivate) return false
+    await this.ensureMessagesLoaded(previous)
+    const note = buildHandoffNote({ projectName, previousSessionId: oldId, messages: previous.messages })
+    if (!note) return false
+    await this.deferTeamReport(next, note, 'A handoff note from the previous orchestrator chat will go with your first message.')
+    return true
   }
 
   getRunningProjectDelegations(workspaceId: string, projectId: string): string[] {
@@ -7711,6 +7849,11 @@ export class SessionManager implements ISessionManager {
      */
     rpcContext?: { callerClientId?: string; authorizeAdmission?: () => void },
   ): Promise<void> {
+    // A chat that is being replaced as its project's orchestrator takes no new turn (a message from the
+    // app, a messaging channel or another session): it could start a delegation the switch would miss
+    if (this.replacingOrchestrators.has(sessionId)) {
+      throw new Error('This orchestrator is being replaced by a new chat. Try again in a moment.')
+    }
     await this.sendInSlot(this.reserveAdmission(sessionId), endAdmission =>
       this.sendAdmittedMessage(endAdmission, sessionId, message, attachments, storedAttachments, options, existingMessageId, _isAuthRetry, onAck, rpcContext))
   }
@@ -10777,6 +10920,7 @@ export class SessionManager implements ISessionManager {
    */
   private reportDeferral(parent: ManagedSession): string | null {
     if (parent.isArchived) return 'this session is archived'
+    if (this.replacingOrchestrators.has(parent.id)) return 'this session is being replaced as the project orchestrator'
     if (parent.stoppedByUser) return 'this session was stopped'
     if (parent.delegation?.status === 'stopped') return 'this session\'s own assignment was stopped'
     if (parent.delegation?.status === 'failed') return 'this session\'s own assignment failed'

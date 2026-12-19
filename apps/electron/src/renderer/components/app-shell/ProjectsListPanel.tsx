@@ -8,10 +8,14 @@
 
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
-import { FolderKanban, MessageSquare, Network, Plus, RotateCcw, Trash2 } from 'lucide-react'
+import { FolderKanban, MessageSquare, Network, Plus, RotateCcw, Shuffle, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
+import { useAtomValue } from 'jotai'
 import { cn } from '@/lib/utils'
 import { useProjectMode } from '@/hooks/useProjectMode'
+import { sessionMetaMapAtom } from '@/atoms/sessions'
+import { canSwitchProvider } from '@/utils/project-space'
+import { SwitchProviderDialog } from '@/components/projects/SwitchProviderDialog'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { EntityRow } from '@/components/ui/entity-row'
 import { EntityListEmptyScreen } from '@/components/ui/entity-list-empty'
@@ -45,6 +49,9 @@ export function ProjectsListPanel({
 }: ProjectsListPanelProps) {
   const { t } = useTranslation()
   const { setMode, startFresh } = useProjectMode()
+  const metaMap = useAtomValue(sessionMetaMapAtom)
+  const [switchSlug, setSwitchSlug] = React.useState<string | null>(null)
+  const switchProject = switchSlug ? projects.find(p => p.config.slug === switchSlug)?.config : undefined
 
   const handleDelete = React.useCallback(async (project: LoadedProject) => {
     // Deleting a project rm -rf's its folder + all assets, so confirm first — mirrors the
@@ -100,11 +107,15 @@ export function ProjectsListPanel({
                 orchestration={project.config.mode === 'orchestration'}
                 onToggleMode={() => void setMode(project.config, project.config.mode === 'orchestration' ? 'standard' : 'orchestration')}
                 onStartFresh={() => void startFresh(project.config)}
+                onSwitchProvider={canSwitchProvider(project.config, metaMap) ? () => setSwitchSlug(project.config.slug) : undefined}
               />
             ))}
           </div>
         </div>
       </ScrollArea>
+      {switchProject && (
+        <SwitchProviderDialog project={switchProject} open onOpenChange={(open) => { if (!open) setSwitchSlug(null) }} />
+      )}
     </div>
   )
 }
@@ -119,9 +130,10 @@ interface ProjectRowProps {
   orchestration: boolean
   onToggleMode: () => void
   onStartFresh: () => void
+  onSwitchProvider?: () => void
 }
 
-function ProjectRow({ project, isSelected, isFirst, onClick, onDelete, onJumpToSessions, orchestration, onToggleMode, onStartFresh }: ProjectRowProps) {
+function ProjectRow({ project, isSelected, isFirst, onClick, onDelete, onJumpToSessions, orchestration, onToggleMode, onStartFresh, onSwitchProvider }: ProjectRowProps) {
   const config = project.config
   const subtitle = config.description?.trim() || config.workingDirectory || ''
 
@@ -144,19 +156,20 @@ function ProjectRow({ project, isSelected, isFirst, onClick, onDelete, onJumpToS
       </ContextMenuTrigger>
       <StyledContextMenuContent>
         <ContextMenuProvider>
-          <ProjectRowMenu onDelete={onDelete} onJumpToSessions={onJumpToSessions} orchestration={orchestration} onToggleMode={onToggleMode} onStartFresh={onStartFresh} />
+          <ProjectRowMenu onDelete={onDelete} onJumpToSessions={onJumpToSessions} orchestration={orchestration} onToggleMode={onToggleMode} onStartFresh={onStartFresh} onSwitchProvider={onSwitchProvider} />
         </ContextMenuProvider>
       </StyledContextMenuContent>
     </ContextMenu>
   )
 }
 
-function ProjectRowMenu({ onDelete, onJumpToSessions, orchestration, onToggleMode, onStartFresh }: {
+function ProjectRowMenu({ onDelete, onJumpToSessions, orchestration, onToggleMode, onStartFresh, onSwitchProvider }: {
   onDelete: () => void
   onJumpToSessions?: () => void
   orchestration: boolean
   onToggleMode: () => void
   onStartFresh: () => void
+  onSwitchProvider?: () => void
 }) {
   const { t } = useTranslation()
   const { MenuItem, Separator } = useMenuComponents()
@@ -175,6 +188,12 @@ function ProjectRowMenu({ onDelete, onJumpToSessions, orchestration, onToggleMod
         <Network className="h-3.5 w-3.5" />
         <span className="flex-1">{t(orchestration ? 'projectInfo.orchestrationDisable' : 'projectInfo.orchestrationEnable')}</span>
       </MenuItem>
+      {orchestration && onSwitchProvider && (
+        <MenuItem onClick={onSwitchProvider}>
+          <Shuffle className="h-3.5 w-3.5" />
+          <span className="flex-1">{t('projectSpace.switchProvider.menu')}</span>
+        </MenuItem>
+      )}
       {orchestration && (
         <MenuItem onClick={onStartFresh}>
           <RotateCcw className="h-3.5 w-3.5" />

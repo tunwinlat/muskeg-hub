@@ -278,6 +278,17 @@ describe('OrchestratorCommandBar', () => {
     expect(items).toEqual(['Project settings', 'Switch to standard mode', 'Start fresh orchestrator'])
   })
 
+  it('menu: "Switch provider…" sits before Start fresh when offered, and waits with the other project calls', async () => {
+    const html = await render(<OrchestratorCommandBar {...props} onSwitchProvider={noop} />)
+    const items = [...html.matchAll(/role="menuitem"[^>]*>.*?<span class="flex-1">([^<]+)</g)].map(m => m[1])
+    expect(items).toEqual(['Project settings', 'Switch to standard mode', 'Switch provider…', 'Start fresh orchestrator'])
+    const busy = await render(<OrchestratorCommandBar {...props} onSwitchProvider={noop} busy />)
+    expect((busy.match(/role="menuitem" disabled=""/g) ?? []).length).toBe(3)
+    // without an orchestrator to switch there is nothing to offer
+    const none = await render(<OrchestratorCommandBar {...props} onSwitchProvider={noop} hasOrchestrator={false} onOrchestrator={false} />)
+    expect((none.match(/role="menuitem" disabled=""/g) ?? []).length).toBe(1)
+  })
+
   it('menu: the mode switch and Start fresh wait while a project call is in flight', async () => {
     const html = await render(<OrchestratorCommandBar {...props} busy />)
     expect((html.match(/role="menuitem" disabled=""/g) ?? []).length).toBe(2)

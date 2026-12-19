@@ -22,6 +22,7 @@ import {
 } from '@craft-agent/shared/projects'
 import type { CreateSessionOptions } from '@craft-agent/shared/protocol'
 import type { PermissionMode } from '@craft-agent/shared/agent'
+import { normalizeThinkingLevel } from '@craft-agent/shared/agent/thinking-levels'
 
 /** The session fields orchestration looks at. */
 export interface OrchestrationSessionLike {
@@ -80,6 +81,46 @@ export interface OrchestrationHost {
   orchestratorRoleChanged?(sessionId: string): void
   /** Optional: told when a name is kept because it is not one the app gave (see `isReplaceableOrchestratorName`). */
   skippedOrchestratorName?(sessionId: string, keptName: string, fixedName: string): void
+  /** What replacing an orchestrator needs from the session store (`replaceOrchestrator`). Absent in hosts that don't support it. */
+  replacement?: OrchestratorReplacementHost
+}
+
+/** The settings an orchestrator was created with, which a replacement can inherit. */
+export interface OrchestratorSettings {
+  permissionMode?: PermissionMode
+  llmConnection?: string
+  model?: string
+  thinkingLevel?: CreateSessionOptions['thinkingLevel']
+}
+
+export interface OrchestratorReplacementHost {
+  /** Every session of the store (the running-delegation checks look at all of them). */
+  listSessions(): Iterable<OrchestrationSessionLike>
+  /** The old orchestrator's own settings, to inherit. */
+  settingsOf(sessionId: string): OrchestratorSettings
+  /**
+   * Check a user's choice before anything is changed: the connection exists, the model is one it
+   * offers, the thinking level is known. `llmConnection` is the connection the model is for (the
+   * inherited one when the user chose none). Throws `OrchestrationError` with a message for the user.
+   */
+  validateChoice(workspaceId: string, choice: { llmConnection?: string; model?: unknown; thinkingLevel?: unknown }): void
+  /** Why the session can't be replaced right now (a turn running or queued, delegations running), or null. */
+  busyReason(sessionId: string): string | null
+  archiveSession(sessionId: string): Promise<void>
+  unarchiveSession(sessionId: string): Promise<void>
+  /**
+   * The old orchestrator is replaced and the project points at `newId`: sessions that reported to it
+   * (idle leads, helpers, anything it started) report to the new one, and reports it still held go along.
+   * Returns the ids moved.
+   */
+  adoptChildren(workspaceId: string, oldId: string, newId: string, projectId: string): Promise<string[]>
+  /** Put the handoff note into the new chat without starting a turn (see `orchestrator-handoff.ts`). */
+  recordHandoff(oldId: string, newId: string, projectName: string): Promise<boolean>
+  /**
+   * While `on`, the old orchestrator takes no new turn (a message from the app or a messaging channel is
+   * refused) and reports to it are held instead of waking it, so nothing can start work the switch would miss.
+   */
+  setReplacing(sessionId: string, on: boolean): void
 }
 
 /** Who asked for the orchestrator. Absent for a user action (the RPC): the workspace defaults apply. It gets no first message: it stays idle until the user opens it. */
@@ -108,6 +149,15 @@ export interface SetModeOptions {
    * project config is left alone, so the lost chat is not silently replaced by an empty one.
    */
   replaceMissingOrchestrator?: boolean
+}
+
+/** What a user asks for when replacing an orchestrator (`projects:replaceOrchestrator`). */
+export interface ReplaceOrchestratorChoice {
+  /** Set: Switch provider (that connection; the model is only inherited when it is the same connection). Absent: Start fresh on the previous connection. */
+  llmConnection?: string
+  model?: string
+  thinkingLevel?: unknown
+  handoff?: boolean
 }
 
 export class OrchestrationError extends Error {
@@ -229,6 +279,23 @@ export class ProjectOrchestration {
     const replaceMissing = opts?.replaceMissingOrchestrator === true
     const runKey = replaceMissing ? `${requesterKey}\nreplace-missing` : requesterKey
 
+    return this.exclusive(key, mode, runKey, () => this.applyMode(workspaceId, workspaceRootPath, project.config.slug, mode, requester, replaceMissing), config => {
+      // The mode is saved: the orchestrator's role (and what the UI offers it) may have changed
+      if (config.orchestratorSessionId) this.host.orchestratorRoleChanged?.(config.orchestratorSessionId)
+    })
+  }
+
+  /**
+   * Run one change of a project at a time. A call with the same mode and key as the one in flight
+   * shares its run (a double click); any other waits for it and then runs on what it left.
+   */
+  private async exclusive(
+    key: string,
+    mode: ProjectMode,
+    runKey: string,
+    run: () => Promise<ProjectConfig>,
+    saved: (config: ProjectConfig) => void,
+  ): Promise<ProjectConfig> {
     for (;;) {
       const running = this.pending.get(key)
       if (!running) break
@@ -236,16 +303,172 @@ export class ProjectOrchestration {
       await running.promise.catch(() => undefined)
     }
 
-    const promise = this.applyMode(workspaceId, workspaceRootPath, project.config.slug, mode, requester, replaceMissing)
+    const promise = run()
     this.pending.set(key, { mode, requester: runKey, promise })
     try {
       const config = await promise
-      // The mode is saved: the orchestrator's role (and what the UI offers it) may have changed
-      if (config.orchestratorSessionId) this.host.orchestratorRoleChanged?.(config.orchestratorSessionId)
+      saved(config)
       return config
     } finally {
       if (this.pending.get(key)?.promise === promise) this.pending.delete(key)
     }
+  }
+
+  /**
+   * Move a project's orchestrator to a new chat in one step (#192): "Switch provider…" (a connection
+   * is chosen) and "Start fresh orchestrator" (none: the previous connection, model and thinking
+   * level carry over). User action only (the RPC); agent tools can't reach it. Serialized with
+   * `setMode` per project, and identical concurrent calls share one run, so a double click replaces
+   * the orchestrator once.
+   *
+   * Refused, with nothing changed, unless the project exists, isn't archived, is in orchestration mode
+   * with a loadable, usable orchestrator that is idle, no delegation of the project is running (their
+   * reports would go to an archived chat), and the choice is valid. Then the old orchestrator is
+   * archived (it stays readable), the new one is created like `applyMode` does, the project is pointed
+   * at it and the sessions that reported to the old one now report to the new one. If creating fails
+   * the old orchestrator is restored.
+   */
+  async replaceOrchestrator(
+    workspaceId: string,
+    workspaceRootPath: string,
+    projectIdOrSlug: string,
+    choice: ReplaceOrchestratorChoice = {},
+  ): Promise<ProjectConfig> {
+    const project = findProject(workspaceRootPath, projectIdOrSlug)
+    if (!project) throw new OrchestrationError(`Project not found: ${projectIdOrSlug}`)
+    const key = `${workspaceRootPath}\n${project.config.id}`
+    const runKey = `replace\n${JSON.stringify([choice.llmConnection ?? null, choice.model ?? null, choice.thinkingLevel ?? null, choice.handoff === true])}`
+    return this.exclusive(key, 'orchestration', runKey, () => this.applyReplace(workspaceId, workspaceRootPath, project.config.slug, choice), config => {
+      if (config.orchestratorSessionId) this.host.orchestratorRoleChanged?.(config.orchestratorSessionId)
+    })
+  }
+
+  private async applyReplace(
+    workspaceId: string,
+    workspaceRootPath: string,
+    slug: string,
+    choice: ReplaceOrchestratorChoice,
+  ): Promise<ProjectConfig> {
+    const replacement = this.host.replacement
+    if (!replacement) throw new OrchestrationError('Replacing the orchestrator is not supported here.')
+    // Read again inside the run: the config may have changed while this call waited
+    const project = loadProject(workspaceRootPath, slug)
+    if (!project) throw new OrchestrationError(`Project not found: ${slug}`)
+    const config = project.config
+    if (config.archivedAt) {
+      throw new OrchestrationError(`Project "${config.name}" is archived. Restore it before switching its orchestrator.`)
+    }
+    if (config.mode !== 'orchestration' || !config.orchestratorSessionId) {
+      throw new OrchestrationError(`Project "${config.name}" is not in orchestration mode. Turn orchestration on first.`)
+    }
+    const oldId = config.orchestratorSessionId
+    if (!this.host.getSession(oldId)) {
+      throw new OrchestrationError(
+        `The orchestrator chat for project "${config.name}" (id ${oldId}) could not be loaded. Its files may be damaged. Start a new orchestrator from the project menu to replace it.`,
+      )
+    }
+    if (!isUsableOrchestrator(this.host, config, workspaceId)) {
+      throw new OrchestrationError(`The orchestrator chat of project "${config.name}" is archived or is not this project's main chat. Turn orchestration off and on again to start a new one.`)
+    }
+
+    // From here the chat takes no new turn until the switch is done or undone (checked once more after archiving)
+    replacement.setReplacing(oldId, true)
+    try {
+      return await this.replaceChecked(replacement, workspaceId, workspaceRootPath, slug, config, choice)
+    } finally {
+      replacement.setReplacing(oldId, false)
+    }
+  }
+
+  private async replaceChecked(
+    replacement: OrchestratorReplacementHost,
+    workspaceId: string,
+    workspaceRootPath: string,
+    slug: string,
+    config: ProjectConfig,
+    choice: ReplaceOrchestratorChoice,
+  ): Promise<ProjectConfig> {
+    const oldId = config.orchestratorSessionId!
+    // Nothing may be reporting to the chat that is about to be archived
+    const running = runningDelegationsInProject(replacement.listSessions(), workspaceId, config.id)
+    if (running.length > 0) {
+      throw new OrchestrationError(replaceBlockedByDelegationsMessage(config.name, running))
+    }
+    const busy = replacement.busyReason(oldId)
+    if (busy) throw new OrchestrationError(busy)
+
+    // Switch: the chosen connection, and a model only if it is for that connection. Start fresh:
+    // everything the previous orchestrator ran with. Untrusted input is checked before anything changes.
+    const previous = replacement.settingsOf(oldId)
+    const switching = choice.llmConnection !== undefined
+    const sameConnection = !switching || choice.llmConnection === previous.llmConnection
+    const llmConnection = switching ? choice.llmConnection : previous.llmConnection
+    const model = choice.model !== undefined ? choice.model : sameConnection ? previous.model : undefined
+    const thinkingLevel = choice.thinkingLevel !== undefined ? choice.thinkingLevel : previous.thinkingLevel
+    replacement.validateChoice(workspaceId, {
+      llmConnection,
+      // A connection or model that was only inherited is not the user's input: only the connection must still exist
+      model: choice.model,
+      thinkingLevel: choice.thinkingLevel,
+    })
+
+    await replacement.archiveSession(oldId)
+    const restoreOld = async () => {
+      try {
+        await replacement.unarchiveSession(oldId)
+      } catch (error) {
+        console.warn(`[orchestration] Project "${config.slug}": could not restore the orchestrator ${oldId} after a failed switch:`, error)
+      }
+    }
+    // A message could have reached the old chat while it was being archived
+    const busyNow = replacement.busyReason(oldId)
+    if (busyNow) {
+      await restoreOld()
+      throw new OrchestrationError(busyNow)
+    }
+
+    let created: { id: string }
+    try {
+      created = await this.host.createSession(workspaceId, {
+        name: orchestratorSessionName(config.name),
+        projectId: config.id,
+        codingMode: false,
+        ...(previous.permissionMode ? { permissionMode: previous.permissionMode } : {}),
+        ...(llmConnection ? { llmConnection } : {}),
+        ...(typeof model === 'string' && model ? { model } : {}),
+        ...(normalizeThinkingLevel(thinkingLevel) ? { thinkingLevel: normalizeThinkingLevel(thinkingLevel) } : {}),
+      })
+    } catch (error) {
+      await restoreOld()
+      throw error
+    }
+
+    let updated: ProjectConfig
+    try {
+      updated = updateProject(workspaceRootPath, slug, { orchestratorSessionId: created.id })
+    } catch (error) {
+      // The project still names the old chat: keep it, and put the unused new one away
+      await restoreOld()
+      await replacement.archiveSession(created.id).catch(() => undefined)
+      throw error
+    }
+    // The old chat is no longer the orchestrator: its role-dependent capabilities (Branch) change too
+    this.host.orchestratorRoleChanged?.(oldId)
+
+    // Past this point the switch is done: what follows is best effort and never undoes it
+    try {
+      await replacement.adoptChildren(workspaceId, oldId, created.id, config.id)
+    } catch (error) {
+      console.warn(`[orchestration] Project "${config.slug}": could not move the sessions that reported to ${oldId}:`, error)
+    }
+    if (choice.handoff === true) {
+      try {
+        await replacement.recordHandoff(oldId, created.id, config.name)
+      } catch (error) {
+        console.warn(`[orchestration] Project "${config.slug}": could not write the handoff note:`, error)
+      }
+    }
+    return updated
   }
 
   /**
@@ -364,6 +587,11 @@ export function runningDelegationsInProject(
     if (s.workspaceId === workspaceId && s.projectId === projectId && s.delegation?.status === 'running') ids.push(s.id)
   }
   return ids
+}
+
+/** Message for `projects:replaceOrchestrator` when delegations are still running. */
+export function replaceBlockedByDelegationsMessage(projectName: string, running: string[]): string {
+  return `Project "${projectName}" has ${running.length} running delegation${running.length === 1 ? '' : 's'} (${running.slice(0, 5).join(', ')}${running.length > 5 ? ', …' : ''}). Their reports would go to the chat being replaced: stop them or wait until they finish, then switch the orchestrator.`
 }
 
 /** Message for `projects:delete` when delegations are still running. */
