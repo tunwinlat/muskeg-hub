@@ -509,6 +509,9 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
       shouldScrollToMatchRef.current = true
     }
 
+    // Searching starts: the open-at-latest pin must not pull the view off a match
+    if (isSearchActive) pinToBottomUntilRef.current = 0
+
     setCurrentMatchIndex(0)
   }, [session?.id, searchQuery, isSearchActive])
 
@@ -1340,8 +1343,8 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     const id = session?.id ?? null
     if (!id || messagesLoading || !hasTurns || pinnedSessionRef.current === id) return
     pinnedSessionRef.current = id
-    // An active in-chat search scrolls to its first match instead.
-    if (isSearchActive) return
+    // An active in-chat search scrolls to its first match instead; drop a pin left by the session before
+    if (isSearchActive) { pinToBottomUntilRef.current = 0; return }
     const viewport = scrollViewportRef.current
     if (!viewport) return
     isStickToBottomRef.current = true
