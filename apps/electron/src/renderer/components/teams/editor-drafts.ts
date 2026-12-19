@@ -99,3 +99,30 @@ export function diffTeamDraft(draft: TeamDraft, original: TeamDraft): AgentTeamU
   if (draft.charter !== original.charter) update.charter = draft.charter
   return update
 }
+
+// ── Required fields ──────────────────────────────────────────────────────────
+
+/** A required field the editors want filled before Save is possible. */
+export type RequiredProblem = 'name' | 'role'
+
+/** Required fields of a profile that are still empty (name and role). */
+export function profileProblems(draft: Pick<ProfileDraft, 'name' | 'role'>): RequiredProblem[] {
+  const out: RequiredProblem[] = []
+  if (!draft.name.trim()) out.push('name')
+  if (!draft.role.trim()) out.push('role')
+  return out
+}
+
+/** Required fields of a team that are still empty (name). */
+export function teamProblems(draft: Pick<TeamDraft, 'name'>): RequiredProblem[] {
+  return draft.name.trim() ? [] : ['name']
+}
+
+/**
+ * The label of a saved model that is not among the connection's models: "name (missing)" only when
+ * the connection lists models (so it can tell the model is gone). A connection that lists none can't
+ * tell, and `validateTeam` doesn't warn then either, so the name stands alone.
+ */
+export function unknownModelLabel(model: string, listedModels: readonly string[], missingText: string): string {
+  return listedModels.length > 0 ? `${model} (${missingText})` : model
+}

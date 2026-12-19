@@ -8,7 +8,12 @@ type HandlerFn = (ctx: { clientId: string }, ...args: any[]) => Promise<any> | a
 const getDefaultThinkingLevelMock = mock(() => 'think')
 const setDefaultThinkingLevelMock = mock((_level: string) => true)
 
+// Spread the real barrel: modules imported transitively by the handlers (e.g. getWorkspaces)
+// need the rest of its exports, and a partial mock makes the file fail when run alone.
+const realConfig = await import('@craft-agent/shared/config')
+
 mock.module('@craft-agent/shared/config', () => ({
+  ...realConfig,
   getPreferencesPath: () => '/tmp/preferences.json',
   getSessionDraft: () => null,
   setSessionDraft: () => {},

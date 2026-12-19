@@ -341,7 +341,7 @@ export interface ISessionManager {
   syncOrchestratorNames(workspaceId: string, renamed?: { projectId: string; previousName: string }): string[]
   /** Ids of the project's delegated sessions that are still working. */
   getRunningProjectDelegations(workspaceId: string, projectId: string): string[]
-  getProviderUsage(sessionId: string): Promise<import('@craft-agent/shared/agent/provider-usage').ProviderUsage | null>
+  getProviderUsage(sessionId: string, options?: { allowSpawn?: boolean }): Promise<import('@craft-agent/shared/agent/provider-usage').ProviderUsage | null>
 
   // ---------------------------------------------------------------------------
   // Workspace

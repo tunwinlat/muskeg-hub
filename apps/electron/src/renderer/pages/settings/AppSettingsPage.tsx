@@ -33,6 +33,7 @@ import {
 import { useUpdateChecker } from '@/hooks/useUpdateChecker'
 import { CraftySettingsSection } from './CraftySettingsSection'
 import { SharingSettingsSection } from './SharingSettingsSection'
+import { LinuxSandboxSettingsSection } from './LinuxSandboxSettingsSection'
 import { AboutAutoCheckToggle, AboutUpdatesRow } from './AboutUpdatesRow'
 
 export const meta: DetailsPageMeta = {
@@ -289,6 +290,9 @@ export default function AppSettingsPage() {
           )}
         </SettingsCard>
       </SettingsSection>
+
+      {/* Chromium sandbox status and "revoke Always" (#117): Linux desktop only, renders nothing elsewhere */}
+      <LinuxSandboxSettingsSection />
 
       {/* Sharing: session sharing and Pages publishing opt-in (#71) */}
       <SharingSettingsSection />

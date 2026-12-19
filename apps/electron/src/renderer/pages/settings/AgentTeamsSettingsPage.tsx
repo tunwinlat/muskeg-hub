@@ -11,6 +11,7 @@
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { AlertTriangle, ChevronRight, Plus, Sparkles } from 'lucide-react'
+import { Spinner } from '@craft-agent/ui'
 import type { AgentTeam } from '@craft-agent/shared/teams/types'
 import { HeaderMenu } from '@/components/ui/HeaderMenu'
 import { Button } from '@/components/ui/button'
@@ -20,7 +21,7 @@ import { SettingsPage, SettingsSection, SettingsCard } from '@/components/settin
 import { settingsUI } from '@/components/settings/SettingsUIConstants'
 import { TeamAvatar, TeamPill, teamPopoverWidth } from '@/components/teams/TeamAvatar'
 import { TeamDetail } from '@/components/teams/TeamDetail'
-import { useTeams } from '@/atoms/teams'
+import { useTeamsState } from '@/atoms/teams'
 import { routes } from '@/lib/navigate'
 import type { DetailsPageMeta } from '@/lib/navigation-registry'
 
@@ -33,7 +34,7 @@ export default function AgentTeamsSettingsPage() {
   const { t } = useTranslation()
   const { activeWorkspaceId } = useAppShellContext()
   const activeWorkspace = useActiveWorkspace()
-  const teams = useTeams(activeWorkspaceId)
+  const { teams, loading, error, reload } = useTeamsState(activeWorkspaceId)
   const [selectedSlug, setSelectedSlug] = React.useState<string | null>(null)
 
   // Leave the detail view when switching workspace or when the team disappears (deleted on disk)
@@ -72,7 +73,28 @@ export default function AgentTeamsSettingsPage() {
       description={t('settings.teams.description', 'Teams of agent profiles: a lead and members')}
       actions={headerMenu}
     >
-      {teams.length === 0 ? (
+      {error && teams.length === 0 ? (
+        // A failed request is not "no teams": say so and let the user retry
+        <SettingsSection title={t('teams.teamsSection', 'Teams')}>
+          <SettingsCard className="px-3.5 py-3">
+            <div role="alert" className="flex flex-wrap items-center gap-2 text-label-sm text-destructive">
+              <AlertTriangle aria-hidden="true" className="size-3.5 shrink-0" />
+              <span className="min-w-0 break-words">{t('teams.loadFailed', 'Could not load teams: {{error}}', { error })}</span>
+              <Button variant="secondary" size="sm" onClick={reload}>{t('teams.retry', 'Retry')}</Button>
+            </div>
+          </SettingsCard>
+        </SettingsSection>
+      ) : loading && teams.length === 0 ? (
+        // Not answered yet: don't flash the "About Agent Teams" empty state
+        <SettingsSection title={t('teams.teamsSection', 'Teams')}>
+          <SettingsCard className="px-3.5 py-3">
+            <div role="status" className="flex items-center gap-2 text-label-sm text-secondary">
+              <Spinner className="text-label-sm" />
+              {t('teams.loading', 'Loading teams…')}
+            </div>
+          </SettingsCard>
+        </SettingsSection>
+      ) : teams.length === 0 ? (
         <SettingsSection title={t('teams.aboutTitle', 'About Agent Teams')}>
           <SettingsCard className="px-3.5 py-3">
             <div className={settingsUI.prose}>

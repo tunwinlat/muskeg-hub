@@ -4,6 +4,7 @@ export {
   TEAM_FILE,
   PROFILES_DIR_NAME,
   TeamStorageError,
+  teamErrorInfo,
   isValidTeamSlug,
   isValidProfileId,
   toKebabId,
