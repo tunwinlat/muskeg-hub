@@ -70,6 +70,21 @@ export interface ProjectConfig {
  */
 export type ProjectMode = 'standard' | 'orchestration';
 
+/**
+ * Options for `projects:replaceOrchestrator` (issue #192). With `llmConnection` set this is
+ * "Switch provider…": the new orchestrator runs on the chosen connection / model / thinking level.
+ * Without it this is "Start fresh orchestrator": the new chat inherits the previous orchestrator's
+ * connection, model and thinking level (not the workspace default). `handoff` asks the server to
+ * put a short, data-only handoff note (STATE.md/MEMORY.md pointer plus the last few turns) into
+ * the new chat. Untrusted input: the server validates every field.
+ */
+export interface ReplaceOrchestratorOptions {
+  llmConnection?: string;
+  model?: string;
+  thinkingLevel?: import('../agent/thinking-levels.ts').ThinkingLevel;
+  handoff?: boolean;
+}
+
 export interface ProjectOrchestrationSettings {
   /** Auto-compaction window (tokens) for the orchestrator session. Default: ORCHESTRATOR_DEFAULT_COMPACT_WINDOW. */
   compactWindow?: number;
