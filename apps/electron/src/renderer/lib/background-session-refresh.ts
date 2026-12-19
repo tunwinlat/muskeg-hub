@@ -13,6 +13,7 @@ import {
   loadedSessionsAtom,
   markSessionPrivateLockedAtom,
   refreshSessionsMetadataAtom,
+  sessionAtomFamily,
 } from '@/atoms/sessions'
 import { focusedSessionIdAtom, visibleSessionIdsAtom } from '@/atoms/panel-stack'
 import { isRedactedPrivateSession } from '@/atoms/private-sessions'
@@ -98,8 +99,20 @@ export async function addCreatedSessionFromMetadata(
 ): Promise<Session | null> {
   const metadata = await fetchMetadata(sessionId)
   if (!metadata) return null
-  // A redacted copy (Private is locked here) carries no messages and no count that matters
-  const startsEmpty = (metadata.messageCount ?? 0) === 0 && !isRedactedPrivateSession(metadata)
+  applyCreatedSessionMetadata(store, metadata)
+  return metadata
+}
+
+/** The store half of {@link addCreatedSessionFromMetadata}, for a caller that already has the metadata. */
+export function applyCreatedSessionMetadata(store: JotaiStore, metadata: Session): void {
+  const sessionId = metadata.id
+  // A redacted copy (Private is locked here) carries no messages and no count that matters. A session
+  // that is already running and whose stream events this window has not kept (they were dropped while
+  // it was unknown) is left unloaded, so its transcript is fetched on open rather than shown partial.
+  const keptStreamEvents = (store.get(sessionAtomFamily(sessionId))?.messages.length ?? 0) > 0
+  const startsEmpty = (metadata.messageCount ?? 0) === 0
+    && (metadata.isProcessing !== true || keptStreamEvents)
+    && !isRedactedPrivateSession(metadata)
   store.set(refreshSessionsMetadataAtom, {
     sessions: [{ ...metadata, messages: [] }],
     // An empty session keeps whatever stream events already reached its atom; one with history
@@ -114,5 +127,4 @@ export async function addCreatedSessionFromMetadata(
   } else {
     dropLoadedFlag(store, sessionId)
   }
-  return metadata
 }
