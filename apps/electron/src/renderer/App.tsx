@@ -86,6 +86,7 @@ import {
 import { useLinkInterceptor, type FilePreviewState } from '@/hooks/useLinkInterceptor'
 import { useTransportConnectionState } from '@/hooks/useTransportConnectionState'
 import { useStaleSessionRecovery } from '@/hooks/useStaleSessionRecovery'
+import { addCreatedSessionFromMetadata, isSessionOnScreen, refreshOffScreenSessionMetadata } from './lib/background-session-refresh'
 import { TransportConnectionBanner, shouldShowTransportConnectionBanner } from '@/components/app-shell/TransportConnectionBanner'
 import { FileLinkActionMenu } from '@/components/app-shell/FileLinkActionMenu'
 import {
@@ -745,10 +746,19 @@ export default function App() {
     }
   }, [store, syncSessionOptionsFromSession, reconcilePermissionModeState, windowWorkspaceId, windowRemoteWorkspaceId])
 
+  // Sessions no panel shows refresh from metadata only: no transcript fetch in the background (#104)
+  const refreshOffScreenSession = useCallback((sessionId: string) => refreshOffScreenSessionMetadata(store, sessionId, {
+    fetchMetadata: (id) => window.electronAPI.getSessionMetadata(id),
+    onNoLongerProcessing: clearStreamingState,
+  }), [store, clearStreamingState])
+  const isSessionShown = useCallback((sessionId: string) => isSessionOnScreen(store, sessionId), [store])
+
   // Stale session watchdog — catches stuck sessions that the reconnect protocol misses
   const { trackSessionActivity } = useStaleSessionRecovery({
     store,
     refreshSessionFromServer,
+    refreshOffScreenSession,
+    isSessionOnScreen: isSessionShown,
   })
 
   const DRAFT_SAVE_DEBOUNCE_MS = 500
@@ -1091,15 +1101,11 @@ export default function App() {
 
       // Session lifecycle events are handled explicitly (not by the agent event processor).
       if (event.type === 'session_created') {
-        window.electronAPI.getSessionMessages(sessionId)
+        // Metadata only: a branch or import announces a session with a whole transcript, and this
+        // window may never open it (#104). Messages load when a panel shows it.
+        addCreatedSessionFromMetadata(store, sessionId, (id) => window.electronAPI.getSessionMetadata(id))
           .then((createdSession: Session | null) => {
             if (createdSession) {
-              const existingMeta = store.get(sessionMetaMapAtom).has(sessionId)
-              if (existingMeta) {
-                replaceLoadedSession(createdSession)
-              } else {
-                addSession(createdSession)
-              }
               syncSessionOptionsFromSession(createdSession)
               return
             }
