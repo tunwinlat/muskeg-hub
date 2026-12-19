@@ -1756,7 +1756,7 @@ export function FreeFormInput({
           )}
 
           {/* Media models for this chat (image / edit / video), when any connection has them */}
-          <MediaModelChip sessionId={sessionId} compact={compactMode} disabled={disabled} refreshKey={llmConnections} />
+          <MediaModelChip sessionId={sessionId} compact={compactMode} disabled={disabled} refreshKey={llmConnections} connection={currentConnection} />
 
           {/* Crafty chip — only in the session Crafty sends to (macOS) */}
           <CraftyComposerChip sessionId={sessionId} workspaceId={workspaceId} />

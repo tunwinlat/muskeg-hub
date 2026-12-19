@@ -21,6 +21,7 @@ import { isAbsolute, relative, resolve } from 'path';
 import { getSessionSafeAllowedToolNames } from '@craft-agent/session-tools-core';
 import { FEATURE_FLAGS } from '../feature-flags.ts';
 import { isBrowserToolNameOrAlias } from './browser-tool-names.ts';
+import { isParentTaskTool } from '../utils/toolNames.ts';
 import type { PermissionsContext, MergedPermissionsConfig } from './permissions-config.ts';
 import {
   validateBashCommand,
@@ -1906,7 +1907,7 @@ export function shouldAllowToolInMode(
 
   // A subagent's own calls get these checks too, but not in a git worktree (a write to the repository)
   // or a cloud environment (whose calls Craft never sees)
-  if (toolName === 'Agent' || toolName === 'Task') {
+  if (isParentTaskTool(toolName)) {
     const isolation = (toolInput as Record<string, unknown> | null)?.isolation;
     if (!isolation) return { allowed: true };
     return {

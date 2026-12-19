@@ -13,6 +13,8 @@ import { useState, useEffect, useCallback, useMemo, useRef, useId } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Button, IconButton } from '@/components/ui/button'
 import { HeaderMenu } from '@/components/ui/HeaderMenu'
+import { connectionSavePayload } from '@/lib/connection-save'
+import { canHostMediaModels } from '@/components/settings/media-dialog-logic'
 import { routes } from '@/lib/navigate'
 import { isWebUI } from '@/lib/platform'
 import { X, MoreHorizontal, Pencil, Trash2, Star, ChevronDown, ChevronRight, CheckCircle2, AlertTriangle, RefreshCcw, Settings2, MessageSquareMore, Zap, Clock, Check, Plus, LogOut, Image as ImageIcon } from 'lucide-react'
@@ -232,7 +234,7 @@ interface ConnectionRowProps {
   onSignOutCodex: () => void
   onEdit: () => void
   onSetMidStreamBehavior: (behavior: MidStreamBehavior) => void
-  /** Open the image/video models dialog (connections with an API base URL). */
+  /** Open the image/video models dialog (API-key and no-auth connections with an API base URL). */
   onEditMedia?: () => void
   /** This connection is the default media provider. */
   isDefaultMedia?: boolean
@@ -320,7 +322,7 @@ function ConnectionRow({ connection, isLastConnection, onRenameClick, onDelete, 
 
     // Image/video models
     const mediaCount = connection.mediaModels?.length ?? 0
-    if (mediaCount > 0) parts.push(`${mediaCount} media model${mediaCount === 1 ? '' : 's'}${isDefaultMedia ? ' (default media)' : ''}`)
+    if (mediaCount > 0) parts.push(t(isDefaultMedia ? 'media.settings.countDefault' : 'media.settings.count', { count: mediaCount }))
 
     // Auth status
     if (!connection.isAuthenticated) parts.push(t("settings.ai.notAuthenticated"))
@@ -398,7 +400,7 @@ function ConnectionRow({ connection, isLastConnection, onRenameClick, onDelete, 
           {onEditMedia && (
             <StyledDropdownMenuItem onClick={() => runAfterMenuClose(onEditMedia)}>
               <ImageIcon className="h-3.5 w-3.5" />
-              <span>Media models…</span>
+              <span>{t('media.settings.menuItem')}</span>
             </StyledDropdownMenuItem>
           )}
           <StyledDropdownMenuItem
@@ -411,7 +413,7 @@ function ConnectionRow({ connection, isLastConnection, onRenameClick, onDelete, 
           {connection.providerType === 'codex' && (
             <StyledDropdownMenuItem onClick={onSignOutCodex}>
               <LogOut className="h-3.5 w-3.5" />
-              <span>Sign out of ChatGPT</span>
+              <span>{t('settings.ai.signOutChatGpt')}</span>
             </StyledDropdownMenuItem>
           )}
           {(() => {
@@ -1083,7 +1085,7 @@ export default function AiSettingsPage() {
       // Get the full connection, update name, and save
       const connection = await window.electronAPI.getLlmConnection(renamingConnection.slug)
       if (connection) {
-        const result = await window.electronAPI.saveLlmConnection({ ...connection, name: trimmedName })
+        const result = await window.electronAPI.saveLlmConnection(connectionSavePayload({ ...connection, name: trimmedName }) as typeof connection)
         if (result.success) {
           refreshLlmConnections?.()
         } else {
@@ -1247,7 +1249,7 @@ export default function AiSettingsPage() {
     if (resolveMidStreamBehavior(connection) === behavior) return
     try {
       const updated = { ...connection, midStreamBehavior: behavior }
-      const { isAuthenticated: _a, authError: _b, isDefault: _c, ...connectionData } = updated
+      const connectionData = connectionSavePayload(updated)
       const result = await window.electronAPI.saveLlmConnection(connectionData as import('../../../shared/types').LlmConnection)
       if (result.success) {
         refreshLlmConnections?.()
@@ -1279,8 +1281,8 @@ export default function AiSettingsPage() {
     if (!window.electronAPI || !defaultConnection) return
     // Update defaultModel on the connection, then save the full connection
     const updated = { ...defaultConnection, defaultModel: model }
-    // Remove status fields that aren't part of LlmConnection
-    const { isAuthenticated: _a, authError: _b, isDefault: _c, ...connectionData } = updated
+    // Remove status fields that aren't part of LlmConnection, and the media config (owned by the media RPCs)
+    const connectionData = connectionSavePayload(updated)
     await window.electronAPI.saveLlmConnection(connectionData as import('../../../shared/types').LlmConnection)
     await refreshLlmConnections()
   }, [defaultConnection, refreshLlmConnections])
@@ -1731,7 +1733,7 @@ export default function AiSettingsPage() {
                 onSignOutCodex={() => { void handleSignOutCodex(conn.slug) }}
                 onEdit={() => handleEditConnection(conn)}
                 onSetMidStreamBehavior={(behavior) => handleSetMidStreamBehavior(conn, behavior)}
-                onEditMedia={conn.baseUrl ? () => setMediaDialogSlug(conn.slug) : undefined}
+                onEditMedia={canHostMediaModels(conn) ? () => setMediaDialogSlug(conn.slug) : undefined}
                 isDefaultMedia={defaultMediaSlug === conn.slug}
                 validationState={validationStates[conn.slug]?.state || 'idle'}
                 validationError={validationStates[conn.slug]?.error}
