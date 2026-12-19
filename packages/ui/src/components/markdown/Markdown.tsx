@@ -26,6 +26,7 @@ import { useCollapsibleMarkdown } from './CollapsibleMarkdownContext'
 import { wrapWithSafeProxy } from './safe-components'
 import { MARKDOWN_MATH_OPTIONS } from './math-options'
 import { markdownUrlTransform } from './url-transform'
+import { markdownPropsEqual } from './markdown-props-equal'
 
 /**
  * Names of preview-block code-fence types that recursive `Markdown` callers
@@ -642,31 +643,10 @@ export function Markdown({
 }
 
 /**
- * MemoizedMarkdown - Optimized for streaming scenarios
- *
- * Splits content into blocks and memoizes each block separately,
- * so only new/changed blocks re-render during streaming.
+ * MemoizedMarkdown - skips re-parsing when neither the text nor any prop changed.
+ * Use it for transcript bodies, which re-render on every streamed delta of a neighbouring turn.
  */
-export const MemoizedMarkdown = React.memo(
-  Markdown,
-  (prevProps, nextProps) => {
-    // If id is provided, use it for memoization
-    if (prevProps.id && nextProps.id) {
-      return (
-        prevProps.id === nextProps.id &&
-        prevProps.children === nextProps.children &&
-        prevProps.mode === nextProps.mode &&
-        prevProps.disablePreviewBlocks === nextProps.disablePreviewBlocks
-      )
-    }
-    // Otherwise compare content and mode
-    return (
-      prevProps.children === nextProps.children &&
-      prevProps.mode === nextProps.mode &&
-      prevProps.disablePreviewBlocks === nextProps.disablePreviewBlocks
-    )
-  }
-)
+export const MemoizedMarkdown = React.memo(Markdown, markdownPropsEqual)
 MemoizedMarkdown.displayName = 'MemoizedMarkdown'
 
 // Re-export for convenience

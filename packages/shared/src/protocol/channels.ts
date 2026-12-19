@@ -110,6 +110,8 @@ export const RPC_CHANNELS = {
     READ: 'file:read',
     READ_DATA_URL: 'file:readDataUrl',
     READ_PREVIEW_DATA_URL: 'file:readPreviewDataUrl',
+    /** Bounded inline preview (JPEG or PNG, default 720 px, clamped 64-1280) with source dimensions; see ImagePreviewResult */
+    READ_IMAGE_PREVIEW: 'file:readImagePreview',
     READ_BINARY: 'file:readBinary',
     OPEN_DIALOG: 'file:openDialog',
     READ_ATTACHMENT: 'file:readAttachment',

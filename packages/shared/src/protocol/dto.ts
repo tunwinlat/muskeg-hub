@@ -660,6 +660,26 @@ export interface CredentialResponse {
 }
 
 // ---------------------------------------------------------------------------
+// Inline image preview (file:readImagePreview)
+// ---------------------------------------------------------------------------
+
+/**
+ * Result of `file:readImagePreview`: a bounded copy of an image for inline display.
+ * `width`/`height` are the preview's own size; `sourceWidth`/`sourceHeight` are the original's, so the
+ * renderer can reserve the aspect ratio before the data URL decodes.
+ */
+export interface ImagePreviewResult {
+  /** `data:{mime};base64,...` of the preview (never upscaled) */
+  dataUrl: string
+  /** `image/jpeg` or `image/png`, or the source's own type when its bytes were returned as they are */
+  mime: string
+  width: number
+  height: number
+  sourceWidth: number
+  sourceHeight: number
+}
+
+// ---------------------------------------------------------------------------
 // Directory browsing types (remote mode)
 // ---------------------------------------------------------------------------
 

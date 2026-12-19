@@ -1,0 +1,140 @@
+import { afterAll, describe, expect, it } from 'bun:test'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import sharp, { type Sharp } from 'sharp'
+import { createHeadlessPlatform } from '../runtime/platform-headless'
+import {
+  IMAGE_PREVIEW_DEFAULT_SIZE,
+  IMAGE_PREVIEW_MAX_SIZE,
+  IMAGE_PREVIEW_MIN_SIZE,
+  buildImagePreview,
+  clampImagePreviewSize,
+} from './image-preview'
+
+const dir = mkdtempSync(join(tmpdir(), 'image-preview-'))
+afterAll(() => rmSync(dir, { recursive: true, force: true }))
+const processor = createHeadlessPlatform().imageProcessor
+
+/** Pseudo-random pixels so the files are not trivially compressible. */
+function noise(width: number, height: number, channels: 3 | 4): Buffer {
+  const data = Buffer.alloc(width * height * channels)
+  let seed = 12345
+  for (let i = 0; i < data.length; i++) {
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff
+    data[i] = seed >> 16
+  }
+  return data
+}
+
+async function write(name: string, image: Sharp): Promise<string> {
+  const path = join(dir, name)
+  writeFileSync(path, await image.toBuffer())
+  return path
+}
+
+const decode = (dataUrl: string) => Buffer.from(dataUrl.slice(dataUrl.indexOf(',') + 1), 'base64')
+
+describe('clampImagePreviewSize', () => {
+  it('defaults, and snaps up to the fixed steps 64/256/720/1280', () => {
+    expect(clampImagePreviewSize(undefined)).toBe(IMAGE_PREVIEW_DEFAULT_SIZE)
+    expect(clampImagePreviewSize(NaN)).toBe(IMAGE_PREVIEW_DEFAULT_SIZE)
+    expect(clampImagePreviewSize('900')).toBe(IMAGE_PREVIEW_DEFAULT_SIZE)
+    expect(clampImagePreviewSize(1)).toBe(IMAGE_PREVIEW_MIN_SIZE)
+    expect(clampImagePreviewSize(-500)).toBe(IMAGE_PREVIEW_MIN_SIZE)
+    expect(clampImagePreviewSize(1_000_000)).toBe(IMAGE_PREVIEW_MAX_SIZE)
+    expect(clampImagePreviewSize(Infinity)).toBe(IMAGE_PREVIEW_DEFAULT_SIZE)
+    expect(clampImagePreviewSize(64)).toBe(64)
+    expect(clampImagePreviewSize(65)).toBe(256)
+    expect(clampImagePreviewSize(256)).toBe(256)
+    expect(clampImagePreviewSize(300.9)).toBe(720)
+    expect(clampImagePreviewSize(721)).toBe(1280)
+    expect(clampImagePreviewSize(1280)).toBe(1280)
+    // Every size a client can send lands on one of four values, so it can't vary the cache key
+    const seen = new Set<number>()
+    for (let n = 0; n <= 3000; n++) seen.add(clampImagePreviewSize(n))
+    expect([...seen].sort((a, b) => a - b)).toEqual([64, 256, 720, 1280])
+  })
+})
+
+describe('buildImagePreview', () => {
+  it('downscales a large opaque PNG to JPEG within maxSize, keeping the aspect ratio and the source size', async () => {
+    const path = await write('big-opaque.png', sharp(noise(1600, 900, 3), { raw: { width: 1600, height: 900, channels: 3 } }).png())
+    const result = await buildImagePreview(path, 720, processor)
+    expect(result.mime).toBe('image/jpeg')
+    expect(result.dataUrl.startsWith('data:image/jpeg;base64,')).toBe(true)
+    expect(result.sourceWidth).toBe(1600)
+    expect(result.sourceHeight).toBe(900)
+    expect(result.width).toBe(720)
+    expect(Math.abs(result.height - 405)).toBeLessThanOrEqual(1)
+    const meta = await sharp(decode(result.dataUrl)).metadata()
+    expect(meta.format).toBe('jpeg')
+    expect([meta.width, meta.height]).toEqual([result.width, result.height])
+  })
+
+  it('keeps transparency by encoding a PNG with alpha as PNG', async () => {
+    const rgba = noise(1000, 800, 4)
+    for (let i = 3; i < rgba.length; i += 4) rgba[i] = i % 8 === 3 ? 0 : 255
+    const path = await write('alpha.png', sharp(rgba, { raw: { width: 1000, height: 800, channels: 4 } }).png())
+    const result = await buildImagePreview(path, 500, processor)
+    expect(result.mime).toBe('image/png')
+    const meta = await sharp(decode(result.dataUrl)).metadata()
+    expect(meta.format).toBe('png')
+    expect(meta.hasAlpha).toBe(true)
+    expect(Math.max(result.width, result.height)).toBe(500)
+  })
+
+  it('encodes a JPEG source as JPEG', async () => {
+    const path = await write('photo.jpg', sharp(noise(1200, 1200, 3), { raw: { width: 1200, height: 1200, channels: 3 } }).jpeg({ quality: 95 }))
+    const result = await buildImagePreview(path, 300, processor)
+    expect(result.mime).toBe('image/jpeg')
+    expect([result.width, result.height]).toEqual([300, 300])
+  })
+
+  it('never upscales: a source smaller than maxSize keeps its own size', async () => {
+    // Large file for its size so it is re-encoded rather than passed through
+    const path = await write('small-noisy.png', sharp(noise(400, 300, 4), { raw: { width: 400, height: 300, channels: 4 } }).png())
+    const result = await buildImagePreview(path, 1280, processor)
+    expect([result.width, result.height]).toEqual([400, 300])
+    expect([result.sourceWidth, result.sourceHeight]).toEqual([400, 300])
+  })
+
+  it('returns the original bytes for a small image that fits', async () => {
+    const path = await write('tiny.png', sharp({ create: { width: 32, height: 32, channels: 4, background: { r: 255, g: 0, b: 0, alpha: 0.5 } } }).png())
+    const original = Buffer.from(await Bun.file(path).arrayBuffer())
+    const result = await buildImagePreview(path, 720, processor)
+    expect(result.mime).toBe('image/png')
+    expect(decode(result.dataUrl).equals(original)).toBe(true)
+    expect([result.width, result.height]).toEqual([32, 32])
+  })
+
+  it('returns the original when it is smaller than the re-encoded copy', async () => {
+    // A flat 600x600 opaque PNG is a few KB; JPEG at q80 is not smaller than it, so the file wins
+    const path = await write('flat.png', sharp({ create: { width: 600, height: 600, channels: 3, background: '#336699' } }).png({ compressionLevel: 9 }))
+    const original = Buffer.from(await Bun.file(path).arrayBuffer())
+    const result = await buildImagePreview(path, 720, processor)
+    expect(decode(result.dataUrl).length).toBeLessThanOrEqual(original.length)
+    expect([result.width, result.height]).toEqual([600, 600])
+  })
+
+  it('is much smaller than the source for a big image', async () => {
+    const path = await write('huge.png', sharp(noise(2400, 1600, 3), { raw: { width: 2400, height: 1600, channels: 3 } }).png())
+    const sourceBytes = Buffer.from(await Bun.file(path).arrayBuffer()).length
+    const result = await buildImagePreview(path, 720, processor)
+    expect(result.dataUrl.length).toBeLessThan(sourceBytes / 5)
+  })
+
+  it('rejects input that is not an image, cleanly', async () => {
+    const text = join(dir, 'notes.txt')
+    writeFileSync(text, 'not an image at all')
+    await expect(buildImagePreview(text, 720, processor)).rejects.toThrow('Not a valid image')
+    const fake = join(dir, 'fake.png')
+    writeFileSync(fake, Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('garbage')]))
+    await expect(buildImagePreview(fake, 720, processor)).rejects.toThrow()
+  })
+
+  it('rejects a directory and a missing file', async () => {
+    await expect(buildImagePreview(dir, 720, processor)).rejects.toThrow('Not a file')
+    await expect(buildImagePreview(join(dir, 'missing.png'), 720, processor)).rejects.toThrow()
+  })
+})

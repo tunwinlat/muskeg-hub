@@ -63,7 +63,8 @@ import {
   type BackgroundTask,
 } from '@/atoms/sessions'
 import { isPrivateLockedError, isPrivateUnlockedFor, privateUnlockedWorkspacesAtom, withoutWorkspaces } from '@/atoms/private-sessions'
-import { fileDataUrlLoader, rethrowReportingPrivateLock, setPrivateLockedFileHandler } from '@/lib/file-loaders'
+import { buildSendAttachments } from '@/lib/send-attachments'
+import { fileDataUrlLoader, loadInlineImage, rethrowReportingPrivateLock, setPrivateLockedFileHandler } from '@/lib/file-loaders'
 import { sourcesAtom } from '@/atoms/sources'
 import { skillsAtom } from '@/atoms/skills'
 import {
@@ -1502,28 +1503,11 @@ export default function App() {
         // - Others: Use original FileAttachment
         // - All: Include storedPath so agent knows where files are stored
         // - Resized images: Use resizedBase64 instead of original large base64
-        processedAttachments = await Promise.all(
-          successfulAttachments.map(async (att, i) => {
-            const stored = storedAttachments?.[i]
-            if (!stored) {
-              console.error(`Missing stored attachment at index ${i}`)
-              return att // Fall back to original
-            }
-            // Include storedPath and markdownPath for all attachment types
-            // Agent will use Read tool to access text/office files via these paths
-            // If image was resized/normalized, use the stored base64 + mimeType for Claude API
-            return {
-              ...att,
-              storedPath: stored.storedPath,
-              markdownPath: stored.markdownPath,
-              // Reflect any server-side normalization (e.g. HEIC/HEIF → JPEG) so the
-              // model receives a supported media type instead of silently dropping the image.
-              mimeType: stored.mimeType,
-              // Use resized/normalized base64 when the store produced one
-              base64: stored.resizedBase64 ?? att.base64,
-            }
-          })
-        )
+        // The stored copies lose resizedBase64 here (it is only model input), so the optimistic
+        // message and the payload below stay small
+        const built = buildSendAttachments(successfulAttachments, storedAttachments)
+        processedAttachments = built.modelInput
+        storedAttachments = built.stored
       }
 
       // Step 3: Extract badges from mentions (sources/skills) with embedded icons
@@ -2128,6 +2112,8 @@ export default function App() {
     // Read file as data URL (used by image-preview blocks)
     // Cached, deduped and limited to a few reads at a time; PRIVATE_LOCKED locks Private here (#101)
     onReadFileDataUrl: (path: string) => fileDataUrlLoader.load(path),
+    // Inline transcript images: bounded preview for raster files, full-size fallback
+    onReadInlineImage: loadInlineImage,
     // Read file as binary Uint8Array (used by PDF preview blocks)
     onReadFileBinary: (path: string) => window.electronAPI.readFileBinary(path).catch(rethrowReportingPrivateLock),
     // Reveal a file in the system file manager (Finder on macOS, Explorer on Windows, etc.)

@@ -329,6 +329,27 @@ describe('other session reads', () => {
     expect(imageCalls).toHaveLength(1)
   })
 
+  it('inline image previews: a locked connection is refused even when an unlocked one just cached the same file (guard before cache)', async () => {
+    const { call, locked, imageCalls, sessions, advance } = unlockedHarness()
+    const pic = join(sessions.get('priv')!.sessionFolderPath as string, 'inline.bmp')
+    // The pixel cap reads the real header before the (mocked) processor runs: a minimal 4x4 BMP header
+    // (BMP is re-encoded rather than passed through, so the mocked processor's output is what returns)
+    const header = Buffer.alloc(54)
+    header.write('BM', 0, 'latin1'); header.writeUInt32LE(40, 14); header.writeInt32LE(4, 18); header.writeInt32LE(4, 22)
+    writeFileSync(pic, header)
+    const preview = await call(UNLOCKED, RPC_CHANNELS.file.READ_IMAGE_PREVIEW, pic) as { dataUrl: string; sourceWidth: number }
+    expect(preview.dataUrl).toBe(`data:image/png;base64,${Buffer.from('PIXELS').toString('base64')}`)
+    expect(preview.sourceWidth).toBe(8)
+    expect(await call(UNLOCKED, RPC_CHANNELS.file.READ_IMAGE_PREVIEW, pic)).toEqual(preview)
+    expect(imageCalls).toHaveLength(1) // second request served from the cache
+    await locked(call(LOCKED, RPC_CHANNELS.file.READ_IMAGE_PREVIEW, pic))
+    await locked(call(LOCKED, RPC_CHANNELS.file.READ_IMAGE_PREVIEW, pic, 1280))
+    // The unlock lapsing makes the same, now-cached, request refused too
+    advance(PRIVATE_UNLOCK_TTL_MS)
+    await locked(call(UNLOCKED, RPC_CHANNELS.file.READ_IMAGE_PREVIEW, pic))
+    expect(imageCalls).toHaveLength(1)
+  })
+
   it('file read debug log carries the extension, a keyed path id, size and timing, and a refused read logs nothing (#104)', async () => {
     const { call, locked, debugLogs, sessions } = unlockedHarness()
     const folderPath = sessions.get('priv')!.sessionFolderPath as string

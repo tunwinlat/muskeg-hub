@@ -2,7 +2,11 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
 import {
   clearFileLoaderCaches,
   fileDataUrlLoader,
+  isPreviewableRaster,
   loadFilePreviewDataUrl,
+  loadImagePreview,
+  isImageTooLargeError,
+  loadInlineImage,
   rethrowReportingPrivateLock,
   setPrivateLockedFileHandler,
 } from '../file-loaders'
@@ -14,13 +18,21 @@ describe('file-loaders', () => {
   let calls: string[]
   let reported: number
   let failWith: Error | null
+  let previewFailWith: Error | null
 
   beforeEach(() => {
     calls = []
     reported = 0
     failWith = null
+    previewFailWith = null
     g.window = {
       electronAPI: {
+        readImagePreview: async (path: string, size: number) => {
+          calls.push(`inline:${size}:${path}`)
+          if (previewFailWith) throw previewFailWith
+          if (failWith) throw failWith
+          return { dataUrl: `data:inline:${path}`, mime: 'image/jpeg', width: 720, height: 360, sourceWidth: 2880, sourceHeight: 1440 }
+        },
         readFileDataUrl: async (path: string) => {
           calls.push(`full:${path}`)
           if (failWith) throw failWith
@@ -84,5 +96,113 @@ describe('file-loaders', () => {
     // message-only form (contextBridge drops .code)
     expect(() => rethrowReportingPrivateLock(new Error('PRIVATE_LOCKED: x'))).toThrow()
     expect(reported).toBe(2)
+  })
+
+  describe('inline images', () => {
+    it('isPreviewableRaster: png/jpg/jpeg/webp/bmp/avif only, any case; SVG and GIF stay on the full path', () => {
+      for (const ext of ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'avif', 'PNG', 'JpEg']) {
+        expect(isPreviewableRaster(`/s/a.${ext}`)).toBe(true)
+      }
+      for (const name of ['/s/a.svg', '/s/a.gif', '/s/a.pdf', '/s/png', '/s/a.png.txt', '/s/a.heic']) {
+        expect(isPreviewableRaster(name)).toBe(false)
+      }
+    })
+
+    it('reads a raster through the preview channel at 720 px and reports the source ratio', async () => {
+      const image = await loadInlineImage('/s/shot.png')
+      expect(image).toEqual({ dataUrl: 'data:inline:/s/shot.png', ratio: 2, isPreview: true })
+      expect(calls).toEqual(['inline:720:/s/shot.png'])
+    })
+
+    it('caches previews (and keeps sizes apart), so a re-mounted block does not hit the server', async () => {
+      await loadInlineImage('/s/shot.png')
+      await loadInlineImage('/s/shot.png')
+      await loadImagePreview('/s/shot.png', 256)
+      await loadImagePreview('/s/shot.png', 256)
+      expect(calls).toEqual(['inline:720:/s/shot.png', 'inline:256:/s/shot.png'])
+    })
+
+    it('keeps SVG and GIF on the full-size path', async () => {
+      expect(await loadInlineImage('/s/a.svg')).toEqual({ dataUrl: 'data:full:/s/a.svg', isPreview: false })
+      expect(await loadInlineImage('/s/a.gif')).toEqual({ dataUrl: 'data:full:/s/a.gif', isPreview: false })
+      expect(calls).toEqual(['full:/s/a.svg', 'full:/s/a.gif'])
+    })
+
+    it('falls back to the full-size read when the preview call fails (older server)', async () => {
+      previewFailWith = new Error('Unknown channel: file:readImagePreview')
+      const image = await loadInlineImage('/s/shot.png')
+      expect(image).toEqual({ dataUrl: 'data:full:/s/shot.png', isPreview: false })
+      expect(calls).toEqual(['inline:720:/s/shot.png', 'full:/s/shot.png'])
+      expect(reported).toBe(0)
+    })
+
+    it('falls back when the preview reply is malformed', async () => {
+      g.window = {
+        electronAPI: {
+          readImagePreview: async () => ({ mime: 'image/png' }),
+          readFileDataUrl: async (path: string) => `data:full:${path}`,
+        },
+      }
+      expect((await loadInlineImage('/s/shot.png')).isPreview).toBe(false)
+    })
+
+    it('does not retry a PRIVATE_LOCKED refusal with a full-size read, and reports it once', async () => {
+      previewFailWith = locked()
+      await expect(loadInlineImage('/s/shot.png')).rejects.toThrow('PRIVATE_LOCKED')
+      expect(calls).toEqual(['inline:720:/s/shot.png'])
+      expect(reported).toBe(1)
+    })
+
+    it('IMAGE_TOO_LARGE (by code) yields a placeholder result and never reads the full-size image', async () => {
+      previewFailWith = Object.assign(new Error('too big'), { code: 'IMAGE_TOO_LARGE' })
+      const image = await loadInlineImage('/s/huge.png')
+      expect(image).toEqual({ dataUrl: '', isPreview: true, tooLarge: true })
+      expect(calls).toEqual(['inline:720:/s/huge.png'])
+      expect(reported).toBe(0)
+    })
+
+    it('IMAGE_TOO_LARGE (message only, as over the contextBridge) is detected too', async () => {
+      previewFailWith = new Error('IMAGE_TOO_LARGE: 12000x9000 exceeds 40 MP')
+      expect((await loadInlineImage('/s/huge.jpg')).tooLarge).toBe(true)
+      expect(calls).toEqual(['inline:720:/s/huge.jpg'])
+    })
+
+    it('isImageTooLargeError matches the code or the message token, nothing else', () => {
+      expect(isImageTooLargeError(Object.assign(new Error('x'), { code: 'IMAGE_TOO_LARGE' }))).toBe(true)
+      expect(isImageTooLargeError(new Error('IMAGE_TOO_LARGE: x'))).toBe(true)
+      expect(isImageTooLargeError(new Error('NOT_IMAGE_TOO_LARGE_AT_ALL'))).toBe(false)
+      expect(isImageTooLargeError(new Error('boom'))).toBe(false)
+      expect(isImageTooLargeError(null)).toBe(false)
+    })
+
+    it('types outside the raster allowlist (SVG, TIFF, ICO) never use the preview channel', async () => {
+      for (const name of ['/s/a.svg', '/s/a.tif', '/s/a.tiff', '/s/a.ico']) {
+        expect((await loadInlineImage(name)).isPreview).toBe(false)
+      }
+      expect(calls.every((c) => c.startsWith('full:'))).toBe(true)
+    })
+
+    it('rejects when both the preview and the full-size read fail', async () => {
+      previewFailWith = new Error('boom')
+      failWith = new Error('ENOENT: no such file')
+      await expect(loadInlineImage('/s/gone.png')).rejects.toThrow('ENOENT')
+    })
+
+    it('clearFileLoaderCaches (Private lock) drops cached previews too', async () => {
+      await loadInlineImage('/s/shot.png')
+      clearFileLoaderCaches()
+      await loadInlineImage('/s/shot.png')
+      expect(calls).toEqual(['inline:720:/s/shot.png', 'inline:720:/s/shot.png'])
+    })
+
+    it('a lock refusal from the preview loader clears the cached previews', async () => {
+      await loadInlineImage('/s/keep.png')
+      previewFailWith = locked()
+      await expect(loadInlineImage('/s/other.png')).rejects.toThrow('PRIVATE_LOCKED')
+      previewFailWith = null
+      calls.length = 0
+      await loadInlineImage('/s/keep.png')
+      expect(calls).toEqual(['inline:720:/s/keep.png'])
+    })
   })
 })

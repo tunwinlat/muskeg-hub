@@ -20,6 +20,7 @@ import { safeJsonParse } from '../utils/files.ts';
 import { withTimeout } from '../utils/async.ts';
 import { atomicWriteFileSyncDurable, beginAtomicWrite, replaceFile, syncFile } from '../utils/atomic-replace.ts';
 import { pickSessionFields } from './utils.ts';
+import { stripResizedBase64InPlace } from './strip-resized-base64.ts';
 
 /**
  * Per-file backstop timeout for an async session-header read. Resident 8 KiB
@@ -563,7 +564,8 @@ function parseMessagesResilient(lines: string[]): StoredMessage[] {
   const messages: StoredMessage[] = [];
   for (const line of lines) {
     try {
-      messages.push(JSON.parse(line) as StoredMessage);
+      // Files written before `resizedBase64` was dropped still carry it; nothing reads it (see strip-resized-base64.ts)
+      messages.push(stripResizedBase64InPlace(JSON.parse(line) as StoredMessage));
     } catch {
       // Corrupted/truncated line (likely from a crash during write).
       // Skip it and continue — losing one message is better than losing all.

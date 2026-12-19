@@ -11,6 +11,8 @@ import {
   refreshSessionsMetadataAtom,
   initializeSessionsAtom,
   replaceLoadedSessionAtom,
+  updateSessionAtom,
+  sessionMetaEqual,
 } from '../sessions'
 
 function msg(id: string, role: Message['role'] = 'user'): Message {
@@ -261,5 +263,59 @@ describe('refreshSessionsMetadataAtom', () => {
 
     // IDs are set
     expect(store.get(sessionIdsAtom)).toHaveLength(2)
+  })
+})
+
+describe('updateSessionAtom meta writes', () => {
+  it('does not replace the meta map or the meta object when only message content changed (streamed delta)', () => {
+    const store = createStore()
+    store.set(replaceLoadedSessionAtom, makeSession({ id: 's1', messages: [msg('m1'), msg('m2', 'assistant')] }))
+    const mapBefore = store.get(sessionMetaMapAtom)
+    const metaBefore = mapBefore.get('s1')
+
+    let metaWrites = 0
+    const unsubscribe = store.sub(sessionMetaMapAtom, () => { metaWrites++ })
+    store.set(updateSessionAtom, 's1', (prev) => {
+      const messages = [...prev!.messages]
+      messages[1] = { ...messages[1]!, content: 'content:m2 and more streamed text' }
+      return { ...prev!, messages }
+    })
+    unsubscribe()
+
+    expect(metaWrites).toBe(0)
+    expect(store.get(sessionMetaMapAtom)).toBe(mapBefore)
+    expect(store.get(sessionMetaMapAtom).get('s1')).toBe(metaBefore)
+    expect(store.get(sessionAtomFamily('s1'))?.messages[1]?.content).toContain('streamed text')
+  })
+
+  it('still updates the meta when a listed field changes', () => {
+    const store = createStore()
+    store.set(replaceLoadedSessionAtom, makeSession({ id: 's1', messages: [msg('m1')] }))
+    const mapBefore = store.get(sessionMetaMapAtom)
+
+    store.set(updateSessionAtom, 's1', (prev) => ({ ...prev!, name: 'Renamed' }))
+    expect(store.get(sessionMetaMapAtom)).not.toBe(mapBefore)
+    expect(store.get(sessionMetaMapAtom).get('s1')?.name).toBe('Renamed')
+
+    // a new message changes messageCount
+    const mapRenamed = store.get(sessionMetaMapAtom)
+    store.set(updateSessionAtom, 's1', (prev) => ({ ...prev!, messages: [...prev!.messages, msg('m2', 'assistant')] }))
+    expect(store.get(sessionMetaMapAtom)).not.toBe(mapRenamed)
+    expect(store.get(sessionMetaMapAtom).get('s1')?.messageCount).toBe(2)
+  })
+
+  it('creates the meta entry for a session that has none yet', () => {
+    const store = createStore()
+    store.set(updateSessionAtom, 'fresh', () => makeSession({ id: 'fresh', messages: [msg('m1')] }))
+    expect(store.get(sessionMetaMapAtom).get('fresh')?.messageCount).toBe(1)
+  })
+
+  it('sessionMetaEqual compares keys shallowly', () => {
+    const labels = ['a']
+    const a = { id: 'x', labels } as never
+    expect(sessionMetaEqual(a, { id: 'x', labels } as never)).toBe(true)
+    expect(sessionMetaEqual(a, { id: 'x', labels: ['a'] } as never)).toBe(false)
+    expect(sessionMetaEqual(a, { id: 'x' } as never)).toBe(false)
+    expect(sessionMetaEqual(a, { id: 'x', labels, extra: 1 } as never)).toBe(false)
   })
 })

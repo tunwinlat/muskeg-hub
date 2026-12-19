@@ -163,6 +163,19 @@ export function extractSessionMeta(session: Session): SessionMeta {
   } as SessionMeta
 }
 
+/** Shallow equality of two session metas (own keys compared with Object.is). */
+export function sessionMetaEqual(a: SessionMeta, b: SessionMeta): boolean {
+  if (a === b) return true
+  const aRecord = a as unknown as Record<string, unknown>
+  const bRecord = b as unknown as Record<string, unknown>
+  const aKeys = Object.keys(aRecord)
+  if (aKeys.length !== Object.keys(bRecord).length) return false
+  for (const key of aKeys) {
+    if (!Object.prototype.hasOwnProperty.call(bRecord, key) || !Object.is(aRecord[key], bRecord[key])) return false
+  }
+  return true
+}
+
 /**
  * Atom family for individual session state
  * Each session gets its own atom - updates are isolated
@@ -226,9 +239,16 @@ export const updateSessionAtom = atom(
     // Also update metadata if session exists
     if (newSession) {
       const metaMap = get(sessionMetaMapAtom)
-      const newMetaMap = new Map(metaMap)
-      newMetaMap.set(sessionId, extractSessionMeta(newSession))
-      set(sessionMetaMapAtom, newMetaMap)
+      const nextMeta = extractSessionMeta(newSession)
+      const existingMeta = metaMap.get(sessionId)
+      // A streamed text delta changes only `messages`, which the meta leaves out. Writing an
+      // equal meta anyway replaced the map and the session's meta object on every delta and
+      // re-rendered the whole session list each time.
+      if (!existingMeta || !sessionMetaEqual(existingMeta, nextMeta)) {
+        const newMetaMap = new Map(metaMap)
+        newMetaMap.set(sessionId, nextMeta)
+        set(sessionMetaMapAtom, newMetaMap)
+      }
     }
   }
 )

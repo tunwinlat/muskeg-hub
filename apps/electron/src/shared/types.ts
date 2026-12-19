@@ -404,6 +404,8 @@ export interface ElectronAPI {
   readFileDataUrl(path: string): Promise<string>
   /** Read an image file as a size-bounded preview data URL for lightweight thumbnail rendering. */
   readFilePreviewDataUrl(path: string, maxSize?: number): Promise<string>
+  /** Read an image as a bounded inline preview (default 720 px) with its source dimensions. */
+  readImagePreview(path: string, maxSize?: number): Promise<import('@craft-agent/shared/protocol').ImagePreviewResult>
   openFileDialog(): Promise<string[]>
   readFileAttachment(path: string): Promise<FileAttachment | null>
   /** Re-read a user-attached file by absolute path (bypasses workspace-dir validation).
