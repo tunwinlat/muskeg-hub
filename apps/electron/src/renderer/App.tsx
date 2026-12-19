@@ -2130,6 +2130,8 @@ export default function App() {
     },
     // Platform-specific file manager name for UI labels
     fileManagerName: getFileManagerName(),
+    // The desktop CSP has no remote media-src: video links open in the system browser. The Web UI plays them inline.
+    playRemoteMediaInline: isWebUI,
     // Hide/show macOS traffic lights when fullscreen overlays are open
     onSetTrafficLightsVisible: (visible: boolean) => {
       window.electronAPI.setTrafficLightsVisible(visible)
