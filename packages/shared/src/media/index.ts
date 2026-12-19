@@ -6,7 +6,8 @@ export {
   sniffInputImageType, type MediaInputOptions,
 } from './store.ts';
 export {
-  connectionsWithMedia, describeMediaModels, hasMediaModels, mediaApiFor, mediaChoices, resolveMediaConnection, sanitizeMediaSelection,
+  connectionsWithMedia, defaultMediaBaseUrl, describeMediaModels, hasMediaModels, invalidateMediaToolCaches, loadMediaConfig, mediaApiFor, mediaChoices, pruneStaleMediaSelection,
+  resolveMediaConnection, sanitizeMediaSelection,
   runEditImage, runGenerateImage, runGenerateVideo,
-  type MediaTaskContext, type MediaToolResult,
+  type MediaConfigSnapshot, type MediaTaskContext, type MediaToolResult,
 } from './service.ts';

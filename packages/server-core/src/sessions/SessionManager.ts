@@ -108,7 +108,7 @@ import { getToolIconsDir, getMiniModel } from '@craft-agent/shared/config'
 import { getDefaultSummarizationModel } from '@craft-agent/shared/config/models'
 import type { SummarizeCallback } from '@craft-agent/shared/sources'
 import { type ThinkingLevel, DEFAULT_THINKING_LEVEL, normalizeThinkingLevel } from '@craft-agent/shared/agent/thinking-levels'
-import { MEDIA_ROLES, mediaChoices, sanitizeMediaSelection, type MediaModelChoice, type MediaRole, type MediaRoleChoices, type MediaSelection } from '@craft-agent/shared/media'
+import { MEDIA_ROLES, loadMediaConfig, mediaChoices, pruneStaleMediaSelection, sanitizeMediaSelection, type MediaModelChoice, type MediaRole, type MediaRoleChoices, type MediaSelection } from '@craft-agent/shared/media'
 import { evaluateAutoLabels, autoLabelMatchToEntry, newAutoLabelEntries, type AutoLabelMatch } from '@craft-agent/shared/labels/auto'
 import { evaluateSemanticLabelsForMessage } from '../decisions/semantic-labels'
 import { classifyTurnOutcome, TURN_OUTCOME_ATTENTION_STATUS } from '../decisions/turn-outcome'
@@ -11013,7 +11013,24 @@ export class SessionManager implements ISessionManager {
   getSessionMediaChoices(sessionId: string): MediaRoleChoices[] {
     const managed = this.sessions.get(sessionId)
     if (!managed) throw new Error(`Session ${sessionId} not found`)
-    return mediaChoices(managed.llmConnection, managed.mediaSelection)
+    const cfg = loadMediaConfig()
+    this.dropStaleMediaChoices(managed, cfg)
+    return mediaChoices(managed.llmConnection, managed.mediaSelection, cfg)
+  }
+
+  /**
+   * Clear picker choices whose model or connection is gone. The picker shows those roles as Automatic
+   * and the media tools use Automatic for them (resolveMediaConnection), so the stored choice is only
+   * noise; clearing it keeps a model that is added back later from silently becoming the choice again.
+   * Memory only: a read must not write the session file (the next explicit pick persists it).
+   */
+  private dropStaleMediaChoices(managed: ManagedSession, cfg = loadMediaConfig()): void {
+    // No connections at all may be a config that could not be read: never clear choices on that.
+    if (cfg.connections.length === 0) return
+    const { selection, stale } = pruneStaleMediaSelection(managed.mediaSelection, cfg)
+    if (!stale.length) return
+    managed.mediaSelection = selection
+    sessionLog.info(`Session ${managed.id}: cleared media choices that are no longer set up: ${stale.map(s => `${s.role}=${s.choice.connection}/${s.choice.model}`).join(', ')}`)
   }
 
   /**
@@ -11024,9 +11041,11 @@ export class SessionManager implements ISessionManager {
     const managed = this.sessions.get(sessionId)
     if (!managed) throw new Error(`Session ${sessionId} not found`)
     if (!MEDIA_ROLES.includes(role)) throw new Error(`Unknown media role: ${String(role)}`)
+    const cfg = loadMediaConfig()
+    this.dropStaleMediaChoices(managed, cfg)
     const next: Record<string, MediaModelChoice> = { ...(managed.mediaSelection ?? {}) }
     if (choice) {
-      const available = mediaChoices(managed.llmConnection, managed.mediaSelection)
+      const available = mediaChoices(managed.llmConnection, managed.mediaSelection, cfg)
         .find(r => r.role === role)?.options
         .some(o => o.connection === choice.connection && o.model === choice.model)
       if (!available) throw new Error(`${choice.model} is not set up for ${role} on ${choice.connection}`)
@@ -11037,7 +11056,7 @@ export class SessionManager implements ISessionManager {
     managed.mediaSelection = sanitizeMediaSelection(next)
     sessionLog.info(`Session ${sessionId}: media model for ${role} set to ${choice ? `${choice.connection}/${choice.model}` : 'automatic'}`)
     this.persistSession(managed)
-    return mediaChoices(managed.llmConnection, managed.mediaSelection)
+    return mediaChoices(managed.llmConnection, managed.mediaSelection, cfg)
   }
 
   /**
