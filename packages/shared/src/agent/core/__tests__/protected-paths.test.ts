@@ -3,7 +3,8 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  CONFIG_DIR_KNOWN_PROTECTED_ENTRIES, getProtectedReadPaths, isProtectedReadPath, resolveThroughExistingAncestor,
+  CONFIG_DIR_KNOWN_PROTECTED_ENTRIES, getProtectedReadPaths, hasWindowsShortName, isAmbiguousWindowsReadPath,
+  isProtectedReadPath, resolveThroughExistingAncestor,
 } from '../protected-paths.ts';
 
 // A disposable config dir laid out like a real one (dummy files only).
@@ -200,5 +201,96 @@ describe('an active config dir nested inside an extra (default) config dir', () 
     expect(paths).not.toContain(active);
     expect(paths).toContain(join(extra, 'config.json'));
     expect(isProtectedReadPath(join(active, 'workspaces/ws/sessions/s1/plans/p.md'), paths)).toBe(false);
+  });
+});
+
+describe('protected Windows reads', () => {
+  const cwd = String.raw`C:\Users\Example Account`;
+  const secret = String.raw`C:\Users\Example Account\.craft-agent\config.json`;
+  const short = String.raw`C:\Users\EXAMPL~1\CRAFTA~1\CONFIG~1.JSO`;
+  const doc = String.raw`C:\Users\Example Account\.craft-agent\docs\readme.md`;
+  const shortDoc = String.raw`C:\Users\EXAMPL~1\CRAFTA~1\docs\readme.md`;
+  const paths = [secret];
+  const options = {
+    platform: 'win32' as const,
+    cwd,
+    resolvePhysical: (path: string) => ({ path, opaque: false }),
+  };
+
+  it.each([
+    String.raw`c:\users\EXAMPLE ACCOUNT\.Craft-Agent\CONFIG.JSON`,
+    String.raw`C:/Users/Example Account\.craft-agent/CONFIG.JSON`,
+    String.raw`C:\Users\Example Account\.craft-agent\CONFIG.JSON~`,
+    String.raw`\\?\C:\Users\Example Account\.craft-agent\config.json`,
+    String.raw`\\.\C:\Users\Example Account\.craft-agent\config.json`,
+    String.raw`\\localhost\C$\Users\Example Account\.craft-agent\config.json`,
+    String.raw`\\host\share\config.json`,
+    secret + '.',
+    secret + ' ',
+    secret + '::$DATA',
+    secret + ':alternate',
+  ])('refuses %s', spelling => {
+    expect(isProtectedReadPath(spelling, paths, options)).toBe(true);
+  });
+
+  it('compares expanded short names and fails closed when expansion is unavailable', () => {
+    const resolvePhysical = (path: string) => ({ path: path === short ? secret : doc, opaque: false });
+    expect(isProtectedReadPath(short, paths, { ...options, resolvePhysical })).toBe(true);
+    expect(isProtectedReadPath(short, paths, options)).toBe(true);
+    expect(isProtectedReadPath(shortDoc, paths, { ...options, resolvePhysical })).toBe(false);
+  });
+
+  it('allows ordinary drive paths and the same basename outside the protected root', () => {
+    expect(isProtectedReadPath(doc, paths, options)).toBe(false);
+    expect(isProtectedReadPath(String.raw`C:\Users\Example Account\project\config.json`, paths, options)).toBe(false);
+  });
+});
+
+describe('Windows spelling classifiers (#155)', () => {
+  const ambiguous = [
+    String.raw`\\?\C:\Users\Example Account\.craft-agent\config.json`, // extended-length prefix
+    String.raw`\\.\C:\Users\Example Account\.craft-agent\config.json`, // device namespace
+    String.raw`\\localhost\C$\Users\Example Account\.craft-agent\config.json`, // UNC administrative share
+    String.raw`\\host\share\file.txt`,
+    '//localhost/C$/Users/x/config.json', // UNC with forward slashes
+    String.raw`C:\Users\x\.craft-agent\config.json::$DATA`, // alternate data stream
+    String.raw`C:\Users\x\.craft-agent\config.json:stream`,
+    String.raw`C:\Users\x\.craft-agent\config.json.`, // Win32 trims trailing dots and spaces
+    String.raw`C:\Users\x\.craft-agent\config.json `,
+    String.raw`C:\Users\x\.craft-agent.\config.json`, // ... in a folder name too
+    String.raw`C:\Users\x\NUL`, // DOS devices
+    String.raw`C:\Users\x\con.txt`,
+    String.raw`C:/Users/x/COM1`,
+    String.raw`C:\Users\x\LPT3.log`,
+  ];
+
+  it.each(ambiguous)('flags %s', spelling => {
+    expect(isAmbiguousWindowsReadPath(spelling)).toBe(true);
+  });
+
+  it.each([
+    String.raw`C:\Users\Example Account\.craft-agent\docs\readme.md`,
+    'C:/Users/x/project/notes.txt', // forward slashes alone are fine
+    String.raw`C:\Users\x\project\..\other\file.txt`,
+    String.raw`d:\data\.hidden`,
+    String.raw`C:\Users\x\console.txt`, // starts like a device name, is not one
+    String.raw`C:\Users\x\config.json`,
+  ])('does not flag the ordinary path %s', spelling => {
+    expect(isAmbiguousWindowsReadPath(spelling)).toBe(false);
+  });
+
+  it('spots 8.3 short names anywhere in the path, and only those', () => {
+    expect(hasWindowsShortName(String.raw`C:\Users\EXAMPL~1\CRAFTA~1\CONFIG~1.JSO`)).toBe(true);
+    expect(hasWindowsShortName(String.raw`C:\Users\Example Account\CRAFTA~1\config.json`)).toBe(true);
+    expect(hasWindowsShortName('C:/Users/EXAMPL~2/file.txt')).toBe(true);
+    expect(hasWindowsShortName(String.raw`C:\Users\Example Account\.craft-agent\config.json`)).toBe(false);
+    expect(hasWindowsShortName(String.raw`C:\Users\x\backup~old\file.txt`)).toBe(false); // no digits after the tilde
+  });
+
+  it('folds case on macOS the same way, and not on Linux', () => {
+    const secret = '/Users/example/.craft-agent/config.json';
+    const options = { cwd: '/Users/example', resolvePhysical: (path: string) => ({ path, opaque: false }) };
+    expect(isProtectedReadPath('/USERS/Example/.CRAFT-AGENT/CONFIG.JSON', [secret], { ...options, platform: 'darwin' })).toBe(true);
+    expect(isProtectedReadPath('/USERS/Example/.CRAFT-AGENT/CONFIG.JSON', [secret], { ...options, platform: 'linux' })).toBe(false);
   });
 });

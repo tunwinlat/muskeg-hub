@@ -11,7 +11,7 @@
  * returned in its literal and its real (symlink-resolved) form.
  */
 import { readdirSync } from 'node:fs';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import pathModule, { isAbsolute, join, resolve, win32 } from 'node:path';
 import { resolvePhysical, resolvePhysicalPath, type PathCache } from './physical-path.ts';
 
 /** Top-level config-dir entries agents may read: workspaces (sessions, skills, sources), docs, UI config. */
@@ -148,7 +148,8 @@ export const PROTECTED_NAME_PREFIX_STEMS: readonly string[] = Object.freeze(['co
 const NAME_PREFIX_SEPARATORS = '.~-_';
 
 /** Whether `path` is, or lies under, `<dir of a stem>/<stem><separator><anything>` for a protected stem entry. */
-function isWithinProtectedNamePrefix(path: string, protectedPaths: readonly string[], caseInsensitive: boolean): boolean {
+function isWithinProtectedNamePrefix(path: string, protectedPaths: readonly string[], caseInsensitive: boolean, paths: typeof win32): boolean {
+  const { basename, dirname, relative, sep, isAbsolute } = paths;
   const fold = (v: string) => (caseInsensitive ? v.toLowerCase() : v);
   for (const entry of protectedPaths) {
     const stem = PROTECTED_NAME_PREFIX_STEMS.find(name => fold(basename(entry)) === fold(name));
@@ -162,7 +163,8 @@ function isWithinProtectedNamePrefix(path: string, protectedPaths: readonly stri
   return false;
 }
 
-function isWithin(path: string, root: string, caseInsensitive: boolean): boolean {
+function isWithin(path: string, root: string, caseInsensitive: boolean, paths: typeof win32 = pathModule): boolean {
+  const { relative, sep, isAbsolute } = paths;
   const a = caseInsensitive ? path.toLowerCase() : path;
   const b = caseInsensitive ? root.toLowerCase() : root;
   if (a === b) return true;
@@ -171,25 +173,47 @@ function isWithin(path: string, root: string, caseInsensitive: boolean): boolean
 }
 
 /**
- * Whether reading `path` would reach a protected path (or something inside one). `path` is checked
- * as written (resolved against the cwd) and through the real path of its nearest existing ancestor,
- * so symlinks and not-yet-existing names are covered. Case-insensitive on macOS and Windows.
+ * Device namespaces and UNC shares can name local files without their drive path. Reject them,
+ * alternate data streams, DOS devices and Win32's trimming aliases before any normalization.
+ */
+export function isAmbiguousWindowsReadPath(path: string): boolean {
+  const spelling = path.replaceAll('/', '\\');
+  const components = spelling.replace(/^[a-z]:/i, '').split('\\');
+  return spelling.startsWith('\\\\') || components.some(part =>
+    part.includes(':') ||
+    (part !== '.' && part !== '..' && /[. ]$/.test(part)) ||
+    /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(part),
+  );
+}
+
+/** A short name must resolve before it can be compared with the protected long names. */
+export function hasWindowsShortName(path: string): boolean {
+  return /(?:^|[\\/])[^\\/]*~\d+(?:\.[^\\/]*)?(?:[\\/]|$)/i.test(path);
+}
+
+/**
+ * Whether reading `path` would reach a protected path (or something inside one). Compare the
+ * literal spelling and the on-disk resolution. Case-insensitive on macOS and Windows.
  */
 export function isProtectedReadPath(
   path: string,
   protectedPaths: readonly string[],
-  options: { cwd?: string; platform?: NodeJS.Platform; cache?: PathCache } = {},
+  options: { cwd?: string; platform?: NodeJS.Platform; cache?: PathCache; resolvePhysical?: typeof resolvePhysical } = {},
 ): boolean {
   const platform = options.platform ?? process.platform;
   const caseInsensitive = platform === 'darwin' || platform === 'win32';
   const cwd = options.cwd ?? process.cwd();
-  const literal = resolve(cwd, path);
-  // Resolved on disk before `..` is applied: `/proc/self/cwd/../../x` and `<link>/../x` go where
-  // the kernel goes. A per-process path (`/proc/self/...`, `/dev/fd/...`) describes the server,
-  // not the agent's shell, so it cannot be judged: treated as protected.
-  const physical = resolvePhysical(path, { cwd, cache: options.cache });
-  if (physical.opaque) return true;
-  return protectedPaths.some(root => isWithin(literal, root, caseInsensitive) || isWithin(physical.path, root, caseInsensitive))
-    || isWithinProtectedNamePrefix(literal, protectedPaths, caseInsensitive)
-    || isWithinProtectedNamePrefix(physical.path, protectedPaths, caseInsensitive);
+  const windows = platform === 'win32';
+  const pathOps = windows ? win32 : pathModule;
+  if (windows && isAmbiguousWindowsReadPath(path)) return true;
+
+  const literal = pathOps.resolve(cwd, path);
+  const physical = (options.resolvePhysical ?? resolvePhysical)(path, { cwd, cache: options.cache });
+  // A per-process path describes the server, not the agent's shell. Reject unresolved aliases too.
+  if (physical.opaque || (windows && (isAmbiguousWindowsReadPath(physical.path) || hasWindowsShortName(physical.path)))) return true;
+
+  return [literal, physical.path].some(candidate =>
+    protectedPaths.some(root => isWithin(candidate, root, caseInsensitive, pathOps))
+    || isWithinProtectedNamePrefix(candidate, protectedPaths, caseInsensitive, pathOps),
+  );
 }

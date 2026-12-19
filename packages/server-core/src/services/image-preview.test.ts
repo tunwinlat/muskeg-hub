@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, it } from 'bun:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { open } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import sharp, { type Sharp } from 'sharp'
@@ -8,6 +9,7 @@ import {
   IMAGE_PREVIEW_DEFAULT_SIZE,
   IMAGE_PREVIEW_MAX_SIZE,
   IMAGE_PREVIEW_MIN_SIZE,
+  assertImagePixelsWithinLimit,
   buildImagePreview,
   clampImagePreviewSize,
 } from './image-preview'
@@ -54,6 +56,34 @@ describe('clampImagePreviewSize', () => {
     const seen = new Set<number>()
     for (let n = 0; n <= 3000; n++) seen.add(clampImagePreviewSize(n))
     expect([...seen].sort((a, b) => a - b)).toEqual([64, 256, 720, 1280])
+  })
+})
+
+describe('verified handle input', () => {
+  it('builds the preview from the opened file, not from the path it was opened by', async () => {
+    const original = await write('handle-a.png', sharp(noise(300, 200, 3), { raw: { width: 300, height: 200, channels: 3 } }).png())
+    const handle = await open(original, 'r')
+    try {
+      // The path now names a different, larger image; the handle still reads the original
+      const swapped = await write('handle-b.png', sharp(noise(900, 600, 3), { raw: { width: 900, height: 600, channels: 3 } }).png())
+      renameSync(swapped, original)
+      const result = await buildImagePreview(handle, 1280, processor)
+      expect([result.sourceWidth, result.sourceHeight]).toEqual([300, 200])
+      expect(await assertImagePixelsWithinLimit(handle)).toEqual({ width: 300, height: 200 })
+    } finally {
+      await handle.close()
+    }
+  })
+
+  it('leaves the handle open for the caller', async () => {
+    const path = await write('handle-c.png', sharp(noise(64, 64, 3), { raw: { width: 64, height: 64, channels: 3 } }).png())
+    const handle = await open(path, 'r')
+    try {
+      await buildImagePreview(handle, 256, processor)
+      expect((await handle.stat()).isFile()).toBe(true)
+    } finally {
+      await handle.close()
+    }
   })
 })
 

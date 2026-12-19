@@ -4,7 +4,7 @@ import { isPrivateSession } from '@craft-agent/shared/protocol'
 import { CLIENT_BROWSER_INVOKE } from '@craft-agent/server-core/transport'
 import type { ISessionManager, IBrowserPaneManager, ExecutePromptAutomationInput, AdmittedMessage, MessageAdmission } from '@craft-agent/server-core/handlers'
 import { RemoteBrowserPaneManager } from './RemoteBrowserPaneManager'
-import { validateFilePath, getWorkspaceAllowedDirs } from '@craft-agent/server-core/handlers'
+import { withValidatedFile, getWorkspaceAllowedDirs } from '@craft-agent/server-core/handlers'
 import { createScopedLogger, CONSOLE_LOGGER, type PlatformServices, type Logger } from '@craft-agent/server-core/runtime'
 import { basename, dirname, join, resolve } from 'path'
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'fs'
@@ -5772,8 +5772,8 @@ export class SessionManager implements ISessionManager {
               const extraDirs = getWorkspaceAllowedDirs(managed.workspace.id)
               const childFolder = request.worktreePath ?? request.workingDirectory
               if (childFolder) extraDirs.push(childFolder)
-              const safePath = await validateFilePath(a.path, extraDirs)
-              const attachment = readFileAttachment(safePath)
+              const attachment = await withValidatedFile(a.path, extraDirs, ({ path, handle, stats }) =>
+                readFileAttachment(path, { size: Number(stats.size), read: () => readFileSync(handle.fd) }))
               if (attachment) {
                 if (a.name) attachment.name = a.name
                 attachments.push(attachment)
@@ -6573,8 +6573,8 @@ export class SessionManager implements ISessionManager {
       for (const a of attachments) {
         try {
           const extraDirs = getWorkspaceAllowedDirs(sender.workspace.id)
-          const safePath = await validateFilePath(a.path, extraDirs)
-          const attachment = readFileAttachment(safePath)
+          const attachment = await withValidatedFile(a.path, extraDirs, ({ path, handle, stats }) =>
+            readFileAttachment(path, { size: Number(stats.size), read: () => readFileSync(handle.fd) }))
           if (attachment) {
             if (a.name) attachment.name = a.name
             builtAttachments.push(attachment)

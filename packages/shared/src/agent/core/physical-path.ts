@@ -100,7 +100,8 @@ function walk(state: WalkState, pending: string[], cache: PathCache | undefined)
     // `current` is already real, so an entry in it that is not a symlink is real as is.
     const kind = entryKind(cache, next);
     if (kind === 'other') {
-      current = next;
+      // Win32 realpath expands DOS short components even when they aren't symlinks.
+      current = process.platform === 'win32' ? lookup(cache, 'real', next) ?? next : next;
       continue;
     }
     if (kind === 'missing') {

@@ -21,7 +21,7 @@
  * This module does no access checks: callers authorize the path first (see the file handlers).
  */
 
-import { readFile, stat } from 'node:fs/promises'
+import { readFile, stat, type FileHandle } from 'node:fs/promises'
 import { CodedError, type ImagePreviewResult } from '@craft-agent/shared/protocol'
 import type { ImageProcessor } from '../runtime/platform'
 import { readImageHeader } from './image-header'
@@ -78,10 +78,10 @@ export function clampImagePreviewSize(maxSize: unknown): number {
  * more forgiving than our parsers (libjpeg skips junk between markers), so "can't parse" must not
  * mean "can't be a bomb".
  */
-export async function assertImagePixelsWithinLimit(safePath: string, opts: { allowUnknown: true }): Promise<{ width: number; height: number } | null>
-export async function assertImagePixelsWithinLimit(safePath: string, opts?: { allowUnknown?: boolean }): Promise<{ width: number; height: number }>
-export async function assertImagePixelsWithinLimit(safePath: string, opts?: { allowUnknown?: boolean }): Promise<{ width: number; height: number } | null> {
-  const { kind, size } = await readImageHeader(safePath)
+export async function assertImagePixelsWithinLimit(source: string | FileHandle, opts: { allowUnknown: true }): Promise<{ width: number; height: number } | null>
+export async function assertImagePixelsWithinLimit(source: string | FileHandle, opts?: { allowUnknown?: boolean }): Promise<{ width: number; height: number }>
+export async function assertImagePixelsWithinLimit(source: string | FileHandle, opts?: { allowUnknown?: boolean }): Promise<{ width: number; height: number } | null> {
+  const { kind, size } = await readImageHeader(source)
   if (!size) {
     if (opts?.allowUnknown && kind === null) return null
     throw new Error('Not a valid image')
@@ -138,29 +138,31 @@ const PASS_THROUGH_MIME: Partial<Record<SourceFormat, string>> = {
 }
 
 /**
- * Build the preview of the image at `safePath` (already authorized by the caller).
+ * Build the preview of the image at `source`: an authorized path, or an already verified handle
+ * (the caller's `withValidatedFile` handle), which is read from and left open.
  * Throws `IMAGE_TOO_LARGE` over the pixel cap and "Not a valid image" for input the processor cannot decode.
  */
 export async function buildImagePreview(
-  safePath: string,
+  source: string | FileHandle,
   maxSize: number,
   imageProcessor: ImageProcessor,
 ): Promise<ImagePreviewResult> {
-  const info = await stat(safePath)
+  const fromHandle = typeof source !== 'string'
+  const info = fromHandle ? await source.stat() : await stat(source)
   if (!info.isFile()) throw new Error('Not a file')
   if (info.size > IMAGE_PREVIEW_MAX_SOURCE_BYTES) {
     throw new Error(`Image is too large to preview (${Math.round(info.size / 1024 / 1024)} MB)`)
   }
-  await assertImagePixelsWithinLimit(safePath) // header only: nothing decodes an over-cap image
-  const source = await readFile(safePath)
-  const meta = await imageProcessor.getMetadata(source)
+  await assertImagePixelsWithinLimit(source) // header only: nothing decodes an over-cap image
+  const bytes = fromHandle ? await source.readFile() : await readFile(source)
+  const meta = await imageProcessor.getMetadata(bytes)
   if (!meta || !(meta.width > 0) || !(meta.height > 0)) throw new Error('Not a valid image')
   // The header can understate (a GIF whose frame outgrows its screen, an AVIF with a decoy ispe): trust the
   // decoder's size before `process` does the expensive part. Where `getMetadata` itself decodes (Electron's
   // nativeImage), the header gate above is the only protection; see `ImageProcessor.metadataIsHeaderOnly`.
   assertDimensionsWithinLimit(meta)
 
-  const format = detectFormat(source)
+  const format = detectFormat(bytes)
   const passThroughMime = PASS_THROUGH_MIME[format]
   const fits = meta.width <= maxSize && meta.height <= maxSize
   const toResult = (bytes: Buffer, mime: string, width: number, height: number): ImagePreviewResult => ({
@@ -172,20 +174,20 @@ export async function buildImagePreview(
     sourceHeight: meta.height,
   })
 
-  if (fits && passThroughMime && source.length <= PASS_THROUGH_MAX_BYTES) {
-    return toResult(source, passThroughMime, meta.width, meta.height)
+  if (fits && passThroughMime && bytes.length <= PASS_THROUGH_MAX_BYTES) {
+    return toResult(bytes, passThroughMime, meta.width, meta.height)
   }
 
-  const asJpeg = canBeOpaque(format, source)
-  const encoded = await imageProcessor.process(source, {
+  const asJpeg = canBeOpaque(format, bytes)
+  const encoded = await imageProcessor.process(bytes, {
     // Never upscale: a source that fits is only re-encoded
     ...(fits ? {} : { resize: { width: maxSize, height: maxSize }, fit: 'inside' as const }),
     format: asJpeg ? 'jpeg' : 'png',
     ...(asJpeg ? { quality: IMAGE_PREVIEW_JPEG_QUALITY } : {}),
   })
 
-  if (fits && passThroughMime && source.length <= encoded.length) {
-    return toResult(source, passThroughMime, meta.width, meta.height)
+  if (fits && passThroughMime && bytes.length <= encoded.length) {
+    return toResult(bytes, passThroughMime, meta.width, meta.height)
   }
   // The processor's rounding decides the final size, so ask it rather than compute it
   const outMeta = await imageProcessor.getMetadata(encoded)

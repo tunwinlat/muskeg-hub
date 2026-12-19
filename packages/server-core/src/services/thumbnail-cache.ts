@@ -12,6 +12,7 @@
  * must authorize the path (`assertPathReadable`) BEFORE asking the cache, as the file handlers do.
  */
 
+import type { BigIntStats } from 'node:fs'
 import { stat } from 'node:fs/promises'
 
 /** Default cap on cached bytes (base64 strings count as one byte per character). */
@@ -31,13 +32,13 @@ export class ThumbnailCache {
    * The cached value for (path, variant) at the file's current mtime and size, or `produce()`'s result,
    * which is then cached. A failing `produce` is not cached and rejects every waiter.
    */
-  async get(path: string, variant: string, produce: () => Promise<string>): Promise<string> {
+  async get(path: string, variant: string, produce: () => Promise<string>, verifiedStats?: BigIntStats): Promise<string> {
     let key: string
     try {
-      const info = await stat(path)
+      const info = verifiedStats ?? await stat(path, { bigint: true })
       // dev/ino follow a symlink to its target and change when a file is replaced by rename; ctime
       // changes on any metadata/content change and can't be set back like mtime
-      key = `${variant}\0${info.dev}\0${info.ino}\0${info.ctimeMs}\0${info.mtimeMs}\0${info.size}\0${path}`
+      key = `${variant}\0${info.dev}\0${info.ino}\0${info.ctimeNs}\0${info.mtimeNs}\0${info.size}\0${path}`
     } catch {
       return produce() // Not statable: let the producer report the real error
     }

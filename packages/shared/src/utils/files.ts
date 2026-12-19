@@ -352,67 +352,38 @@ export function getMimeType(filePath: string): string {
 /**
  * Read a file and return attachment info
  */
-export function readFileAttachment(filePath: string): FileAttachment | null {
+export function readFileAttachment(filePath: string, verified?: { size: number; read: () => Buffer }): FileAttachment | null {
   try {
     const resolved = resolvePath(filePath);
-
-    if (!existsSync(resolved)) {
-      return null;
+    if (!verified) {
+      const stats = statSync(resolved);
+      if (!stats.isFile()) return null;
+      verified = { size: stats.size, read: () => readFileSync(resolved) };
     }
 
-    const stats = statSync(resolved);
-
-    if (!stats.isFile()) {
-      return null;
-    }
-
-    if (stats.size > MAX_FILE_SIZE) {
-      throw new Error(`File too large: ${basename(resolved)} (${Math.round(stats.size / 1024 / 1024)}MB > 20MB limit)`);
+    const { size, read } = verified;
+    if (size > MAX_FILE_SIZE) {
+      throw new Error(`File too large: ${basename(resolved)} (${Math.round(size / 1024 / 1024)}MB > 20MB limit)`);
     }
 
     const type = getFileType(resolved);
-    const mimeType = getMimeType(resolved);
-    const name = basename(resolved);
-
     const attachment: FileAttachment = {
       type,
       path: resolved,
-      name,
-      mimeType,
-      size: stats.size,
+      name: basename(resolved),
+      mimeType: getMimeType(resolved),
+      size,
     };
 
-    if (type === 'image') {
-      // Read as base64 for images
-      const buffer = readFileSync(resolved);
-      attachment.base64 = buffer.toString('base64');
-    } else if (type === 'text') {
-      // Read as text for text files (with size limit)
-      if (stats.size > MAX_TEXT_SIZE) {
-        // Read only first part of large text files
-        const buffer = readFileSync(resolved);
-        attachment.text = buffer.toString('utf-8').slice(0, MAX_TEXT_SIZE) +
-          `\n\n[File truncated - showing first ${MAX_TEXT_SIZE / 1024}KB of ${Math.round(stats.size / 1024)}KB]`;
-      } else {
-        attachment.text = readFileSync(resolved, 'utf-8');
+    if (type === 'text') {
+      attachment.text = read().toString('utf-8');
+      if (size > MAX_TEXT_SIZE) {
+        attachment.text = attachment.text.slice(0, MAX_TEXT_SIZE) +
+          `\n\n[File truncated - showing first ${MAX_TEXT_SIZE / 1024}KB of ${Math.round(size / 1024)}KB]`;
       }
-    } else if (type === 'pdf') {
-      // Read PDF as base64
-      const buffer = readFileSync(resolved);
-      attachment.base64 = buffer.toString('base64');
-    } else if (type === 'office') {
-      // Read Office files as base64 (will be converted to markdown later)
-      const buffer = readFileSync(resolved);
-      attachment.base64 = buffer.toString('base64');
-    } else if (type === 'audio') {
-      // Read audio as base64 — backends that recognize 'audio' decide how to
-      // forward it (transcription, native audio input, etc). Backends that
-      // don't recognize 'audio' fall through to their existing 'unknown'
-      // branches so the attachment is at least visible.
-      const buffer = readFileSync(resolved);
-      attachment.base64 = buffer.toString('base64');
+    } else if (type === 'image' || type === 'pdf' || type === 'office' || type === 'audio') {
+      attachment.base64 = read().toString('base64');
     }
-
     return attachment;
   } catch (error) {
     if (error instanceof Error && error.message.startsWith('File too large')) {

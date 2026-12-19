@@ -1,0 +1,213 @@
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { linkSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { atomicWriteFileSync } from '../../../utils/files.ts';
+import {
+  isKnownProtectedIdentity, noteProtectedIdentity, resetProtectedIdentitiesForTests,
+} from '../../../utils/protected-identities.ts';
+import { PROTECTED_HARDLINK_DENIED, withVerifiedReadFile } from '../verified-read.ts';
+
+// Failure-path tests for issues #153 (swap after the check), #154 (hardlinks) and the non-Linux
+// directory-metadata verification. Fixtures are built in a temp dir; nothing is real user data.
+
+describe('withVerifiedReadFile', () => {
+  let root: string;
+  let config: string;
+  let project: string;
+  let ordinary: string;
+  let previousConfig: string | undefined;
+
+  beforeEach(() => {
+    resetProtectedIdentitiesForTests();
+    root = realpathSync(mkdtempSync(join(tmpdir(), 'verified-read-shared-')));
+    config = join(root, 'instance');
+    project = join(root, 'project');
+    ordinary = join(project, 'notes.txt');
+    mkdirSync(join(config, 'codex'), { recursive: true });
+    mkdirSync(project);
+    writeFileSync(join(config, 'config.json'), '{"fixture":"private-config"}', { mode: 0o600 });
+    writeFileSync(join(config, 'credentials.enc'), 'fixture-credentials', { mode: 0o600 });
+    writeFileSync(join(config, 'codex', 'auth.json'), '{"fixture":"private-auth"}', { mode: 0o600 });
+    writeFileSync(ordinary, 'public notes');
+    writeFileSync(join(project, 'config.json'), '{"fixture":"public"}'); // same name as the secret, other folder
+    previousConfig = process.env.CRAFT_CONFIG_DIR;
+    process.env.CRAFT_CONFIG_DIR = config;
+  });
+
+  afterEach(() => {
+    if (previousConfig === undefined) delete process.env.CRAFT_CONFIG_DIR;
+    else process.env.CRAFT_CONFIG_DIR = previousConfig;
+    resetProtectedIdentitiesForTests();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const text = ({ handle }: { handle: { readFile(encoding: 'utf-8'): Promise<string> } }) => handle.readFile('utf-8');
+
+  describe('hardlinks (#154)', () => {
+    it.each([
+      ['config.json', ['config.json']],
+      ['credentials.enc', ['credentials.enc']],
+      ['a file inside a protected folder (the Codex profile)', ['codex', 'auth.json']],
+    ])('refuses a hardlink to %s', async (_label, parts) => {
+      const alias = join(project, 'alias.txt');
+      linkSync(join(config, ...parts), alias);
+      let consumed = false;
+      await expect(withVerifiedReadFile(alias, () => { consumed = true; })).rejects.toThrow(PROTECTED_HARDLINK_DENIED);
+      expect(consumed).toBe(false);
+    });
+
+    it('says what is wrong: the error names a protected hard link, not a generic sensitive-file refusal', async () => {
+      const alias = join(project, 'alias.txt');
+      linkSync(join(config, 'config.json'), alias);
+      await expect(withVerifiedReadFile(alias, text)).rejects.toThrow('hard link to a protected file');
+    });
+
+    it('allows an ordinary file that has several links, like a package-manager hardlink', async () => {
+      const store = join(root, 'store');
+      const modules = join(project, 'node_modules', 'pkg');
+      mkdirSync(store);
+      mkdirSync(modules, { recursive: true });
+      writeFileSync(join(store, 'package.json'), '{"name":"pkg"}');
+      for (let i = 0; i < 5; i++) linkSync(join(store, 'package.json'), join(modules, `package-${i}.json`));
+      linkSync(join(store, 'package.json'), join(modules, 'package.json'));
+      await expect(withVerifiedReadFile(join(modules, 'package.json'), text)).resolves.toBe('{"name":"pkg"}');
+      await expect(withVerifiedReadFile(join(store, 'package.json'), text)).resolves.toBe('{"name":"pkg"}');
+    });
+
+    it('allows an ordinary single-link file, and a link to one', async () => {
+      await expect(withVerifiedReadFile(ordinary, text)).resolves.toBe('public notes');
+      const copy = join(project, 'notes-link.txt');
+      linkSync(ordinary, copy);
+      await expect(withVerifiedReadFile(copy, text)).resolves.toBe('public notes');
+    });
+
+    it('refuses a link that outlives the original when a verified read has seen it', async () => {
+      const alias = join(project, 'alias.txt');
+      linkSync(join(config, 'config.json'), alias);
+      // Any verified read sees the protected file with two links and remembers its inode
+      await expect(withVerifiedReadFile(ordinary, text)).resolves.toBe('public notes');
+      // The original is replaced by rename: the path names a new inode, the link keeps the old secret
+      writeFileSync(join(config, 'config.json.next'), '{"fixture":"rotated"}');
+      renameSync(join(config, 'config.json.next'), join(config, 'config.json'));
+      await expect(withVerifiedReadFile(alias, text)).rejects.toThrow(PROTECTED_HARDLINK_DENIED);
+    });
+
+    it('refuses a link that outlives the original when the writer replaced it through the atomic writer', async () => {
+      const alias = join(project, 'alias.txt');
+      linkSync(join(config, 'config.json'), alias);
+      // No read happens between the link and the replacement: the writer records the old inode
+      atomicWriteFileSync(join(config, 'config.json'), '{"fixture":"rotated"}', { mode: 0o600 });
+      await expect(withVerifiedReadFile(alias, text)).rejects.toThrow(PROTECTED_HARDLINK_DENIED);
+    });
+
+    it('does not record the old inode of a protected file nothing else links to', async () => {
+      atomicWriteFileSync(join(config, 'config.json'), '{"fixture":"rotated-1"}', { mode: 0o600 });
+      atomicWriteFileSync(join(config, 'config.json'), '{"fixture":"rotated-2"}', { mode: 0o600 });
+      // An unrelated file is never refused because an inode number was reused
+      await expect(withVerifiedReadFile(ordinary, text)).resolves.toBe('public notes');
+    });
+
+    it('known limit: a link made and replaced before this process ever looked is not known', async () => {
+      const alias = join(project, 'alias.txt');
+      linkSync(join(config, 'config.json'), alias);
+      writeFileSync(join(config, 'config.json.next'), '{"fixture":"rotated"}');
+      renameSync(join(config, 'config.json.next'), join(config, 'config.json'));
+      // Documented in the codex README: nothing marks the old inode, so this read goes through.
+      await expect(withVerifiedReadFile(alias, text)).resolves.toBe('{"fixture":"private-config"}');
+    });
+  });
+
+  describe('protected identity set', () => {
+    const stats = (over: Partial<{ dev: bigint; ino: bigint; nlink: bigint; birthtimeNs: bigint }>) =>
+      ({ dev: 1n, ino: 7n, nlink: 2n, birthtimeNs: 100n, ...over }) as never;
+
+    it('only remembers inodes with another name', () => {
+      noteProtectedIdentity(stats({ ino: 7n, nlink: 1n }));
+      expect(isKnownProtectedIdentity(stats({ ino: 7n }))).toBe(false);
+      noteProtectedIdentity(stats({ ino: 8n, nlink: 2n }));
+      expect(isKnownProtectedIdentity(stats({ ino: 8n }))).toBe(true);
+    });
+
+    it('does not match a recycled inode number with a different birth time', () => {
+      noteProtectedIdentity(stats({ ino: 9n, birthtimeNs: 100n }));
+      expect(isKnownProtectedIdentity(stats({ ino: 9n, birthtimeNs: 100n }))).toBe(true);
+      expect(isKnownProtectedIdentity(stats({ ino: 9n, birthtimeNs: 555n }))).toBe(false);
+      expect(isKnownProtectedIdentity(stats({ ino: 9n, dev: 2n, birthtimeNs: 100n }))).toBe(false);
+      // A file system without birth times falls back to the inode number
+      expect(isKnownProtectedIdentity(stats({ ino: 9n, birthtimeNs: 0n }))).toBe(true);
+    });
+
+    it('never matches an unknown inode number (0)', () => {
+      noteProtectedIdentity(stats({ ino: 0n }));
+      expect(isKnownProtectedIdentity(stats({ ino: 0n }))).toBe(false);
+    });
+  });
+
+  describe('a path swapped after the check (#153)', () => {
+    it.each(['linux', 'darwin'] as const)('refuses a leaf replaced by a symlink to a protected file (%s verification)', async platform => {
+      let consumed = false;
+      await expect(withVerifiedReadFile(ordinary, () => { consumed = true; }, {
+        platform,
+        authorize: async () => {
+          renameSync(ordinary, join(project, 'original.txt'));
+          symlinkSync(join(config, 'config.json'), ordinary, 'file');
+        },
+      })).rejects.toThrow('Access denied');
+      expect(consumed).toBe(false);
+    });
+
+    it.each(['linux', 'darwin'] as const)('refuses a parent folder replaced by a symlink to the config dir (%s verification)', async platform => {
+      let consumed = false;
+      await expect(withVerifiedReadFile(join(project, 'config.json'), () => { consumed = true; }, {
+        platform,
+        authorize: async () => {
+          renameSync(project, join(root, 'original-project'));
+          symlinkSync(config, project, 'dir');
+        },
+      })).rejects.toThrow('Access denied');
+      expect(consumed).toBe(false);
+    });
+
+    it('refuses a file replaced by another file between the check and the open', async () => {
+      await expect(withVerifiedReadFile(ordinary, text, {
+        authorize: async () => {
+          writeFileSync(join(project, 'other.txt'), 'attacker copy');
+          renameSync(join(project, 'other.txt'), ordinary);
+        },
+      })).rejects.toThrow('Access denied');
+    });
+  });
+
+  describe('directory-metadata verification where /proc/self/fd is unavailable', () => {
+    it('retries once when only an unrelated file was created in the folder', async () => {
+      let created = 0;
+      await expect(withVerifiedReadFile(ordinary, text, {
+        platform: 'darwin',
+        authorize: async () => { writeFileSync(join(project, `unrelated-${created++}.txt`), 'x'); },
+      })).resolves.toBe('public notes');
+      expect(created).toBe(1);
+    });
+
+    it('retries once when an unrelated file was created in a folder further up', async () => {
+      const deep = join(project, 'a', 'b');
+      mkdirSync(deep, { recursive: true });
+      writeFileSync(join(deep, 'deep.txt'), 'deep');
+      await expect(withVerifiedReadFile(join(deep, 'deep.txt'), text, {
+        platform: 'darwin',
+        authorize: async () => { writeFileSync(join(project, 'a', 'unrelated.txt'), 'x'); },
+      })).resolves.toBe('deep');
+    });
+
+    it('still refuses when an unrelated file appears and the leaf is swapped too', async () => {
+      await expect(withVerifiedReadFile(ordinary, text, {
+        platform: 'darwin',
+        authorize: async () => {
+          writeFileSync(join(project, 'unrelated.txt'), 'x');
+          renameSync(ordinary, join(project, 'original.txt'));
+          symlinkSync(join(config, 'config.json'), ordinary, 'file');
+        },
+      })).rejects.toThrow('Access denied');
+    });
+  });
+});

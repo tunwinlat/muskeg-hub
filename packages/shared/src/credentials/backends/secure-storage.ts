@@ -51,6 +51,7 @@ import type { CredentialBackend } from './types.ts';
 import type { CredentialId, StoredCredential } from '../types.ts';
 import { credentialIdToAccount, accountToCredentialId } from '../types.ts';
 import { CONFIG_DIR, DEFAULT_CONFIG_DIR_NAME } from '../../config/paths.ts';
+import { recordReplacedProtectedFile } from '../../utils/protected-identities.ts';
 
 // File location
 const CREDENTIALS_FILE = join(CONFIG_DIR, 'credentials.enc');
@@ -553,6 +554,7 @@ export class SecureStorageBackend implements CredentialBackend {
     const tmp = this.writeVerifiedTemp(file, fileData, (onDisk) =>
       this.tryDecrypt(onDisk.subarray(HEADER_SIZE), key) !== null);
     try {
+      recordReplacedProtectedFile(file);
       renameSync(tmp, file);
     } catch (err) {
       try { unlinkSync(tmp); } catch { /* temp file may not exist */ }

@@ -15,7 +15,7 @@
  * may be passed on as "not one of ours".
  */
 
-import { open } from 'node:fs/promises'
+import { open, type FileHandle } from 'node:fs/promises'
 
 /** Bytes read from the start of the file. Enough for any header and for the SOF after large EXIF/ICC blocks. */
 export const IMAGE_HEADER_READ_BYTES = 512 * 1024
@@ -197,9 +197,14 @@ export interface ImageHeaderRead {
   size: ImageHeaderSize | null
 }
 
-/** Read the first bytes of `path`: which format it claims to be and the dimensions its header gives. */
-export async function readImageHeader(path: string): Promise<ImageHeaderRead> {
-  const handle = await open(path, 'r')
+/**
+ * Read the first bytes of an image: which format it claims to be and the dimensions its header gives.
+ * Pass an already verified handle to read from that exact file (it is left open); a path is opened
+ * and closed here.
+ */
+export async function readImageHeader(source: string | FileHandle): Promise<ImageHeaderRead> {
+  const owned = typeof source === 'string'
+  const handle = owned ? await open(source, 'r') : source
   try {
     let buf = Buffer.alloc(IMAGE_HEADER_READ_BYTES)
     let { bytesRead } = await handle.read(buf, 0, buf.length, 0)
@@ -217,7 +222,7 @@ export async function readImageHeader(path: string): Promise<ImageHeaderRead> {
     }
     return { kind, size: parseImageHeaderSize(head) }
   } finally {
-    await handle.close()
+    if (owned) await handle.close()
   }
 }
 

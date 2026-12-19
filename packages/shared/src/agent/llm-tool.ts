@@ -15,6 +15,7 @@
  */
 
 import { tool } from '@anthropic-ai/claude-agent-sdk';
+import type { FileHandle } from 'node:fs/promises';
 import { z } from 'zod';
 
 // Tool result type - matches what the SDK expects
@@ -22,10 +23,8 @@ type ToolResult = {
   content: Array<{ type: 'text'; text: string }>;
   isError?: boolean;
 };
-import { readFile } from 'fs/promises';
-import { existsSync, statSync } from 'fs';
 import path from 'node:path';
-import { isAgentReadOfProtectedPath } from './core/current-protected-paths.ts';
+import { PROTECTED_READ_DENIED, withVerifiedReadFile } from './core/verified-read.ts';
 import { getModelById, getDefaultSummarizationModel, MODEL_REGISTRY } from '../config/models.ts';
 
 // ============================================================================
@@ -347,50 +346,18 @@ export async function processAttachment(
 
   let { path: filePath, startLine, endLine } = attachment;
 
-  // Resolve relative paths against basePath (session directory)
-  if (basePath && filePath && !path.isAbsolute(filePath) && !filePath.startsWith('~')) {
-    filePath = path.resolve(basePath, filePath);
-  }
-  const filename = filePath.split('/').pop() || filePath;
-  const safeFilename = escapeXml(filename); // Escape for use in XML-like tags
-
-  // --- Validate path exists and is a file ---
   if (!filePath || typeof filePath !== 'string') {
     return { type: 'error', message: `Attachment ${index + 1}: Invalid path (got ${typeof filePath})` };
   }
 
-  // Craft reads attachments in its own process, outside any agent sandbox: never one of its
-  // private files (credentials, settings, the Codex sign-in), whatever the permission mode (#20).
-  if (isAgentReadOfProtectedPath(filePath, basePath)) {
-    return { type: 'error', message: `Attachment ${index + 1}: "${safeFilename}" is one of Muskeg Hub's private files (settings or credentials) and cannot be attached.` };
+  // Resolve relative paths against basePath (session directory)
+  if (basePath && filePath && !path.isAbsolute(filePath) && !filePath.startsWith('~')) {
+    filePath = path.resolve(basePath, filePath);
   }
+  const filename = path.basename(filePath);
+  const safeFilename = escapeXml(filename); // Escape for use in XML-like tags
 
-  if (!existsSync(filePath)) {
-    return { type: 'error', message: `Attachment ${index + 1}: File not found: ${filePath}` };
-  }
-
-  // --- Get file stats with error handling for permission issues and broken symlinks ---
-  let stats;
-  try {
-    stats = statSync(filePath);
-  } catch (err) {
-    if (err instanceof Error) {
-      if (err.message.includes('EACCES') || err.message.includes('permission')) {
-        return { type: 'error', message: `Attachment ${index + 1}: Permission denied reading "${safeFilename}". Check file permissions.` };
-      }
-      if (err.message.includes('ENOENT') || err.message.includes('ELOOP')) {
-        return { type: 'error', message: `Attachment ${index + 1}: Broken symlink or file moved: ${filePath}` };
-      }
-      return { type: 'error', message: `Attachment ${index + 1}: Cannot access "${safeFilename}": ${err.message}` };
-    }
-    return { type: 'error', message: `Attachment ${index + 1}: Cannot access "${safeFilename}"` };
-  }
-
-  if (stats.isDirectory()) {
-    return { type: 'error', message: `Attachment ${index + 1}: "${safeFilename}" is a directory, not a file. Use Glob to find files in directories.` };
-  }
-
-  const ext = filePath.split('.').pop()?.toLowerCase() || '';
+  const ext = path.extname(filePath).slice(1).toLowerCase();
   const isImage = IMAGE_EXTENSIONS.includes(ext);
 
   // --- Validate line range params ---
@@ -418,16 +385,49 @@ export async function processAttachment(
     }
   }
 
+  try {
+    return await withVerifiedReadFile(filePath, ({ handle, stats }) => readAttachmentContents(handle, {
+      size: Number(stats.size), filePath, safeFilename, index, ext, isImage, startLine, endLine,
+    }));
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    if (detail === PROTECTED_READ_DENIED) {
+      return { type: 'error', message: `Attachment ${index + 1}: "${safeFilename}" is one of Muskeg Hub's private files (settings or credentials) or is hard-linked and cannot be attached.` };
+    }
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') return { type: 'error', message: `Attachment ${index + 1}: File not found: ${filePath}` };
+    if (code === 'EACCES') return { type: 'error', message: `Attachment ${index + 1}: Permission denied reading "${safeFilename}". Check file permissions.` };
+    if (detail.includes('expected a regular file')) {
+      return { type: 'error', message: `Attachment ${index + 1}: "${safeFilename}" must be a regular file. Use Glob to find files in directories.` };
+    }
+    return { type: 'error', message: `Attachment ${index + 1}: Cannot access "${safeFilename}": ${detail}` };
+  }
+}
+
+async function readAttachmentContents(
+  handle: FileHandle,
+  options: {
+    size: number;
+    filePath: string;
+    safeFilename: string;
+    index: number;
+    ext: string;
+    isImage: boolean;
+    startLine?: number;
+    endLine?: number;
+  },
+): Promise<AttachmentResult> {
+  const { size, filePath, safeFilename, index, ext, isImage, startLine, endLine } = options;
   // --- Process image ---
   if (isImage) {
     const maxImageBytes = 5_000_000; // 5MB
-    if (stats.size > maxImageBytes) {
-      const sizeMB = (stats.size / 1_000_000).toFixed(1);
+    if (size > maxImageBytes) {
+      const sizeMB = (size / 1_000_000).toFixed(1);
       return { type: 'error', message: `Attachment ${index + 1}: Image too large (${sizeMB}MB, max ${maxImageBytes / 1_000_000}MB): ${safeFilename}` };
     }
 
     try {
-      const imageData = await readFile(filePath);
+      const imageData = await handle.readFile();
       const base64 = imageData.toString('base64');
       const mediaType = ext === 'jpg' ? 'image/jpeg' : `image/${ext}`;
       return { type: 'image', base64, mediaType };
@@ -440,8 +440,8 @@ export async function processAttachment(
 
   // Pre-read size check: fail fast for huge files without loading them
   // Note: This is a byte count check, not line count - we still need to read to count lines
-  if (stats.size > MAX_FILE_BYTES && startLine === undefined && endLine === undefined) {
-    const sizeKB = Math.round(stats.size / 1024);
+  if (size > MAX_FILE_BYTES && startLine === undefined && endLine === undefined) {
+    const sizeKB = Math.round(size / 1024);
     return {
       type: 'error',
       message: `Attachment ${index + 1}: File too large (${sizeKB}KB, max ${MAX_FILE_BYTES / 1000}KB).
@@ -454,7 +454,7 @@ Tip: Try reading a smaller section first to understand the file structure.`,
   }
 
   try {
-    const content = await readFile(filePath, 'utf-8');
+    const content = await handle.readFile('utf-8');
 
     // Check for binary content (null bytes indicate binary)
     if (isBinaryContent(content)) {

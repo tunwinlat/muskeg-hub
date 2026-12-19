@@ -42,13 +42,17 @@ export function additionalProtectedConfigDirs(configDir: string, home: string = 
 }
 
 /** Recomputed per call (one directory listing), so new entries and env changes apply at once. */
-export function currentProtectedReadPaths(env: NodeJS.ProcessEnv = process.env, home: string = homedir()): string[] {
+export function currentProtectedReadPaths(
+  env: NodeJS.ProcessEnv = process.env,
+  home = homedir(),
+  codexHome?: string,
+): string[] {
   const configDir = resolveConfigDir(env, home);
   const extraConfigDirs = additionalProtectedConfigDirs(configDir, home);
   return getProtectedReadPaths({
     configDir,
     extraConfigDirs,
-    codexHome: nativeCodexProfileDir(configDir, env),
+    codexHome: codexHome ?? nativeCodexProfileDir(configDir, env),
     credentialsDir: env.CREDENTIALS_DIRECTORY,
     workspaceRoots: [configDir, ...extraConfigDirs].flatMap(registeredWorkspaceRoots),
   });

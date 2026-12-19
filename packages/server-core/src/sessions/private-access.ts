@@ -462,10 +462,10 @@ export async function assertPathReadable(
   const sessions = loaded ? source.getSessions() : []
   const folders = loaded ? lockedPrivateSessionFolders(viewer, sessions, store) : failClosedFolders()
   const target = canonical(path)
-  if (folders.length > 0 && isInsideAnyFolder(target, folders)) throw privateLockedError()
+  const lexical = foldPath(path)
+  if (folders.length > 0 && (isInsideAnyFolder(target, folders) || isInsideAnyFolder(lexical, folders))) throw privateLockedError()
   // Task artifacts are stored beside sessions, including after the orchestrator is deleted.
   // Ordinary attachment and image reads do not scan workspace task directories.
-  const lexical = foldPath(path)
   const taskSegment = `${sep}tasks${sep}`
   if (loaded && (lexical.includes(taskSegment) || target.includes(taskSegment))) {
     for (const workspace of getWorkspaces()) {

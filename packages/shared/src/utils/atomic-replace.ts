@@ -22,6 +22,7 @@ import {
 import { chmod, lstat, open, rename } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { randomBytes } from 'node:crypto';
+import { recordReplacedProtectedFile } from './protected-identities.ts';
 
 /** Errors with which Windows refuses to rename over a file another handle holds open, or a read-only one. */
 export const RETRYABLE_REPLACE_CODES: ReadonlySet<string> = new Set(['EPERM', 'EACCES', 'EBUSY']);
@@ -159,6 +160,7 @@ export async function replaceFile(tmpFile: string, target: string, options: Atom
   try { existing = regularMode(await lstat(target)); } catch { /* no target yet */ }
   const mode = modeFor(existing, options);
   if (mode !== undefined) await chmod(tmpFile, mode);
+  recordReplacedProtectedFile(target); // a protected file's old inode may live on as a hardlink
 
   for (let attempt = 0; ; attempt++) {
     try {
@@ -181,6 +183,7 @@ export function replaceFileSync(tmpFile: string, target: string, options: Atomic
   try { existing = regularMode(lstatSync(target)); } catch { /* no target yet */ }
   const mode = modeFor(existing, options);
   if (mode !== undefined) chmodSync(tmpFile, mode);
+  recordReplacedProtectedFile(target); // a protected file's old inode may live on as a hardlink
 
   for (let attempt = 0; ; attempt++) {
     try {

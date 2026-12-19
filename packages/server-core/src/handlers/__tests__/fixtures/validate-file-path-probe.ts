@@ -1,14 +1,17 @@
 /**
  * Run by validate-file-path-default-config-dir.test.ts in a child `bun` process whose HOME and
  * CRAFT_CONFIG_DIR are set before start (Bun caches os.homedir() at startup, so a test cannot move
- * it in-process). Prints, as JSON, whether `validateFilePath` resolved or rejected each argument.
+ * it in-process). Prints, as JSON, whether path validation or a verified read succeeded.
  */
-import { validateFilePath } from '../../utils'
+import { validateFilePath, withValidatedFile } from '../../file-access'
 
 const out: Record<string, string> = {}
-for (const target of process.argv.slice(2)) {
+const [first, ...rest] = process.argv.slice(2)
+for (const target of first === '--read' ? rest : [first!, ...rest]) {
   try {
-    out[target] = `resolved:${await validateFilePath(target)}`
+    out[target] = first === '--read'
+      ? `read:${await withValidatedFile(target, [], ({ handle }) => handle.readFile('utf-8'))}`
+      : `resolved:${await validateFilePath(target)}`
   } catch (e) {
     out[target] = `rejected:${(e as Error).message}`
   }

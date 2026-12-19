@@ -357,7 +357,10 @@ it('a project rename renames a cold orchestrator the same way: header only, no t
 it('never writes over a session file that exists but cannot be read', async () => {
   if (process.getuid?.() === 0) return // root reads a 000 file
   const h = harness('unreadable')
-  const { orchestratorId, file } = await coldOrchestratorWithQueuedMessage(h, 'Atlas orchestrator')
+  // Saved with the fixed name, so the startup fix-up has nothing to patch. A legacy name would start
+  // an async header patch (read, temp file, rename) in reload() that races the chmod below: a patch
+  // that lands after it replaces the file, and the replacement is readable again.
+  const { orchestratorId, file } = await coldOrchestratorWithQueuedMessage(h, 'Atlas · Orchestrator')
   const bytes = readFileSync(file)
   const restarted = await reload()
   const cold = restarted.sessions.get(orchestratorId)!

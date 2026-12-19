@@ -10,7 +10,8 @@ import { join, parse as parsePath, resolve as resolvePath } from 'path'
 import { fileURLToPath } from 'url'
 import { getPrimaryDeepLinkScheme, isAppDeepLinkProtocol } from '@craft-agent/shared/branding'
 import { existsSync, mkdirSync } from 'fs'
-import { validateFilePath, getWorkspaceAllowedDirs } from '@craft-agent/server-core/handlers'
+import { getWorkspaceAllowedDirs } from '@craft-agent/server-core/handlers'
+import { stageUploadFiles, type StagedUpload } from './browser-upload-staging'
 import { BrowserView, BrowserWindow, app, ipcMain, nativeTheme, screen, session, shell, type Session as ElectronSession } from 'electron'
 import { mainLog } from './logger'
 import type { WindowManager } from './window-manager'
@@ -321,6 +322,8 @@ interface BrowserInstance {
   consoleLogs: BrowserConsoleEntry[]
   networkLogs: BrowserNetworkEntry[]
   downloads: BrowserDownloadEntry[]
+  /** Private copies of files the agent uploaded; deleted when the instance is destroyed. */
+  stagedUploads: StagedUpload[]
   lastLaunchToken: string | null
   /** Background throttling is off: the hidden page keeps painting (agent control, or a capture). */
   rendersWhileHidden: boolean
@@ -663,6 +666,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       consoleLogs: [],
       networkLogs: [],
       downloads: [],
+      stagedUploads: [],
       lastLaunchToken: null,
       pageWebContentsId: pageView.webContents.id,
       rendersWhileHidden: false,
@@ -1942,21 +1946,22 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     return instance.downloads.slice(-limit)
   }
 
-  // validateUploadFilePath removed — uses shared validateFilePath from @craft-agent/server-core/handlers
-
   async uploadFile(id: string, ref: string, filePaths: string[]): Promise<ElementGeometry> {
     this.requireAgentActionablePage(id, 'uploadFile')
     const instance = this.requireAliveInstance(id)
 
-    const safePaths: string[] = []
-    for (const p of filePaths) {
-      const workspaceId = this.resolveLaunchWorkspaceId()
-      const safePath = await validateFilePath(p, getWorkspaceAllowedDirs(workspaceId))
-      if (!existsSync(safePath)) throw new Error(`File not found: ${p}`)
-      safePaths.push(safePath)
+    // Chromium opens an upload by path when the page submits. Never hand it the agent's path:
+    // copy the verified bytes into a private folder and upload the copy (browser-upload-staging.ts).
+    const staged = await stageUploadFiles(filePaths, getWorkspaceAllowedDirs(this.resolveLaunchWorkspaceId()), app.getPath('temp'))
+    // The page reads the file when it submits, which can be long after this call returns, so the
+    // copies stay until the window closes (or the staging time limit passes).
+    instance.stagedUploads.push(staged)
+    try {
+      return await instance.cdp.setFileInputFiles(ref, staged.paths)
+    } catch (error) {
+      await staged.dispose().catch(() => {})
+      throw error
     }
-
-    return instance.cdp.setFileInputFiles(ref, safePaths)
   }
 
   windowResize(id: string, width: number, height: number): { width: number; height: number } {
@@ -2466,6 +2471,9 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     this.runCleanupStep(instance.id, 'applyAgentControlLock', () => this.applyAgentControlLock(instance, false))
     this.runCleanupStep(instance.id, 'updateNativeOverlayState', () => this.updateNativeOverlayState(instance))
     this.runCleanupStep(instance.id, 'cdp.detach', () => instance.cdp.detach())
+    this.runCleanupStep(instance.id, 'stagedUploads', () => {
+      for (const staged of instance.stagedUploads.splice(0)) void staged.dispose().catch(() => {})
+    })
     this.instances.delete(instance.id)
     this.removedCallback?.(instance.id)
     mainLog.info(`[browser-pane] Destroyed instance: ${instance.id} (${source})`)

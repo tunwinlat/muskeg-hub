@@ -7,7 +7,7 @@ import { CONFIG_DIR } from '../../config/paths.ts';
 import { cleanupModeState, setGuardedModeActiveResolver } from '../mode-manager.ts';
 import type { GuardedModeCall, GuardedModeCheck } from '../core/guarded-mode.ts';
 import { permissionsConfigCache } from '../permissions-config.ts';
-import { LEGACY_BRIDGE_NOTE, codexEffort, codexPermissionProfiles, codexPolicy, codexTurnPermissions, describeAdditionalPermissions, fileChangeChecks, NativeCodexAgent, parseCodexFileChanges, sandboxDenyPaths, serviceSocketDenyPaths, setNativeCodexHost, desktopCredentialDenyPaths, X11_SOCKET_DIR } from '../native-codex-agent.ts';
+import { LEGACY_BRIDGE_NOTE, codexEffort, codexPermissionProfiles, codexPolicy, codexProtectedPaths, codexTurnPermissions, describeAdditionalPermissions, fileChangeChecks, NativeCodexAgent, parseCodexFileChanges, sandboxDenyPaths, serviceSocketDenyPaths, setNativeCodexHost, desktopCredentialDenyPaths, X11_SOCKET_DIR } from '../native-codex-agent.ts';
 import { CRAFT_CODEX_RULES } from '../backend/codex/setup.ts';
 import { beginNativeCodexAuthChange, liveNativeCodexClientCount } from '../backend/codex/auth-change.ts';
 import { CodexTurnEventMapper } from '../backend/codex/event-mapper.ts';
@@ -2435,5 +2435,79 @@ test('#20 nested denies: an entry inside another deny entry is dropped (bubblewr
     expect(fs['/run/user/1000']).toBe('deny');
     expect(fs['/run/user/1000/.mutter-Xwaylandauth.ABC']).toBeUndefined();
     expect(fs['/h/.Xauthority']).toBe('deny');
+  }
+});
+
+test('builds Codex denies for a nested config instance without denying its own plans', () => {
+  const home = join(dir, 'fixture-home');
+  const defaultDir = join(home, '.craft-agent');
+  const active = join(defaultDir, 'profiles', 'active');
+  const sibling = join(defaultDir, 'profiles', 'sibling');
+  const plans = join(active, 'workspaces', 'example', 'plans');
+  mkdirSync(plans, { recursive: true });
+  mkdirSync(sibling);
+  const credentialsDir = join(dir, 'systemd-credentials');
+  const denies = codexProtectedPaths({ CRAFT_CONFIG_DIR: active, CREDENTIALS_DIRECTORY: credentialsDir }, home, profile);
+  expect(denies).toContain(sibling);
+  expect(denies).toContain(join(defaultDir, 'config.json'));
+  expect(denies).toContain(join(active, 'credentials.enc'));
+  expect(denies).toContain(profile);
+  expect(denies).toContain(credentialsDir);
+  expect(denies).not.toContain(join(defaultDir, 'profiles'));
+  expect(denies).not.toContain(active);
+  const profiles = codexPermissionProfiles({ plans, protectedPaths: denies });
+  for (const id of ['muskeg-explore', 'muskeg-workspace']) {
+    expect(profiles[id]?.filesystem).toMatchObject({ [plans]: 'write', [sibling]: 'deny' });
+  }
+});
+
+test('resumes the same Codex thread when deny entries are added or removed', async () => {
+  const newEntry = join(dir, 'config', 'new-private-file');
+  const agent = agentFor();
+  agent.setPermissionMode('safe');
+  try {
+    await collectEvents(agent.chat('QUICK'));
+    await collectEvents(agent.chat('QUICK'));
+    expect(messages().filter(m => m.method === 'thread/resume')).toHaveLength(0);
+
+    writeFileSync(newEntry, 'fixture');
+    await collectEvents(agent.chat('QUICK'));
+    const log = messages();
+    const resumed = log.find(m => m.method === 'thread/resume')!;
+    expect(resumed.params.threadId).toBe(THREAD);
+    for (const id of ['muskeg-explore', 'muskeg-workspace']) {
+      expect(resumed.params.config.permissions[id].filesystem[newEntry]).toBe('deny');
+    }
+    expect(log.slice(log.indexOf(resumed)).find(m => m.method === 'turn/start')?.params.threadId).toBe(THREAD);
+    expect(log.filter(m => m.pid)).toHaveLength(2);
+
+    rmSync(newEntry);
+    await collectEvents(agent.chat('/compact'));
+    const finalLog = messages();
+    const lastResume = finalLog.filter(m => m.method === 'thread/resume').at(-1)!;
+    expect(lastResume.params.config.permissions['muskeg-explore'].filesystem[newEntry]).toBeUndefined();
+    expect(finalLog.slice(finalLog.indexOf(lastResume)).find(m => m.method === 'thread/compact/start')?.params.threadId).toBe(THREAD);
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('rechecks Codex deny profiles when the set changes while the thread is loading', async () => {
+  const newEntry = join(dir, 'config', 'new-private-file');
+  writeFileSync(join(profile, 'slow-thread'), '');
+  const agent = agentFor();
+  agent.setPermissionMode('ask');
+  try {
+    const turn = collectEvents(agent.chat('QUICK'));
+    await waitFor(() => existsSync(join(profile, 'log.jsonl')) && messages().some(m => m.method === 'thread/start'));
+    writeFileSync(newEntry, 'fixture');
+    await turn;
+    const log = messages();
+    const resumed = log.find(m => m.method === 'thread/resume')!;
+    expect(resumed.params.config.permissions['muskeg-workspace'].filesystem[newEntry]).toBe('deny');
+    expect(log.findIndex(m => m.method === 'turn/start')).toBeGreaterThan(log.indexOf(resumed));
+    expect(log.filter(m => m.method === 'turn/start')).toHaveLength(1);
+  } finally {
+    agent.destroy();
   }
 });

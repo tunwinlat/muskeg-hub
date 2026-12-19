@@ -36,7 +36,7 @@ import {
   type ToolResult as SessionToolResult,
 } from '@craft-agent/session-tools-core';
 import { createToolProgressReporter } from './tool-call-options.ts';
-import { CONFIG_DIR, resolveConfigDir } from '../config/paths.ts';
+import { CONFIG_DIR } from '../config/paths.ts';
 import type { Workspace } from '../config/storage.ts';
 import { getRtkEnabled, getRtkExcludeCommands } from '../config/storage.ts';
 import { formatPreferencesForPrompt, getCoAuthorPreference } from '../config/preferences.ts';
@@ -65,8 +65,7 @@ import { BaseAgent } from './base-agent.ts';
 import { executeBrowserToolCommand } from './browser-tool-runtime.ts';
 import { createClaudeContext, type SessionToolContext } from './claude-context.ts';
 import { applyGuardedModeCheck, needsGuardedModeCheck } from './core/guarded-mode.ts';
-import { getProtectedReadPaths } from './core/protected-paths.ts';
-import { additionalProtectedConfigDirs, registeredWorkspaceRoots } from './core/current-protected-paths.ts';
+import { currentProtectedReadPaths } from './core/current-protected-paths.ts';
 import type { PermissionRemember } from './core/permission-remember.ts';
 import { privateToolDenial } from './core/private-tool-access.ts';
 import { runPreToolUseChecks, type FileOperation, type PreToolUseInput } from './core/pre-tool-use.ts';
@@ -457,16 +456,12 @@ export function codexTurnPermissions(policy: ReturnType<typeof codexPolicy>): Js
  * What commands Codex runs must never read: Craft's config-dir secrets, the Codex profile, and the
  * server's systemd credentials. Listed again for every thread so new config-dir entries are covered.
  */
-function codexProtectedPaths(): string[] {
-  const configDir = resolveConfigDir();
-  const extraConfigDirs = additionalProtectedConfigDirs(configDir);
-  return getProtectedReadPaths({
-    configDir,
-    extraConfigDirs,
-    workspaceRoots: [configDir, ...extraConfigDirs].flatMap(registeredWorkspaceRoots),
-    codexHome: getNativeCodexHost()?.profileDir,
-    credentialsDir: process.env.CREDENTIALS_DIRECTORY || undefined,
-  });
+export function codexProtectedPaths(
+  env: NodeJS.ProcessEnv = process.env,
+  home = homedir(),
+  codexHome = getNativeCodexHost()?.profileDir,
+): string[] {
+  return currentProtectedReadPaths(env, home, codexHome);
 }
 
 /** Codex must report the profile Craft asked for; anything else (legacy sandbox_mode in a config) fails closed. */
@@ -570,6 +565,7 @@ export class NativeCodexAgent extends BaseAgent {
   private threadId: string | null;
   /** Thread ID currently loaded in `client` (resume/start already done). */
   private loadedThreadId: string | null = null;
+  private loadedPermissionProfiles?: string;
   /** Bumped when the session's thread is reset (setSessionId/clearHistory): a thread load in flight is stale. */
   private threadEpoch = 0;
   private client?: CodexAppServerClient;
@@ -1095,6 +1091,7 @@ export class NativeCodexAgent extends BaseAgent {
     };
     const policy = this.policy();
     const cwd = this.clientCwd ?? this.runCwd();
+    const profiles = this.permissionProfiles(cwd);
     // Never trust the project: a trusted project loads its .codex config (MCP servers), rules (an
     // `allow` rule skips approval and sandbox) and hooks, and Codex persists trust on its own.
     // Nested objects, not dotted keys: paths contain dots. Lookup is exact-key (cwd, then realpath).
@@ -1109,7 +1106,7 @@ export class NativeCodexAgent extends BaseAgent {
       config: {
         ...NATIVE_CODEX_THREAD_CONFIG, ...await this.craftMcpConfig(client, this.writableRoots(cwd)),
         default_permissions: policy.permissions,
-        permissions: this.permissionProfiles(cwd),
+        permissions: profiles,
         projects: { [cwd]: untrusted, [realPath(cwd)]: untrusted },
       },
     });
@@ -1126,6 +1123,7 @@ export class NativeCodexAgent extends BaseAgent {
       const threadId = object(result?.thread)?.id;
       if (typeof threadId !== 'string' || !THREAD_ID.test(threadId)) throw new Error('Codex did not return a forked thread.');
       this.loadedThreadId = threadId;
+      this.loadedPermissionProfiles = JSON.stringify(profiles);
       this.persistThread(threadId);
       return { threadId, recovered: false };
     }
@@ -1149,6 +1147,7 @@ export class NativeCodexAgent extends BaseAgent {
         // Outside the try: a profile mismatch must not throw the thread away.
         checkActiveProfile(resumed, policy.permissions);
         this.loadedThreadId = resumeId;
+        this.loadedPermissionProfiles = JSON.stringify(profiles);
         return { threadId: resumeId, recovered: false };
       }
     }
@@ -1163,6 +1162,7 @@ export class NativeCodexAgent extends BaseAgent {
     const threadId = object(result?.thread)?.id;
     if (typeof threadId !== 'string' || !THREAD_ID.test(threadId)) throw new Error('Codex did not return a thread.');
     this.loadedThreadId = threadId;
+    this.loadedPermissionProfiles = JSON.stringify(profiles);
     const recovered = this.config.session?.sdkSessionId?.startsWith(SDK_ID_PREFIX) === true;
     // Persist now, not after turn/start: a failed turn/start must not orphan the thread.
     this.persistThread(threadId);
@@ -1247,6 +1247,31 @@ export class NativeCodexAgent extends BaseAgent {
     return error instanceof Error ? error.message : String(error);
   }
 
+  /** A loaded thread keeps its profiles. Resume it in a fresh app-server when they change. */
+  private async refreshTurnThread(active: ActiveTurn, client: CodexAppServerClient, threadId: string):
+    Promise<{ client: CodexAppServerClient; threadId: string } | undefined> {
+    for (let attempt = 0; !active.stopped; attempt++) {
+      const folders = await this.privateFolders();
+      if (active.stopped) return;
+      const cwd = this.runCwd();
+      const mode = this.permissionManager.getPermissionMode();
+      const samePrivateFolders = this.matchesPrivateFolders(folders);
+      const sameClient = this.client === client && !client.isClosed
+        && !codexRuntimeStale(this.runtimeShape(), { profile: envProfileFor(mode), cwd, mediaOn: hasMediaModels() }, samePrivateFolders);
+      const sameProfiles = sameClient && this.loadedPermissionProfiles === JSON.stringify(this.permissionProfiles(cwd));
+      if (sameProfiles) return { client, threadId };
+      if (attempt >= MAX_RUNTIME_RESTARTS) {
+        if (!samePrivateFolders) throw new Error('Private file access changed while Codex started. Send the message again.');
+        if (!sameClient) throw new Error('The permission mode kept changing while Codex started. Send the message again.');
+        throw new Error('Codex permissions changed while the turn was starting. Send the message again.');
+      }
+      if (sameClient) this.closeClient();
+      client = await this.ensureClient();
+      if (active.stopped) return;
+      threadId = (await this.ensureThread(client)).threadId;
+    }
+  }
+
   private async runTurn(active: ActiveTurn, messageParam: string, attachments?: FileAttachment[], options?: ChatOptions): Promise<void> {
     let client = await this.ensureClient();
     if (active.stopped) return this.settle(active);
@@ -1258,8 +1283,10 @@ export class NativeCodexAgent extends BaseAgent {
         return this.settle(active);
       }
       // The thread ensureThread loaded (a failed resume starts a new one): never threadId null.
-      const { threadId } = await this.ensureThread(client);
-      if (active.stopped) return this.settle(active);
+      const loaded = await this.ensureThread(client);
+      const ready = await this.refreshTurnThread(active, client, loaded.threadId);
+      if (!ready || active.stopped) return this.settle(active);
+      const { client: compactClient, threadId } = ready;
       // Completion arrives as turn/completed on the thread; accept the first turn we see. Armed
       // before the request: turn/started can arrive in the same read as its answer.
       active.mapper = new CodexTurnEventMapper(threadId);
@@ -1268,7 +1295,7 @@ export class NativeCodexAgent extends BaseAgent {
       active.early = [];
       active.acceptAnyTurn = true;
       active.events.enqueue({ type: 'info', message: 'Compacting the Codex conversation…', compactionTrigger: 'manual' });
-      await client.request('thread/compact/start', { threadId });
+      await compactClient.request('thread/compact/start', { threadId });
       this.prerequisiteManager.resetReadState();
       return;
     }
@@ -1281,8 +1308,6 @@ export class NativeCodexAgent extends BaseAgent {
       if (recoveryContext) message = recoveryContext + message;
     }
     if (active.stopped) return this.settle(active);
-    active.mapper = new CodexTurnEventMapper(threadId);
-    active.mapper.setStartTotals(this.lastTotals);
 
     // Per-turn context (volatile parts, sources, attachments, late tools) rides the user text.
     const sourceContext = this.sourceManager.formatSourceState({ activeOnly: this._agentProfile === 'coding' });
@@ -1320,23 +1345,11 @@ export class NativeCodexAgent extends BaseAgent {
     // A turn stopped just before this one may still be running in Codex: never fold this input into it.
     await this.awaitStoppedTurn(active);
     if (active.stopped) return this.settle(active);
-    // Mode, cwd or the Private deny list may have changed while the thread loaded.
-    // Restart until the runtime matches. The final mode read below and the turn/start
-    // write happen with no await in between.
-    for (let attempt = 0; ; attempt++) {
-      const folders = await this.privateFolders();
-      const live = this.permissionManager.getPermissionMode();
-      if (this.client === client && !client.isClosed && !codexRuntimeStale(this.runtimeShape(), { profile: envProfileFor(live), cwd: this.runCwd(), mediaOn: hasMediaModels() }, this.matchesPrivateFolders(folders))) break;
-      if (attempt >= MAX_RUNTIME_RESTARTS) {
-        if (!this.matchesPrivateFolders(folders)) {
-          throw new Error('Private file access changed while Codex started. Send the message again.');
-        }
-        throw new Error('The permission mode kept changing while Codex started. Send the message again.');
-      }
-      client = await this.ensureClient();
-      threadId = (await this.ensureThread(client)).threadId;
-      if (active.stopped) return this.settle(active);
-    }
+    const ready = await this.refreshTurnThread(active, client, threadId);
+    if (!ready) return this.settle(active);
+    ({ client, threadId } = ready);
+    active.mapper = new CodexTurnEventMapper(threadId);
+    active.mapper.setStartTotals(this.lastTotals);
     // Stopped while the runtime, thread, or model list loaded: never start the turn.
     if (active.stopped) return this.settle(active);
     const mode = this.permissionManager.getPermissionMode();

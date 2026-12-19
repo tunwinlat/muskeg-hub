@@ -151,3 +151,11 @@ describe('a CRAFT_CONFIG_DIR inside the default config dir', () => {
   })
 })
 
+
+it('reads ordinary files through the verified handle and refuses the default instance under a fresh HOME', () => {
+  const target = '~/.craft-agent/config.json'
+  const plan = join(nestedDir, 'workspaces', 'ws1', 'sessions', 's1', 'plans', 'p.md')
+  const result = probe({ CRAFT_CONFIG_DIR: nestedDir }, ['--read', target, plan])
+  expect(result[target]).toBe(DENIED)
+  expect(result[plan]).toBe('read:plan')
+})
