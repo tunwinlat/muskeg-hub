@@ -690,7 +690,9 @@ because GitHub's Windows runners are Windows Server images without SmartScreen.
 |---|---|---|
 | GUI (non-silent) NSIS install on real Windows 10 and 11, SmartScreen prompt | **Manual** (owner), see below. CI covers the same installer's one-click UI install on Windows Server 2025 (no SmartScreen, no Mark of the Web) | Owner's desktops; job `Windows NSIS (gui install, windows-2025)` |
 | Silent NSIS install (`/S`) and in-app update | Automated | `Windows NSIS (silent install, windows-2022)` |
-| AppImage launched through a real FUSE mount (libfuse2, never `--appimage-extract-and-run`) and updated in place | Automated | `Linux AppImage (ubuntu-24.04)`, `Linux AppImage (ubuntu-22.04)` |
+| AppImage launched through a real FUSE mount and updated in place. Host: runner with **libfuse2** installed (`libfuse2t64` on 24.04), because `from_tag` is the previous release, whose AppImage may have the legacy runtime (#90). Never `--appimage-extract-and-run` | Automated | `Linux AppImage (ubuntu-24.04)`, `Linux AppImage (ubuntu-22.04)` |
+| AppImage of `to_version` launched directly on a **stock host** (#129): ubuntu-24.04 with `fuse3` and `/dev/fuse`, `libfuse2`/`libfuse2t64` purged and `libfuse.so.2` asserted unresolvable, no `APPIMAGE_EXTRACT_AND_RUN`. Fails on the `dlopen(): error loading libfuse.so.2` error, on a runtime that references `libfuse.so.2`, on a missing `/tmp/.mount_*` FUSE mount or if the app doesn't stay up | Automated | `Linux AppImage on a stock host (ubuntu-24.04, no libfuse2)`; also the `Stock-host launch` step of `Linux sandbox` for the AppImage built from the branch |
+| AppImage built from the branch run with the AppArmor user-namespace restriction on (#89) | Automated | `AppImage sandbox on ubuntu-24.04` (`linux-sandbox.yml`): **fuse3, no libfuse2**, see "Linux sandbox check" |
 | What's New shows the installed version's note after an update | Automated: the note is keyed to the new version, its text matches the GitHub release body, the unseen dot is back after the old note was seen, and the dialog renders it (screenshot in the evidence) | every job |
 | Settings, workspaces and sessions survive the update | Automated: seeded on the old version through the app's own API (three non-default settings, a second workspace, a named session with notes, a renderer `localStorage` value), then read back on the new version | every job |
 | Direct multi-version jump (for example 1.0.1 → 1.0.3) | Automated: run with `from_tag` two or more releases behind Latest | every job |
@@ -749,6 +751,29 @@ Known behaviour these runs record as INFO, not failures:
   the old version's FUSE mount. The old mount and its runtime process (and the replaced file's disk
   space) stay until the new version quits. The job requires that no AppImage mount is left once
   the app has quit.
+
+### Stock-host launch check
+
+`scripts/release/verify/linux-stock-host.sh` ([#129](https://github.com/tunwinlat/muskeg-hub/issues/129))
+launches an AppImage the way a user on Ubuntu 24.04, Kali, Fedora, Arch or Debian 13 does: FUSE 3
+only, no `libfuse.so.2`, no `APPIMAGE_EXTRACT_AND_RUN`. The other launch jobs install `libfuse2` (the
+update jobs, for the previous release's legacy runtime), so before this check 1.0.1 and 1.0.2 passed
+every gate and still failed on a stock host. `linux-stock-host-setup.sh` prepares the runner (installs
+`fuse3`, purges `libfuse2`/`libfuse2t64`, fails if `libfuse.so.2` is still in `ldconfig -p`). The
+launch script then asserts, and records every row even after a failure:
+
+- the host has no `libfuse.so.2` and has `fusermount3` and `/dev/fuse`;
+- the first 256 KiB of the AppImage (the runtime) has no `libfuse.so.2` string;
+- the app's output has no `dlopen(): error loading libfuse.so.2` / "AppImages require FUSE";
+- the app's main process runs from a `/tmp/.mount_*` mount of a `fuse*` filesystem;
+- it is still running 20 s later.
+
+It runs in two places: the `Stock-host launch` step of `linux-sandbox.yml` (the AppImage built from the
+branch, on pull requests that touch the build, the desktop entry or these scripts) and the
+`linux-stock-host` job of `release-verify.yml` (the published `to_version` AppImage, also with
+`platforms=linux-stock-host` to run only that job). Run it by hand against a published release with
+`gh workflow run release-verify.yml -R tunwinlat/muskeg-hub -f from_tag=v1.0.1 -f to_version=X.Y.Z -f platforms=linux-stock-host`.
+A release built with the legacy runtime (1.0.2 and earlier) fails it by design.
 
 ### Linux sandbox check
 

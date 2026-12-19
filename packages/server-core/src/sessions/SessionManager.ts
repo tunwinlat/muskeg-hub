@@ -92,7 +92,9 @@ import { ConfigWatcher, type ConfigWatcherCallbacks } from '@craft-agent/shared/
 import { toolMetadataStore, getLastApiError } from '@craft-agent/shared/interceptor'
 import { isParentTaskTool } from '@craft-agent/shared/utils/toolNames'
 import { getNativeCodexHost, readNativeCodexUsage } from '@craft-agent/shared/agent/codex'
-import type { ProviderUsage } from '@craft-agent/shared/agent/provider-usage'
+import {
+  CODEX_USAGE_TTL_MS, expireProviderUsage, mergeProviderUsage, sameProviderUsage, type ProviderUsage,
+} from '@craft-agent/shared/agent/provider-usage'
 import { redactBrowserPasswordFills } from '@craft-agent/shared/agent'
 import { restoreFiles } from '@craft-agent/shared/utils/bundle-files'
 import { getCredentialManager } from '@craft-agent/shared/credentials'
@@ -108,7 +110,7 @@ import { getToolIconsDir, getMiniModel } from '@craft-agent/shared/config'
 import { getDefaultSummarizationModel } from '@craft-agent/shared/config/models'
 import type { SummarizeCallback } from '@craft-agent/shared/sources'
 import { type ThinkingLevel, DEFAULT_THINKING_LEVEL, normalizeThinkingLevel } from '@craft-agent/shared/agent/thinking-levels'
-import { MEDIA_ROLES, mediaChoices, sanitizeMediaSelection, type MediaModelChoice, type MediaRole, type MediaRoleChoices, type MediaSelection } from '@craft-agent/shared/media'
+import { MEDIA_ROLES, loadMediaConfig, mediaChoices, pruneStaleMediaSelection, sanitizeMediaSelection, type MediaModelChoice, type MediaRole, type MediaRoleChoices, type MediaSelection } from '@craft-agent/shared/media'
 import { evaluateAutoLabels, autoLabelMatchToEntry, newAutoLabelEntries, type AutoLabelMatch } from '@craft-agent/shared/labels/auto'
 import { evaluateSemanticLabelsForMessage } from '../decisions/semantic-labels'
 import { classifyTurnOutcome, TURN_OUTCOME_ATTENTION_STATUS } from '../decisions/turn-outcome'
@@ -1475,6 +1477,8 @@ export function canSteerTextPayload(
 export class SessionManager implements ISessionManager {
   private sessions: Map<string, ManagedSession> = new Map()
   private pendingPrivateWrites = new WeakSet<ManagedSession>()
+  /** Whether Private is on per workspace root, valid while config.json's file identity is unchanged (see privateSessionsEnabled). */
+  private privateEnabledCache = new Map<string, { signature: string; enabled: boolean }>()
   private pendingAgentTaskSlugs = new Map<string, Set<string>>()
   /** Recently deleted private sessions → workspace id (bounded), see getSessionPrivacy. */
   private deletedPrivateSessions: Map<string, string> = new Map()
@@ -3629,39 +3633,139 @@ export class SessionManager implements ISessionManager {
       .sort((a, b) => (b.lastMessageAt ?? 0) - (a.lastMessageAt ?? 0))
   }
 
-  private readonly providerUsageCache = new Map<string, { at: number; value: ProviderUsage | null }>()
-
   /**
-   * Plan usage of the session's provider account (Claude 5-hour/weekly, Codex windows) for the
-   * composer chip. Cached briefly per connection: every session of an account shares it.
+   * Plan usage cache per connection. `value` is the provider's own snapshot and keeps its own
+   * `updatedAt`: a failed refresh never re-stamps it. `checkedAt` throttles refresh attempts (a
+   * timeout counts as an attempt, so an unavailable provider is not asked on every request).
+   * `spawnedAt` throttles short-lived Codex readers.
    */
-  async getProviderUsage(sessionId: string): Promise<ProviderUsage | null> {
-    const managed = this.sessions.get(sessionId)
-    if (!managed) return null
+  private readonly providerUsageCache = new Map<string, { value: ProviderUsage | null; checkedAt: number; spawnedAt?: number }>()
+  /** One fetch per connection at a time: concurrent callers share it. */
+  private readonly providerUsageInflight = new Map<string, { promise: Promise<ProviderUsage | null>; allowSpawn: boolean }>()
+
+  /** Claude snapshots are cheap to re-read; Codex ones are pushed, so a longer cycle is enough. */
+  private static readonly CLAUDE_USAGE_CHECK_MS = 30_000
+  /** Minimum gap between short-lived Codex readers for one connection. */
+  private static readonly CODEX_USAGE_SPAWN_GAP_MS = 60_000
+
+  private usageConnectionSlug(managed: ManagedSession): { slug: string; providerType: 'codex' | 'anthropic' } | null {
     const wsConfig = loadWorkspaceConfig(managed.workspace.rootPath)
     const connection = resolveSessionConnection(managed.llmConnection, wsConfig?.defaults?.defaultLlmConnection)
     if (!connection || (connection.providerType !== 'codex' && connection.providerType !== 'anthropic')) return null
-    const cached = this.providerUsageCache.get(connection.slug)
-    if (cached && Date.now() - cached.at < 30_000) return cached.value
-    let value: ProviderUsage | null = null
+    return { slug: connection.slug, providerType: connection.providerType }
+  }
+
+  /**
+   * An agent reported new plan usage (Claude rate_limit_event, Codex account/rateLimits/updated):
+   * merge it into the connection's cache and tell every client to refetch.
+   */
+  private noteProviderUsage(connectionSlug: string, usage: ProviderUsage): void {
+    const cached = this.providerUsageCache.get(connectionSlug)
+    const merged = mergeProviderUsage(cached?.value, usage)
+    const changed = !sameProviderUsage(cached?.value, merged)
+    this.providerUsageCache.set(connectionSlug, { ...cached, value: merged, checkedAt: Date.now() })
+    if (changed) this.eventSink?.(RPC_CHANNELS.sessions.PROVIDER_USAGE_CHANGED, { to: 'all' }, connectionSlug)
+  }
+
+  /**
+   * Plan usage of the session's provider account (Claude 5-hour/weekly, Codex windows) for the
+   * composer chip. Shared per connection: concurrent calls do one fetch, and a snapshot is only
+   * ever as fresh as the provider's report (expired windows are dropped, never re-stamped).
+   *
+   * Codex is pushed (`PROVIDER_USAGE_CHANGED`), so a request normally just reads what the agents
+   * and the cache hold. A short-lived Codex runtime starts only for an explicit request
+   * (`allowSpawn`, the popover opening) when there is no recent snapshot.
+   */
+  async getProviderUsage(sessionId: string, options: { allowSpawn?: boolean } = {}): Promise<ProviderUsage | null> {
+    const managed = this.sessions.get(sessionId)
+    if (!managed) return null
+    const connection = this.usageConnectionSlug(managed)
+    if (!connection) return null
+    const { slug, providerType } = connection
+    const allowSpawn = options.allowSpawn === true && providerType === 'codex'
+    const present = (value: ProviderUsage | null): ProviderUsage | null =>
+      expireProviderUsage(value) ?? (providerType === 'codex'
+        // Codex without a snapshot yet: an empty one keeps the chip reachable so the popover can load it.
+        ? { provider: 'codex', providerName: 'Codex', windows: [], updatedAt: 0 }
+        : null)
+
+    const now = Date.now()
+    const cached = this.providerUsageCache.get(slug)
+    const snapshotRecent = !!cached?.value && now - cached.value.updatedAt < CODEX_USAGE_TTL_MS
+    const checkedRecently = !!cached && now - cached.checkedAt < (providerType === 'codex' ? CODEX_USAGE_TTL_MS : SessionManager.CLAUDE_USAGE_CHECK_MS)
+    const spawnWanted = allowSpawn && !snapshotRecent
+      && !(cached?.spawnedAt && now - cached.spawnedAt < SessionManager.CODEX_USAGE_SPAWN_GAP_MS)
+    if (checkedRecently && !spawnWanted) return present(cached!.value)
+
+    let pending = this.providerUsageInflight.get(slug)
+    if (pending && (!spawnWanted || pending.allowSpawn)) return present(await pending.promise)
+    if (pending) {
+      // A passive fetch is running and this request may spawn: let it finish, it may have found a snapshot.
+      const value = await pending.promise.catch(() => null)
+      const fresh = this.providerUsageCache.get(slug)
+      if ((value && Date.now() - value.updatedAt < CODEX_USAGE_TTL_MS)
+        || (fresh?.spawnedAt && Date.now() - fresh.spawnedAt < SessionManager.CODEX_USAGE_SPAWN_GAP_MS)) return present(value)
+      pending = this.providerUsageInflight.get(slug)
+      if (pending) return present(await pending.promise)
+    }
+    const promise = this.fetchProviderUsage(managed, slug, providerType, spawnWanted)
+    const entry = { promise, allowSpawn: spawnWanted }
+    this.providerUsageInflight.set(slug, entry)
     try {
-      // Any live agent on the same connection can answer (Claude needs a running query).
+      return present(await promise)
+    } finally {
+      if (this.providerUsageInflight.get(slug) === entry) this.providerUsageInflight.delete(slug)
+    }
+  }
+
+  private async fetchProviderUsage(
+    managed: ManagedSession,
+    slug: string,
+    providerType: 'codex' | 'anthropic',
+    spawn: boolean,
+  ): Promise<ProviderUsage | null> {
+    const cached = this.providerUsageCache.get(slug)
+    let value: ProviderUsage | null = cached?.value ?? null
+    let spawnedAt = cached?.spawnedAt
+    try {
+      // Every agent on the connection shares the account. First read what each already holds
+      // (no process, no query), keeping the most recent snapshot.
       const agents = [managed.agent, ...[...this.sessions.values()]
-        .filter(m => m !== managed && m.llmConnection === connection.slug).map(m => m.agent)]
+        .filter(m => m !== managed && m.llmConnection === slug).map(m => m.agent)]
+        .filter((agent): agent is NonNullable<typeof agent> => !!agent?.getProviderUsage)
+      let best: ProviderUsage | null = null
       for (const agent of agents) {
-        if (!agent?.getProviderUsage) continue
-        value = await agent.getProviderUsage()
-        if (value) break
+        const snapshot = await agent.getProviderUsage!()
+        if (snapshot && (!best || snapshot.updatedAt > best.updatedAt)) best = snapshot
       }
-      if (!value && connection.providerType === 'codex') {
+      const ttl = providerType === 'codex' ? CODEX_USAGE_TTL_MS : SessionManager.CLAUDE_USAGE_CHECK_MS
+      if (!best || Date.now() - best.updatedAt >= ttl) {
+        // Ask one live source (a running query / app-server) for a fresh reading. Agents without
+        // one are skipped, and a timeout makes the agent unavailable for a while (see ClaudeAgent).
+        const live = agents.find(agent => agent.hasLiveProviderUsage?.())
+        if (live) {
+          const probed = await live.getProviderUsage!({ probe: true })
+          if (probed && (!best || probed.updatedAt >= best.updatedAt)) best = probed
+        }
+      }
+      // A complete snapshot replaces the cached one (what it no longer lists is gone), but never an
+      // older one over a newer: two sessions on a connection hold snapshots of different ages.
+      if (best && (!cached?.value || best.updatedAt >= cached.value.updatedAt)) value = best
+      if (spawn && !(best && Date.now() - best.updatedAt < CODEX_USAGE_TTL_MS)) {
         const host = getNativeCodexHost()
-        if (host) value = await readNativeCodexUsage(host)
+        if (host) {
+          spawnedAt = Date.now()
+          const read = await readNativeCodexUsage(host)
+          if (read && (!value || read.updatedAt >= value.updatedAt)) value = read
+        }
       }
     } catch (error) {
-      sessionLog.warn(`Provider usage unavailable for ${connection.slug}: ${error instanceof Error ? error.message : String(error)}`)
+      sessionLog.warn(`Provider usage unavailable for ${slug}: ${error instanceof Error ? error.message : String(error)}`)
     }
-    value ??= cached?.value ?? null
-    this.providerUsageCache.set(connection.slug, { at: Date.now(), value })
+    const changed = !sameProviderUsage(cached?.value, value)
+    // `value` keeps the provider's own `updatedAt` when nothing newer was found: a fallback never refreshes it.
+    this.providerUsageCache.set(slug, { value, checkedAt: Date.now(), ...(spawnedAt !== undefined && { spawnedAt }) })
+    if (changed && value) this.eventSink?.(RPC_CHANNELS.sessions.PROVIDER_USAGE_CHANGED, { to: 'all' }, slug)
     return value
   }
 
@@ -4943,6 +5047,11 @@ export class SessionManager implements ISessionManager {
       // ============================================================
       // Post-construction: debug callback, auth callback, postInit()
       // ============================================================
+
+      if (connection && (connection.providerType === 'anthropic' || connection.providerType === 'codex')) {
+        const usageSlug = connection.slug
+        managed.agent.onProviderUsageChanged = usage => this.noteProviderUsage(usageSlug, usage)
+      }
 
       managed.agent.onDebug = (msg: string) => {
         const marker = '__PERMISSION_BLOCK__'
@@ -9707,11 +9816,31 @@ export class SessionManager implements ISessionManager {
     }
   }
 
+  /**
+   * Whether the workspace has a Private PIN. The config is parsed once and the answer is reused
+   * until config.json changes on disk (a rewrite, by the PIN handlers or by hand, changes its
+   * inode / mtime / size), so moving many sessions does not re-read and re-parse it each time.
+   */
+  private privateSessionsEnabled(workspaceRootPath: string): boolean {
+    let signature = 'missing'
+    try {
+      const stat = statSync(join(workspaceRootPath, 'config.json'))
+      signature = `${stat.ino}:${stat.mtimeMs}:${stat.size}`
+    } catch {
+      // No config: not enabled
+    }
+    const cached = this.privateEnabledCache.get(workspaceRootPath)
+    if (cached && cached.signature === signature) return cached.enabled
+    const enabled = !!loadWorkspaceConfig(workspaceRootPath)?.privateSessions
+    this.privateEnabledCache.set(workspaceRootPath, { signature, enabled })
+    return enabled
+  }
+
   /** Move a session and its descendants together within their workspace. */
   async setSessionPrivate(sessionId: string, isPrivate: boolean, authorizeRelease?: (id: string) => void): Promise<void> {
     const root = this.sessions.get(sessionId)
     if (!root) throw new Error(`Session ${sessionId} not found`)
-    if (isPrivate && !loadWorkspaceConfig(root.workspace.rootPath)?.privateSessions) {
+    if (isPrivate && !this.privateSessionsEnabled(root.workspace.rootPath)) {
       throw new Error('Private sessions are not enabled for this workspace. Turn them on in Workspace settings.')
     }
 
@@ -11021,22 +11150,47 @@ export class SessionManager implements ISessionManager {
 
   /** Private sessions were turned off for a workspace: move its private sessions back. */
   async clearPrivateSessions(workspaceId: string): Promise<number> {
+    // Sessions still loading in the background are not in the map yet and would stay hidden
+    await this.waitForSessionsLoaded()
     const privateSessions = [...this.sessions.values()].filter(session => session.workspace.id === workspaceId && session.isPrivate)
-    for (const session of privateSessions) {
+    // allSettled: one session failing to persist must not skip the others or the task cleanup below
+    const results = await Promise.allSettled(privateSessions.map(async session => {
+      // A parent's move may already have cleared this one (a family moves together)
       if (session.isPrivate) await this.setSessionPrivate(session.id, false)
+    }))
+    const failed = results.flatMap((result, i) => result.status === 'rejected' ? [{ id: privateSessions[i]!.id, reason: result.reason }] : [])
+    for (const { id, reason } of failed) {
+      sessionLog.error(`Could not move session ${id} back out of Private: ${reason instanceof Error ? reason.message : String(reason)}`)
     }
     const workspace = getWorkspaceByNameOrId(workspaceId)
     if (workspace) {
       for (const slug of listPrivateTaskSlugs(workspace.rootPath)) setTaskPrivate(workspace.rootPath, slug, false)
     }
-    return privateSessions.length
+    return privateSessions.length - failed.length
   }
 
   /** The chat's media picker: per role, the models set up and the current choice. */
   getSessionMediaChoices(sessionId: string): MediaRoleChoices[] {
     const managed = this.sessions.get(sessionId)
     if (!managed) throw new Error(`Session ${sessionId} not found`)
-    return mediaChoices(managed.llmConnection, managed.mediaSelection)
+    const cfg = loadMediaConfig()
+    this.dropStaleMediaChoices(managed, cfg)
+    return mediaChoices(managed.llmConnection, managed.mediaSelection, cfg)
+  }
+
+  /**
+   * Clear picker choices whose model or connection is gone. The picker shows those roles as Automatic
+   * and the media tools use Automatic for them (resolveMediaConnection), so the stored choice is only
+   * noise; clearing it keeps a model that is added back later from silently becoming the choice again.
+   * Memory only: a read must not write the session file (the next explicit pick persists it).
+   */
+  private dropStaleMediaChoices(managed: ManagedSession, cfg = loadMediaConfig()): void {
+    // No connections at all may be a config that could not be read: never clear choices on that.
+    if (cfg.connections.length === 0) return
+    const { selection, stale } = pruneStaleMediaSelection(managed.mediaSelection, cfg)
+    if (!stale.length) return
+    managed.mediaSelection = selection
+    sessionLog.info(`Session ${managed.id}: cleared media choices that are no longer set up: ${stale.map(s => `${s.role}=${s.choice.connection}/${s.choice.model}`).join(', ')}`)
   }
 
   /**
@@ -11047,9 +11201,11 @@ export class SessionManager implements ISessionManager {
     const managed = this.sessions.get(sessionId)
     if (!managed) throw new Error(`Session ${sessionId} not found`)
     if (!MEDIA_ROLES.includes(role)) throw new Error(`Unknown media role: ${String(role)}`)
+    const cfg = loadMediaConfig()
+    this.dropStaleMediaChoices(managed, cfg)
     const next: Record<string, MediaModelChoice> = { ...(managed.mediaSelection ?? {}) }
     if (choice) {
-      const available = mediaChoices(managed.llmConnection, managed.mediaSelection)
+      const available = mediaChoices(managed.llmConnection, managed.mediaSelection, cfg)
         .find(r => r.role === role)?.options
         .some(o => o.connection === choice.connection && o.model === choice.model)
       if (!available) throw new Error(`${choice.model} is not set up for ${role} on ${choice.connection}`)
@@ -11060,7 +11216,7 @@ export class SessionManager implements ISessionManager {
     managed.mediaSelection = sanitizeMediaSelection(next)
     sessionLog.info(`Session ${sessionId}: media model for ${role} set to ${choice ? `${choice.connection}/${choice.model}` : 'automatic'}`)
     this.persistSession(managed)
-    return mediaChoices(managed.llmConnection, managed.mediaSelection)
+    return mediaChoices(managed.llmConnection, managed.mediaSelection, cfg)
   }
 
   /**

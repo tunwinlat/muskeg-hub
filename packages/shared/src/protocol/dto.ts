@@ -945,8 +945,13 @@ export interface WorkspaceSettings {
   privateSessionsEnabled?: boolean
 }
 
+/** Why a Private-sessions PIN call failed. Clients translate the code and fall back to `error`. */
+export type PrivatePinErrorCode = 'invalid_format' | 'already_enabled' | 'not_enabled' | 'wrong_pin' | 'locked_out'
+
 /** Result of a Private-sessions PIN check. */
-export type PrivatePinResult = { ok: true } | { ok: false; error: string; retryAfterMs?: number }
+export type PrivatePinResult =
+  | { ok: true }
+  | { ok: false; error: string; code?: PrivatePinErrorCode; attemptsLeft?: number; retryAfterMs?: number }
 
 // ---------------------------------------------------------------------------
 // Auth result types

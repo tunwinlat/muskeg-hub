@@ -29,6 +29,8 @@ type ApiToChannelMapKeys = Exclude<
   | 'createRemoteWorkspace' // direct IPC to main process — validated, fixed-channel remote op
   | 'importResourceToWorkspace' // direct IPC to main process — URL/token resolved from saved config
   | 'copyServerToken' // direct IPC to main process — clipboard write from main
+  | 'getLinuxSandboxStatus' // direct IPC to main process — fixed, argument-free (#117)
+  | 'revokeLinuxSandboxAlways' // direct IPC to main process — fixed, argument-free (#117)
   | 'transferSessionToWorkspace' // direct IPC to main process — orchestrated remote transfer
   | 'onTransferProgress' // direct IPC listener — chunk upload progress
   | 'changeLanguage' // direct IPC to main process — syncs i18n language
