@@ -53,6 +53,11 @@ jobs:
       - name: Run validation suite
         run: bun run validate:ci
 
+      # Raw webContents.send guard, tool-name guard and ESLint for electron, shared and ui.
+      # Warnings are allowed; errors fail the job.
+      - name: Lint
+        run: bun run lint
+
       # Every unit test file, each in its own bun process (scripts/ci/run-tests.sh). The fixed
       # lists above and below stay as they are; this step is what catches tests nobody listed.
       # Files that already fail on main are in scripts/ci/known-failing-tests.txt (issue #88).
