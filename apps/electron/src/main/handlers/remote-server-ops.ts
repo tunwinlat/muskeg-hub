@@ -18,7 +18,8 @@
 
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import { validateRendererSender, type SenderCheck } from '../renderer-transport/sender-validation'
-import type { IpcEventLike, IpcMainLike } from '../renderer-transport/types'
+import type { IpcEventLike } from '../renderer-transport/types'
+import type { TrustedIpc } from '../trusted-ipc'
 import {
   MAX_TOKEN_LENGTH,
   MAX_URL_LENGTH,
@@ -181,12 +182,13 @@ export function copyServerToken(deps: RemoteServerOpsDeps, event: IpcEventLike):
   return true
 }
 
-export function registerRemoteServerOps(ipcMain: IpcMainLike, deps: RemoteServerOpsDeps): void {
-  ipcMain.handle(REMOTE_OPS_IPC.CREATE_REMOTE_WORKSPACE, (event, params: unknown) =>
+export function registerRemoteServerOps(ipc: TrustedIpc, deps: RemoteServerOpsDeps): void {
+  // The wrapper refuses a bad sender first; each operation checks again through `deps.checkSender`
+  ipc.handle(REMOTE_OPS_IPC.CREATE_REMOTE_WORKSPACE, 'main-window', (event, params: unknown) =>
     createRemoteWorkspace(deps, event, params))
-  ipcMain.handle(REMOTE_OPS_IPC.IMPORT_RESOURCE_TO_WORKSPACE, (event, ...args: unknown[]) =>
+  ipc.handle(REMOTE_OPS_IPC.IMPORT_RESOURCE_TO_WORKSPACE, 'main-window', (event, ...args: unknown[]) =>
     importResourceToWorkspace(deps, event, args[0], args[1], args[2], ...args.slice(3)))
-  ipcMain.handle(REMOTE_OPS_IPC.COPY_SERVER_TOKEN, (event) => copyServerToken(deps, event))
+  ipc.handle(REMOTE_OPS_IPC.COPY_SERVER_TOKEN, 'main-window', (event) => copyServerToken(deps, event))
 }
 
 /** Sender check for these handlers: only a main app window (not Crafty) showing an app page. */

@@ -73,6 +73,9 @@ describe('renderer transport against a real server', () => {
       dispatchBrowserCapability: async () => undefined,
       confirmRemoteBrowserAuthorization: () => {},
       warn: () => {},
+      t: (key) => key,
+      isLinkSchemeAllowed: () => false,
+      allowLinkScheme: () => {},
     }
     const ipcMain = new FakeIpcMain()
     manager = new RendererTransportManager({

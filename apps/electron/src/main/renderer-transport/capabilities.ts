@@ -4,7 +4,7 @@
  * The server asks its client to do things only a desktop can: open a URL or file, show a
  * dialog, drive a browser pane. They used to run in the preload, which called back into main
  * for the privileged parts. They now run here directly, against the window that owns the
- * connection. Behaviour is unchanged, apart from the URL guard noted on CLIENT_OPEN_EXTERNAL.
+ * connection. Behaviour is unchanged, apart from the link guard noted on CLIENT_OPEN_EXTERNAL.
  */
 
 import {
@@ -19,6 +19,7 @@ import {
   type FileDialogSpec,
   type RpcClient,
 } from '@craft-agent/server-core/transport'
+import { DEEPLINK_SCHEME, getPrimaryDeepLinkScheme } from '@craft-agent/shared/branding'
 import { classifyExternalUrl, formatBlockedUrlError } from '@craft-agent/shared/utils/url-safety'
 import { parseRemoteBrowserOwner, RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import { AUTHORIZE_REMOTE_BROWSER, remoteBrowserScope } from '../../shared/remote-browser'
@@ -35,6 +36,106 @@ export interface CapabilityDeps {
   dispatchBrowserCapability(req: BrowserCapabilityRequest, scope: string): Promise<unknown>
   confirmRemoteBrowserAuthorization(webContentsId: number, nonce: string, ownerIds: string[]): void
   warn(message: string, ...context: unknown[]): void
+  /** Translate a string for a native dialog (the main process's i18n). */
+  t(key: string, vars?: Record<string, string>): string
+  /** Whether the user chose to always open links with this scheme (lower-case, no `:`). */
+  isLinkSchemeAllowed(scheme: string): boolean
+  /** Remember that choice on this device. */
+  allowLinkScheme(scheme: string): void
+}
+
+/**
+ * Links a server may open without asking: web pages, mail and the app's own deep links. The
+ * legacy `craftagents:` scheme is not here: it belongs to upstream Craft Agents, so a server
+ * asking for it gets the same confirmation as any other scheme.
+ */
+function opensWithoutAsking(protocol: string): boolean {
+  return protocol === 'http:' || protocol === 'https:' || protocol === 'mailto:' ||
+    protocol === `${DEEPLINK_SCHEME}:` || protocol === `${getPrimaryDeepLinkScheme()}:`
+}
+
+/** The connection a request came in on: all the confirmation needs from it is its URL. */
+export interface CapabilitySource {
+  getConnectionState?(): { url?: string }
+}
+
+/** A host to name in the confirmation: the server that sent the request, or a generic label. */
+function serverLabel(source: CapabilitySource, deps: CapabilityDeps): string {
+  try {
+    const state = source.getConnectionState?.()
+    const host = state?.url ? new URL(state.url).host : ''
+    if (host) return host
+  } catch {
+    // Fall through to the generic label
+  }
+  return deps.t('linkConfirm.unknownServer')
+}
+
+/**
+ * The link as it is shown and as it opens. `URL` drops tabs and newlines while parsing, but the
+ * raw string keeps them, so showing the raw string lets a server write its own lines into the
+ * dialog. `href` has none. What it still keeps can change how the text reads or looks: bidi
+ * overrides such as U+202E, other control and format characters, line and paragraph separators,
+ * and spaces (a long run of them pushes the rest of a line out of view). Those are
+ * percent-encoded here. The dialog shows exactly this string, and exactly this string opens.
+ */
+function displayHref(href: string): string {
+  return href.replace(/[\p{Cc}\p{Cf}\p{Zs}\p{Zl}\p{Zp}]/gu, (char) => encodeURIComponent(char))
+}
+
+/**
+ * Declines are counted per connection, whatever the scheme (a server can invent schemes faster
+ * than a user can cancel them): after a Cancel nothing prompts for {@link LINK_DECLINE_COOLDOWN_MS};
+ * after {@link LINK_DECLINES_BEFORE_LOCKOUT} Cancels within {@link LINK_DECLINE_WINDOW_MS} nothing
+ * prompts for {@link LINK_LOCKOUT_MS}. A scheme the user already always-allows is not affected.
+ */
+export const LINK_DECLINE_COOLDOWN_MS = 30 * 1000
+export const LINK_DECLINES_BEFORE_LOCKOUT = 3
+export const LINK_DECLINE_WINDOW_MS = 5 * 60 * 1000
+export const LINK_LOCKOUT_MS = 5 * 60 * 1000
+
+interface DeclineState {
+  /** When each recent Cancel happened */
+  at: number[]
+  /** No prompt before this time */
+  blockedUntil: number
+}
+
+/** Longest URL shown in the confirmation (the rest is cut, the full URL is still what opens). */
+const MAX_LINK_DETAIL_CHARS = 500
+
+/** The link cut to {@link MAX_LINK_DETAIL_CHARS}, without leaving half of a `%XX` escape at the end. */
+function shortenForDialog(href: string): string {
+  if (href.length <= MAX_LINK_DETAIL_CHARS) return href
+  const cut = href.slice(0, MAX_LINK_DETAIL_CHARS)
+  const partialEscape = /%[0-9A-Fa-f]?$/.exec(cut)
+  return `${partialEscape ? cut.slice(0, partialEscape.index) : cut}…`
+}
+
+/**
+ * A server asked to open `target`, a scheme the app doesn't open on its own. Ask first: the OS
+ * hands the link to whatever app registered the scheme, and a server (or a prompt-injected
+ * agent flow) must not be able to pick that app silently. The buttons are Cancel (the default),
+ * Open and "always allow this scheme", which is remembered on this device.
+ */
+async function confirmOpenLink(
+  target: string,
+  scheme: string,
+  server: string,
+  webContentsId: number,
+  deps: CapabilityDeps,
+): Promise<boolean> {
+  const { response } = await deps.showMessageBox(webContentsId, {
+    type: 'warning',
+    title: deps.t('linkConfirm.title'),
+    message: deps.t('linkConfirm.message', { server, scheme }),
+    detail: `${shortenForDialog(target)}\n\n${deps.t('linkConfirm.detail', { scheme })}`,
+    buttons: [deps.t('common.cancel'), deps.t('common.open'), deps.t('linkConfirm.always', { scheme })],
+    defaultId: 0,
+    cancelId: 0,
+  })
+  if (response === 2) deps.allowLinkScheme(scheme)
+  return response === 1 || response === 2
 }
 
 function requireString(value: unknown, what: string): string {
@@ -49,21 +150,78 @@ function requireObject<T extends object>(value: unknown, what: string): T {
 
 /** Capabilities every client advertises, wherever it is connected. */
 export function registerBaseCapabilities(
-  client: Pick<RpcClient, 'handleCapability'>,
+  client: Pick<RpcClient, 'handleCapability'> & {
+    /**
+     * Like `handleCapability`, but the handler also gets the connection the request came in on.
+     * A client that routes between a local and a workspace server has it, so a request is
+     * labelled with the server that sent it. Without it, `client` itself is the source.
+     */
+    handleCapabilityFrom?(
+      channel: string,
+      handler: (source: CapabilitySource, ...args: any[]) => Promise<any> | any,
+    ): void
+  } & CapabilitySource,
   webContentsId: number,
   deps: CapabilityDeps,
 ): void {
-  client.handleCapability(CLIENT_OPEN_EXTERNAL, async (url: unknown) => {
+  // One confirmation at a time: a server that asks in a loop must not stack dialogs
+  let confirmingLink = false
+  // What the user declined, per connection (see LINK_DECLINE_COOLDOWN_MS)
+  const declines = new WeakMap<object, DeclineState>()
+
+  const openExternal = async (source: CapabilitySource, url: unknown) => {
     const target = requireString(url, 'URL')
-    // A remote server can ask for this, so refuse the schemes OPEN_URL refuses (javascript:,
-    // data:, file: ...). Everything else goes to the OS as before.
+    // A server can ask for this, so:
+    //  1. refuse the schemes OPEN_URL refuses (javascript:, data:, file: ...): a hard deny that
+    //     nothing overrides, not even "always allow";
+    //  2. open web pages, mail and the app's own deep links;
+    //  3. ask before anything else (vscode:, obsidian:, ...), unless the user already chose to
+    //     always allow that scheme. A Cancel stops all prompts from that connection for a while.
     const classification = classifyExternalUrl(target)
     if (classification.kind === 'dangerous') {
       deps.warn(`[capability] Blocked ${CLIENT_OPEN_EXTERNAL}: ${formatBlockedUrlError(classification)}`)
       throw new Error(formatBlockedUrlError(classification))
     }
-    await deps.openExternal(target)
-  })
+    const parsed = new URL(target.trim())
+    const protocol = parsed.protocol.toLowerCase()
+    // The string that was checked is the string that opens (and, below, the one that is shown)
+    const href = displayHref(parsed.href)
+    if (opensWithoutAsking(protocol)) {
+      await deps.openExternal(href)
+      return
+    }
+    const scheme = protocol.slice(0, -1)
+    if (!deps.isLinkSchemeAllowed(scheme)) {
+      const state = declines.get(source)
+      if (state && Date.now() < state.blockedUntil) {
+        throw new Error(`The ${scheme}: link was not opened (links from this server were declined recently).`)
+      }
+      if (confirmingLink) throw new Error('Another link confirmation is already open.')
+      confirmingLink = true
+      let approved: boolean
+      try {
+        approved = await confirmOpenLink(href, scheme, serverLabel(source, deps), webContentsId, deps)
+      } finally {
+        confirmingLink = false
+      }
+      if (!approved) {
+        deps.warn(`[capability] ${CLIENT_OPEN_EXTERNAL}: the user declined a ${scheme}: link`)
+        const now = Date.now()
+        const current = declines.get(source) ?? { at: [], blockedUntil: 0 }
+        const recent = [...current.at.filter((t) => now - t < LINK_DECLINE_WINDOW_MS), now]
+        const wait = recent.length >= LINK_DECLINES_BEFORE_LOCKOUT ? LINK_LOCKOUT_MS : LINK_DECLINE_COOLDOWN_MS
+        declines.set(source, { at: recent, blockedUntil: now + wait })
+        throw new Error(`The ${scheme}: link was not opened (declined).`)
+      }
+    }
+    await deps.openExternal(href)
+  }
+
+  if (client.handleCapabilityFrom) {
+    client.handleCapabilityFrom(CLIENT_OPEN_EXTERNAL, openExternal)
+  } else {
+    client.handleCapability(CLIENT_OPEN_EXTERNAL, (url: unknown) => openExternal(client, url))
+  }
 
   client.handleCapability(CLIENT_OPEN_PATH, async (path: unknown) => {
     const error = await deps.openPath(requireString(path, 'path'))

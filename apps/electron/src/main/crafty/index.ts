@@ -1,4 +1,4 @@
-import { ipcMain, type IpcMainInvokeEvent } from 'electron'
+import type { IpcMainInvokeEvent } from 'electron'
 import { CRAFTY_DOUBLE_TAP_VALUES, CRAFTY_OPEN_WITH_VALUES, setPersistedCraftyEnabled } from '@craft-agent/shared/config'
 import { normalizeThinkingLevel } from '@craft-agent/shared/agent/thinking-levels'
 import {
@@ -15,6 +15,7 @@ import {
   type CraftyTransformRequest,
 } from '../../shared/crafty'
 import { CraftyController, type CraftyDeps } from './controller'
+import type { TrustedIpc } from '../trusted-ipc'
 import { parseTransform } from './transform-prompt'
 
 export { CraftyController } from './controller'
@@ -67,41 +68,42 @@ function transformRequest(value: unknown): CraftyTransformRequest {
  * Create the Crafty controller, register its `crafty:*` IPC (direct IPC, never on a remote
  * server: Crafty is a per-device feature) and start it when the setting is on.
  */
-export function initCrafty(deps: CraftyDeps): CraftyController {
+export function initCrafty(deps: CraftyDeps, ipc: TrustedIpc): CraftyController {
   const crafty = new CraftyController(deps)
 
-  // Settings (any window)
-  ipcMain.handle('crafty:getStatus', () => crafty.status())
-  ipcMain.handle('crafty:setEnabled', (_event, enabled: unknown) => {
+  // Settings live in the main windows; the Crafty window reads its own status and asks for
+  // Accessibility. Every channel checks its sender (see ../trusted-ipc.ts).
+  ipc.handle('crafty:getStatus', 'app-window', () => crafty.status())
+  ipc.handle('crafty:setEnabled', 'main-window', (_event, enabled: unknown) => {
     setPersistedCraftyEnabled(enabled === true)
     crafty.syncWithSetting()
     crafty.broadcastTarget()
     return crafty.status()
   })
-  ipcMain.handle('crafty:openPermissionSettings', (_event, kind: unknown) => {
+  ipc.handle('crafty:openPermissionSettings', 'main-window', (_event, kind: unknown) => {
     if (!PERMISSION_KINDS.includes(kind as CraftyPermissionKind)) throw new Error('Unknown permission')
     return crafty.openPermissionSettings(kind as CraftyPermissionKind)
   })
-  ipcMain.handle('crafty:requestAccessibility', () => crafty.requestAccessibility())
-  ipcMain.handle('crafty:setFollow', (_event, strategy: unknown) => {
+  ipc.handle('crafty:requestAccessibility', 'app-window', () => crafty.requestAccessibility())
+  ipc.handle('crafty:setFollow', 'main-window', (_event, strategy: unknown) => {
     if (!FOLLOW_STRATEGIES.includes(strategy as CraftyFollowStrategy)) throw new Error('Unknown follow strategy')
     return crafty.setFollow(strategy as CraftyFollowStrategy)
   })
-  ipcMain.handle('crafty:setDoubleTap', (_event, value: unknown) => {
+  ipc.handle('crafty:setDoubleTap', 'main-window', (_event, value: unknown) => {
     if (!CRAFTY_DOUBLE_TAP_VALUES.includes(value as CraftyDoubleTap)) throw new Error('Unknown double-tap key')
     return crafty.setDoubleTap(value as CraftyDoubleTap)
   })
-  ipcMain.handle('crafty:setOpenWith', (_event, value: unknown) => {
+  ipc.handle('crafty:setOpenWith', 'main-window', (_event, value: unknown) => {
     if (!CRAFTY_OPEN_WITH_VALUES.includes(value as CraftyOpenWith)) throw new Error('Unknown surface')
     return crafty.setOpenWith(value as CraftyOpenWith)
   })
   // A session's menu in Craft, or the panel's target menu
-  ipcMain.handle('crafty:setTarget', (event, target: unknown) =>
+  ipc.handle('crafty:setTarget', 'app-window', (event, target: unknown) =>
     crafty.setTarget(targetRef(target), crafty.isCraftyWebContents(event.sender.id) ? 'panel' : 'session-menu'))
 
   // The Crafty window only
   const fromCrafty = <A extends unknown[], R>(channel: string, handler: (...args: A) => R) => {
-    ipcMain.handle(channel, (event: IpcMainInvokeEvent, ...args: unknown[]) => {
+    ipc.handle(channel, 'crafty-window', (event: IpcMainInvokeEvent, ...args: unknown[]) => {
       if (!crafty.isCraftyWebContents(event.sender.id)) throw new Error(`${channel} is only for the Crafty window`)
       return handler(...(args as A))
     })
