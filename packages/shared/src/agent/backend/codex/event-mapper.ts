@@ -13,11 +13,7 @@ type Json = Record<string, unknown>;
 /** Generic dispatcher for Craft tools that were not registered when the thread started. */
 export const CRAFT_CALL_TOOL = 'craft_call_tool';
 
-/** Codex reserves `mcp__*` for its own MCP tools: Craft's `mcp__x__y` is offered as `craft__x__y`. */
-export function toCodexToolName(craftName: string): string {
-  return craftName.startsWith('mcp__') ? `craft__${craftName.slice('mcp__'.length)}` : craftName;
-}
-
+/** Legacy: old Codex threads offered Craft's `mcp__x__y` as `craft__x__y`; map those calls back. */
 export function fromCodexToolName(codexName: string): string {
   return codexName.startsWith('craft__') ? `mcp__${codexName.slice('craft__'.length)}` : codexName;
 }
@@ -201,6 +197,8 @@ export class CodexTurnEventMapper {
   private readonly startedTools = new Map<string, string | undefined>();
   /** child thread ID → its Agent card. */
   private readonly agents = new Map<string, SubAgentCard>();
+  /** Agent card by its toolUseId (closeOpenTools looks cards up per open tool). */
+  private readonly agentByToolUse = new Map<string, SubAgentCard>();
   /**
    * Sub-agent threads this turn engaged without a card (e.g. spawned in an earlier turn and re-engaged
    * with `interacted` / sendInput / followupTask / resumeAgent): owned for approvals, not shown.
@@ -345,6 +343,7 @@ export class CodexTurnEventMapper {
     if (childId === this.threadId || this.agents.has(childId) || this.agents.size >= MAX_CHILD_TURNS) return [];
     const card: SubAgentCard = { toolUseId: `codex-agent:${childId}`, parentToolUseId: parent, finished: false };
     this.agents.set(childId, card);
+    this.agentByToolUse.set(card.toolUseId, card);
     this.startedTools.set(card.toolUseId, parent);
     return [{
       type: 'tool_start', toolName: SUBAGENT_TOOL_NAME, toolUseId: card.toolUseId, turnId: this.craftTurnId(),
@@ -512,11 +511,10 @@ export class CodexTurnEventMapper {
 
   /** Close any cards left open (turn end, interrupt, transport loss): children before their agents. */
   closeOpenTools(reason: string): AgentEvent[] {
-    const agentIds = new Set([...this.agents.values()].map(a => a.toolUseId));
-    const order = [...this.startedTools.keys()].sort((a, b) => Number(agentIds.has(a)) - Number(agentIds.has(b)));
+    const order = [...this.startedTools.keys()].sort((a, b) => Number(this.agentByToolUse.has(a)) - Number(this.agentByToolUse.has(b)));
     const events: AgentEvent[] = [];
     for (const toolUseId of order) {
-      const card = [...this.agents.values()].find(a => a.toolUseId === toolUseId);
+      const card = this.agentByToolUse.get(toolUseId);
       if (card && !card.finished && card.lastMessage) {
         card.finished = true;
         events.push(...this.toolResult(toolUseId, SUBAGENT_TOOL_NAME, card.lastMessage, false));
@@ -524,6 +522,8 @@ export class CodexTurnEventMapper {
         events.push(...this.toolResult(toolUseId, card ? SUBAGENT_TOOL_NAME : '', reason, true));
       }
     }
+    // The turn is over: output of commands that never completed is dropped with it.
+    this.commandOutput.clear();
     return events;
   }
 }

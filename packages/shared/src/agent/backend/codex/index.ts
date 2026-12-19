@@ -16,4 +16,3 @@ export {
 export { resolveCodexRuntime, type ResolvedCodexRuntime } from './runtime-resolver.ts';
 export { CraftCodexMcpServer, getCraftMcpBridgePath, resolveCraftMcpBridgePath, MUSKEG_MCP_SERVER_NAME, LEGACY_CRAFT_MCP_SERVER_NAME, fromMuskegMcpToolName, toMuskegMcpToolName, type CraftMcpTool } from './mcp-server.ts';
 export { configureNativeCodex, nativeCodexProfileDir, type NativeCodexSetupResult } from './setup.ts';
-export { startCodexDeviceLogin as startNativeCodexDeviceLogin } from './device-login.ts';

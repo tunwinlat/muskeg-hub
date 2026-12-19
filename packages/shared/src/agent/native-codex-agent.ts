@@ -55,6 +55,7 @@ import { getCraftMcpBridgePath, MUSKEG_MCP_SECRET_ENV, MUSKEG_MCP_SERVER_NAME, C
 import { unwrapShellCommand } from './backend/codex/command-unwrap.ts';
 import { NATIVE_CODEX_MODEL_PREFIX, NATIVE_CODEX_THREAD_CONFIG, startCodexSessionClient } from './backend/codex/session-client.ts';
 import { enforceCraftRules } from './backend/codex/setup.ts';
+import { withNativeCodexUtilityClient } from './backend/codex/utility-client.ts';
 import { CODEX_USAGE_TTL_MS, codexRateLimitsToUsage, sameProviderUsage, type ProviderUsage } from './provider-usage.ts';
 import { hasMediaModels } from '../media/service.ts';
 import { codexRuntimeStale, shouldRestartCodexRuntime, type CodexRuntimeShape } from './backend/codex/runtime-restart.ts';
@@ -639,11 +640,6 @@ export class NativeCodexAgent extends BaseAgent {
     super.setWorkspace(workspace);
   }
 
-  override updateWorkingDirectory(path: string): void {
-    super.updateWorkingDirectory(path);
-    // The app-server's cwd follows the session; turns also pass cwd explicitly.
-  }
-
   override clearHistory(): void {
     this.setSessionId(null);
     this.config.onSdkSessionIdCleared?.();
@@ -926,11 +922,6 @@ export class NativeCodexAgent extends BaseAgent {
     return (await this.modelEfforts).get(slug ?? '');
   }
 
-  /** Latest account rate limits reported by the runtime (for the usage indicator). */
-  getRateLimits(): CodexRateLimits | undefined {
-    return this.rateLimits;
-  }
-
   /** The runtime's last reported rate limits as usage (stamped with when they were reported). */
   private usageSnapshot(): ProviderUsage | null {
     return this.rateLimits ? codexRateLimitsToUsage(this.rateLimits, this.rateLimitsAt) : null;
@@ -1175,7 +1166,13 @@ export class NativeCodexAgent extends BaseAgent {
       throw new Error('Codex branch preflight failed: the parent session has no Codex thread yet.');
     }
     const client = await this.ensureClient();
-    await this.ensureThread(client);
+    try {
+      await this.ensureThread(client);
+    } finally {
+      // ensureClient() cleared the idle timer. A preflight that no message follows must not keep the
+      // app-server alive until destroy; a turn that starts meanwhile clears the timer again.
+      if (!this.turnInFlight()) this.scheduleIdle();
+    }
   }
 
   // ============================================================
@@ -1340,7 +1337,9 @@ export class NativeCodexAgent extends BaseAgent {
     const text = [...volatileParts, ...attachmentParts, message].filter(Boolean).join('\n\n');
 
     const level = options?.thinkingOverride ?? this._thinkingLevel;
-    const effort = codexEffort(level, level === 'ultra' ? await this.effortsFor(client, this.modelSlug()) : undefined);
+    // Every level is clamped to the model's list (cached per agent): a model without xhigh/max would
+    // otherwise refuse turn/start. An unknown list (model/list failed) leaves the level as it is.
+    const effort = codexEffort(level, await this.effortsFor(client, this.modelSlug()));
     if (active.stopped) return this.settle(active);
     // A turn stopped just before this one may still be running in Codex: never fold this input into it.
     await this.awaitStoppedTurn(active);
@@ -1618,6 +1617,8 @@ export class NativeCodexAgent extends BaseAgent {
     active.events.enqueue({ type: 'complete', ...(usage && { usage }) });
     active.events.complete();
     if (this.active === active) this.active = undefined;
+    // Patches of an interrupted turn never get their item/completed; nothing may approve them now.
+    this.fileChanges.clear();
     active.markTurnKnown();
     active.resolve();
     this.scheduleIdle();
@@ -1899,6 +1900,11 @@ export class NativeCodexAgent extends BaseAgent {
         }
         return { action: 'decline', content: null };
       }
+      case 'item/tool/requestUserInput':
+        // Codex's request_user_input tool. Craft shows no such questions, and the protocol has no
+        // decline: an empty answer map (ToolRequestUserInputResponse, Codex 0.177.1) is "no answers",
+        // which the tool reports to the model instead of failing with an RPC error.
+        return { answers: {} };
       case 'execCommandApproval':
       case 'applyPatchApproval':
         return { decision: 'denied' };
@@ -2176,7 +2182,15 @@ export class NativeCodexAgent extends BaseAgent {
   private async ephemeralCompletion(request: LLMQueryRequest): Promise<LLMQueryResult> {
     const host = getNativeCodexHost();
     if (!host) throw new Error('Native Codex runtime is not configured on this host.');
-    const client = await startCodexSessionClient(host, tmpdir(), undefined, { restricted: true });
+    // A shared utility app-server (utility-client.ts), not one process per call (#38 O1): each call is
+    // its own ephemeral thread on it, with its own profile and approval policy.
+    return withNativeCodexUtilityClient(host, client => this.completeOnClient(client, request));
+  }
+
+  private async completeOnClient(client: CodexAppServerClient, request: LLMQueryRequest): Promise<LLMQueryResult> {
+    let threadId: string | undefined;
+    const detach: Array<() => void> = [];
+    let hardClose = false;
     try {
       const model = this.modelSlug(request.model?.startsWith(NATIVE_CODEX_MODEL_PREFIX) ? request.model : this._model);
       // `untrusted`, never `never`: the model can still call Codex's shell tool here, and under
@@ -2195,15 +2209,22 @@ export class NativeCodexAgent extends BaseAgent {
         },
       }, 60_000));
       checkActiveProfile(started, CODEX_EXPLORE_PROFILE);
-      const threadId = object(started?.thread)?.id;
-      if (typeof threadId !== 'string') throw new Error('Codex did not start a completion thread.');
+      const startedThread = object(started?.thread)?.id;
+      if (typeof startedThread !== 'string') throw new Error('Codex did not start a completion thread.');
+      const completionThread = startedThread;
+      threadId = completionThread;
       let text = '';
       let usage: CodexTokenTotals | undefined;
       const completed = new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error(`Codex completion timed out after ${LLM_QUERY_TIMEOUT_MS / 1000}s`)), LLM_QUERY_TIMEOUT_MS);
-        client.onNotification((method, raw) => {
+        const timer = setTimeout(() => {
+          // The turn may still be running; the shared process is torn down so it cannot outlive the call.
+          hardClose = true;
+          reject(new Error(`Codex completion timed out after ${LLM_QUERY_TIMEOUT_MS / 1000}s`));
+        }, LLM_QUERY_TIMEOUT_MS);
+        detach.push(() => clearTimeout(timer));
+        detach.push(client.onNotification((method, raw) => {
           const p = object(raw);
-          if (p?.threadId !== threadId) return;
+          if (p?.threadId !== completionThread) return;
           const item = object(p.item);
           if (method === 'item/completed' && item?.type === 'agentMessage' && typeof item.text === 'string') text = item.text;
           if (method === 'thread/tokenUsage/updated') usage = tokenTotals(object(p.tokenUsage)?.total) ?? usage;
@@ -2213,13 +2234,13 @@ export class NativeCodexAgent extends BaseAgent {
             if (turn?.status === 'completed') resolve();
             else reject(new Error(String(object(turn?.error)?.message ?? 'Codex completion failed.')));
           }
-        });
-        client.onClose(() => { clearTimeout(timer); reject(new Error('Codex runtime closed.')); });
+        }));
+        detach.push(client.onClose(() => { clearTimeout(timer); reject(new Error('Codex runtime closed.')); }));
       });
-      // If turn/start throws, nothing awaits `completed`; closing the client then rejects it.
+      // If turn/start throws, nothing awaits `completed`; the cleanup below detaches the timer and listeners.
       completed.catch(() => undefined);
       await client.request('turn/start', {
-        threadId,
+        threadId: completionThread,
         input: [{ type: 'text', text: request.prompt, text_elements: [] }],
         effort: 'low',
         ...(request.outputSchema && { outputSchema: request.outputSchema }),
@@ -2227,7 +2248,13 @@ export class NativeCodexAgent extends BaseAgent {
       await completed;
       return { text, model: model ? `${NATIVE_CODEX_MODEL_PREFIX}${model}` : this._model, inputTokens: usage?.inputTokens, outputTokens: usage?.outputTokens };
     } finally {
-      await client.closeAndWait().catch(() => undefined);
+      for (const off of detach) off();
+      if (hardClose) {
+        await client.closeAndWait().catch(() => undefined);
+      } else if (threadId && !client.isClosed) {
+        // Unload the finished thread so a long-lived utility process doesn't keep every title's thread.
+        client.request('thread/unsubscribe', { threadId }, 5_000).catch(() => undefined);
+      }
     }
   }
 
