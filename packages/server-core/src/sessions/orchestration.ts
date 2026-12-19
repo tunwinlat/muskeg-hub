@@ -116,6 +116,11 @@ export interface OrchestratorReplacementHost {
   adoptChildren(workspaceId: string, oldId: string, newId: string, projectId: string): Promise<string[]>
   /** Put the handoff note into the new chat without starting a turn (see `orchestrator-handoff.ts`). */
   recordHandoff(oldId: string, newId: string, projectName: string): Promise<boolean>
+  /**
+   * While `on`, the old orchestrator takes no new turn (a message from the app or a messaging channel is
+   * refused) and reports to it are held instead of waking it, so nothing can start work the switch would miss.
+   */
+  setReplacing(sessionId: string, on: boolean): void
 }
 
 /** Who asked for the orchestrator. Absent for a user action (the RPC): the workspace defaults apply. It gets no first message: it stays idle until the user opens it. */
@@ -366,6 +371,24 @@ export class ProjectOrchestration {
       throw new OrchestrationError(`The orchestrator chat of project "${config.name}" is archived or is not this project's main chat. Turn orchestration off and on again to start a new one.`)
     }
 
+    // From here the chat takes no new turn until the switch is done or undone (checked once more after archiving)
+    replacement.setReplacing(oldId, true)
+    try {
+      return await this.replaceChecked(replacement, workspaceId, workspaceRootPath, slug, config, choice)
+    } finally {
+      replacement.setReplacing(oldId, false)
+    }
+  }
+
+  private async replaceChecked(
+    replacement: OrchestratorReplacementHost,
+    workspaceId: string,
+    workspaceRootPath: string,
+    slug: string,
+    config: ProjectConfig,
+    choice: ReplaceOrchestratorChoice,
+  ): Promise<ProjectConfig> {
+    const oldId = config.orchestratorSessionId!
     // Nothing may be reporting to the chat that is about to be archived
     const running = runningDelegationsInProject(replacement.listSessions(), workspaceId, config.id)
     if (running.length > 0) {

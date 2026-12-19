@@ -31,6 +31,7 @@ describe('ProjectOrchestration.replaceOrchestrator', () => {
   let moved: Array<[string, string]>
   let handoffs: Array<[string, string, string]>
   let roleChanged: string[]
+  let replacing: string[]
   let gate: Promise<void> | undefined
   let orch: ProjectOrchestration
 
@@ -47,6 +48,7 @@ describe('ProjectOrchestration.replaceOrchestrator', () => {
     moved = []
     handoffs = []
     roleChanged = []
+    replacing = []
     gate = undefined
     orch = new ProjectOrchestration({
       getSession: id => sessions.get(id),
@@ -73,6 +75,7 @@ describe('ProjectOrchestration.replaceOrchestrator', () => {
         unarchiveSession: async id => { calls.push(`unarchive:${id}`); sessions.get(id)!.isArchived = false },
         adoptChildren: async (_ws, oldId, newId) => { moved.push([oldId, newId]); return ['child'] },
         recordHandoff: async (oldId, newId, name) => { handoffs.push([oldId, newId, name]); return true },
+        setReplacing: (id, on) => { replacing.push(`${on ? 'on' : 'off'}:${id}`) },
       },
     })
   })
@@ -190,6 +193,7 @@ describe('ProjectOrchestration.replaceOrchestrator', () => {
         unarchiveSession: async id => { calls.push(`unarchive:${id}`); sessions.get(id)!.isArchived = false },
         adoptChildren: async () => [],
         recordHandoff: async () => false,
+        setReplacing: () => {},
       },
     })
     await expect(replace(p.slug)).rejects.toThrow(/busy now/)
@@ -250,6 +254,28 @@ describe('ProjectOrchestration.replaceOrchestrator', () => {
     failValidate = 'Invalid model.'
     await expect(replace(p.slug, { llmConnection: 'codex', model: 'x' })).rejects.toThrow(/Invalid model/)
     untouched(p.slug)
+  })
+
+  it('holds the old chat for the whole switch and always lets it go, on success, refusal and failure', async () => {
+    const p = orchestrating()
+    await replace(p.slug)
+    expect(replacing).toEqual(['on:orch_old', 'off:orch_old'])
+
+    replacing = []
+    busy = 'busy'
+    await expect(replace(p.slug)).rejects.toThrow(/busy/)
+    expect(replacing).toEqual(['on:orch_new_1', 'off:orch_new_1'])
+
+    // A refusal before the checks that need the hold never takes it
+    replacing = []
+    const std = createProject(root, { name: 'Std' })
+    await expect(replace(std.slug)).rejects.toThrow(/not in orchestration mode/)
+    expect(replacing).toEqual([])
+
+    busy = null
+    failCreate = new Error('backend down')
+    await expect(replace(p.slug)).rejects.toThrow('backend down')
+    expect(replacing).toEqual(['on:orch_new_1', 'off:orch_new_1'])
   })
 
   it('a host without replacement support refuses', async () => {

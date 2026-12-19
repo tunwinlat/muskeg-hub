@@ -1520,8 +1520,11 @@ export class SessionManager implements ISessionManager {
       unarchiveSession: (sessionId) => this.unarchiveSession(sessionId),
       adoptChildren: (workspaceId, oldId, newId, projectId) => this.adoptOrchestratorChildren(workspaceId, oldId, newId, projectId),
       recordHandoff: (oldId, newId, projectName) => this.recordOrchestratorHandoff(oldId, newId, projectName),
+      setReplacing: (sessionId, on) => { if (on) this.replacingOrchestrators.add(sessionId); else this.replacingOrchestrators.delete(sessionId) },
     },
   })
+  /** Orchestrators being replaced right now (`projects:replaceOrchestrator`): they take no new turn until the switch is done or undone. */
+  private readonly replacingOrchestrators = new Set<string>()
   /** create_project calls per session (an agent can't flood the workspace with projects) and names being created right now. */
   private readonly projectCreateLimiter = new SlidingWindowLimiter(CREATE_PROJECT_RATE.max, CREATE_PROJECT_RATE.windowMs)
   private readonly pendingProjectNames = new Set<string>()
@@ -3654,17 +3657,18 @@ export class SessionManager implements ISessionManager {
     const workspace = getWorkspaceByNameOrId(workspaceId)
     let connection: ReturnType<typeof getLlmConnection> = null
     if (choice.llmConnection !== undefined) {
-      if (typeof choice.llmConnection !== 'string' || !choice.llmConnection || choice.llmConnection.length > 200) {
+      if (typeof choice.llmConnection !== 'string' || !choice.llmConnection.trim() || choice.llmConnection.length > 200 || /[\u0000-\u001F\u007F-\u009F\u2028\u2029]/.test(choice.llmConnection)) {
         throw new OrchestrationError('Invalid LLM connection.')
       }
       connection = getLlmConnection(choice.llmConnection)
-      if (!connection) throw new OrchestrationError(`LLM connection "${choice.llmConnection}" not found. Choose another provider.`)
+      // The name is untrusted: it is not echoed back
+      if (!connection) throw new OrchestrationError('That LLM connection was not found. Choose another provider.')
     } else if (workspace) {
       connection = resolveSessionConnection(undefined, loadWorkspaceConfig(workspace.rootPath)?.defaults?.defaultLlmConnection)
     }
     if (choice.model !== undefined) {
       const model = choice.model
-      if (typeof model !== 'string' || !model.trim() || model.length > 200 || /[\u0000-\u001F\u007F]/.test(model)) {
+      if (typeof model !== 'string' || !model.trim() || model.length > 200 || /[\u0000-\u001F\u007F-\u009F\u2028\u2029]/.test(model)) {
         throw new OrchestrationError('Invalid model.')
       }
       const offered = connection?.models?.map(entry => (typeof entry === 'string' ? entry : entry.id))
@@ -7845,6 +7849,11 @@ export class SessionManager implements ISessionManager {
      */
     rpcContext?: { callerClientId?: string; authorizeAdmission?: () => void },
   ): Promise<void> {
+    // A chat that is being replaced as its project's orchestrator takes no new turn (a message from the
+    // app, a messaging channel or another session): it could start a delegation the switch would miss
+    if (this.replacingOrchestrators.has(sessionId)) {
+      throw new Error('This orchestrator is being replaced by a new chat. Try again in a moment.')
+    }
     await this.sendInSlot(this.reserveAdmission(sessionId), endAdmission =>
       this.sendAdmittedMessage(endAdmission, sessionId, message, attachments, storedAttachments, options, existingMessageId, _isAuthRetry, onAck, rpcContext))
   }
@@ -10911,6 +10920,7 @@ export class SessionManager implements ISessionManager {
    */
   private reportDeferral(parent: ManagedSession): string | null {
     if (parent.isArchived) return 'this session is archived'
+    if (this.replacingOrchestrators.has(parent.id)) return 'this session is being replaced as the project orchestrator'
     if (parent.stoppedByUser) return 'this session was stopped'
     if (parent.delegation?.status === 'stopped') return 'this session\'s own assignment was stopped'
     if (parent.delegation?.status === 'failed') return 'this session\'s own assignment failed'
