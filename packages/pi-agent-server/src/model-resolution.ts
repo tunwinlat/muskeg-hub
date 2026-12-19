@@ -3,6 +3,7 @@ import type { ModelRegistry as PiModelRegistry } from '@earendil-works/pi-coding
 // Re-export from shared so the auth-aware mini-model denylist has a single
 // source of truth (also used by `getMiniModel()` at selection time).
 export { isDeniedMiniModelId } from '../../shared/src/config/llm-connections.ts';
+import { withPiContextOverride } from '../../shared/src/config/pi-context-overrides.ts';
 
 // Re-export the PiModel type used by callers
 type PiModel<T = any> = ReturnType<PiModelRegistry['find']>;
@@ -19,6 +20,18 @@ type PiModel<T = any> = ReturnType<PiModelRegistry['find']>;
  * 3. Common provider fallback list (includes 'custom-endpoint')
  */
 export function resolvePiModel(
+  modelRegistry: PiModelRegistry,
+  modelId: string,
+  piAuthProvider?: string,
+  customEndpointOnly?: boolean,
+): PiModel | undefined {
+  const model = lookupPiModel(modelRegistry, modelId, piAuthProvider, customEndpointOnly);
+  // Context-window overrides (extended Codex context) apply to the resolved copy: the catalog entry the
+  // registry holds is never mutated, and the picker asks the same module (config/pi-context-overrides.ts).
+  return model ? withPiContextOverride(model) : undefined;
+}
+
+function lookupPiModel(
   modelRegistry: PiModelRegistry,
   modelId: string,
   piAuthProvider?: string,

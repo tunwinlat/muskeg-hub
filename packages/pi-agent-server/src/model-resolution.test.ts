@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'bun:test';
+import { afterEach, describe, expect, it } from 'bun:test';
 import {
   resolvePiModel,
   isDeniedMiniModelId,
@@ -344,5 +344,59 @@ describe('isModelRejectionError', () => {
   it('does not match unrelated errors at all', () => {
     expect(isModelRejectionError('rate limit exceeded for gpt-5.6-sol', 'gpt-5.6-sol')).toBe(false);
     expect(isModelRejectionError('', 'gpt-5.6-sol')).toBe(false);
+  });
+});
+
+describe('resolvePiModel: extended context override (#37)', () => {
+  const GATE = 'CRAFT_CODEX_EXTENDED_CONTEXT';
+  const saved = process.env[GATE];
+  const registryWith = (model: Record<string, unknown>) => ({
+    find: (provider: string, id: string) => (model.provider === provider && model.id === id ? model : undefined),
+    getAll: () => [model],
+  }) as any;
+  afterEach(() => {
+    if (saved === undefined) delete process.env[GATE];
+    else process.env[GATE] = saved;
+  });
+
+  it('raises a listed Codex model on a copy, never on the registry entry, and only with the gate on', () => {
+    const entry = Object.freeze({ id: 'gpt-6.2-sol', name: 'GPT 6.2 Sol', provider: 'openai-codex', contextWindow: 272_000, maxTokens: 128_000 });
+    const registry = registryWith(entry);
+    delete process.env[GATE];
+    expect(resolvePiModel(registry, 'pi/gpt-6.2-sol', 'openai-codex')).toBe(entry);
+    process.env[GATE] = '1';
+    const resolved = resolvePiModel(registry, 'pi/gpt-6.2-sol', 'openai-codex')!;
+    expect(resolved.contextWindow).toBe(872_000);
+    expect(resolved.maxTokens).toBe(128_000);
+    expect(resolved).not.toBe(entry);
+    expect(entry.contextWindow).toBe(272_000);
+  });
+
+  it('leaves unlisted ids and other providers alone', () => {
+    process.env[GATE] = '1';
+    const unlisted = { id: 'gpt-9-new', name: 'x', provider: 'openai-codex', contextWindow: 272_000 };
+    expect(resolvePiModel(registryWith(unlisted), 'gpt-9-new', 'openai-codex')).toBe(unlisted);
+    const sameIdElsewhere = { id: 'gpt-6.2-sol', name: 'x', provider: 'openai', contextWindow: 272_000 };
+    expect(resolvePiModel(registryWith(sameIdElsewhere), 'gpt-6.2-sol', 'openai')).toBe(sameIdElsewhere);
+  });
+
+  it('agrees with the model picker for every overridden id, gate on and off', async () => {
+    const { getModels } = await import('@earendil-works/pi-ai/compat');
+    const { getPiModelsForAuthProvider } = await import('../../shared/src/config/models-pi.ts');
+    const { DEFAULT_PI_CONTEXT_OVERRIDES } = await import('../../shared/src/config/pi-context-overrides.ts');
+    const catalog = getModels('openai-codex');
+    const registry = { find: (p: string, id: string) => catalog.find(m => m.id === id && m.provider === p), getAll: () => catalog } as any;
+    for (const gate of [undefined, '1']) {
+      if (gate === undefined) delete process.env[GATE];
+      else process.env[GATE] = gate;
+      const picker = getPiModelsForAuthProvider('openai-codex');
+      for (const id of Object.keys(DEFAULT_PI_CONTEXT_OVERRIDES['openai-codex']!)) {
+        const worker = resolvePiModel(registry, id, 'openai-codex');
+        if (!worker) continue; // a catalog without the id is reported by scripts/check-codex-context.mjs
+        expect(picker.find(m => m.id === `pi/${id}`)?.contextWindow).toBe(worker.contextWindow);
+        const catalogWindow = catalog.find(m => m.id === id)!.contextWindow;
+        expect(worker.contextWindow).toBe(gate ? Math.max(catalogWindow, 872_000) : catalogWindow);
+      }
+    }
   });
 });
