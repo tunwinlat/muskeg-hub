@@ -238,7 +238,7 @@ describe('crafted files whose header understates their size', () => {
       expect(processCalls.length).toBe(processBefore)
     })
 
-    it(`${channel}: refuses (does not pass on) a JPEG whose SOF is more than 512 KB in`, async () => {
+    it(`${channel}: refuses (does not pass on) a JPEG whose oversized SOF is more than 512 KB in`, async () => {
       const base = patchedJpeg(await sharp({ create: { width: 10, height: 10, channels: 3, background: '#c81e5a' } }).jpeg().toBuffer(), 16000, 16000)
       const app = Buffer.alloc(2 + 60000); app[0] = 0xff; app[1] = 0xe1; app.writeUInt16BE(60000, 2)
       const far = Buffer.concat([base.subarray(0, 2), ...Array.from({ length: 10 }, () => app), base.subarray(2)])
@@ -246,9 +246,8 @@ describe('crafted files whose header understates their size', () => {
       const path = join(dir, `${channel.replace(':', '-')}-far.jpg`)
       writeFileSync(path, far)
       const processBefore = processCalls.length
-      const error = await failure(invoke(path))
-      expect(error).not.toBeNull()
-      expect(error?.message).toContain('Not a valid image')
+      // The cap is checked on the whole file that is decoded, so the far SOF is found and counted
+      expect((await failure(invoke(path)))?.code).toBe('IMAGE_TOO_LARGE')
       expect(processCalls.length).toBe(processBefore)
     })
 

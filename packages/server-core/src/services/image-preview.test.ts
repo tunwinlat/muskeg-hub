@@ -12,7 +12,10 @@ import {
   assertImagePixelsWithinLimit,
   buildImagePreview,
   clampImagePreviewSize,
+  isImageTooLargeError,
+  readImageBytesWithinLimit,
 } from './image-preview'
+import type { FileHandle } from 'node:fs/promises'
 
 const dir = mkdtempSync(join(tmpdir(), 'image-preview-'))
 afterAll(() => rmSync(dir, { recursive: true, force: true }))
@@ -81,6 +84,70 @@ describe('verified handle input', () => {
     try {
       await buildImagePreview(handle, 256, processor)
       expect((await handle.stat()).isFile()).toBe(true)
+    } finally {
+      await handle.close()
+    }
+  })
+})
+
+/** A handle over `next()`'s bytes, asked again on every read, as a file rewritten in place between reads would be. */
+function rewritingHandle(statSize: number, next: () => Buffer): FileHandle {
+  return {
+    stat: async () => ({ size: statSize, isFile: () => true }),
+    read: async (buf: Buffer, offset: number, length: number, position: number) =>
+      ({ bytesRead: next().copy(buf, offset, position, position + length), buffer: buf }),
+    readFile: async () => { throw new Error('must read through the bounded reader') },
+  } as unknown as FileHandle
+}
+
+const pngHeader = (width: number, height: number) => {
+  const b = Buffer.alloc(33)
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]).copy(b)
+  b.write('IHDR', 12, 'latin1')
+  b.writeUInt32BE(width, 16)
+  b.writeUInt32BE(height, 20)
+  return b
+}
+
+describe('pixel cap on the bytes that are decoded', () => {
+  it('checks and decodes the same bytes when the file is rewritten between reads', async () => {
+    const small = await sharp(noise(40, 30, 3), { raw: { width: 40, height: 30, channels: 3 } }).png().toBuffer()
+    const bomb = Buffer.concat([pngHeader(16000, 16000), Buffer.alloc(small.length)]).subarray(0, small.length)
+    let reads = 0
+    const result = await buildImagePreview(rewritingHandle(small.length, () => (reads++ === 0 ? small : bomb)), 256, processor)
+    expect([result.sourceWidth, result.sourceHeight]).toEqual([40, 30])
+  })
+
+  it('refuses a file that grows past its stat size while it is read', async () => {
+    const grown = Buffer.concat([pngHeader(10, 10), Buffer.alloc(1024)])
+    await expect(readImageBytesWithinLimit(rewritingHandle(33, () => grown))).rejects.toThrow('Image changed while it was read')
+    await expect(readImageBytesWithinLimit(rewritingHandle(2048, () => grown), 1024)).rejects.toThrow('too large')
+  })
+
+  it('finds an oversized AVIF/HEIC ispe past the first 512 KB behind a small decoy', async () => {
+    const box = (type: string, body: Buffer) => {
+      const head = Buffer.alloc(8)
+      head.writeUInt32BE(8 + body.length)
+      head.write(type, 4, 'latin1')
+      return Buffer.concat([head, body])
+    }
+    const ispe = (w: number, h: number) => {
+      const b = Buffer.alloc(12)
+      b.writeUInt32BE(w, 4)
+      b.writeUInt32BE(h, 8)
+      return box('ispe', b)
+    }
+    const path = join(dir, 'decoy.heic')
+    writeFileSync(path, Buffer.concat([
+      box('ftyp', Buffer.from('heic\0\0\0\0mif1heic', 'latin1')),
+      box('free', ispe(100, 100)),
+      box('mdat', Buffer.alloc(600 * 1024)),
+      box('meta', ispe(16000, 16000)),
+    ]))
+    const handle = await open(path, 'r')
+    try {
+      const error = await buildImagePreview(handle, 256, processor).then(() => null, (e) => e)
+      expect(isImageTooLargeError(error)).toBe(true)
     } finally {
       await handle.close()
     }
