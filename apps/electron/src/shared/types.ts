@@ -326,6 +326,13 @@ export interface ElectronAPI {
   importResourceToWorkspace(targetWorkspaceId: string, bundle: ResourceBundle, mode: ResourceImportMode): Promise<ResourceImportResult>
   /** Copies the local server token to the system clipboard from main. False when there is none. */
   copyServerToken(): Promise<boolean>
+  /**
+   * Linux sandbox status for App settings (#117): how this process started and whether "Always continue
+   * without the sandbox" is saved. `applicable: false` off Linux and in an unpackaged run.
+   */
+  getLinuxSandboxStatus(): Promise<import('./linux-sandbox').LinuxSandboxStatus>
+  /** Delete the saved "Always" choice. Takes no argument: the path is main's own. Applies at the next launch. */
+  revokeLinuxSandboxAlways(): Promise<import('./linux-sandbox').RevokeResult>
 
   // Remote session transfer (main-process orchestrated, supports chunked upload)
   transferSessionToWorkspace(sessionId: string, targetWorkspaceId: string, sessionIndex?: number, sessionCount?: number): Promise<{ sessionId: string }>

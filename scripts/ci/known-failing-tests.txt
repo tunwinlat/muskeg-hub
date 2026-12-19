@@ -4,8 +4,3 @@
 # Rules: fix the file and delete its line. The runner fails when a listed file passes (stale
 # entry) or no longer exists. Do not add a file here to get a new failure past CI; fix it.
 
-apps/electron/src/main/__tests__/browser-pane-manager.test.ts  # 7 tests: window.show and toolbar handlers never called on the Electron mocks
-apps/electron/src/main/__tests__/session-branch-rollback.isolated.ts  # mock.module of config/index drops the defaultMidStreamBehavior export
-apps/electron/src/main/handlers/__tests__/settings-default-thinking.test.ts  # relies on a mock leaked from another file (getWorkspaces export missing alone)
-apps/electron/src/renderer/components/app-shell/__tests__/transport-connection-banner.test.ts  # relies on a mock leaked from another file (pdfjs worker ?url default export)
-packages/server-core/src/sessions/refresh-connection-runtime.test.ts  # 1 test: updateRuntimeConfig payload has runtime/providerType/authType undefined

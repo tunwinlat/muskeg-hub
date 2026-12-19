@@ -1473,6 +1473,8 @@ export function canSteerTextPayload(
 export class SessionManager implements ISessionManager {
   private sessions: Map<string, ManagedSession> = new Map()
   private pendingPrivateWrites = new WeakSet<ManagedSession>()
+  /** Whether Private is on per workspace root, valid while config.json's file identity is unchanged (see privateSessionsEnabled). */
+  private privateEnabledCache = new Map<string, { signature: string; enabled: boolean }>()
   private pendingAgentTaskSlugs = new Map<string, Set<string>>()
   /** Recently deleted private sessions → workspace id (bounded), see getSessionPrivacy. */
   private deletedPrivateSessions: Map<string, string> = new Map()
@@ -9700,11 +9702,31 @@ export class SessionManager implements ISessionManager {
     }
   }
 
+  /**
+   * Whether the workspace has a Private PIN. The config is parsed once and the answer is reused
+   * until config.json changes on disk (a rewrite, by the PIN handlers or by hand, changes its
+   * inode / mtime / size), so moving many sessions does not re-read and re-parse it each time.
+   */
+  private privateSessionsEnabled(workspaceRootPath: string): boolean {
+    let signature = 'missing'
+    try {
+      const stat = statSync(join(workspaceRootPath, 'config.json'))
+      signature = `${stat.ino}:${stat.mtimeMs}:${stat.size}`
+    } catch {
+      // No config: not enabled
+    }
+    const cached = this.privateEnabledCache.get(workspaceRootPath)
+    if (cached && cached.signature === signature) return cached.enabled
+    const enabled = !!loadWorkspaceConfig(workspaceRootPath)?.privateSessions
+    this.privateEnabledCache.set(workspaceRootPath, { signature, enabled })
+    return enabled
+  }
+
   /** Move a session and its descendants together within their workspace. */
   async setSessionPrivate(sessionId: string, isPrivate: boolean, authorizeRelease?: (id: string) => void): Promise<void> {
     const root = this.sessions.get(sessionId)
     if (!root) throw new Error(`Session ${sessionId} not found`)
-    if (isPrivate && !loadWorkspaceConfig(root.workspace.rootPath)?.privateSessions) {
+    if (isPrivate && !this.privateSessionsEnabled(root.workspace.rootPath)) {
       throw new Error('Private sessions are not enabled for this workspace. Turn them on in Workspace settings.')
     }
 
@@ -10968,15 +10990,23 @@ export class SessionManager implements ISessionManager {
 
   /** Private sessions were turned off for a workspace: move its private sessions back. */
   async clearPrivateSessions(workspaceId: string): Promise<number> {
+    // Sessions still loading in the background are not in the map yet and would stay hidden
+    await this.waitForSessionsLoaded()
     const privateSessions = [...this.sessions.values()].filter(session => session.workspace.id === workspaceId && session.isPrivate)
-    for (const session of privateSessions) {
+    // allSettled: one session failing to persist must not skip the others or the task cleanup below
+    const results = await Promise.allSettled(privateSessions.map(async session => {
+      // A parent's move may already have cleared this one (a family moves together)
       if (session.isPrivate) await this.setSessionPrivate(session.id, false)
+    }))
+    const failed = results.flatMap((result, i) => result.status === 'rejected' ? [{ id: privateSessions[i]!.id, reason: result.reason }] : [])
+    for (const { id, reason } of failed) {
+      sessionLog.error(`Could not move session ${id} back out of Private: ${reason instanceof Error ? reason.message : String(reason)}`)
     }
     const workspace = getWorkspaceByNameOrId(workspaceId)
     if (workspace) {
       for (const slug of listPrivateTaskSlugs(workspace.rootPath)) setTaskPrivate(workspace.rootPath, slug, false)
     }
-    return privateSessions.length
+    return privateSessions.length - failed.length
   }
 
   /** The chat's media picker: per role, the models set up and the current choice. */

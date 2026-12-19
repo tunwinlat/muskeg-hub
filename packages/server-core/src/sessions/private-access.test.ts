@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import type { Session } from '@craft-agent/shared/protocol'
 import {
   PRIVATE_LOCKED_MESSAGE,
+  PRIVATE_UNLOCK_MAX_LIFETIME_MS,
   PRIVATE_UNLOCK_TTL_MS,
   PrivateUnlockStore,
   assertCanSeeSession,
@@ -54,6 +55,49 @@ describe('PrivateUnlockStore', () => {
     advance(PRIVATE_UNLOCK_TTL_MS)
     store.touch('conn-a', 'ws-1')
     expect(store.isUnlocked('conn-a', 'ws-1')).toBe(false)
+  })
+
+  it('an unlock ends at an absolute maximum lifetime however actively it is used', () => {
+    const { store, advance } = clockedStore()
+    expect(PRIVATE_UNLOCK_MAX_LIFETIME_MS).toBe(12 * 60 * 60_000)
+    store.unlock('conn-a', 'ws-1')
+    // Keep using it every 20 minutes: the sliding TTL alone would never expire
+    let elapsed = 0
+    while (elapsed + 20 * 60_000 < PRIVATE_UNLOCK_MAX_LIFETIME_MS) {
+      advance(20 * 60_000)
+      elapsed += 20 * 60_000
+      expect(store.isUnlocked('conn-a', 'ws-1')).toBe(true)
+      store.touch('conn-a', 'ws-1')
+    }
+    // The last slide may not extend it past the deadline
+    advance(PRIVATE_UNLOCK_MAX_LIFETIME_MS - elapsed - 1)
+    expect(store.isUnlocked('conn-a', 'ws-1')).toBe(true)
+    advance(1)
+    expect(store.isUnlocked('conn-a', 'ws-1')).toBe(false)
+    // Touching an expired unlock never revives it
+    store.touch('conn-a', 'ws-1')
+    expect(store.isUnlocked('conn-a', 'ws-1')).toBe(false)
+  })
+
+  it('entering the PIN again starts a fresh lifetime', () => {
+    const { store, advance } = clockedStore()
+    store.unlock('conn-a', 'ws-1')
+    advance(PRIVATE_UNLOCK_MAX_LIFETIME_MS - 60_000)
+    store.unlock('conn-a', 'ws-1')
+    advance(PRIVATE_UNLOCK_TTL_MS - 1)
+    expect(store.isUnlocked('conn-a', 'ws-1')).toBe(true)
+  })
+
+  it('the lifetime is per workspace and per connection', () => {
+    const { store, advance } = clockedStore()
+    store.unlock('conn-a', 'ws-1')
+    advance(PRIVATE_UNLOCK_MAX_LIFETIME_MS - 1_000)
+    store.unlock('conn-b', 'ws-1')
+    store.unlock('conn-a', 'ws-2')
+    advance(1_000)
+    expect(store.isUnlocked('conn-a', 'ws-1')).toBe(false)
+    expect(store.isUnlocked('conn-b', 'ws-1')).toBe(true)
+    expect(store.isUnlocked('conn-a', 'ws-2')).toBe(true)
   })
 
   it('lock clears only that connection and workspace', () => {
