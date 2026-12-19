@@ -73,7 +73,8 @@ describe('resolvePiContextWindowOverride', () => {
 
 describe('withPiContextOverride', () => {
   it('returns a copy and leaves the input untouched', () => {
-    const model = Object.freeze({ id: 'gpt-6.2-sol', provider: 'openai-codex', contextWindow: 272_000, maxTokens: 128_000 });
+    const model: Readonly<{ id: string; provider: string; contextWindow: number; maxTokens: number }> =
+      Object.freeze({ id: 'gpt-6.2-sol', provider: 'openai-codex', contextWindow: 272_000, maxTokens: 128_000 });
     const out = withPiContextOverride(model, ON);
     expect(out).toEqual({ ...model, contextWindow: 872_000 });
     expect(out).not.toBe(model);
