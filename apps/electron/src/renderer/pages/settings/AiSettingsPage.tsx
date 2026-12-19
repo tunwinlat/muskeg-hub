@@ -1209,7 +1209,7 @@ export default function AiSettingsPage() {
   // Native Codex sign-out. The RPC resolves `{ success: false, error }` on failure, so check it:
   // validating after a failed sign-out could even report "Connection valid".
   const handleSignOutCodex = useCallback(async (slug: string) => {
-    const result = await signOutOfNativeCodex(window.electronAPI)
+    const result = await signOutOfNativeCodex(window.electronAPI, t("onboarding.credentials.codexSignOutFallback"))
     if (result.ok) {
       // The server also pushes a connections-changed event, so the list refreshes on its own.
       await handleValidateConnection(slug)
