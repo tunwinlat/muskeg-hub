@@ -18,7 +18,7 @@ mock.module('../../../config/storage.ts', () => ({
   ...actualStorage,
   getLlmConnection: (slug: string) => connections.find(c => c.slug === slug) ?? null,
   getLlmConnections: () => connections,
-  loadStoredConfig: () => ({ defaultLlmConnection: defaultConnection }),
+  loadStoredConfig: () => ({ llmConnections: connections, defaultLlmConnection: defaultConnection }),
 }));
 
 const { mediaInputContextFor, shouldPromptInAskMode } = await import('../pre-tool-use.ts');

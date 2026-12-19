@@ -37,6 +37,8 @@ This file accumulates release notes for the next unreleased version. PRs that ad
 - **Rename puts the cursor in the name field** — Choosing **Rename** in a Page's ⋯ menu now focuses the name field.
 - **Agents can no longer inspect private or other-workspace sessions** — `get_session_info` now answers "not found" for a private session (unless asked from a private session) and for a session in another workspace, as `read_session` already did.
 - **Project names can't reach other workspaces** — A project name or id that contains path parts (`../`) is now treated as "not found" instead of being resolved against another workspace's folder.
+- **Media models take effect in open chats** — Adding or removing image and video models in Settings now adds or removes the media tools in chats that are already open, with no restart; a Codex chat switches over at its next message. A model you picked for a chat that has since been removed now falls back to Automatic, as the picker already showed, instead of failing. Local connections that need no key can generate media, GPT image models no longer get an unsupported `response_format` option, and a stale Settings window can no longer overwrite your media models.
+- **Media list no longer rewritten on every image** — A chat's generated-media list is now appended to instead of being rewritten each time.
 
 ## Breaking Changes
 
