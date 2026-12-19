@@ -5,7 +5,7 @@ import { routes, type ViewRoute } from '../../../shared/routes'
 import { panelStackAtom, type PanelStackEntry } from '../../atoms/panel-stack'
 import { privateUnlockedWorkspacesAtom } from '../../atoms/private-sessions'
 import { extractSessionMeta, loadedSessionsAtom, sessionAtomFamily, sessionMetaMapAtom } from '../../atoms/sessions'
-import { addCreatedSessionFromMetadata, isSessionOnScreen, refreshOffScreenSessionMetadata } from '../background-session-refresh'
+import { addCreatedSessionFromMetadata, applyCreatedSessionMetadata, isSessionOnScreen, refreshOffScreenSessionMetadata } from '../background-session-refresh'
 
 const WS = 'ws-1'
 type Store = ReturnType<typeof createStore>
@@ -141,6 +141,15 @@ describe('addCreatedSessionFromMetadata', () => {
     expect(calls).toEqual(['new1'])
     expect(store.get(sessionMetaMapAtom).has('new1')).toBe(true)
     expect(store.get(loadedSessionsAtom).has('new1')).toBe(true)
+  })
+
+  it('leaves an empty but already running session unloaded: stream events before this window knew it were dropped (#54)', () => {
+    const store = createStore()
+    seed(store, [])
+    applyCreatedSessionMetadata(store, session({ id: 'busy1', messageCount: 0, isProcessing: true }))
+
+    expect(store.get(sessionMetaMapAtom).has('busy1')).toBe(true)
+    expect(store.get(loadedSessionsAtom).has('busy1')).toBe(false)
   })
 
   it('adds a branch (a session that already has history) unloaded and without messages', async () => {

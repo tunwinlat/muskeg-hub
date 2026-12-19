@@ -63,6 +63,7 @@ import {
   type SessionMeta,
   type BackgroundTask,
 } from '@/atoms/sessions'
+import { createSessionStoreEventGate } from '@/lib/session-hydration'
 import { isPrivateLockedError, isPrivateUnlockedFor, privateUnlockedWorkspacesAtom, withoutWorkspaces } from '@/atoms/private-sessions'
 import { buildSendAttachments } from '@/lib/send-attachments'
 import { fileDataUrlLoader, loadInlineImage, rethrowReportingPrivateLock, setPrivateLockedFileHandler } from '@/lib/file-loaders'
@@ -88,7 +89,7 @@ import {
 import { useLinkInterceptor, type FilePreviewState } from '@/hooks/useLinkInterceptor'
 import { useTransportConnectionState } from '@/hooks/useTransportConnectionState'
 import { useStaleSessionRecovery } from '@/hooks/useStaleSessionRecovery'
-import { addCreatedSessionFromMetadata, isSessionOnScreen, refreshOffScreenSessionMetadata } from './lib/background-session-refresh'
+import { applyCreatedSessionMetadata, isSessionOnScreen, refreshOffScreenSessionMetadata } from './lib/background-session-refresh'
 import { TransportConnectionBanner, shouldShowTransportConnectionBanner } from '@/components/app-shell/TransportConnectionBanner'
 import { FileLinkActionMenu } from '@/components/app-shell/FileLinkActionMenu'
 import {
@@ -1069,7 +1070,22 @@ export default function App() {
       }
     }
 
-    const cleanup = window.electronAPI.onSessionEvent((event: SessionEvent) => {
+    // Routes every session event: an event for a session this window does not have yet is held until
+    // the session is fetched from its metadata (see lib/session-hydration.ts), never processed against
+    // a blank session and never answered with the whole transcript (#54, #104)
+    const sessionEventGate = createSessionStoreEventGate<Session, SessionEvent>({
+      fetchMetadata: (id) => window.electronAPI.getSessionMetadata(id),
+      isKnown: (id) => !!store.get(sessionAtomFamily(id)) || store.get(sessionMetaMapAtom).has(id),
+      applyMetadata: (session) => applyCreatedSessionMetadata(store, session),
+      syncSessionOptions: syncSessionOptionsFromSession,
+      refreshPendingPermissions: () => { void refreshPendingPermissions('session-hydrated') },
+      refreshSessionList: (reason) => refreshSessionListMetadataFromServer({ removeMissing: false, reason }).then(() => undefined),
+      isPrivateLockedError,
+      logError: (message, error) => console.error(message, error),
+      processEvent: (heldEvent) => handleSessionEvent(heldEvent),
+    })
+
+    const handleSessionEvent = (event: SessionEvent): void => {
       if (!('sessionId' in event)) return
 
       const sessionId = event.sessionId
@@ -1101,29 +1117,9 @@ export default function App() {
         }
       }
 
-      // Session lifecycle events are handled explicitly (not by the agent event processor).
-      if (event.type === 'session_created') {
-        // Metadata only: a branch or import announces a session with a whole transcript, and this
-        // window may never open it (#104). Messages load when a panel shows it.
-        addCreatedSessionFromMetadata(store, sessionId, (id) => window.electronAPI.getSessionMetadata(id))
-          .then((createdSession: Session | null) => {
-            if (createdSession) {
-              syncSessionOptionsFromSession(createdSession)
-              return
-            }
-            return window.electronAPI.getSessions().then(initializeSessions)
-          })
-          .catch((error: unknown) => {
-            // A private session created while Private is locked for this connection: its messages
-            // are refused, so add it from the (redacted) session list instead (#14)
-            if (isPrivateLockedError(error)) {
-              void refreshSessionListMetadataFromServer({ removeMissing: false, reason: 'private-session-created' })
-              return
-            }
-            console.error('Failed to handle session_created event:', error)
-          })
-        return
-      }
+      // `session_created` and the first event for an id this window does not have fetch the session's
+      // metadata through the gate (not the agent event processor); no blank placeholder row is built
+      if (sessionEventGate.route(event) === 'handled') return
 
       if (event.type === 'session_deleted') {
         removeSession(sessionId)
@@ -1241,7 +1237,9 @@ export default function App() {
       const newMetaMap = new Map(metaMap)
       newMetaMap.set(sessionId, extractSessionMeta(updatedSession))
       store.set(sessionMetaMapAtom, newMetaMap)
-    })
+    }
+
+    const cleanup = window.electronAPI.onSessionEvent(handleSessionEvent)
 
     return () => {
       cleanup()
@@ -1254,15 +1252,13 @@ export default function App() {
     store,
     refreshSessionListMetadataFromServer,
     updateSessionDirect,
-    replaceLoadedSession,
     showSessionNotification,
-    initializeSessions,
-    addSession,
     removeSession,
     syncSessionOptionsFromSession,
     applyPermissionModeState,
     reconcilePermissionModeState,
     notePendingPermissionsChange,
+    refreshPendingPermissions,
   ])
 
   // Transport reconnect recovery — refresh session metadata plus active/processing
