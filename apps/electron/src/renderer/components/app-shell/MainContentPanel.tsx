@@ -20,7 +20,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useAtomValue, useSetAtom } from 'jotai'
 import { Lock } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { privatePinPromptAtom, privateUnlockedWorkspacesAtom } from '@/atoms/private-sessions'
+import { privateEnabledWorkspacesAtom, privatePinPromptAtom, privateUnlockedWorkspacesAtom } from '@/atoms/private-sessions'
 import { navigate, routes } from '@/lib/navigate'
 import { useTranslation } from 'react-i18next'
 import { Panel } from './Panel'
@@ -108,6 +108,7 @@ export function MainContentPanel({
   const { clearMultiSelect } = useSessionSelection()
   const sessionMetaMap = useAtomValue(sessionMetaMapAtom)
   const privateUnlocked = useAtomValue(privateUnlockedWorkspacesAtom)
+  const privateEnabledWorkspaces = useAtomValue(privateEnabledWorkspacesAtom)
   const setPrivatePinPrompt = useSetAtom(privatePinPromptAtom)
   const automations = useAtomValue(automationsAtom)
   const projects = useAtomValue(projectsAtom)
@@ -473,14 +474,15 @@ export function MainContentPanel({
     if (navState.details) {
       // A private session opened from outside the unlocked Private list (a link, a notification)
       const detailMeta = sessionMetaMap.get(navState.details.sessionId)
-      if (detailMeta?.isPrivate && !privateUnlocked.has(detailMeta.workspaceId)) {
+      // Only while Private is on: with it off a leftover flag must not lock the session behind a PIN that no longer exists
+      if (detailMeta?.isPrivate && privateEnabledWorkspaces.has(detailMeta.workspaceId) && !privateUnlocked.has(detailMeta.workspaceId)) {
         const sessionId = navState.details.sessionId
         return wrapWithStoplight(
           <Panel variant="grow" className={className}>
             <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
               <Lock className="size-6 text-tertiary" />
-              <div className="text-copy font-medium text-foreground">This session is private</div>
-              <p className="max-w-xs text-label text-secondary">Enter the workspace PIN to open it.</p>
+              <div className="text-copy font-medium text-foreground">{t('private.lock.title')}</div>
+              <p className="max-w-xs text-label text-secondary">{t('private.lock.desc')}</p>
               <Button
                 variant="primary"
                 onClick={() => setPrivatePinPrompt({
@@ -489,7 +491,7 @@ export function MainContentPanel({
                   onUnlocked: () => navigate(routes.view.private(sessionId)),
                 })}
               >
-                Unlock
+                {t('session.unlockPrivate')}
               </Button>
             </div>
           </Panel>

@@ -101,7 +101,9 @@ import { retryPrivateLock } from "@/lib/private-lock-retry"
 import { privateArrivalAction, privateEnabledFor, shouldRelockPrivate, type LoadedPrivateEnabled } from "@/lib/private-navigation"
 import { compactLayoutAtom } from "@/atoms/layout"
 import { PrivatePinDialog } from "@/components/private/PrivatePinDialog"
-import { inPrimaryFilter, isPrivateSession, isAutomationRun } from "@/utils/session-buckets"
+import { inPrimaryFilter, isPrivateSession, isAutomationRun, partitionSessions, withPrivateOff } from "@/utils/session-buckets"
+import { usePrivateRelock } from "@/hooks/usePrivateRelock"
+import { nextRovingIndex } from "@/lib/roving-focus"
 import { isProjectScoped } from "@craft-agent/shared/projects/visibility"
 import { projectMoveLock } from "@/lib/project-move-lock"
 import {
@@ -1204,21 +1206,25 @@ function AppShellContent({
   const remoteWorkspaceId = activeWorkspace?.remoteServer?.remoteWorkspaceId
   const workspaceSessionMetas = useMemo(() => {
     const metas = Array.from(sessionMetaMap.values())
-    if (!activeWorkspaceId) return metas.filter(s => !s.hidden)
-    return metas.filter(s =>
-      !s.hidden && (s.workspaceId === activeWorkspaceId || (remoteWorkspaceId && s.workspaceId === remoteWorkspaceId))
-    )
-  }, [sessionMetaMap, activeWorkspaceId, remoteWorkspaceId])
+    const visible = !activeWorkspaceId
+      ? metas.filter(s => !s.hidden)
+      : metas.filter(s =>
+          !s.hidden && (s.workspaceId === activeWorkspaceId || (remoteWorkspaceId && s.workspaceId === remoteWorkspaceId))
+        )
+    // Private is off for this workspace: a session still marked private is shown in its regular
+    // list, not hidden everywhere (the server may not have cleared the flag yet)
+    return withPrivateOff(visible, privateEnabled)
+  }, [sessionMetaMap, activeWorkspaceId, remoteWorkspaceId, privateEnabled])
 
   // Active sessions exclude archived, private and project ones - use this for all counts and
   // filters except the archived, private and project views. Project sessions live in their project
   // space only. Automation runs are in here (Flagged, Labels and Views show them) but not in All
   // Sessions or its status items (see session-buckets).
-  const activeSessionMetas = useMemo(() => {
-    return workspaceSessionMetas.filter(s => inPrimaryFilter(s, 'flagged'))
-  }, [workspaceSessionMetas])
-  const inboxSessionMetas = useMemo(() => activeSessionMetas.filter(s => !isAutomationRun(s)), [activeSessionMetas])
-  const automationRunMetas = useMemo(() => activeSessionMetas.filter(isAutomationRun), [activeSessionMetas])
+  // One pass over the sessions gives every bucket and count (see `partitionSessions`).
+  const sessionPartition = useMemo(() => partitionSessions(workspaceSessionMetas), [workspaceSessionMetas])
+  const activeSessionMetas = sessionPartition.active
+  const inboxSessionMetas = sessionPartition.inbox
+  const automationRunMetas = sessionPartition.automationRuns
 
   // projectId → unread dot on the project's sidebar row
   const projectUnread = useMemo(
@@ -1239,8 +1245,8 @@ function AppShellContent({
   const [privatePinPrompt, setPrivatePinPrompt] = useAtom(privatePinPromptAtom)
   const isPrivateUnlocked = !!activeWorkspaceId && privateUnlocked.has(activeWorkspaceId)
   const privateSessionMetas = useMemo(
-    () => (isPrivateUnlocked ? workspaceSessionMetas.filter(isPrivateSession) : []),
-    [workspaceSessionMetas, isPrivateUnlocked],
+    () => (isPrivateUnlocked ? sessionPartition.private : []),
+    [sessionPartition, isPrivateUnlocked],
   )
   // The project space being shown (when the filter is a project) and how it presents
   const projectSpaceConfig = useMemo(
@@ -1306,8 +1312,8 @@ function AppShellContent({
 
   // Count sessions by todo state (scoped to workspace)
   const isMetaDone = (s: SessionMeta) => s.sessionStatus === 'done' || s.sessionStatus === 'cancelled'
-  const flaggedCount = activeSessionMetas.filter(s => s.isFlagged).length
-  const archivedCount = workspaceSessionMetas.filter(s => inPrimaryFilter(s, 'archived')).length
+  const flaggedCount = sessionPartition.flaggedCount
+  const archivedCount = sessionPartition.archived.length
 
   // Compute session counts per label (cumulative: parent includes descendants).
   // Flatten the tree for iteration, use the tree for descendant lookups.
@@ -1401,7 +1407,7 @@ function AppShellContent({
         break
       case 'archived':
         // Archived view shows only archived sessions (never private ones)
-        result = workspaceSessionMetas.filter(s => inPrimaryFilter(s, 'archived'))
+        result = sessionPartition.archived
         break
       case 'state':
         // Filter by specific todo state (excludes archived and automation runs)
@@ -1480,7 +1486,7 @@ function AppShellContent({
       }
     }
     return result
-  }, [workspaceSessionMetas, activeSessionMetas, sessionFilter, listFilter, labelFilter, labelConfigs, projectSpaceConfig, projectSpaceArchived])
+  }, [workspaceSessionMetas, sessionPartition, activeSessionMetas, sessionFilter, listFilter, labelFilter, labelConfigs, projectSpaceConfig, projectSpaceArchived])
 
   // Derive "pinned" (non-removable) filters from the current sessionFilter path.
   // These represent filters that are implicit in the current deeplink/route and
@@ -1640,6 +1646,13 @@ function AppShellContent({
       privatePromptDismissedRef.current = false
     }
   }, [privateListVisible, setPrivateUnlocked])
+
+  // Hidden for a while, or idle: lock Private through the same path as leaving the list, so the
+  // server drops its unlock for this connection and the caches are purged (#40)
+  usePrivateRelock(privateUnlocked.size > 0, useCallback(() => {
+    setPrivateUnlocked(new Set())
+    privatePromptDismissedRef.current = false
+  }, [setPrivateUnlocked]))
 
   // Whenever a workspace leaves the unlocked set (leaving the Private list, or the server answering
   // PRIVATE_LOCKED), lock it on the server for this connection too and drop private session names
@@ -2309,6 +2322,23 @@ function AppShellContent({
   const setCompactLayout = useSetAtom(compactLayoutAtom)
   useEffect(() => { setCompactLayout(isAutoCompact) }, [isAutoCompact, setCompactLayout])
   const compactSidebarRef = useRef<HTMLDivElement>(null)
+  // The drawer has its own item props: every item is a tab stop (the desktop sidebar's roving
+  // tabindex would make them all -1), and it never writes into the desktop's `sidebarItemRefs`.
+  const getCompactItemProps = useCallback((_id: string) => ({
+    tabIndex: 0,
+    'data-focused': false,
+    'data-compact-nav-item': true,
+    ref: (_el: HTMLElement | null) => {},
+  }), [])
+  const handleCompactSidebarKeyDown = useCallback((e: React.KeyboardEvent) => {
+    const pane = compactSidebarRef.current
+    if (!pane) return
+    const items = Array.from(pane.querySelectorAll<HTMLElement>('[data-compact-nav-item]'))
+    const next = nextRovingIndex(e.key, items.indexOf(document.activeElement as HTMLElement), items.length)
+    if (next === null) return
+    e.preventDefault()
+    items[next]?.focus()
+  }, [])
   const closeOnNavigate = useCallback((items: SidebarNavItem[]): SidebarNavItem[] => items.map(item => {
     const link = item as SidebarNavItem & { onClick?: () => void; items?: SidebarNavItem[] }
     if (!('onClick' in link) && !link.items) return item
@@ -2641,6 +2671,14 @@ function AppShellContent({
       onClick: handleWhatsNewClick,
     },
   ]
+
+  // The drawer's link trees are built only while it is open. Closed, the last ones are kept so the
+  // closing animation still has its content, and nothing is rebuilt on every render.
+  const compactLinksRef = useRef<{ links: SidebarNavItem[]; footerLinks: SidebarNavItem[] }>({ links: [], footerLinks: [] })
+  if (isAutoCompact && compactSidebarOpen) {
+    compactLinksRef.current = { links: closeOnNavigate(sidebarLinks), footerLinks: closeOnNavigate(sidebarFooterLinks) }
+  }
+  const compactLinks = compactLinksRef.current
 
   return (
     <AppShellProvider value={appShellContextValue}>
@@ -3250,10 +3288,10 @@ function AppShellContent({
             <SidebarPane
               paneRef={compactSidebarRef}
               focused={false}
-              onKeyDown={() => {}}
-              links={closeOnNavigate(sidebarLinks)}
-              footerLinks={closeOnNavigate(sidebarFooterLinks)}
-              getItemProps={getSidebarItemProps}
+              onKeyDown={handleCompactSidebarKeyDown}
+              links={compactLinks.links}
+              footerLinks={compactLinks.footerLinks}
+              getItemProps={getCompactItemProps}
               focusedItemId={null}
               onNewSession={(openInNewWindow) => { setCompactSidebarOpen(false); handleNewChat(openInNewWindow) }}
               newSessionLabel={t("session.newSession")}
