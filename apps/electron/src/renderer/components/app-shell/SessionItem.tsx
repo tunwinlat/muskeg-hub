@@ -303,8 +303,14 @@ export function SessionItem({
       subtitleLeading={subSessionToggle}
       subtitleTrailing={hasLabels && !needsAttention ? <SessionBadges item={item} hiddenLabels={inheritedLabels} /> : undefined}
       titleSuffix={
-        (projectName || hasMessagingBinding || item.codingMode || item.team) ? (
+        (projectName || hasMessagingBinding || item.codingMode || item.team || (item.isPrivate && item.isArchived)) ? (
           <div className="flex items-center gap-1">
+            {/* Archived private sessions stay in the Private list: mark them so they don't pass for active ones */}
+            {item.isPrivate && item.isArchived && (
+              <EntityListBadge variant="text" colorClass="bg-fill-hover text-secondary">
+                {t("sidebar.archived")}
+              </EntityListBadge>
+            )}
             {item.team && <TeamRoleBadge workspaceId={item.workspaceId} binding={item.team} />}
             {item.codingMode && (
               <CodeXml className="size-3.5 shrink-0 text-tertiary" aria-label={t("chat.codingMode.label")} />

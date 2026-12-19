@@ -1,5 +1,5 @@
 import {
-  closeSync, constants as fsConstants, copyFileSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync,
+  appendFileSync, closeSync, constants as fsConstants, copyFileSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync,
   realpathSync, renameSync, rmSync, statSync, writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
@@ -7,7 +7,12 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { discardMediaOutput, PARTIAL_PREFIX } from './safe-fetch.ts';
 import type { MediaAsset, MediaImageInput, MediaOutput } from './types.ts';
 
+/** Legacy index (a JSON array, rewritten on every save). Still read; new entries go to INDEX_LOG. */
 const INDEX = 'index.json';
+/** Append-only index: one JSON asset per line (#42 O4). */
+const INDEX_LOG = 'index.jsonl';
+/** Most entries `list()` returns (the newest). */
+const MAX_INDEX_ENTRIES = 500;
 const MAX_INPUT_IMAGE_BYTES = 25 * 1024 * 1024;
 
 const EXTENSIONS: Record<string, string> = {
@@ -279,19 +284,34 @@ export class MediaStore {
     this.dir = join(dataFolderPath, 'media');
   }
 
+  /** The session's assets, oldest first: the legacy index.json, then the append-only index.jsonl (newest 500). */
   list(): MediaAsset[] {
+    const valid = (a: unknown): a is MediaAsset => !!a && typeof (a as MediaAsset).path === 'string';
+    let legacy: MediaAsset[] = [];
     try {
       const parsed = JSON.parse(readFileSync(join(this.dir, INDEX), 'utf8'));
-      return Array.isArray(parsed) ? parsed.filter(a => a && typeof a.path === 'string') : [];
-    } catch {
-      return [];
-    }
+      legacy = Array.isArray(parsed) ? parsed.filter(valid) : [];
+    } catch { /* none or unreadable */ }
+    const logged: MediaAsset[] = [];
+    try {
+      for (const line of readFileSync(join(this.dir, INDEX_LOG), 'utf8').split('\n')) {
+        if (!line.trim()) continue;
+        try { const a = JSON.parse(line); if (valid(a)) logged.push(a); } catch { /* a torn or edited line */ }
+      }
+    } catch { /* none or unreadable */ }
+    return [...legacy, ...logged].slice(-MAX_INDEX_ENTRIES);
   }
 
   /** The most recent generated image that still exists. */
   lastImage(): MediaAsset | undefined {
-    // index.json can be edited by the agent: never stat a network or device path from it.
-    return this.list().filter(a => a.kind === 'image' && !isSpecialPathForm(a.path) && existsSync(a.path)).at(-1);
+    // The index can be edited by the agent: never stat a network or device path from it. Newest
+    // first, so only entries newer than the answer are checked (usually one `existsSync`).
+    const images = this.list().filter(a => a.kind === 'image');
+    for (let i = images.length - 1; i >= 0; i--) {
+      const a = images[i]!;
+      if (!isSpecialPathForm(a.path) && existsSync(a.path)) return a;
+    }
+    return undefined;
   }
 
   /** Save an output (taking ownership of its temp file, which is moved or removed). */
@@ -317,7 +337,7 @@ export class MediaStore {
     else if (output.bytes) writeFileSync(file, output.bytes);
     else throw new Error('The provider returned no media.');
     const asset: MediaAsset = { ...meta, path: file, kind, mimeType: output.mimeType, createdAt: Date.now() };
-    writeFileSync(join(this.dir, INDEX), JSON.stringify([...this.list(), asset], null, 2));
+    appendFileSync(join(this.dir, INDEX_LOG), `${JSON.stringify(asset)}\n`);
     return asset;
   }
 

@@ -103,6 +103,15 @@ describe('Native Codex account status cache (#20)', () => {
     expect(reads()).toBe(2)
   })
 
+  it('a forced read joins a read already in flight instead of starting another app-server (#38 O2)', async () => {
+    signIn()
+    const results = await Promise.all([getNativeCodexAccountStatus(), getNativeCodexAccountStatus(), getCachedNativeCodexAccountStatus(), getNativeCodexAccountStatus()])
+    expect(results.every(r => r.signedIn)).toBe(true)
+    expect(reads()).toBe(1)
+    await getNativeCodexAccountStatus() // nothing in flight: a forced read still reads
+    expect(reads()).toBe(2)
+  })
+
   it('invalidation forces a new read, and a read started before it never fills the cache', async () => {
     signIn()
     expect((await getCachedNativeCodexAccountStatus()).signedIn).toBe(true)
