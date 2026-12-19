@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import type { PageGroup, PageGroupCommand, PageGroupsFile } from '@craft-agent/core';
 import {
   applyPageGroupCommand,
+  parsePageGroupCommand,
   prunePageGroups,
   PageGroupCommandError,
   PAGE_GROUP_NAME_MAX_LENGTH,
@@ -282,5 +283,49 @@ describe('page group storage', () => {
     expect(pruneWorkspacePageGroups(workspaceDir)).toBe(false);
     runPageGroupCommand(workspaceDir, { type: 'create', name: 'One', pageIds: [a!.id] });
     expect(pruneWorkspacePageGroups(workspaceDir)).toBe(false);
+  });
+});
+
+describe('parsePageGroupCommand', () => {
+  it('accepts every well-formed command', () => {
+    const commands: PageGroupCommand[] = [
+      { type: 'create', name: 'One', pageIds: ['a'] },
+      { type: 'rename', groupId: 'pgrp_1', name: 'Two' },
+      { type: 'delete', groupId: 'pgrp_1' },
+      { type: 'move', pageIds: ['a'], groupId: null },
+      { type: 'move', pageIds: ['a'], groupId: 'pgrp_1' },
+    ];
+    for (const command of commands) expect(parsePageGroupCommand(command)).toEqual(command);
+  });
+
+  it('refuses malformed input with a PageGroupCommandError, not a TypeError', () => {
+    const bad: unknown[] = [
+      null,
+      undefined,
+      'create',
+      42,
+      [],
+      {},
+      { type: 'nope' },
+      { type: 'create', name: 'One' },
+      { type: 'create', name: 'One', pageIds: 'a' },
+      { type: 'create', name: 'One', pageIds: [1] },
+      { type: 'create', name: 7, pageIds: ['a'] },
+      { type: 'rename', groupId: '', name: 'x' },
+      { type: 'delete' },
+      { type: 'move', pageIds: ['a'] },
+      { type: 'move', pageIds: ['a'], groupId: 5 },
+      { type: 'delete', groupId: 'pgrp_1', extra: true },
+    ];
+    for (const input of bad) {
+      let caught: unknown;
+      try {
+        parsePageGroupCommand(input);
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(PageGroupCommandError);
+      expect((caught as PageGroupCommandError).code).toBe('invalid-command');
+    }
   });
 });

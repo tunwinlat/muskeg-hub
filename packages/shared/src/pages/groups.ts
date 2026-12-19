@@ -13,6 +13,7 @@
  * - names are trimmed, 1–60 characters.
  */
 
+import { z } from 'zod';
 import type { PageGroup, PageGroupCommand, PageGroupsFile } from '@craft-agent/core';
 
 export const PAGE_GROUP_ID_PREFIX = 'pgrp_';
@@ -20,7 +21,7 @@ export const PAGE_GROUP_NAME_MAX_LENGTH = 60;
 /** Upper bound on groups per workspace (a guard against runaway writers, not a UI limit) */
 export const PAGE_GROUPS_MAX = 200;
 
-export type PageGroupCommandErrorCode = 'invalid-name' | 'group-not-found' | 'no-pages' | 'too-many-groups';
+export type PageGroupCommandErrorCode = 'invalid-name' | 'group-not-found' | 'no-pages' | 'too-many-groups' | 'invalid-command';
 
 /** A command that cannot be applied. `code` is stable; the message is for logs. */
 export class PageGroupCommandError extends Error {
@@ -31,6 +32,32 @@ export class PageGroupCommandError extends Error {
     this.name = 'PageGroupCommandError';
     this.code = code;
   }
+}
+
+// Shape of a command from an RPC client. Bounds are generous guards against
+// junk, not UI limits; the rules (name length, page existence) stay in
+// applyPageGroupCommand. Strict objects: unknown keys are refused.
+const idSchema = z.string().min(1).max(200);
+const pageIdsSchema = z.array(idSchema).max(10_000);
+const pageGroupCommandSchema = z.discriminatedUnion('type', [
+  z.strictObject({ type: z.literal('create'), name: z.string().max(10_000), pageIds: pageIdsSchema }),
+  z.strictObject({ type: z.literal('rename'), groupId: idSchema, name: z.string().max(10_000) }),
+  z.strictObject({ type: z.literal('delete'), groupId: idSchema }),
+  z.strictObject({ type: z.literal('move'), pageIds: pageIdsSchema, groupId: idSchema.nullable() }),
+]);
+
+/**
+ * Check a command that came over RPC (untyped at runtime) before it is applied.
+ * @throws PageGroupCommandError('invalid-command') with a short message, never a TypeError
+ */
+export function parsePageGroupCommand(input: unknown): PageGroupCommand {
+  const result = pageGroupCommandSchema.safeParse(input);
+  if (!result.success) {
+    const issue = result.error.issues[0];
+    const where = issue && issue.path.length > 0 ? ` (${issue.path.join('.')})` : '';
+    throw new PageGroupCommandError('invalid-command', `Invalid page group command${where}`);
+  }
+  return result.data;
 }
 
 export function emptyPageGroupsFile(): PageGroupsFile {

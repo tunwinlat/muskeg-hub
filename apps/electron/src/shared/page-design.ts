@@ -146,20 +146,45 @@ export interface PageDesignAnnotation {
 // Incoming (frame → host)
 // ============================================================================
 
-export type PageDesignKey = 'Escape' | 'Enter' | 'z' | 'v' | 'c' | 'b'
+/** Shortcuts a page frame may report: tool switching, Escape and undo. */
+export type PageDesignFrameKey = 'Escape' | 'z' | 'v' | 'c' | 'b'
+/**
+ * Every design shortcut. `Enter` (with a modifier) sends the feedback to an
+ * agent, so only the host's own keyboard handling may produce it: the frame is
+ * page-controlled, and a page script must not be able to send.
+ */
+export type PageDesignKey = PageDesignFrameKey | 'Enter'
 
 export type PageDesignFrameMessage =
   | { type: 'ready' }
   | { type: 'created'; id: string; kind: PageDesignAnnotationKind; target: PageDesignTarget }
   | { type: 'anchors'; rects: Record<string, PageDesignRect | null>; viewport: PageDesignViewport }
   | { type: 'activate'; id: string }
-  | { type: 'key'; key: PageDesignKey; mod: boolean; shift: boolean }
+  | { type: 'key'; key: PageDesignFrameKey; mod: boolean; shift: boolean }
   /** Answer to `capture`: the mark is in view and the marks are hidden; `rect` is in the frame's viewport (null = not in the page) */
   | { type: 'shot'; id: string; rect: PageDesignRect | null; viewport: PageDesignViewport }
 
 const ID_PATTERN = /^[A-Za-z0-9_-]+$/
 const TAG_PATTERN = /^[a-z][a-z0-9-]*$/
-const KEYS: readonly PageDesignKey[] = ['Escape', 'Enter', 'z', 'v', 'c', 'b']
+export type PageDesignKeyAction = 'send' | 'close' | 'undo' | 'browse' | 'comment' | 'brush'
+
+/**
+ * What a design shortcut does. `source` says who pressed it: `host` is the
+ * app's own keydown handling (a real user gesture); `frame` is a `key` message
+ * from the page frame, which page scripts can forge. Only the host can send.
+ */
+export function resolvePageDesignKey(key: PageDesignKey, mod: boolean, source: 'host' | 'frame'): PageDesignKeyAction | null {
+  if (key === 'Escape') return 'close'
+  if (mod && key === 'z') return 'undo'
+  if (mod && key === 'Enter') return source === 'host' ? 'send' : null
+  if (!mod && key === 'v') return 'browse'
+  if (!mod && key === 'c') return 'comment'
+  if (!mod && key === 'b') return 'brush'
+  return null
+}
+
+// No 'Enter': sending is host-only (see PageDesignKey).
+const FRAME_KEYS: readonly PageDesignFrameKey[] = ['Escape', 'z', 'v', 'c', 'b']
 const KINDS: readonly PageDesignAnnotationKind[] = ['element', 'text', 'area']
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -325,7 +350,7 @@ export function parsePageDesignMessage(data: unknown, token: string): PageDesign
       return id ? { type: 'activate', id } : null
     }
     case 'key': {
-      const key = KEYS.find(k => k === data.key)
+      const key = FRAME_KEYS.find(k => k === data.key)
       return key ? { type: 'key', key, mod: data.mod === true, shift: data.shift === true } : null
     }
     case 'shot': {
@@ -410,7 +435,7 @@ export function buildDesignFrameHtml(content: string, options: DesignFrameOption
     throw new Error('Design frame token and nonce must be 16 to 64 alphanumeric characters')
   }
   const policy = scriptNonce
-    ? `<meta http-equiv="Content-Security-Policy" content="script-src 'nonce-${scriptNonce}'">`
+    ? `<meta http-equiv="Content-Security-Policy" content="script-src 'nonce-${scriptNonce}'; object-src 'none'; frame-src 'none'; form-action 'none'">`
     : ''
   const nonceAttribute = scriptNonce ? ` nonce="${scriptNonce}"` : ''
   const script = `<script${nonceAttribute}>(${designAgentSource()})(${JSON.stringify(token)})</script>`
@@ -515,6 +540,25 @@ export interface DesignFeedbackMessage {
  * minutes between steps before touching the page.
  */
 export const PAGE_DESIGN_THINKING_LEVEL: ThinkingLevel = 'medium'
+
+/**
+ * Options for the chat that design feedback opens. The permission mode is
+ * pinned: the feedback is page-derived text, so the chat must not inherit a
+ * workspace default of Execute. `ask`, or `guarded` while the decision model
+ * can judge each call.
+ */
+export function buildDesignFeedbackSessionOptions(input: {
+  name: string
+  projectId?: string
+  guardedModeAvailable: boolean
+}): { name: string; thinkingLevel: ThinkingLevel; permissionMode: 'ask' | 'guarded'; projectId?: string } {
+  return {
+    name: input.name,
+    thinkingLevel: PAGE_DESIGN_THINKING_LEVEL,
+    permissionMode: input.guardedModeAvailable ? 'guarded' : 'ask',
+    ...(input.projectId ? { projectId: input.projectId } : {}),
+  }
+}
 
 /**
  * Build the message that asks an agent to update a page from design feedback.

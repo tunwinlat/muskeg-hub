@@ -14,7 +14,8 @@ const LETTER_KEYS: Record<string, PageDesignKey> = { v: 'v', c: 'c', b: 'b', z: 
 function useDesignShortcuts(handleKey: PageDesignSession['handleKey']): void {
   React.useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.altKey) return
+      // Only a real keystroke counts: a script can dispatch a synthetic KeyboardEvent (isTrusted false), and send must never follow from that.
+      if (!event.isTrusted || event.defaultPrevented || event.altKey) return
       const target = event.target as HTMLElement | null
       if (target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return
       // A menu or dialog that is open owns the keyboard.

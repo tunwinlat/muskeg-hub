@@ -849,7 +849,11 @@ export interface ElectronAPI {
   createPage(workspaceId: string, input: import('@craft-agent/shared/pages/types').CreatePageInput): Promise<import('@craft-agent/shared/pages/types').PageConfig>
   /** Optional fields (projectId, description, refresh) accept explicit null = clear (undefined is dropped by the JSON transport). */
   updatePage(workspaceId: string, pageSlug: string, patch: import('@craft-agent/shared/pages/types').UpdatePagePatch): Promise<import('@craft-agent/shared/pages/types').PageConfig>
-  deletePage(workspaceId: string, pageSlug: string): Promise<{ publicCopyMayRemain: boolean }>
+  /**
+   * A published page whose public copy cannot be removed is kept and the call rejects with
+   * PAGE_PUBLIC_COPY_STILL_ONLINE; pass `{ force: true }` to delete it anyway.
+   */
+  deletePage(workspaceId: string, pageSlug: string, options?: { force?: boolean }): Promise<{ publicCopyMayRemain: boolean }>
   getPageContent(workspaceId: string, pageSlug: string): Promise<{ content: string | null; contentDigest?: string }>
   setPageContent(workspaceId: string, pageSlug: string, content: string): Promise<import('@craft-agent/shared/pages/types').PageConfig>
   getPageData(workspaceId: string, pageSlug: string): Promise<import('@craft-agent/shared/pages/types').PageDataSnapshot | null>
