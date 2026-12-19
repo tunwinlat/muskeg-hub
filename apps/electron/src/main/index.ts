@@ -547,6 +547,26 @@ app.whenReady().then(async () => {
       remoteBrowserAuthorization,
     })
 
+    // Linux sandbox status and "revoke Always" for App settings (#117): two fixed channels, no arguments.
+    // Registered in thin-client mode too: the preflight ran in this process whatever server it talks to,
+    // and the channels need no server.
+    {
+      const { registerLinuxSandboxOps, createLinuxSandboxSenderCheck } = await import('./handlers/linux-sandbox-ops')
+      const { getSandboxStatusForSettings, revokeAlwaysForSettings } = await import('./linux-sandbox-main')
+      const { isRendererAppUrl } = await import('./renderer-url')
+      registerLinuxSandboxOps(ipcMain, {
+        getStatus: getSandboxStatusForSettings,
+        revokeAlways: revokeAlwaysForSettings,
+        checkSender: createLinuxSandboxSenderCheck(
+          (id) => {
+            const win = windowManager?.getWindowByWebContentsId(id)
+            return !!win && !win.isDestroyed()
+          },
+          (url) => isRendererAppUrl(url),
+        ),
+      })
+    }
+
     // Build real PlatformServices from Electron APIs
     const platform: PlatformServices = createElectronPlatform({
       app,

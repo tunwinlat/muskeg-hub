@@ -28,6 +28,7 @@ import {
   StyledDropdownMenuSeparator,
 } from '@/components/ui/styled-dropdown'
 import { EditPopover, getEditConfig } from '@/components/ui/EditPopover'
+import { failureText, teamIssueTexts } from './team-messages'
 import { SettingsSection, SettingsCard } from '@/components/settings'
 import { settingsUI } from '@/components/settings/SettingsUIConstants'
 import { TeamAvatar, TeamPill, teamPopoverWidth } from './TeamAvatar'
@@ -64,15 +65,18 @@ export function TeamDetail({ workspaceId, team, onBack }: TeamDetailProps) {
   const workers = useTeamWorkers(workspaceId, team.slug, team)
   const deletingWorkerCount = deletingProfile ? memberWorkerCount(workers.info?.members, deletingProfile.id) : 0
 
+  // A toast description is never empty: a failure without text falls back to a generic message
   const fail = (err: unknown) =>
     toast.error(t('teams.saveFailed', 'Could not save'), {
-      description: err instanceof Error ? err.message : String(err),
+      description: (err instanceof Error ? err.message : String(err)).trim() || t('teams.genericError', 'Something went wrong. Try again.'),
     })
+  const failed = (result: Parameters<typeof failureText>[1]) =>
+    new Error(failureText(t, result, t('teams.genericError', 'Something went wrong. Try again.')))
 
   const makeLead = async (profileId: string) => {
     try {
       const result = await window.electronAPI.saveTeam(workspaceId, team.slug, { lead: profileId })
-      if (!result?.success) throw new Error(result?.error)
+      if (!result?.success) throw failed(result)
       toast.success(t('teams.leadChanged', 'Team lead changed'))
     } catch (err) {
       fail(err)
@@ -82,7 +86,7 @@ export function TeamDetail({ workspaceId, team, onBack }: TeamDetailProps) {
   const deleteProfile = async (profileId: string) => {
     try {
       const result = await window.electronAPI.deleteTeamProfile(workspaceId, team.slug, profileId)
-      if (!result?.success) throw new Error(result?.error)
+      if (!result?.success) throw failed(result)
       toast.success(t('teams.memberDeleted', 'Member deleted'))
       if (editor?.mode === 'edit' && editor.profileId === profileId) setEditor(null)
     } catch (err) {
@@ -93,7 +97,7 @@ export function TeamDetail({ workspaceId, team, onBack }: TeamDetailProps) {
   const deleteTeam = async () => {
     try {
       const result = await window.electronAPI.deleteTeam(workspaceId, team.slug)
-      if (!result?.success) throw new Error(result?.error)
+      if (!result?.success) throw failed(result)
       toast.success(t('teams.teamDeleted', 'Team deleted'))
       onBack()
     } catch (err) {
@@ -134,7 +138,7 @@ export function TeamDetail({ workspaceId, team, onBack }: TeamDetailProps) {
         <SettingsSection title={t('teams.issues', 'Issues')}>
           <SettingsCard className="px-3.5 py-3">
             <ul className="space-y-1.5">
-              {team.issues.map((issue, i) => (
+              {teamIssueTexts(t, team).map((issue, i) => (
                 <li key={i} className="flex gap-2 text-label-sm text-destructive">
                   <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
                   <span className="break-words">{issue}</span>

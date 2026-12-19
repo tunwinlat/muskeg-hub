@@ -54,3 +54,58 @@ export function inPrimaryFilter(s: BucketedSession, kind: PrimaryFilterKind): bo
       return !archived
   }
 }
+
+/**
+ * Sessions as the UI sees them when Private is off for the workspace: `isPrivate` is cleared, so a
+ * session the server could not move back (still loading, or `privateSessions` removed from the
+ * config by hand) is shown in its regular list instead of staying hidden. `undefined` means the
+ * workspace settings have not loaded yet: nothing changes then. Returns the same array when
+ * nothing needs clearing.
+ */
+export function withPrivateOff<T extends { isPrivate?: boolean }>(metas: T[], privateEnabled: boolean | undefined): T[] {
+  if (privateEnabled !== false) return metas
+  if (!metas.some(isPrivateSession)) return metas
+  return metas.map(s => (isPrivateSession(s) ? { ...s, isPrivate: false } : s))
+}
+
+/** Every bucket and count the sidebar needs, from one pass over the sessions. Input order is kept. */
+export interface SessionPartition<T> {
+  /** Not archived, private or project-scoped: what Flagged, Labels, Views and the counts use. */
+  active: T[]
+  /** `active` without automation runs: All Sessions and its status items. */
+  inbox: T[]
+  /** `active` created by automations. */
+  automationRuns: T[]
+  /** Private sessions, active ones first, then archived ones (the list marks those). */
+  private: T[]
+  /** Archived and not private or project-scoped. */
+  archived: T[]
+  flaggedCount: number
+}
+
+export function partitionSessions<T extends BucketedSession & { isFlagged?: boolean }>(metas: readonly T[]): SessionPartition<T> {
+  const active: T[] = []
+  const inbox: T[] = []
+  const automationRuns: T[] = []
+  const privateActive: T[] = []
+  const privateArchived: T[] = []
+  const archived: T[] = []
+  let flaggedCount = 0
+  for (const s of metas) {
+    if (isPrivateSession(s)) {
+      if (s.isArchived === true) privateArchived.push(s)
+      else privateActive.push(s)
+      continue
+    }
+    if (isProjectScoped(s)) continue
+    if (s.isArchived === true) {
+      archived.push(s)
+      continue
+    }
+    active.push(s)
+    if (isAutomationRun(s)) automationRuns.push(s)
+    else inbox.push(s)
+    if (s.isFlagged) flaggedCount++
+  }
+  return { active, inbox, automationRuns, private: privateActive.concat(privateArchived), archived, flaggedCount }
+}

@@ -89,28 +89,52 @@ export interface DelegationRow {
 /** Upper bound on nesting, so a corrupt parent chain can't blow up the strip. */
 const MAX_DEPTH = 6
 
+/** Delegated sessions by the session that delegated to them (`parentSessionId`). */
+export type DelegationIndex = ReadonlyMap<string, readonly DelegatedSession[]>
+
 /**
- * Sessions `rootId` delegated work to, and recursively the work they delegated in turn, in display
- * order: each session followed by its own delegations, siblings by start time. Only sessions with a
- * `delegation` are included (and descended into). Loops in parent links are ignored.
+ * Index the delegated sessions by parent in one pass. Sessions without a `delegation` (nearly all of
+ * them) cost a property check and no allocation, so the pass is cheap enough to run once per
+ * session-map update for every strip instead of building a tree per strip.
  */
-export function buildDelegationRows(rootId: string, sessions: Iterable<SessionMeta>): DelegationRow[] {
+export function indexDelegations(sessions: Iterable<SessionMeta>): DelegationIndex {
   const byParent = new Map<string, DelegatedSession[]>()
   for (const s of sessions) {
-    if (!s.parentSessionId || !s.delegation || s.parentSessionId === s.id) continue
+    if (!s.delegation || !s.parentSessionId || s.parentSessionId === s.id) continue
     const list = byParent.get(s.parentSessionId)
     if (list) list.push(s as DelegatedSession)
     else byParent.set(s.parentSessionId, [s as DelegatedSession])
   }
+  return byParent
+}
+
+/** Whether two indexes hold the very same session objects (nothing a strip shows can differ). */
+export function sameDelegationIndex(a: DelegationIndex, b: DelegationIndex): boolean {
+  if (a === b) return true
+  if (a.size !== b.size) return false
+  for (const [parent, list] of a) {
+    const other = b.get(parent)
+    if (!other || other.length !== list.length) return false
+    for (let i = 0; i < list.length; i++) if (list[i] !== other[i]) return false
+  }
+  return true
+}
+
+/**
+ * The rows under `rootId` from an index: each delegated session followed by its own delegations,
+ * siblings by start time. `skipPrivate` leaves private sessions out (their own delegations drop out
+ * with them because the parent link breaks). Loops in parent links are ignored.
+ */
+export function buildDelegationRowsFromIndex(rootId: string, index: DelegationIndex, skipPrivate = false): DelegationRow[] {
   const rows: DelegationRow[] = []
   const seen = new Set<string>([rootId])
   const visit = (parentId: string, depth: number) => {
     if (depth > MAX_DEPTH) return
-    const children = byParent.get(parentId)
+    const children = index.get(parentId)
     if (!children) return
     const sorted = [...children].sort((a, b) => (a.delegation.startedAt - b.delegation.startedAt) || a.id.localeCompare(b.id))
     for (const child of sorted) {
-      if (seen.has(child.id)) continue
+      if (seen.has(child.id) || (skipPrivate && child.isPrivate)) continue
       seen.add(child.id)
       rows.push({ session: child, depth })
       visit(child.id, depth + 1)
@@ -118,6 +142,15 @@ export function buildDelegationRows(rootId: string, sessions: Iterable<SessionMe
   }
   visit(rootId, 0)
   return rows
+}
+
+/**
+ * Sessions `rootId` delegated work to, and recursively the work they delegated in turn, in display
+ * order: each session followed by its own delegations, siblings by start time. Only sessions with a
+ * `delegation` are included (and descended into). Loops in parent links are ignored.
+ */
+export function buildDelegationRows(rootId: string, sessions: Iterable<SessionMeta>): DelegationRow[] {
+  return buildDelegationRowsFromIndex(rootId, indexDelegations(sessions))
 }
 
 /**
@@ -131,10 +164,7 @@ export function buildVisibleDelegationRows(
   sessions: Iterable<SessionMeta>,
   orchestratorIds: ReadonlySet<string>,
 ): DelegationRow[] {
-  if (!orchestratorIds.has(rootId)) return buildDelegationRows(rootId, sessions)
-  const out: SessionMeta[] = []
-  for (const s of sessions) if (!s.isPrivate) out.push(s)
-  return buildDelegationRows(rootId, out)
+  return buildDelegationRowsFromIndex(rootId, indexDelegations(sessions), orchestratorIds.has(rootId))
 }
 
 /**
@@ -191,9 +221,13 @@ export function delegationDisplayStatus(
   return status
 }
 
-/** Whether the row offers Stop: the session is running now. */
+/**
+ * Whether the row offers Stop: the session is working now, or still on its assignment while idle
+ * ("waiting": a lead waiting on its members, or between turns). The server's Stop handles both: an
+ * idle running delegation is stopped without a turn to cancel (`cancelProcessing`).
+ */
 export function canStopDelegation(session: Pick<DelegatedSession, 'delegation' | 'isProcessing'>): boolean {
-  return !!session.isProcessing
+  return !!session.isProcessing || session.delegation.status === 'running'
 }
 
 export interface DelegationCounts {
@@ -242,25 +276,40 @@ export function stripExpanded(override: boolean | null, rowCount: number, counts
 
 // ── Time ─────────────────────────────────────────────────────────────────────
 
-/** Compact duration: "12s", "4m 05s", "1h 07m", "2d 3h". Negative durations read as 0s. */
-export function formatDuration(ms: number): string {
-  const total = Math.max(0, Math.floor(ms / 1000))
-  if (total < 60) return `${total}s`
-  const minutes = Math.floor(total / 60)
-  if (minutes < 60) return `${minutes}m ${String(total % 60).padStart(2, '0')}s`
-  const hours = Math.floor(minutes / 60)
-  if (hours < 24) return `${hours}h ${String(minutes % 60).padStart(2, '0')}m`
-  const days = Math.floor(hours / 24)
-  return `${days}d ${hours % 24}h`
+/** One unit of a duration in `locale` ("4m", "4 Min.", "4分钟"), zero-padded to two digits when asked. */
+function unitText(value: number, unit: 'second' | 'minute' | 'hour' | 'day', locale: string, pad = false): string {
+  const options: Intl.NumberFormatOptions = { style: 'unit', unit, unitDisplay: 'narrow', ...(pad ? { minimumIntegerDigits: 2 } : {}) }
+  try {
+    return new Intl.NumberFormat(locale, options).format(value)
+  } catch {
+    // An unknown locale tag, or a runtime without unit formatting: English short form
+    const short = { second: 's', minute: 'm', hour: 'h', day: 'd' }[unit]
+    return `${pad ? String(value).padStart(2, '0') : value}${short}`
+  }
 }
 
-/** Short age: "4m", "3h", "2d"; null under a minute (the caller says "just now"). */
-export function formatAge(ms: number): string | null {
+/**
+ * Compact duration in the UI language: "12s", "4m 05s", "1h 07m", "2d 3h" in English (units come
+ * from Intl, so other languages get their own). Negative durations read as 0s.
+ */
+export function formatDuration(ms: number, locale = 'en'): string {
+  const total = Math.max(0, Math.floor(ms / 1000))
+  if (total < 60) return unitText(total, 'second', locale)
+  const minutes = Math.floor(total / 60)
+  if (minutes < 60) return `${unitText(minutes, 'minute', locale)} ${unitText(total % 60, 'second', locale, true)}`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return `${unitText(hours, 'hour', locale)} ${unitText(minutes % 60, 'minute', locale, true)}`
+  const days = Math.floor(hours / 24)
+  return `${unitText(days, 'day', locale)} ${unitText(hours % 24, 'hour', locale)}`
+}
+
+/** Short age in the UI language: "4m", "3h", "2d"; null under a minute (the caller says "just now"). */
+export function formatAge(ms: number, locale = 'en'): string | null {
   const total = Math.max(0, Math.floor(ms / 1000))
   if (total < 60) return null
   const minutes = Math.floor(total / 60)
-  if (minutes < 60) return `${minutes}m`
+  if (minutes < 60) return unitText(minutes, 'minute', locale)
   const hours = Math.floor(minutes / 60)
-  if (hours < 24) return `${hours}h`
-  return `${Math.floor(hours / 24)}d`
+  if (hours < 24) return unitText(hours, 'hour', locale)
+  return unitText(Math.floor(hours / 24), 'day', locale)
 }

@@ -63,6 +63,7 @@ export const CHANNEL_MAP = {
   // Event listeners
   onSessionEvent: listener(RPC_CHANNELS.sessions.EVENT),
   onUnreadSummaryChanged: listener(RPC_CHANNELS.sessions.UNREAD_SUMMARY_CHANGED),
+  onProviderUsageChanged: listener(RPC_CHANNELS.sessions.PROVIDER_USAGE_CHANGED),
 
   // Transport reliability
   onReconnected: listener('__transport:reconnected'),

@@ -12,7 +12,8 @@ import {
 
 export interface MediaEndpoint {
   baseUrl: string;
-  apiKey: string;
+  /** Absent for a connection without authentication (authType 'none'): no Authorization header is sent. */
+  apiKey?: string;
   api: MediaApiConfig;
   /** Transport override (tests). */
   fetchImpl?: typeof fetch;
@@ -132,7 +133,7 @@ async function authorizedFetch(ep: MediaEndpoint, url: string, init: RequestInit
     const headers: Record<string, string> = {};
     baseHeaders.forEach((value, name) => { headers[name] = value; });
     if (payload.contentType) headers['content-type'] = payload.contentType;
-    headers.authorization = `Bearer ${ep.apiKey}`;
+    if (ep.apiKey) headers.authorization = `Bearer ${ep.apiKey}`;
     // Uncompressed only: an inflating client would decompress ahead of any byte cap (gzip bomb).
     headers['accept-encoding'] = 'identity';
     let res: Response;
@@ -310,7 +311,9 @@ function body(model: MediaModelDefinition, req: MediaRequestBase): Json {
 }
 
 export async function generateImage(ep: MediaEndpoint, model: MediaModelDefinition, req: MediaRequestBase, signal?: AbortSignal): Promise<MediaOutput> {
-  const payload = { n: 1, response_format: 'b64_json', ...body(model, req) };
+  // `response_format` is documented for dall-e-2/3 only; GPT image models always return base64 and some
+  // OpenAI-compatible servers reject the unknown parameter (#42 M7). The parser reads b64 and url either way.
+  const payload = { n: 1, ...(/^dall-e-/i.test(model.id) && { response_format: 'b64_json' }), ...body(model, req) };
   const res = await call(ep, path(ep, 'imageGeneration'), {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
   }, signal);

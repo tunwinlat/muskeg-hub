@@ -304,6 +304,7 @@ const EXPECTED_CHANNELS: string[] = [
   'sessions:importRemoteTransfer',
   'sessions:killShell',
   'sessions:markAllRead',
+  'sessions:providerUsageChanged',
   'sessions:respondToCredential',
   'sessions:respondToPermission',
   'sessions:runUtilityCompletion',

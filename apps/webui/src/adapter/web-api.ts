@@ -272,6 +272,9 @@ export function createWebApi(options: WebApiOptions): {
     createRemoteWorkspace: () => Promise.reject(new Error('Remote workspaces are not available in web UI')),
     importResourceToWorkspace: () => Promise.reject(new Error('Remote workspaces are not available in web UI')),
     copyServerToken: () => Promise.resolve(false),
+    // The Chromium sandbox is a desktop-app matter: nothing to show in the browser
+    getLinuxSandboxStatus: () => Promise.resolve({ applicable: false, sandboxed: false, code: 'not-applicable', alwaysSaved: false }),
+    revokeLinuxSandboxAlways: () => Promise.resolve({ ok: false, removed: false }),
   }
 
   // This tab's sign-in windows by source, so a repeat click reuses the open one

@@ -15,6 +15,7 @@ import { MarkItDown } from 'markitdown-js'
 import type { RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handler-deps'
 import { recordPublicUpload } from './public-attachments'
+import { logFileRead } from './file-read-log'
 import { requestClientOpenFileDialog } from '@craft-agent/server-core/transport'
 import {
   assertCanSeeSession,
@@ -90,9 +91,11 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
   // Returns data:{mime};base64,{content} — used by ImagePreviewOverlay and markdown image blocks.
   server.handle(RPC_CHANNELS.file.READ_DATA_URL, async (ctx, path: string) => {
     try {
+      const startedAt = performance.now()
       const workspaceId = ctx.workspaceId ?? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
       const safePath = await validateFilePath(path, getWorkspaceAllowedDirs(workspaceId))
       await guardPath(ctx, safePath)
+      const checkMs = performance.now() - startedAt
       const buffer = await readFile(safePath)
       const ext = safePath.split('.').pop()?.toLowerCase() ?? ''
 
@@ -111,7 +114,9 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
       }
       const mime = mimeMap[ext] || 'application/octet-stream'
       const base64 = buffer.toString('base64')
-      return `data:${mime};base64,${base64}`
+      const dataUrl = `data:${mime};base64,${base64}`
+      logFileRead(deps.platform.logger, { rpc: 'readDataUrl', path: safePath, bytes: dataUrl.length, ms: performance.now() - startedAt, checkMs })
+      return dataUrl
     } catch (error) {
       if (isPrivateLockedError(error)) throw error
       const message = error instanceof Error ? error.message : 'Unknown error'
@@ -124,12 +129,14 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
   // Returns a PNG data URL resized to fit within maxSize×maxSize.
   server.handle(RPC_CHANNELS.file.READ_PREVIEW_DATA_URL, async (ctx, path: string, maxSize = 64) => {
     try {
+      const startedAt = performance.now()
       const workspaceId = ctx.workspaceId ?? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
       const safePath = await validateFilePath(path, getWorkspaceAllowedDirs(workspaceId))
       await guardPath(ctx, safePath)
+      const checkMs = performance.now() - startedAt
       const size = Number.isFinite(maxSize) ? Math.max(16, Math.min(256, Math.floor(maxSize))) : 64
       // Guarded above; the cache only skips re-decoding an unchanged file
-      return await thumbnailCache.get(safePath, `preview:${size}`, async () => {
+      const dataUrl = await thumbnailCache.get(safePath, `preview:${size}`, async () => {
         // Header only: refuse an over-cap image before decoding it. A file with a known image signature
         // whose size can't be read is refused too; only unrecognised files (SVG/ICO/...) pass on.
         await assertImagePixelsWithinLimit(safePath, { allowUnknown: true })
@@ -155,6 +162,8 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
         })
         return `data:image/png;base64,${preview.toString('base64')}`
       })
+      logFileRead(deps.platform.logger, { rpc: `readPreviewDataUrl:${size}`, path: safePath, bytes: dataUrl.length, ms: performance.now() - startedAt, checkMs })
+      return dataUrl
     } catch (error) {
       if (isPrivateLockedError(error) || isImageTooLargeError(error)) throw error
       const message = error instanceof Error ? error.message : 'Unknown error'

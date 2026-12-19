@@ -13,7 +13,7 @@
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
-import { Check, Crown, Trash2 } from 'lucide-react'
+import { Crown, Trash2 } from 'lucide-react'
 import type { TeamProfile, TeamSetupInfo } from '@craft-agent/shared/teams/types'
 import { THINKING_LEVELS } from '@craft-agent/shared/agent/thinking-levels'
 import { Button } from '@/components/ui/button'
@@ -37,8 +37,11 @@ import {
 import { cn } from '@/lib/utils'
 import { useTeamSetupInfo } from './useTeamSetupInfo'
 import { ChangedOnDiskBanner } from './ChangedOnDiskBanner'
-import { createProfileFields, diffProfileDraft, toProfileDraft, type ProfileDraft } from './editor-drafts'
+import { createProfileFields, diffProfileDraft, profileProblems, toProfileDraft, unknownModelLabel, type ProfileDraft } from './editor-drafts'
 import { sameFields, useEditSnapshot } from './edit-snapshot'
+import { clampIcon } from './icon-input'
+import { ChipPicker, Field, SetupLoadError, requiredHint } from './form-controls'
+import { failureText } from './team-messages'
 
 /** Select value meaning "not set — use the default". Radix Select can't use ''. */
 const DEFAULT = '__default__'
@@ -69,7 +72,7 @@ export function ProfileEditor({
 }: ProfileEditorProps) {
   const { t } = useTranslation()
   const isCreate = !profile
-  const { info, loaded: setupLoaded } = useTeamSetupInfo(workspaceId, open)
+  const { info, loaded: setupLoaded, error: setupError, retry: retrySetup } = useTeamSetupInfo(workspaceId, open)
   // Radix Select portals to body (z-dropdown) which sits under the dialog (z-modal); render the
   // list into a node inside the dialog so it layers above the panel. Callback ref → re-render on attach.
   const [selectPortal, setSelectPortal] = React.useState<HTMLDivElement | null>(null)
@@ -82,7 +85,9 @@ export function ProfileEditor({
   const set = <K extends keyof ProfileDraft>(key: K, value: ProfileDraft[K]) =>
     setDraft(prev => ({ ...prev, [key]: value }))
 
-  const canSave = draft.name.trim().length > 0 && draft.role.trim().length > 0 && !saving
+  const problems = profileProblems(draft)
+  const canSave = problems.length === 0 && !saving
+  const saveHintId = React.useId()
 
   const save = async () => {
     if (!canSave) return
@@ -90,13 +95,13 @@ export function ProfileEditor({
     try {
       if (isCreate) {
         const result = await window.electronAPI.addTeamProfile(workspaceId, teamSlug, createProfileFields(draft))
-        if (!result?.success) throw new Error(result?.error || t('teams.saveFailed', 'Could not save'))
+        if (!result?.success) throw new Error(failureText(t, result, t('teams.saveFailed', 'Could not save')))
         toast.success(t('teams.memberAdded', 'Member added'))
       } else {
         const update = diffProfileDraft(draft, original)
         if (Object.keys(update).length > 0) {
           const result = await window.electronAPI.saveTeamProfile(workspaceId, teamSlug, profile.id, update)
-          if (!result?.success) throw new Error(result?.error || t('teams.saveFailed', 'Could not save'))
+          if (!result?.success) throw new Error(failureText(t, result, t('teams.saveFailed', 'Could not save')))
           toast.success(t('teams.profileSaved', 'Profile saved'))
         }
       }
@@ -130,6 +135,7 @@ export function ProfileEditor({
         {!isCreate && changedOnDisk && (
           <ChangedOnDiskBanner onReload={reload} onKeepEditing={keepEditing} disabled={saving} />
         )}
+        {setupError && <SetupLoadError error={setupError} onRetry={retrySetup} />}
 
         <form
           id="team-profile-form"
@@ -138,38 +144,51 @@ export function ProfileEditor({
         >
           <div className="grid grid-cols-[4.5rem_minmax(0,1fr)] gap-3">
             <Field label={t('teams.icon', 'Icon')}>
-              <Input
-                value={draft.icon}
-                onChange={(e) => set('icon', e.target.value)}
-                placeholder="🧭"
-                maxLength={8}
-                className="text-center"
-              />
+              {({ id }) => (
+                <Input
+                  id={id}
+                  value={draft.icon}
+                  onChange={(e) => set('icon', clampIcon(e.target.value))}
+                  placeholder="🧭"
+                  className="text-center"
+                />
+              )}
             </Field>
-            <Field label={t('teams.name', 'Name')}>
-              <Input
-                value={draft.name}
-                onChange={(e) => set('name', e.target.value)}
-                placeholder={t('teams.namePlaceholder', 'e.g. Security Lead')}
-                autoFocus={isCreate}
-              />
+            <Field label={t('teams.name', 'Name')} required>
+              {({ id }) => (
+                <Input
+                  id={id}
+                  value={draft.name}
+                  onChange={(e) => set('name', e.target.value)}
+                  placeholder={t('teams.namePlaceholder', 'e.g. Security Lead')}
+                  aria-required="true"
+                  autoFocus={isCreate}
+                />
+              )}
             </Field>
           </div>
 
-          <Field label={t('teams.role', 'Role')}>
-            <Input
-              value={draft.role}
-              onChange={(e) => set('role', e.target.value)}
-              placeholder={t('teams.rolePlaceholder', 'e.g. Plans assessments and assigns work')}
-            />
+          <Field label={t('teams.role', 'Role')} required>
+            {({ id }) => (
+              <Input
+                id={id}
+                value={draft.role}
+                onChange={(e) => set('role', e.target.value)}
+                placeholder={t('teams.rolePlaceholder', 'e.g. Plans assessments and assigns work')}
+                aria-required="true"
+              />
+            )}
           </Field>
 
           <Field label={t('teams.description', 'Description')}>
-            <Input
-              value={draft.description}
-              onChange={(e) => set('description', e.target.value)}
-              placeholder={t('teams.profileDescriptionPlaceholder', 'One line on this profile\'s expertise')}
-            />
+            {({ id }) => (
+              <Input
+                id={id}
+                value={draft.description}
+                onChange={(e) => set('description', e.target.value)}
+                placeholder={t('teams.profileDescriptionPlaceholder', 'One line on this profile\'s expertise')}
+              />
+            )}
           </Field>
 
           <ModelFields
@@ -185,34 +204,47 @@ export function ProfileEditor({
           <Field
             label={t('teams.sources', 'Sources')}
             hint={t('teams.sourcesHint', 'Enabled when this profile works.')}
+            group
           >
-            <ChipPicker
-              options={info.sources.map(s => ({ value: s.slug, label: s.name || s.slug }))}
-              selected={draft.sources}
-              onChange={(value) => set('sources', value)}
-              emptyText={t('teams.noSources', 'No sources in this workspace yet.')}
-            />
+            {({ labelId, describedBy }) => (
+              <ChipPicker
+                labelledBy={labelId}
+                describedBy={describedBy}
+                options={info.sources.map(s => ({ value: s.slug, label: s.name || s.slug }))}
+                selected={draft.sources}
+                onChange={(value) => set('sources', value)}
+                emptyText={setupError ? t('teams.setupUnavailable', 'Not loaded.') : t('teams.noSources', 'No sources in this workspace yet.')}
+              />
+            )}
           </Field>
 
           <Field
             label={t('teams.skills', 'Skills')}
             hint={t('teams.skillsHint', 'Read before relevant work.')}
+            group
           >
-            <ChipPicker
-              options={info.skills.map(s => ({ value: s.slug, label: s.name || s.slug }))}
-              selected={draft.skills}
-              onChange={(value) => set('skills', value)}
-              emptyText={t('teams.noSkills', 'No skills in this workspace yet.')}
-            />
+            {({ labelId, describedBy }) => (
+              <ChipPicker
+                labelledBy={labelId}
+                describedBy={describedBy}
+                options={info.skills.map(s => ({ value: s.slug, label: s.name || s.slug }))}
+                selected={draft.skills}
+                onChange={(value) => set('skills', value)}
+                emptyText={setupError ? t('teams.setupUnavailable', 'Not loaded.') : t('teams.noSkills', 'No skills in this workspace yet.')}
+              />
+            )}
           </Field>
 
           <Field label={t('teams.instructions', 'Instructions')}>
-            <Textarea
-              value={draft.instructions}
-              onChange={(e) => set('instructions', e.target.value)}
-              placeholder={t('teams.instructionsPlaceholder', 'How this profile works, what it owns, what it hands back…')}
-              className="min-h-40 max-h-[50dvh] font-mono text-label-sm md:text-label-sm"
-            />
+            {({ id }) => (
+              <Textarea
+                id={id}
+                value={draft.instructions}
+                onChange={(e) => set('instructions', e.target.value)}
+                placeholder={t('teams.instructionsPlaceholder', 'How this profile works, what it owns, what it hands back…')}
+                className="min-h-40 max-h-[50dvh] font-mono text-label-sm md:text-label-sm"
+              />
+            )}
           </Field>
 
           {!isCreate && !isLead && (onMakeLead || onDelete) && (
@@ -233,11 +265,14 @@ export function ProfileEditor({
           )}
         </form>
 
-        <div className="flex justify-end gap-2 border-t border-separator px-5 py-3">
+        <div className="flex items-center justify-end gap-2 border-t border-separator px-5 py-3">
+          {problems.length > 0 && (
+            <p id={saveHintId} className="mr-auto min-w-0 text-label-sm text-tertiary">{requiredHint(t, problems)}</p>
+          )}
           <Button type="button" variant="secondary" onClick={() => onOpenChange(false)} disabled={saving}>
             {t('teams.cancel', 'Cancel')}
           </Button>
-          <Button type="submit" form="team-profile-form" disabled={!canSave}>
+          <Button type="submit" form="team-profile-form" disabled={!canSave} aria-describedby={problems.length > 0 ? saveHintId : undefined}>
             {isCreate ? t('teams.add', 'Add') : t('teams.save', 'Save')}
           </Button>
         </div>
@@ -247,16 +282,6 @@ export function ProfileEditor({
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-
-export function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
-  return (
-    <div className="space-y-1.5">
-      <Label className="text-label-sm font-medium text-secondary">{label}</Label>
-      {children}
-      {hint && <p className="text-label-sm text-tertiary">{hint}</p>}
-    </div>
-  )
-}
 
 /**
  * Connection → model → thinking level. Empty values mean "workspace / connection default".
@@ -297,6 +322,7 @@ export function ModelFields({
   return (
     <div className={cn('grid grid-cols-1 gap-3', showThinking ? 'sm:grid-cols-3' : 'sm:grid-cols-2')}>
       <Field label={t('teams.connection', 'Connection')}>
+        {({ id }) => (
         <Select
           value={llmConnection || DEFAULT}
           disabled={!ready}
@@ -309,7 +335,7 @@ export function ModelFields({
             onChange({ llmConnection: slug, model: keep || (explicit ? (next?.defaultModel ?? next?.models[0] ?? '') : '') })
           }}
         >
-          <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+          <SelectTrigger id={id} className="w-full"><SelectValue /></SelectTrigger>
           <SelectContent container={portalContainer}>
             {!explicit && <SelectItem value={DEFAULT}>{t('teams.workspaceDefault', 'Workspace default')}</SelectItem>}
             {info.connections.map(c => (
@@ -324,11 +350,13 @@ export function ModelFields({
             )}
           </SelectContent>
         </Select>
+        )}
       </Field>
 
       <Field label={t('teams.model', 'Model')}>
+        {({ id }) => (
         <Select value={model || DEFAULT} disabled={!ready} onValueChange={(value) => { if (value && ready) onChange({ model: value === DEFAULT ? '' : value }) }}>
-          <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+          <SelectTrigger id={id} className="w-full"><SelectValue /></SelectTrigger>
           <SelectContent container={portalContainer}>
             {!explicit && (
               <SelectItem value={DEFAULT}>
@@ -338,14 +366,17 @@ export function ModelFields({
               </SelectItem>
             )}
             {models.map(m => <SelectItem key={m} value={m}>{m}</SelectItem>)}
-            {unknownModel && <SelectItem value={model}>{model} ({t('teams.missing', 'missing')})</SelectItem>}
+            {/* "(missing)" only when the connection lists models and this one isn't among them; a connection that lists none can't tell */}
+            {unknownModel && <SelectItem value={model}>{unknownModelLabel(model, models, t('teams.missing', 'missing'))}</SelectItem>}
           </SelectContent>
         </Select>
+        )}
       </Field>
 
       {showThinking && <Field label={t('teams.thinking', 'Thinking')}>
+        {({ id }) => (
         <Select value={thinkingLevel || DEFAULT} onValueChange={(value) => { if (value) onChange({ thinkingLevel: value === DEFAULT ? '' : value }) }}>
-          <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+          <SelectTrigger id={id} className="w-full"><SelectValue /></SelectTrigger>
           <SelectContent container={portalContainer}>
             <SelectItem value={DEFAULT}>{t('teams.defaultThinking', 'Default')}</SelectItem>
             {THINKING_LEVELS.map(level => (
@@ -353,57 +384,9 @@ export function ModelFields({
             ))}
           </SelectContent>
         </Select>
+        )}
       </Field>}
     </div>
   )
 }
 
-/** Tap-to-toggle chips. Selected values that no longer exist stay visible so they can be removed. */
-export function ChipPicker({
-  options,
-  selected,
-  onChange,
-  emptyText,
-}: {
-  options: Array<{ value: string; label: string }>
-  selected: string[]
-  onChange: (value: string[]) => void
-  emptyText: string
-}) {
-  const { t } = useTranslation()
-  const known = new Set(options.map(o => o.value))
-  const all = [
-    ...options,
-    ...selected.filter(v => !known.has(v)).map(v => ({ value: v, label: `${v} (${t('teams.missing', 'missing')})` })),
-  ]
-  if (all.length === 0) return <p className="text-label-sm text-tertiary">{emptyText}</p>
-
-  const toggle = (value: string) =>
-    onChange(selected.includes(value) ? selected.filter(v => v !== value) : [...selected, value])
-
-  return (
-    <div className="flex flex-wrap gap-1.5">
-      {all.map(option => {
-        const on = selected.includes(option.value)
-        return (
-          <button
-            key={option.value}
-            type="button"
-            aria-pressed={on}
-            onClick={() => toggle(option.value)}
-            className={cn(
-              'motion-press inline-flex min-h-8 items-center gap-1 rounded-full px-3 text-label-sm',
-              on
-                ? 'bg-info-tint text-info font-medium'
-                : 'bg-fill-hover text-secondary active:bg-fill-pressed',
-              !known.has(option.value) && 'text-destructive',
-            )}
-          >
-            {on && <Check className="size-3.5" />}
-            {option.label}
-          </button>
-        )
-      })}
-    </div>
-  )
-}

@@ -4,18 +4,30 @@
  */
 import { app, dialog } from 'electron'
 import { spawnSync } from 'child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'fs'
 import { join } from 'path'
+import { getPersistedUiLanguage } from '@craft-agent/shared/config'
 import {
   MARKER_FILE,
   applyDecision,
+  dialogTranslator,
   evaluateSandbox,
   gatherHostFacts,
+  getLinuxSandboxStatus,
+  resolveDialogLanguage,
+  revokeAlwaysChoice,
+  type LinuxSandboxStatus,
+  type RevokeResult,
+  type StartupSandboxRecord,
   type DialogChoice,
   type PreflightDeps,
   type UsernsProbe,
 } from './linux-sandbox'
 import { mainLog } from './logger'
+
+/** How this process started, and where its marker lives. Set once by the preflight; the renderer can't set either. */
+let startupRecord: StartupSandboxRecord | null = null
+let markerPath: string | null = null
 
 function readFileOrNull(path: string): string | null {
   try {
@@ -42,6 +54,7 @@ export function runLinuxSandboxPreflight(): boolean {
   if (process.platform !== 'linux' || !app.isPackaged) return true
 
   const userDataDir = app.getPath('userData')
+  markerPath = join(userDataDir, MARKER_FILE)
   const facts = gatherHostFacts({
     platform: process.platform,
     isPackaged: app.isPackaged,
@@ -55,6 +68,11 @@ export function runLinuxSandboxPreflight(): boolean {
   const decision = evaluateSandbox(facts)
 
   const deps: PreflightDeps = {
+    // The dialog runs first in whenReady, so the OS locale is known; main's i18n was hydrated at module load
+    translate: dialogTranslator(resolveDialogLanguage(getPersistedUiLanguage(), app.getLocale())),
+    recordStatus: (record) => {
+      startupRecord = record
+    },
     showDialog: (c): DialogChoice => {
       const answer = dialog.showMessageBoxSync({
         type: 'warning',
@@ -85,4 +103,20 @@ export function runLinuxSandboxPreflight(): boolean {
 
   const outcome = applyDecision(decision, facts.env, deps)
   return outcome === 'proceed' || outcome === 'proceed-unsandboxed'
+}
+
+/** For the settings page: how this process started plus whether "always" is saved now. */
+export function getSandboxStatusForSettings(): LinuxSandboxStatus {
+  return getLinuxSandboxStatus({ platform: process.platform, record: startupRecord, markerPath: markerPath ?? '', exists: existsSync })
+}
+
+/** Delete the saved "always" choice. Takes no argument: the path is the one the preflight computed. */
+export function revokeAlwaysForSettings(): RevokeResult {
+  return revokeAlwaysChoice({
+    platform: process.platform,
+    record: startupRecord,
+    markerPath: markerPath ?? '',
+    remove: unlinkSync,
+    log: { info: (m) => mainLog.info(m), warn: (m) => mainLog.warn(m) },
+  })
 }
