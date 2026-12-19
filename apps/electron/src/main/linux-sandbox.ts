@@ -19,7 +19,16 @@
  * the stock AppRun injects the same flag, so the two can't be told apart.
  *
  * Pure decision logic plus injected I/O, so it is unit-tested without Electron (linux-sandbox.test.ts).
+ *
+ * Settings (#117): main records how this process started (`statusFromDecision`) and the App settings page
+ * reads it back through a fixed, argument-free IPC channel (`getLinuxSandboxStatus`). The only write the
+ * renderer can ask for is `revokeAlwaysChoice`, which deletes the marker at the path main computed itself.
  */
+
+import { SUPPORTED_LANGUAGE_CODES, i18n, setupI18n, type LanguageCode } from '@craft-agent/shared/i18n'
+import type { LinuxSandboxStatus, RevokeResult, SandboxStatusCode, StartupSandboxRecord } from '../shared/linux-sandbox'
+
+export type { LinuxSandboxStatus, RevokeResult, SandboxStatusCode, StartupSandboxRecord }
 
 export const NO_SANDBOX_FLAG = '--no-sandbox'
 /** Electron's own switch, read natively before JS runs. Documented in the README. */
@@ -65,7 +74,7 @@ export interface HostFacts {
 }
 
 export type SandboxDecision =
-  | { action: 'proceed'; reason: string; unsandboxed: boolean }
+  | { action: 'proceed'; reason: string; code: SandboxStatusCode; unsandboxed: boolean }
   /** The sandbox is off on a host where it can't work, and nobody opted in. */
   | { action: 'prompt' }
 
@@ -81,19 +90,19 @@ export function namespaceSandboxUnavailable(f: HostFacts): boolean {
 }
 
 export function evaluateSandbox(f: HostFacts): SandboxDecision {
-  if (f.platform !== 'linux' || !f.isPackaged) return { action: 'proceed', reason: 'not a packaged Linux build', unsandboxed: false }
+  if (f.platform !== 'linux' || !f.isPackaged) return { action: 'proceed', reason: 'not a packaged Linux build', code: 'not-applicable', unsandboxed: false }
 
   const optedInByEnv = f.env[ENV_ELECTRON_DISABLE_SANDBOX] !== undefined
   const hasFlag = f.noSandboxSwitch
 
-  if (!hasFlag && !optedInByEnv) return { action: 'proceed', reason: 'sandbox enabled', unsandboxed: false }
+  if (!hasFlag && !optedInByEnv) return { action: 'proceed', reason: 'sandbox enabled', code: 'sandbox-enabled', unsandboxed: false }
 
   // The sandbox is off (the flag, or Electron's own switch).
-  if (optedInByEnv) return { action: 'proceed', reason: `${ENV_ELECTRON_DISABLE_SANDBOX} is set`, unsandboxed: true }
-  if (f.markerPresent) return { action: 'proceed', reason: `the "always continue without the sandbox" choice is saved (${f.markerPath})`, unsandboxed: true }
+  if (optedInByEnv) return { action: 'proceed', reason: `${ENV_ELECTRON_DISABLE_SANDBOX} is set`, code: 'env-disabled', unsandboxed: true }
+  if (f.markerPresent) return { action: 'proceed', reason: `the "always continue without the sandbox" choice is saved (${f.markerPath})`, code: 'always-saved', unsandboxed: true }
   if (namespaceSandboxUnavailable(f)) return { action: 'prompt' }
   // The namespace sandbox could run here, so the flag was the user's own choice.
-  return { action: 'proceed', reason: `${NO_SANDBOX_FLAG} passed on a host that allows the sandbox`, unsandboxed: true }
+  return { action: 'proceed', reason: `${NO_SANDBOX_FLAG} passed on a host that allows the sandbox`, code: 'flag-allowed-host', unsandboxed: true }
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -164,25 +173,53 @@ export interface DialogContent {
 
 export const README_LINUX_URL = 'https://github.com/tunwinlat/muskeg-hub#linux-appimage-and-the-chromium-sandbox'
 
-export function buildDialogContent(): DialogContent {
+/** `t` for one language: the shape of `i18n.getFixedT(lng)`, kept narrow so tests can pass a stub. */
+export type DialogTranslate = (key: string, vars?: Record<string, string>) => string
+
+/**
+ * The language for the dialog: the user's saved UI language when it is a supported one, else the OS
+ * locale (`app.getLocale()`, e.g. `de`, `pt-BR`, `zh-CN`), else English. Only a language the app has a
+ * locale file for is returned, so an odd value can never select a missing bundle.
+ */
+export function resolveDialogLanguage(persisted: string | null | undefined, osLocale: string | null | undefined): LanguageCode {
+  const supported = SUPPORTED_LANGUAGE_CODES as readonly string[]
+  if (persisted && supported.includes(persisted)) return persisted as LanguageCode
+  const raw = (osLocale ?? '').replace(/_/g, '-').trim()
+  if (raw) {
+    const lower = raw.toLowerCase()
+    const exact = supported.find((c) => c.toLowerCase() === lower)
+    if (exact) return exact as LanguageCode
+    // Chinese: the simplified-script locales map to the one Chinese bundle; zh-TW / zh-HK have none
+    if (/^zh(-hans|-cn|-sg)?$/.test(lower) || lower.startsWith('zh-hans')) return 'zh-Hans' as LanguageCode
+    const base = supported.find((c) => c.toLowerCase() === lower.split('-')[0])
+    if (base) return base as LanguageCode
+  }
+  return 'en' as LanguageCode
+}
+
+/** A translator for the dialog. The shared i18n bundle is in memory, so this works before any window exists. */
+export function dialogTranslator(language: string): DialogTranslate {
+  setupI18n()
+  const t = i18n.getFixedT(language)
+  return (key, vars) => String(t(key, vars))
+}
+
+export function buildDialogContent(t: DialogTranslate = dialogTranslator('en')): DialogContent {
   return {
-    title: 'Muskeg Hub cannot use its security sandbox',
-    message: 'Muskeg Hub cannot use its security sandbox on this computer.',
-    detail:
-      "This computer doesn't allow the user namespaces that Chromium's sandbox needs (on Ubuntu 23.10 and later, " +
-      'AppArmor restricts them by default), so the app was started with the sandbox turned off.\n\n' +
-      "Without the sandbox, a malicious web page shown in the app's browser pane could act with your user's rights, " +
-      'including access to your files and saved credentials.\n\n' +
-      'Recommended: allow the app with an AppArmor profile (see the Linux section of the README), then start it again.\n' +
-      `Read more: ${README_LINUX_URL}\n\n` +
-      `To continue anyway, choose an option below, or set ${ENV_ELECTRON_DISABLE_SANDBOX}=1 before starting it.`,
-    buttons: ['Quit', 'Continue without the sandbox this time', 'Always continue without the sandbox'],
+    title: t('dialog.linuxSandbox.title'),
+    message: t('dialog.linuxSandbox.message'),
+    detail: t('dialog.linuxSandbox.detail', { envVar: ENV_ELECTRON_DISABLE_SANDBOX, readmeUrl: README_LINUX_URL }),
+    buttons: [t('dialog.linuxSandbox.quit'), t('dialog.linuxSandbox.thisTime'), t('dialog.linuxSandbox.always')],
   }
 }
 
 export interface PreflightDeps {
+  /** Translator for the dialog text. Defaults to English; main passes the user's language. */
+  translate?: DialogTranslate
   showDialog(content: DialogContent): DialogChoice
   writeMarker(): void
+  /** Called once with how this process is starting, for the settings page. Not called when it quits. */
+  recordStatus?(record: StartupSandboxRecord): void
   exit(code: number): void
   log: { info(msg: string): void; warn(msg: string): void }
   stderr(msg: string): void
@@ -193,6 +230,7 @@ export type PreflightOutcome = 'proceed' | 'proceed-unsandboxed' | 'quit'
 /** Run the decision. Startup may carry on only for the 'proceed*' outcomes. */
 export function applyDecision(decision: SandboxDecision, env: Readonly<Record<string, string | undefined>>, deps: PreflightDeps): PreflightOutcome {
   if (decision.action === 'proceed') {
+    deps.recordStatus?.({ applicable: decision.code !== 'not-applicable', sandboxed: !decision.unsandboxed, code: decision.code })
     if (decision.unsandboxed) {
       deps.log.warn(`Chromium sandbox is off: ${decision.reason}`)
       return 'proceed-unsandboxed'
@@ -200,10 +238,12 @@ export function applyDecision(decision: SandboxDecision, env: Readonly<Record<st
     return 'proceed'
   }
 
-  const content = buildDialogContent()
+  const content = buildDialogContent(deps.translate)
+  // stderr and the log stay English: CI and bug reports grep them, whatever language the dialog is in
+  const english = buildDialogContent()
   deps.log.warn('Chromium sandbox is off on a host that blocks it; asking the user.')
   deps.stderr(
-    `${content.message} ${content.detail.split('\n\n')[0]}\n` +
+    `${english.message} ${english.detail.split('\n\n')[0]}\n` +
       `Set ${ENV_ELECTRON_DISABLE_SANDBOX}=1 to run without it, or allow the app with an AppArmor profile (${README_LINUX_URL}).\n`,
   )
 
@@ -216,6 +256,60 @@ export function applyDecision(decision: SandboxDecision, env: Readonly<Record<st
     return 'quit'
   }
   if (choice === 'always') deps.writeMarker()
+  deps.recordStatus?.({ applicable: true, sandboxed: false, code: choice === 'always' ? 'chose-always' : 'chose-this-time' })
   deps.log.warn(`User chose to run without the sandbox (${choice}).`)
   return 'proceed-unsandboxed'
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Settings: status and revoke (#117)
+
+export interface StatusIO {
+  platform: NodeJS.Platform
+  /** The record the preflight made; null if it hasn't run (or didn't apply). */
+  record: StartupSandboxRecord | null
+  /** Marker path, computed by main from the user data directory. Never from the renderer. */
+  markerPath: string
+  exists(path: string): boolean
+}
+
+const NOT_APPLICABLE: LinuxSandboxStatus = { applicable: false, sandboxed: false, code: 'not-applicable', alwaysSaved: false }
+
+export function getLinuxSandboxStatus(io: StatusIO): LinuxSandboxStatus {
+  if (io.platform !== 'linux' || !io.record || !io.record.applicable) return { ...NOT_APPLICABLE }
+  let alwaysSaved = false
+  try {
+    alwaysSaved = io.exists(io.markerPath)
+  } catch {
+    // unreadable directory: report not saved rather than fail the page
+  }
+  return { applicable: true, sandboxed: io.record.sandboxed, code: io.record.code, alwaysSaved }
+}
+
+export interface RevokeIO {
+  platform: NodeJS.Platform
+  record: StartupSandboxRecord | null
+  markerPath: string
+  /** Delete one file; throws like `unlinkSync` (an error with `code: 'ENOENT'` when it isn't there). */
+  remove(path: string): void
+  log: { info(msg: string): void; warn(msg: string): void }
+}
+
+/**
+ * Delete the "always" marker so the next start asks again. The path is main's own; nothing here takes a
+ * path from the caller. Revoking when nothing is saved is a no-op that succeeds. It never touches the
+ * running process: the sandbox state of this start is fixed, so the change applies at the next launch.
+ */
+export function revokeAlwaysChoice(io: RevokeIO): RevokeResult {
+  if (io.platform !== 'linux' || !io.record || !io.record.applicable) return { ok: false, removed: false }
+  try {
+    io.remove(io.markerPath)
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') return { ok: true, removed: false }
+    // The log names the file and the error code only: an OS error message and the full path both carry the home directory
+    io.log.warn(`Could not remove the "always continue without the sandbox" choice (${MARKER_FILE}): ${(err as NodeJS.ErrnoException | null)?.code ?? 'unknown error'}`)
+    return { ok: false, removed: false }
+  }
+  io.log.info(`Removed the "always continue without the sandbox" choice (${MARKER_FILE})`)
+  return { ok: true, removed: true }
 }

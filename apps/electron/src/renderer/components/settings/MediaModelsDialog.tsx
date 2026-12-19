@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import type { TFunction } from 'i18next'
 import { ChevronDown, ChevronRight, Download, Plus, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { Spinner } from '@craft-agent/ui'
 import {
-  DEFAULT_MEDIA_PATHS, MEDIA_ROLES, MEDIA_ROLE_LABELS,
+  DEFAULT_MEDIA_PATHS, MEDIA_ROLES,
   type MediaApiConfig, type MediaApiPaths, type MediaApiStyle, type MediaModelDefinition, type MediaRole,
 } from '@craft-agent/shared/media/types'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -13,6 +15,8 @@ import { Switch } from '@/components/ui/switch'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { useRegisterModal } from '@/context/ModalContext'
 import { cn } from '@/lib/utils'
+import { mediaRoleLabel } from '@/lib/media-role-label'
+import { discoverMedia, saveMediaSettings, shouldReseed, type SeedKey } from './media-dialog-logic'
 
 interface MediaConnection {
   slug: string
@@ -30,12 +34,7 @@ interface MediaModelsDialogProps {
   onSaved: () => void
 }
 
-const PATH_LABELS: Record<keyof MediaApiPaths, string> = {
-  imageGeneration: 'Image generation',
-  imageEdit: 'Image edit',
-  videoCreate: 'Video create / queue',
-  videoRetrieve: 'Video status / retrieve',
-}
+const PATH_KEYS = ['imageGeneration', 'imageEdit', 'videoCreate', 'videoRetrieve'] as const satisfies ReadonlyArray<keyof MediaApiPaths>
 
 function guessStyle(baseUrl?: string): MediaApiStyle {
   try { return baseUrl && /(^|\.)venice\.ai$/i.test(new URL(baseUrl).hostname) ? 'venice' : 'openai' } catch { return 'openai' }
@@ -48,6 +47,7 @@ const key = (m: MediaModelDefinition) => `${m.role}\u0000${m.id}`
  * image→video), and the media API style. Chat models are unaffected.
  */
 export function MediaModelsDialog({ open, onOpenChange, connection, isDefaultMedia, onSaved }: MediaModelsDialogProps) {
+  const { t } = useTranslation()
   useRegisterModal(open, () => onOpenChange(false))
   const [selectPortal, setSelectPortal] = useState<HTMLDivElement | null>(null)
   const [style, setStyle] = useState<MediaApiStyle>('openai')
@@ -62,17 +62,27 @@ export function MediaModelsDialog({ open, onOpenChange, connection, isDefaultMed
   const [defaultMedia, setDefaultMedia] = useState(false)
   const [saving, setSaving] = useState(false)
 
+  // Seed only when the dialog opens or switches connection. Background connection refreshes hand in
+  // a new `connection` object; reading it through a ref keeps them from wiping unsaved edits.
+  const latest = useRef({ connection, isDefaultMedia })
+  latest.current = { connection, isDefaultMedia }
+  const seeded = useRef<SeedKey | null>(null)
+  const slug = connection?.slug ?? null
   useEffect(() => {
-    if (!open || !connection) return
-    setStyle(connection.mediaApi?.style ?? guessStyle(connection.baseUrl))
-    setPaths(connection.mediaApi?.paths ?? {})
-    setShowPaths(!!connection.mediaApi?.paths && Object.values(connection.mediaApi.paths).some(Boolean))
-    setModels(connection.mediaModels ?? [])
+    const next = { open, slug }
+    const reseed = shouldReseed(seeded.current, next)
+    seeded.current = next
+    const { connection: conn, isDefaultMedia: wasDefault } = latest.current
+    if (!reseed || !conn) return
+    setStyle(conn.mediaApi?.style ?? guessStyle(conn.baseUrl))
+    setPaths(conn.mediaApi?.paths ?? {})
+    setShowPaths(!!conn.mediaApi?.paths && Object.values(conn.mediaApi.paths).some(Boolean))
+    setModels(conn.mediaModels ?? [])
     setDiscovered(null)
     setFilter('')
     setManualId('')
-    setDefaultMedia(isDefaultMedia)
-  }, [open, connection, isDefaultMedia])
+    setDefaultMedia(wasDefault)
+  }, [open, slug])
 
   const selected = useMemo(() => new Set(models.map(key)), [models])
 
@@ -84,14 +94,14 @@ export function MediaModelsDialog({ open, onOpenChange, connection, isDefaultMed
     if (!connection) return
     setDiscovering(true)
     try {
-      const result = await window.electronAPI.discoverConnectionMedia(connection.slug, { style, ...(hasPaths(paths) && { paths }) })
-      if (!result.success) {
-        toast.error('Could not fetch models', { description: result.error })
+      const result = await discoverMedia(window.electronAPI, connection.slug, { style, ...(hasPaths(paths) && { paths }) })
+      if (!result.ok) {
+        toast.error(t('media.dialog.fetchFailed'), { description: result.error || undefined })
         return
       }
-      setDiscovered(result.models ?? [])
-      if ((result.models ?? []).length === 0) {
-        toast.info('The provider did not report any image or video models', { description: 'Add them by ID below.' })
+      setDiscovered(result.models)
+      if (result.models.length === 0) {
+        toast.info(t('media.dialog.noneReported'), { description: t('media.dialog.noneReportedHint') })
       }
     } finally {
       setDiscovering(false)
@@ -111,15 +121,20 @@ export function MediaModelsDialog({ open, onOpenChange, connection, isDefaultMed
     setSaving(true)
     try {
       const mediaApi: MediaApiConfig = { style, ...(hasPaths(paths) && { paths: cleanPaths(paths) }) }
-      const result = await window.electronAPI.setConnectionMedia(connection.slug, { mediaModels: models, mediaApi })
-      if (!result.success) {
-        toast.error('Could not save media models', { description: result.error })
+      const result = await saveMediaSettings(
+        window.electronAPI, connection.slug, { mediaModels: models, mediaApi },
+        { want: defaultMedia, was: isDefaultMedia },
+      )
+      if (!result.ok) {
+        // The models are stored even when only the default-provider switch failed: refresh the list, keep the dialog open.
+        if (result.stage === 'default') onSaved()
+        toast.error(
+          t(result.stage === 'default' ? 'media.dialog.defaultFailed' : 'media.dialog.saveFailed'),
+          { description: result.error || undefined },
+        )
         return
       }
-      if (defaultMedia !== isDefaultMedia) {
-        await window.electronAPI.setDefaultMediaConnection(defaultMedia ? connection.slug : null)
-      }
-      toast.success('Media models saved')
+      toast.success(t('media.dialog.saved'))
       onSaved()
       onOpenChange(false)
     } finally {
@@ -134,11 +149,8 @@ export function MediaModelsDialog({ open, onOpenChange, connection, isDefaultMed
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-[640px] max-h-[85vh] overflow-y-auto" onOpenAutoFocus={(e) => e.preventDefault()}>
         <DialogHeader>
-          <DialogTitle>Media models — {connection?.name}</DialogTitle>
-          <DialogDescription>
-            Image and video models on this connection, by what they do. Chats ask for images, edits and videos with them;
-            the chat model list is not affected.
-          </DialogDescription>
+          <DialogTitle>{t('media.dialog.title', { name: connection?.name ?? '' })}</DialogTitle>
+          <DialogDescription>{t('media.dialog.description')}</DialogDescription>
         </DialogHeader>
         <div ref={setSelectPortal} />
 
@@ -147,25 +159,25 @@ export function MediaModelsDialog({ open, onOpenChange, connection, isDefaultMed
           <section className="flex flex-col gap-2">
             <div className="flex items-center justify-between gap-3">
               <div>
-                <div className="font-medium">API style</div>
-                <div className="text-tertiary">How requests are shaped. Venice style also fits providers that copy Venice's media API.</div>
+                <div className="font-medium">{t('media.dialog.apiStyle')}</div>
+                <div className="text-tertiary">{t('media.dialog.apiStyleHint')}</div>
               </div>
               <Select value={style} onValueChange={(v) => setStyle(v as MediaApiStyle)}>
                 <SelectTrigger className="w-[180px]"><SelectValue /></SelectTrigger>
                 <SelectContent container={selectPortal}>
                   <SelectItem value="venice">Venice</SelectItem>
-                  <SelectItem value="openai">OpenAI compatible</SelectItem>
+                  <SelectItem value="openai">{t('media.dialog.styleOpenai')}</SelectItem>
                 </SelectContent>
               </Select>
             </div>
             <button type="button" className="flex items-center gap-1 self-start text-secondary hover:text-foreground" onClick={() => setShowPaths(v => !v)}>
               {showPaths ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
-              Endpoint paths
+              {t('media.dialog.endpointPaths')}
             </button>
             {showPaths && (
               <div className="grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-2 pl-5">
-                {(Object.keys(PATH_LABELS) as Array<keyof MediaApiPaths>).map(k => (
-                  <PathRow key={k} label={PATH_LABELS[k]} value={paths[k] ?? ''} placeholder={DEFAULT_MEDIA_PATHS[style][k]}
+                {PATH_KEYS.map(k => (
+                  <PathRow key={k} label={pathLabel(t, k)} value={paths[k] ?? ''} placeholder={DEFAULT_MEDIA_PATHS[style][k]}
                     onChange={(v) => setPaths(prev => ({ ...prev, [k]: v }))} />
                 ))}
               </div>
@@ -175,24 +187,24 @@ export function MediaModelsDialog({ open, onOpenChange, connection, isDefaultMed
           {/* Current models */}
           <section className="flex flex-col gap-2">
             <div className="flex items-center justify-between gap-3">
-              <div className="font-medium">Models ({models.length})</div>
+              <div className="font-medium">{t('media.dialog.models', { count: models.length })}</div>
               <Button variant="secondary" size="sm" onClick={discover} disabled={discovering || !connection?.baseUrl}>
                 {discovering ? <Spinner className="size-3.5" /> : <Download className="size-3.5" />}
-                Fetch from provider
+                {t('media.dialog.fetch')}
               </Button>
             </div>
-            {models.length === 0 && <div className="text-tertiary">No media models yet. Fetch them from the provider or add one by ID.</div>}
+            {models.length === 0 && <div className="text-tertiary">{t('media.dialog.empty')}</div>}
             {MEDIA_ROLES.map(role => {
               const inRole = models.filter(m => m.role === role)
               if (inRole.length === 0) return null
               return (
                 <div key={role} className="flex flex-col gap-1">
-                  <div className="text-tertiary">{MEDIA_ROLE_LABELS[role]}</div>
+                  <div className="text-tertiary">{mediaRoleLabel(t, role)}</div>
                   <div className="flex flex-wrap gap-1.5">
                     {inRole.map(m => (
                       <span key={key(m)} className="inline-flex items-center gap-1 rounded-full bg-fill-hover py-0.5 pl-2.5 pr-1">
                         <span className="font-mono text-[12px]">{m.id}</span>
-                        <button type="button" aria-label={`Remove ${m.id}`} className="rounded-full p-0.5 hover:bg-fill-pressed" onClick={() => toggle(m)}>
+                        <button type="button" aria-label={t('media.dialog.removeModel', { id: m.id })} className="rounded-full p-0.5 hover:bg-fill-pressed" onClick={() => toggle(m)}>
                           <X className="size-3" />
                         </button>
                       </span>
@@ -202,16 +214,16 @@ export function MediaModelsDialog({ open, onOpenChange, connection, isDefaultMed
               )
             })}
             <div className="flex items-center gap-2 pt-1">
-              <Input value={manualId} onChange={(e) => setManualId(e.target.value)} placeholder="Model ID"
+              <Input value={manualId} onChange={(e) => setManualId(e.target.value)} placeholder={t('media.dialog.modelIdPlaceholder')}
                 onKeyDown={(e) => { if (e.key === 'Enter') addManual() }} className="flex-1" />
               <Select value={manualRole} onValueChange={(v) => setManualRole(v as MediaRole)}>
                 <SelectTrigger className="w-[170px]"><SelectValue /></SelectTrigger>
                 <SelectContent container={selectPortal}>
-                  {MEDIA_ROLES.map(r => <SelectItem key={r} value={r}>{MEDIA_ROLE_LABELS[r]}</SelectItem>)}
+                  {MEDIA_ROLES.map(r => <SelectItem key={r} value={r}>{mediaRoleLabel(t, r)}</SelectItem>)}
                 </SelectContent>
               </Select>
               <Button variant="secondary" size="sm" onClick={addManual} disabled={!manualId.trim()}>
-                <Plus className="size-3.5" /> Add
+                <Plus className="size-3.5" /> {t('media.dialog.add')}
               </Button>
             </div>
           </section>
@@ -220,8 +232,8 @@ export function MediaModelsDialog({ open, onOpenChange, connection, isDefaultMed
           {discovered && discovered.length > 0 && (
             <section className="flex flex-col gap-2">
               <div className="flex items-center justify-between gap-3">
-                <div className="font-medium">From the provider ({discovered.length})</div>
-                <Input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Filter" className="w-[200px]" />
+                <div className="font-medium">{t('media.dialog.fromProvider', { count: discovered.length })}</div>
+                <Input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder={t('media.dialog.filter')} className="w-[200px]" />
               </div>
               <div className="flex max-h-[260px] flex-col gap-3 overflow-y-auto rounded-md border border-border p-2">
                 {MEDIA_ROLES.map(role => {
@@ -229,7 +241,7 @@ export function MediaModelsDialog({ open, onOpenChange, connection, isDefaultMed
                   if (inRole.length === 0) return null
                   return (
                     <div key={role} className="flex flex-col gap-1">
-                      <div className="text-tertiary">{MEDIA_ROLE_LABELS[role]}</div>
+                      <div className="text-tertiary">{mediaRoleLabel(t, role)}</div>
                       <div className="flex flex-wrap gap-1.5">
                         {inRole.map(m => (
                           <button key={key(m)} type="button" title={m.name ?? m.id} onClick={() => toggle(m)}
@@ -249,20 +261,29 @@ export function MediaModelsDialog({ open, onOpenChange, connection, isDefaultMed
           {/* Default media provider */}
           <section className="flex items-center justify-between gap-3">
             <div>
-              <div className="font-medium">Default media provider</div>
-              <div className="text-tertiary">Used by chats on other connections (Claude, Codex, …) for images and videos.</div>
+              <div className="font-medium">{t('media.dialog.defaultProvider')}</div>
+              <div className="text-tertiary">{t('media.dialog.defaultProviderHint')}</div>
             </div>
-            <Switch checked={defaultMedia} onCheckedChange={setDefaultMedia} />
+            <Switch checked={defaultMedia} onCheckedChange={setDefaultMedia} aria-label={t('media.dialog.defaultProvider')} />
           </section>
         </div>
 
         <DialogFooter>
-          <Button variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button>
-          <Button variant="primary" onClick={save} disabled={saving}>{saving ? 'Saving…' : 'Save'}</Button>
+          <Button variant="ghost" onClick={() => onOpenChange(false)}>{t('common.cancel')}</Button>
+          <Button variant="primary" onClick={save} disabled={saving}>{saving ? t('common.saving') : t('common.save')}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
   )
+}
+
+function pathLabel(t: TFunction, key: keyof MediaApiPaths): string {
+  switch (key) {
+    case 'imageGeneration': return t('media.dialog.path.imageGeneration')
+    case 'imageEdit': return t('media.dialog.path.imageEdit')
+    case 'videoCreate': return t('media.dialog.path.videoCreate')
+    case 'videoRetrieve': return t('media.dialog.path.videoRetrieve')
+  }
 }
 
 function PathRow({ label, value, placeholder, onChange }: { label: string; value: string; placeholder: string; onChange: (v: string) => void }) {

@@ -1,11 +1,13 @@
 import * as React from 'react'
 import { useSetAtom } from 'jotai'
+import { useTranslation } from 'react-i18next'
 import { Lock } from 'lucide-react'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { useRegisterModal } from '@/context/ModalContext'
 import { cn } from '@/lib/utils'
 import { setPrivateUnlockAttemptAtom } from '@/atoms/private-sessions'
+import { isLockout, lockoutRemainingMs, pinErrorMessage, type PinFailure } from '@/lib/private-pin-errors'
 
 export type PrivatePinMode = 'unlock' | 'set' | 'change' | 'disable'
 
@@ -20,36 +22,27 @@ interface PrivatePinDialogProps {
 
 type Step = 'current' | 'new' | 'confirm'
 
-const COPY: Record<PrivatePinMode, { title: string; steps: Step[] }> = {
-  unlock: { title: 'Unlock Private', steps: ['current'] },
-  disable: { title: 'Turn off Private sessions', steps: ['current'] },
-  set: { title: 'Set a Private PIN', steps: ['new', 'confirm'] },
-  change: { title: 'Change Private PIN', steps: ['current', 'new', 'confirm'] },
+const STEPS: Record<PrivatePinMode, Step[]> = {
+  unlock: ['current'],
+  disable: ['current'],
+  set: ['new', 'confirm'],
+  change: ['current', 'new', 'confirm'],
 }
 
-const STEP_PROMPT: Record<Step, string> = {
-  current: 'Enter your 6-digit PIN',
-  new: 'Choose a 6-digit PIN',
-  confirm: 'Enter the same PIN again',
-}
-
-function describe(mode: PrivatePinMode): string {
-  switch (mode) {
-    case 'unlock': return 'Private sessions are hidden until you enter the PIN.'
-    case 'disable': return 'Your private sessions will move back to the regular list.'
-    case 'set': return 'You will need this PIN to open the Private list. It can\'t be recovered if you forget it.'
-    case 'change': return 'Enter your current PIN, then the new one.'
-  }
-}
+/** What the dialog shows under the dots: a translated message, or a server failure translated at render. */
+type ShownError = { kind: 'text'; text: string } | { kind: 'failure'; failure: PinFailure; receivedAt: number }
 
 /** Six-digit PIN entry for Private sessions (unlock, set, change, turn off). */
 export function PrivatePinDialog({ open, onOpenChange, workspaceId, mode, onSuccess }: PrivatePinDialogProps) {
   const setUnlockAttempt = useSetAtom(setPrivateUnlockAttemptAtom)
-  const { title, steps } = COPY[mode]
+  const { t } = useTranslation()
+  const steps = STEPS[mode]
   const [stepIndex, setStepIndex] = React.useState(0)
   const [value, setValue] = React.useState('')
   const [entries, setEntries] = React.useState<Partial<Record<Step, string>>>({})
-  const [error, setError] = React.useState<string | null>(null)
+  const [error, setError] = React.useState<ShownError | null>(null)
+  // Ticks once a second while a lockout counts down
+  const [now, setNow] = React.useState(() => Date.now())
   const [busy, setBusy] = React.useState(false)
   const inputRef = React.useRef<HTMLInputElement>(null)
   const step = steps[stepIndex]!
@@ -71,11 +64,37 @@ export function PrivatePinDialog({ open, onOpenChange, workspaceId, mode, onSucc
     return () => clearTimeout(timer)
   }, [open, stepIndex])
 
+  // After an attempt the input must still have focus, or a phone's keyboard closes after every wrong
+  // PIN. The input is read-only while busy (not disabled, which would blur it); this covers a
+  // blur from anything else that happened meanwhile.
+  React.useEffect(() => {
+    if (open && !busy) inputRef.current?.focus()
+  }, [open, busy])
+
+  const lockoutRemaining = error?.kind === 'failure' && isLockout(error.failure)
+    ? lockoutRemainingMs(error.failure, error.receivedAt, now)
+    : 0
+  const lockedOut = lockoutRemaining > 0
+  React.useEffect(() => {
+    if (!lockedOut) return
+    setNow(Date.now())
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [lockedOut])
+  // The lockout is over: the message goes away
+  React.useEffect(() => {
+    if (error?.kind === 'failure' && isLockout(error.failure) && !lockedOut && now >= error.receivedAt + (error.failure.retryAfterMs ?? 0)) {
+      setError(null)
+    }
+  }, [error, lockedOut, now])
+
   const submit = React.useCallback(async (pin: string) => {
     if (pin.length !== 6 || busy) return
+    // Still locked out: don't ask the server again, just clear the field
+    if (lockedOut) { setValue(''); return }
     const next = { ...entries, [step]: pin }
     if (step === 'confirm' && next.new !== pin) {
-      setError('The PINs don\'t match. Choose a PIN again.')
+      setError({ kind: 'text', text: t('private.pin.mismatch') })
       setEntries({ ...entries, new: undefined })
       setStepIndex(steps.indexOf('new'))
       setValue('')
@@ -107,21 +126,22 @@ export function PrivatePinDialog({ open, onOpenChange, workspaceId, mode, onSucc
         })
         return
       }
-      setError(result.retryAfterMs
-        ? `${result.error} (${Math.ceil(result.retryAfterMs / 1000)}s)`
-        : result.error)
+      const receivedAt = Date.now()
+      setNow(receivedAt)
+      setError({ kind: 'failure', failure: result, receivedAt })
       // A wrong current PIN in the change flow starts over
       setStepIndex(0)
       setEntries({})
       setValue('')
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setError({ kind: 'text', text: err instanceof Error ? err.message : String(err) })
       setValue('')
     } finally {
       if (unlockAttempt) setUnlockAttempt(unlockAttempt, false)
       setBusy(false)
+      inputRef.current?.focus()
     }
-  }, [busy, entries, step, stepIndex, steps, mode, workspaceId, onSuccess, setUnlockAttempt])
+  }, [busy, lockedOut, entries, step, stepIndex, steps, mode, workspaceId, onSuccess, setUnlockAttempt, t])
 
   const onChange = (raw: string) => {
     const digits = raw.replace(/\D/g, '').slice(0, 6)
@@ -133,11 +153,11 @@ export function PrivatePinDialog({ open, onOpenChange, workspaceId, mode, onSucc
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-[360px]" onOpenAutoFocus={(e) => e.preventDefault()}>
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2"><Lock className="size-4" />{title}</DialogTitle>
-          <DialogDescription>{describe(mode)}</DialogDescription>
+          <DialogTitle className="flex items-center gap-2"><Lock className="size-4" />{t(`private.pin.title.${mode}`)}</DialogTitle>
+          <DialogDescription>{t(`private.pin.desc.${mode}`)}</DialogDescription>
         </DialogHeader>
         <div className="flex flex-col items-center gap-3 py-2">
-          <label htmlFor="private-pin" className="text-label text-secondary">{STEP_PROMPT[step]}</label>
+          <label htmlFor="private-pin" className="text-label text-secondary">{t(`private.pin.step.${step}`)}</label>
           {/* One numeric field, masked; the dots show progress. Submits on the 6th digit. */}
           <div className="relative" onClick={() => inputRef.current?.focus()}>
             <input
@@ -150,8 +170,11 @@ export function PrivatePinDialog({ open, onOpenChange, workspaceId, mode, onSucc
               pattern="[0-9]*"
               autoComplete="off"
               maxLength={6}
-              disabled={busy}
-              aria-label={STEP_PROMPT[step]}
+              readOnly={busy}
+              aria-busy={busy}
+              aria-invalid={error ? true : undefined}
+              aria-describedby={error ? 'private-pin-error' : undefined}
+              aria-label={t(`private.pin.step.${step}`)}
               className="absolute inset-0 h-full w-full cursor-text opacity-0"
             />
             <div className="flex gap-2.5" aria-hidden>
@@ -169,12 +192,16 @@ export function PrivatePinDialog({ open, onOpenChange, workspaceId, mode, onSucc
               ))}
             </div>
           </div>
-          {error && <p role="alert" className="text-center text-label text-destructive">{error}</p>}
+          {error && (
+            <p id="private-pin-error" role="alert" className="text-center text-label text-destructive">
+              {error.kind === 'text' ? error.text : pinErrorMessage(error.failure, t, lockedOut ? lockoutRemaining : undefined)}
+            </p>
+          )}
         </div>
         <DialogFooter>
-          <Button variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button>
-          <Button variant="primary" onClick={() => void submit(value)} disabled={value.length !== 6 || busy}>
-            {stepIndex < steps.length - 1 ? 'Next' : mode === 'disable' ? 'Turn off' : mode === 'unlock' ? 'Unlock' : 'Save'}
+          <Button variant="ghost" onClick={() => onOpenChange(false)}>{t('common.cancel')}</Button>
+          <Button variant="primary" onClick={() => void submit(value)} disabled={value.length !== 6 || busy || lockedOut}>
+            {stepIndex < steps.length - 1 ? t('private.pin.next') : mode === 'disable' ? t('private.pin.turnOff') : mode === 'unlock' ? t('private.pin.unlock') : t('private.pin.save')}
           </Button>
         </DialogFooter>
       </DialogContent>

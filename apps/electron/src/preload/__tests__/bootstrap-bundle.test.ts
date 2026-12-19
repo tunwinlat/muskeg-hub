@@ -47,6 +47,8 @@ describe('bootstrap preload bundle', () => {
     expect(output).toContain('server:createRemoteWorkspace')
     expect(output).toContain('server:importResourceToWorkspace')
     expect(output).toContain('server:copyServerToken')
+    expect(output).toContain('linuxSandbox:getStatus')
+    expect(output).toContain('linuxSandbox:revokeAlways')
   })
 
   it('does not pull in the Node-only transport pieces', async () => {

@@ -138,7 +138,7 @@ belonging to Craft Docs Ltd., and don't claim rights in "Craft" or "Craft Agents
 | Logos and icons | SVG sources in `apps/electron/resources/brand/`. Regenerate every derived icon with `apps/electron/resources/generate-icons.sh`. |
 | "Crafty" (experimental browser helper) | Shown to users as **Muskie**. Code identifiers keep `crafty`. |
 | Help, website and issue links | https://github.com/tunwinlat/muskeg-hub |
-| Auto-update | Off. The fork publishes no releases yet. |
+| Auto-update | On for the Windows installer and the Linux AppImage. They check the fork's GitHub Releases (`publish` in `electron-builder.yml`) after launch and every 6 hours, and "Check for updates automatically" is on by default. Off for macOS, other Linux packages, unpacked builds and the Web UI. `MUSKEG_DISABLE_UPDATES=1` is the kill switch. See `apps/electron/src/main/auto-update.ts` and [`docs/releasing.md`](docs/releasing.md). |
 | MCP and OAuth identifiers | Fallback OAuth `client_id` `muskeg-hub` for new authorizations. A stored credential keeps the client id it was authorized with, including `craft-agent`. MCP client names `muskeg-hub`, `muskeg-hub-validator`, `muskeg-hub-session`. |
 | Codex identifiers | `clientInfo` `muskeg_hub`. Bridge server `muskeg` (`mcp__muskeg__*`), `MUSKEG_MCP_SECRET` (the bridge also accepts `CRAFT_MCP_SECRET`), handshake field `muskeg_mcp_auth`, socket folder prefix `muskeg-mcp-`. Sandbox profiles `muskeg-explore` and `muskeg-workspace`. |
 | Workspace plugin manifest | New workspaces get `muskeg-workspace-<slug>`. An existing `craft-workspace-*` manifest is never rewritten. |

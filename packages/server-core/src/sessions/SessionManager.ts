@@ -110,7 +110,7 @@ import { getToolIconsDir, getMiniModel } from '@craft-agent/shared/config'
 import { getDefaultSummarizationModel } from '@craft-agent/shared/config/models'
 import type { SummarizeCallback } from '@craft-agent/shared/sources'
 import { type ThinkingLevel, DEFAULT_THINKING_LEVEL, normalizeThinkingLevel } from '@craft-agent/shared/agent/thinking-levels'
-import { MEDIA_ROLES, mediaChoices, sanitizeMediaSelection, type MediaModelChoice, type MediaRole, type MediaRoleChoices, type MediaSelection } from '@craft-agent/shared/media'
+import { MEDIA_ROLES, loadMediaConfig, mediaChoices, pruneStaleMediaSelection, sanitizeMediaSelection, type MediaModelChoice, type MediaRole, type MediaRoleChoices, type MediaSelection } from '@craft-agent/shared/media'
 import { evaluateAutoLabels, autoLabelMatchToEntry, newAutoLabelEntries, type AutoLabelMatch } from '@craft-agent/shared/labels/auto'
 import { evaluateSemanticLabelsForMessage } from '../decisions/semantic-labels'
 import { classifyTurnOutcome, TURN_OUTCOME_ATTENTION_STATUS } from '../decisions/turn-outcome'
@@ -1475,6 +1475,8 @@ export function canSteerTextPayload(
 export class SessionManager implements ISessionManager {
   private sessions: Map<string, ManagedSession> = new Map()
   private pendingPrivateWrites = new WeakSet<ManagedSession>()
+  /** Whether Private is on per workspace root, valid while config.json's file identity is unchanged (see privateSessionsEnabled). */
+  private privateEnabledCache = new Map<string, { signature: string; enabled: boolean }>()
   private pendingAgentTaskSlugs = new Map<string, Set<string>>()
   /** Recently deleted private sessions → workspace id (bounded), see getSessionPrivacy. */
   private deletedPrivateSessions: Map<string, string> = new Map()
@@ -9807,11 +9809,31 @@ export class SessionManager implements ISessionManager {
     }
   }
 
+  /**
+   * Whether the workspace has a Private PIN. The config is parsed once and the answer is reused
+   * until config.json changes on disk (a rewrite, by the PIN handlers or by hand, changes its
+   * inode / mtime / size), so moving many sessions does not re-read and re-parse it each time.
+   */
+  private privateSessionsEnabled(workspaceRootPath: string): boolean {
+    let signature = 'missing'
+    try {
+      const stat = statSync(join(workspaceRootPath, 'config.json'))
+      signature = `${stat.ino}:${stat.mtimeMs}:${stat.size}`
+    } catch {
+      // No config: not enabled
+    }
+    const cached = this.privateEnabledCache.get(workspaceRootPath)
+    if (cached && cached.signature === signature) return cached.enabled
+    const enabled = !!loadWorkspaceConfig(workspaceRootPath)?.privateSessions
+    this.privateEnabledCache.set(workspaceRootPath, { signature, enabled })
+    return enabled
+  }
+
   /** Move a session and its descendants together within their workspace. */
   async setSessionPrivate(sessionId: string, isPrivate: boolean, authorizeRelease?: (id: string) => void): Promise<void> {
     const root = this.sessions.get(sessionId)
     if (!root) throw new Error(`Session ${sessionId} not found`)
-    if (isPrivate && !loadWorkspaceConfig(root.workspace.rootPath)?.privateSessions) {
+    if (isPrivate && !this.privateSessionsEnabled(root.workspace.rootPath)) {
       throw new Error('Private sessions are not enabled for this workspace. Turn them on in Workspace settings.')
     }
 
@@ -11075,22 +11097,47 @@ export class SessionManager implements ISessionManager {
 
   /** Private sessions were turned off for a workspace: move its private sessions back. */
   async clearPrivateSessions(workspaceId: string): Promise<number> {
+    // Sessions still loading in the background are not in the map yet and would stay hidden
+    await this.waitForSessionsLoaded()
     const privateSessions = [...this.sessions.values()].filter(session => session.workspace.id === workspaceId && session.isPrivate)
-    for (const session of privateSessions) {
+    // allSettled: one session failing to persist must not skip the others or the task cleanup below
+    const results = await Promise.allSettled(privateSessions.map(async session => {
+      // A parent's move may already have cleared this one (a family moves together)
       if (session.isPrivate) await this.setSessionPrivate(session.id, false)
+    }))
+    const failed = results.flatMap((result, i) => result.status === 'rejected' ? [{ id: privateSessions[i]!.id, reason: result.reason }] : [])
+    for (const { id, reason } of failed) {
+      sessionLog.error(`Could not move session ${id} back out of Private: ${reason instanceof Error ? reason.message : String(reason)}`)
     }
     const workspace = getWorkspaceByNameOrId(workspaceId)
     if (workspace) {
       for (const slug of listPrivateTaskSlugs(workspace.rootPath)) setTaskPrivate(workspace.rootPath, slug, false)
     }
-    return privateSessions.length
+    return privateSessions.length - failed.length
   }
 
   /** The chat's media picker: per role, the models set up and the current choice. */
   getSessionMediaChoices(sessionId: string): MediaRoleChoices[] {
     const managed = this.sessions.get(sessionId)
     if (!managed) throw new Error(`Session ${sessionId} not found`)
-    return mediaChoices(managed.llmConnection, managed.mediaSelection)
+    const cfg = loadMediaConfig()
+    this.dropStaleMediaChoices(managed, cfg)
+    return mediaChoices(managed.llmConnection, managed.mediaSelection, cfg)
+  }
+
+  /**
+   * Clear picker choices whose model or connection is gone. The picker shows those roles as Automatic
+   * and the media tools use Automatic for them (resolveMediaConnection), so the stored choice is only
+   * noise; clearing it keeps a model that is added back later from silently becoming the choice again.
+   * Memory only: a read must not write the session file (the next explicit pick persists it).
+   */
+  private dropStaleMediaChoices(managed: ManagedSession, cfg = loadMediaConfig()): void {
+    // No connections at all may be a config that could not be read: never clear choices on that.
+    if (cfg.connections.length === 0) return
+    const { selection, stale } = pruneStaleMediaSelection(managed.mediaSelection, cfg)
+    if (!stale.length) return
+    managed.mediaSelection = selection
+    sessionLog.info(`Session ${managed.id}: cleared media choices that are no longer set up: ${stale.map(s => `${s.role}=${s.choice.connection}/${s.choice.model}`).join(', ')}`)
   }
 
   /**
@@ -11101,9 +11148,11 @@ export class SessionManager implements ISessionManager {
     const managed = this.sessions.get(sessionId)
     if (!managed) throw new Error(`Session ${sessionId} not found`)
     if (!MEDIA_ROLES.includes(role)) throw new Error(`Unknown media role: ${String(role)}`)
+    const cfg = loadMediaConfig()
+    this.dropStaleMediaChoices(managed, cfg)
     const next: Record<string, MediaModelChoice> = { ...(managed.mediaSelection ?? {}) }
     if (choice) {
-      const available = mediaChoices(managed.llmConnection, managed.mediaSelection)
+      const available = mediaChoices(managed.llmConnection, managed.mediaSelection, cfg)
         .find(r => r.role === role)?.options
         .some(o => o.connection === choice.connection && o.model === choice.model)
       if (!available) throw new Error(`${choice.model} is not set up for ${role} on ${choice.connection}`)
@@ -11114,7 +11163,7 @@ export class SessionManager implements ISessionManager {
     managed.mediaSelection = sanitizeMediaSelection(next)
     sessionLog.info(`Session ${sessionId}: media model for ${role} set to ${choice ? `${choice.connection}/${choice.model}` : 'automatic'}`)
     this.persistSession(managed)
-    return mediaChoices(managed.llmConnection, managed.mediaSelection)
+    return mediaChoices(managed.llmConnection, managed.mediaSelection, cfg)
   }
 
   /**
