@@ -8808,9 +8808,7 @@ export class SessionManager implements ISessionManager {
       this.stopDelegatedDescendants(managed.id, 'the session that assigned it was stopped')
     }
     if (managed) this.holdPendingReportQueue(managed)
-    if (!managed?.isProcessing) {
-      return // Not processing, nothing to cancel
-    }
+    if (!managed || (!managed.isProcessing && !managed.messageQueue.length)) return
 
     sessionLog.info('Cancelling processing for session:', sessionId, silent ? '(silent)' : '')
 
@@ -8835,21 +8833,23 @@ export class SessionManager implements ISessionManager {
       managed.messages = managed.messages.filter(m => !queuedMessageIds.has(m.id))
     }
 
-    // Signal intent to stop - let the event loop drain remaining events before clearing isProcessing
-    // This prevents losing in-flight messages after soft interrupt
-    managed.stopRequested = true
-    // Prompts of the stopped turn can no longer be answered, and a turn still being prepared must
-    // not start (see the risk-badge path and sendMessage).
-    managed.stopEpoch = (managed.stopEpoch ?? 0) + 1
+    if (managed.isProcessing) {
+      // Signal intent to stop - let the event loop drain remaining events before clearing isProcessing
+      // This prevents losing in-flight messages after soft interrupt
+      managed.stopRequested = true
+      // Prompts of the stopped turn can no longer be answered, and a turn still being prepared must
+      // not start (see the risk-badge path and sendMessage).
+      managed.stopEpoch = (managed.stopEpoch ?? 0) + 1
 
-    // Track interruption so the next user message gets a context note
-    // telling the LLM the previous response was cut short
-    managed.wasInterrupted = true
+      // Track interruption so the next user message gets a context note
+      // telling the LLM the previous response was cut short
+      managed.wasInterrupted = true
 
-    // Stop the turn, keeping background agents alive where the backend can (Claude keep-alive);
-    // otherwise hard-abort.
-    if (managed.agent && !managed.agent.stopTurn?.()) {
-      managed.agent.forceAbort(AbortReason.UserStop)
+      // Stop the turn, keeping background agents alive where the backend can (Claude keep-alive);
+      // otherwise hard-abort.
+      if (managed.agent && !managed.agent.stopTurn?.()) {
+        managed.agent.forceAbort(AbortReason.UserStop)
+      }
     }
 
     // Only show "Response interrupted" message when user explicitly clicked Stop
@@ -8877,6 +8877,11 @@ export class SessionManager implements ISessionManager {
         // Include queued texts so the UI can restore them to the input field
         ...(queuedTexts.length > 0 ? { queuedMessages: queuedTexts } : {}),
       }, managed.workspace.id)
+    }
+
+    if (!managed.isProcessing) {
+      this.persistSession(managed)
+      return
     }
 
     // Safety timeout: if event loop doesn't complete within 5 seconds, force cleanup

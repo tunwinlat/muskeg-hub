@@ -336,11 +336,16 @@ describe('Private delegation reports', () => {
     await finish()
     await finishSecond(second)
     const ids = chief.messages.map(card => card.id)
-    if (action === 'stop') await manager.cancelProcessing(chief.id)
-    else chief.isArchived = true
+    if (action === 'stop') {
+      await manager.sendMessage(chief.id, '/compact')
+      await manager.cancelProcessing(chief.id)
+    } else {
+      chief.isArchived = true
+    }
     await waitFor(() => chief.messageQueue.length === 0 && chief.messages.every(card => !card.isQueued))
     expect(prompts).toEqual([])
-    expect(chief.messages.map(card => card.id)).toEqual(ids)
+    expect(chief.messages.filter(card => card.teamReport).map(card => card.id)).toEqual(ids)
+    expect(chief.messages.some(card => card.content === '/compact')).toBe(false)
     expect(runtime.takeDeferredTeamReports(chief)).toContain('Second result')
   })
 
