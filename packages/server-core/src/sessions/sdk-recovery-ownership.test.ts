@@ -1,10 +1,37 @@
 import { describe, expect, it } from 'bun:test'
-import { mkdir, mkdtemp, writeFile, symlink, link } from 'node:fs/promises'
+import { mkdir, mkdtemp, writeFile, symlink, link, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { ownershipKey, readRecoveryOwnership } from './sdk-recovery-ownership.ts'
+import { ownershipKey, readRecoveryOwnership, writeRecoveryOwnership } from './sdk-recovery-ownership.ts'
 
 describe('recovery ownership', () => {
+  it('writes durable bindings, preserves privacy, and refuses conflicts under concurrency', async () => {
+    const base = await mkdtemp(join(tmpdir(), 'ownership-write-'))
+    const root = join(base, 'workspace')
+    const config = join(base, 'config')
+    await mkdir(root)
+    const previous = process.env.CRAFT_CONFIG_DIR
+    process.env.CRAFT_CONFIG_DIR = config
+    try {
+      const input = { workspaceRoot: root, sessionId: 'session', sdkCwd: root, sdkSessionId: '12345678-1234-1234-1234-123456789abc', isPrivate: false }
+      await Promise.all([writeRecoveryOwnership(input), writeRecoveryOwnership({ ...input, isPrivate: true })])
+      await writeRecoveryOwnership(input)
+      expect(await readRecoveryOwnership(root, input.sessionId)).toEqual({ sdkSessionId: input.sdkSessionId, sdkCwd: root, isPrivate: true })
+      await expect(writeRecoveryOwnership({ ...input, sdkSessionId: '22345678-1234-1234-1234-123456789abc' })).rejects.toThrow()
+      await expect(writeRecoveryOwnership({ ...input, sdkSessionId: 'invalid' })).rejects.toThrow()
+      const race = { ...input, sessionId: 'race' }
+      const results = await Promise.allSettled([writeRecoveryOwnership(race), writeRecoveryOwnership({ ...race, sdkSessionId: '22345678-1234-1234-1234-123456789abc' })])
+      expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1)
+      expect(results.filter(result => result.status === 'rejected')).toHaveLength(1)
+      expect(await readRecoveryOwnership(root, 'race')).not.toBeNull()
+      expect((await stat(join(config, 'sdk-recovery-ownership'))).mode & 0o777).toBe(0o700)
+      expect((await stat(join(config, 'sdk-recovery-ownership', `${ownershipKey(root, input.sessionId)}.json`))).mode & 0o777).toBe(0o600)
+      expect((await readRecoveryOwnership(root, input.sessionId))?.isPrivate).toBe(true)
+    } finally {
+      if (previous === undefined) delete process.env.CRAFT_CONFIG_DIR
+      else process.env.CRAFT_CONFIG_DIR = previous
+    }
+  })
   it('requires an exact app-owned binding and rejects linked files', async () => {
     const base = await mkdtemp(join(tmpdir(), 'ownership-'))
     const config = join(base, 'config')
