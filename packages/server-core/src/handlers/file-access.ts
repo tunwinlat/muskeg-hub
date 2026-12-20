@@ -1,4 +1,4 @@
-import { basename, normalize, isAbsolute, relative, sep } from 'path'
+import { basename, normalize, isAbsolute, relative, sep, win32 } from 'path'
 import { homedir, tmpdir } from 'os'
 import { lstatSync, readdirSync, realpathSync } from 'node:fs'
 import { isAgentReadOfProtectedPath } from '@craft-agent/shared/agent/core/current-protected-paths'
@@ -6,7 +6,15 @@ import { isAmbiguousWindowsReadPath, resolveThroughExistingAncestor } from '@cra
 import { PROTECTED_READ_DENIED, withVerifiedReadFile, type VerifiedReadFile } from '@craft-agent/shared/agent/core/verified-read'
 import { isSessionRecoverySidecar, readSessionHeader } from '@craft-agent/shared/sessions'
 
+export function assertLocalReadPath(filePath: string): void {
+  const expanded = filePath.replace(/^~(?=[\\/]|$)/, () => homedir())
+  if ([filePath, expanded, win32.normalize(filePath), win32.normalize(expanded)].some(path => /^[\\/]{2}/.test(path))) {
+    throw new Error(PROTECTED_READ_DENIED)
+  }
+}
+
 function absoluteReadPath(filePath: string): string {
+  assertLocalReadPath(filePath)
   const expanded = filePath.replace(/^~(?=[\\/]|$)/, () => homedir())
   if (process.platform === 'win32' && isAmbiguousWindowsReadPath(expanded)) {
     throw new Error(PROTECTED_READ_DENIED)

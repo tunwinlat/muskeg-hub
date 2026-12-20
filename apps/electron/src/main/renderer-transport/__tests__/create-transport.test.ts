@@ -1,5 +1,6 @@
+import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import { describe, expect, it } from 'bun:test'
-import { CLIENT_BROWSER_INVOKE, CLIENT_OPEN_EXTERNAL, LOCAL_CLIENT_CAPABILITIES } from '@craft-agent/server-core/transport'
+import { CLIENT_BROWSER_INVOKE, CLIENT_OPEN_EXTERNAL, CLIENT_OPEN_PATH, CLIENT_SHOW_IN_FOLDER, LOCAL_CLIENT_CAPABILITIES } from '@craft-agent/server-core/transport'
 import type { WsRpcClient, WsRpcClientOptions } from '../../../transport/client'
 import { AUTHORIZE_REMOTE_BROWSER } from '../../../shared/remote-browser'
 import { createTransport, type CreateTransportDeps } from '../create-transport'
@@ -12,6 +13,7 @@ class FakeWs extends FakeClient {
   connected = 0
   destroyed = 0
   constructor(readonly url: string, readonly options: WsRpcClientOptions) { super() }
+  emitReconnected(_value: boolean) {}
   connect() { this.connected++ }
   destroy() { this.destroyed++ }
 }
@@ -37,7 +39,8 @@ describe('createTransport: thin client', () => {
     expect(made.length).toBe(1)
     expect(made[0].url).toBe('wss://server.example.com')
     expect(made[0].options).toMatchObject({ token: 'remote-token', workspaceId: 'ws-env', webContentsId: 5, mode: 'remote', autoReconnect: true })
-    expect(made[0].options.clientCapabilities).toEqual([...LOCAL_CLIENT_CAPABILITIES])
+    expect(made[0].options.clientCapabilities).toEqual(LOCAL_CLIENT_CAPABILITIES.filter(c => c !== CLIENT_OPEN_PATH && c !== CLIENT_SHOW_IN_FOLDER))
+    for (const channel of [CLIENT_OPEN_PATH, CLIENT_SHOW_IN_FOLDER]) expect(made[0].capabilities.has(channel)).toBe(false)
     // Certificate verification is never switched off; a self-signed server needs a confirmed pin (remote-tls/)
     expect(made[0].options.tlsRejectUnauthorized).toBeUndefined()
     expect(made[0].connected).toBe(1)
@@ -100,10 +103,27 @@ describe('createTransport: local server', () => {
     expect(made.map(c => c.url).sort()).toEqual(['ws://127.0.0.1:4321', 'wss://remote.example.com'])
     const remote = made.find(c => c.url.startsWith('wss'))!
     expect(remote.options).toMatchObject({ token: 'rt', workspaceId: 'rw', mode: 'remote' })
+    for (const channel of [CLIENT_OPEN_PATH, CLIENT_SHOW_IN_FOLDER]) {
+      expect(remote.options.clientCapabilities).not.toContain(channel)
+      expect(remote.capabilities.has(channel)).toBe(false)
+    }
     expect(remote.options.tlsRejectUnauthorized).toBeUndefined()
     expect(remote.capabilities.has(CLIENT_BROWSER_INVOKE)).toBe(true)
     handle.destroy()
     expect(made.every(c => c.destroyed === 1)).toBe(true)
+  })
+
+  it('does not register or advertise local paths after switching to a remote workspace', () => {
+    const { deps, made } = build()
+    const handle = createTransport(5, deps)
+    ;(handle.client as any).handleWorkspaceSwitch({ workspaceId: 'local-id', remoteServer: { url: 'wss://remote.example.com', token: 'token', remoteWorkspaceId: 'remote-id' } })
+    const remote = made[1]
+    for (const channel of [CLIENT_OPEN_PATH, CLIENT_SHOW_IN_FOLDER]) {
+      expect(remote.options.clientCapabilities).not.toContain(channel)
+      expect(remote.capabilities.has(channel)).toBe(false)
+      expect(made[0].capabilities.has(channel)).toBe(true)
+    }
+    handle.destroy()
   })
 
   it('routes capabilities to the client the server connected to (registered on the routed client)', () => {
@@ -190,4 +210,28 @@ describe('createTransport: certificate trust', () => {
     handle.destroy()
     expect(listeners.size).toBe(0)
   })
+})
+
+
+it('filters remote draft paths even after a workspace switch, while retaining local drafts', async () => {
+  const { deps, made } = build({ getRemoteServer: () => ({ url: 'wss://remote.example.com', token: 't', remoteWorkspaceId: 'rw' }) })
+  const handle = createTransport(5, deps)
+  const draft = { text: 'hello', attachments: [{ path: '/secret', name: 'secret' }, { path: 'paste', name: 'paste', content: { text: 'inline' } }] }
+  let resolve!: (value: unknown) => void
+  made[1].invokeImpl = () => new Promise(r => { resolve = r })
+  const pending = handle.client.invoke(RPC_CHANNELS.drafts.GET, 'session')
+  ;(handle.client as any).handleWorkspaceSwitch({ workspaceId: 'local', remoteServer: null })
+  resolve(draft)
+  expect(await pending).toEqual({ ...draft, attachments: [draft.attachments[1]] })
+  made[0].invokeImpl = () => draft
+  expect(await handle.client.invoke(RPC_CHANNELS.drafts.GET, 'session')).toEqual(draft)
+  handle.destroy()
+})
+
+it('filters all thin client drafts', async () => {
+  const { deps, made } = build({ env: { CRAFT_SERVER_URL: 'wss://server.example.com' } })
+  const handle = createTransport(5, deps)
+  made[0].invokeImpl = () => ({ s: { text: 'draft', attachments: [{ path: '/secret', name: 'secret' }] } })
+  expect(await handle.client.invoke(RPC_CHANNELS.drafts.GET_ALL)).toEqual({ s: { text: 'draft', attachments: [] } })
+  handle.destroy()
 })

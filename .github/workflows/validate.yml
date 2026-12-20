@@ -155,6 +155,10 @@ jobs:
           set -euo pipefail
           status=0
           for file in \
+            apps/electron/src/main/renderer-transport/__tests__/capabilities.test.ts \
+            apps/electron/src/main/renderer-transport/__tests__/create-transport.test.ts \
+            packages/server-core/src/handlers/__tests__/validate-file-path.test.ts \
+            packages/server-core/src/handlers/rpc/files.network-path.test.ts \
             packages/shared/src/agent/core/__tests__/verified-read.test.ts \
             packages/shared/src/agent/core/__tests__/protected-paths.test.ts \
             packages/shared/src/agent/__tests__/session-self-management-bindings.test.ts \

@@ -4,8 +4,13 @@
  * The server asks its client to do things only a desktop can: open a URL or file, show a
  * dialog, drive a browser pane. They used to run in the preload, which called back into main
  * for the privileged parts. They now run here directly, against the window that owns the
- * connection. Behaviour is unchanged, apart from the link guard noted on CLIENT_OPEN_EXTERNAL.
+ * connection. Remote connections cannot invoke local path capabilities.
  */
+
+import { realpathSync } from 'node:fs'
+import { stat } from 'node:fs/promises'
+import { isAmbiguousWindowsReadPath, hasWindowsShortName } from '@craft-agent/shared/agent/core/protected-paths'
+import path from 'node:path'
 
 import {
   CLIENT_OPEN_EXTERNAL,
@@ -223,21 +228,58 @@ export function registerBaseCapabilities(
     client.handleCapability(CLIENT_OPEN_EXTERNAL, (url: unknown) => openExternal(client, url))
   }
 
-  client.handleCapability(CLIENT_OPEN_PATH, async (path: unknown) => {
-    const error = await deps.openPath(requireString(path, 'path'))
-    return { error: error || undefined }
-  })
-
-  client.handleCapability(CLIENT_SHOW_IN_FOLDER, (path: unknown) => {
-    deps.showItemInFolder(requireString(path, 'path'))
-  })
-
   client.handleCapability(CLIENT_CONFIRM_DIALOG, async (spec: unknown) => {
     return await deps.showMessageBox(webContentsId, requireObject<ConfirmDialogSpec>(spec, 'dialog spec'))
   })
 
   client.handleCapability(CLIENT_OPEN_FILE_DIALOG, async (spec: unknown) => {
     return await deps.showOpenDialog(webContentsId, requireObject<FileDialogSpec>(spec, 'dialog spec'))
+  })
+}
+
+const LAUNCHER = /\.(?:exe|com|bat|cmd|ps1|psm1|psd1|vbs|vbe|js|jse|wsf|wsh|msi|msp|msc|scr|lnk|url|app|command|desktop|sh|bash|zsh|fish|run|py|pl|rb|jar|hta|cpl|reg|scf|workflow|action|gadget|application|appref-ms|settingcontent-ms|diagcab|inf|ins|isp|sct|shb|shs|pif|ws|wsc)(?:$|[\\/])/i
+
+async function checkedLocalPath(input: string, opening: boolean): Promise<string> {
+  if (!path.isAbsolute(input) || input.includes('\0') || /^[\\/]{2}/.test(input) ||
+      (process.platform === 'win32' && isAmbiguousWindowsReadPath(input))) {
+    throw new Error('Invalid local path')
+  }
+  const launcher = (value: string) => LAUNCHER.test(value) || (process.platform === 'win32' &&
+    (process.env.PATHEXT ?? '').split(';').some(ext => /^\.[a-z0-9]+$/i.test(ext) && value.toLowerCase().split(/[\\/]/).some(part => part.toLowerCase().endsWith(ext.toLowerCase()))))
+  if (opening && launcher(input)) throw new Error('Executable or launcher path is not allowed')
+  const canonical = realpathSync.native(input)
+  if (!path.isAbsolute(canonical) || /^[\\/]{2}/.test(canonical) ||
+      (process.platform === 'win32' && (isAmbiguousWindowsReadPath(canonical) || hasWindowsShortName(canonical)))) {
+    throw new Error('Invalid local path')
+  }
+  if (opening && launcher(canonical)) throw new Error('Executable or launcher path is not allowed')
+  {
+    const info = await stat(canonical)
+    if (!info.isFile() && !info.isDirectory()) throw new Error('Not a regular file or directory')
+    if (opening && !info.isDirectory() && process.platform !== 'win32' && (info.mode & 0o111)) {
+      throw new Error('Executable or launcher path is not allowed')
+    }
+  }
+  return canonical
+}
+
+/** Only the embedded local connection may ask the desktop to operate on local paths. */
+export function registerLocalPathCapabilities(client: Pick<RpcClient, 'handleCapability'>, deps: CapabilityDeps): void {
+  client.handleCapability(CLIENT_OPEN_PATH, async (value: unknown) => {
+    let target: string
+    try { target = await checkedLocalPath(requireString(value, 'path'), true) }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { error: 'Path does not exist' }
+      throw error
+    }
+    const error = await deps.openPath(target)
+    return { error: error || undefined }
+  })
+  client.handleCapability(CLIENT_SHOW_IN_FOLDER, async (value: unknown) => {
+    let target: string
+    try { target = await checkedLocalPath(requireString(value, 'path'), false) }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error }
+    deps.showItemInFolder(target)
   })
 }
 
