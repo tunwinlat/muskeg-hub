@@ -33,6 +33,7 @@ export interface OrchestrationSessionLike {
   workspaceId: string
   projectId?: string | null
   parentSessionId?: string
+  recoveredFrom?: { sessionId: string }
   isPrivate?: boolean
   isArchived?: boolean
   hidden?: boolean
@@ -47,6 +48,7 @@ export function toOrchestrationSession(m: {
   workspace: { id: string }
   projectId?: string | null
   parentSessionId?: string
+  recoveredFrom?: { sessionId: string }
   isPrivate?: boolean
   isArchived?: boolean
   hidden?: boolean
@@ -59,6 +61,7 @@ export function toOrchestrationSession(m: {
     workspaceId: m.workspace.id,
     projectId: m.projectId,
     parentSessionId: m.parentSessionId,
+    recoveredFrom: m.recoveredFrom,
     isPrivate: m.isPrivate,
     isArchived: m.isArchived,
     hidden: m.hidden,
@@ -82,6 +85,11 @@ export interface OrchestrationHost {
   /** Optional: told when a name is kept because it is not one the app gave (see `isReplaceableOrchestratorName`). */
   skippedOrchestratorName?(sessionId: string, keptName: string, fixedName: string): void
   /** What replacing an orchestrator needs from the session store (`replaceOrchestrator`). Absent in hosts that don't support it. */
+  adoption?: {
+    busyReason(sessionId: string): string | null
+    setProjectId(sessionId: string, projectId: string | undefined): Promise<void>
+    setReplacing(sessionId: string, on: boolean): void
+  }
   replacement?: OrchestratorReplacementHost
 }
 
@@ -343,6 +351,43 @@ export class ProjectOrchestration {
     return this.exclusive(key, 'orchestration', runKey, () => this.applyReplace(workspaceId, workspaceRootPath, project.config.slug, choice), config => {
       if (config.orchestratorSessionId) this.host.orchestratorRoleChanged?.(config.orchestratorSessionId)
     })
+  }
+
+  /** The project pointer is the commit point. After a crash during staging, retry accepts the staged chat. */
+  async adoptRecoveredOrchestrator(workspaceId: string, root: string, projectIdOrSlug: string, expectedOriginalId: string, targetId: string): Promise<ProjectConfig> {
+    const project = findProject(root, projectIdOrSlug)
+    if (!project) throw new OrchestrationError('Project not found.')
+    const key = `${root}\n${project.config.id}`
+    const runKey = `adopt\n${JSON.stringify([expectedOriginalId, targetId])}`
+    return this.exclusive(key, 'orchestration', runKey, async () => {
+      const host = this.host.adoption
+      if (!host) throw new OrchestrationError('Recovery adoption is not supported here.')
+      const validate = () => {
+        const current = loadProject(root, project.config.slug)?.config
+        const target = this.host.getSession(targetId)
+        if (!current || current.id !== project.config.id || current.archivedAt || current.mode !== 'orchestration' || current.orchestratorSessionId !== expectedOriginalId || this.host.getSession(expectedOriginalId)) throw new OrchestrationError('The project or missing orchestrator has changed.')
+        if (!target || target.id === expectedOriginalId || target.workspaceId !== workspaceId || target.recoveredFrom?.sessionId !== expectedOriginalId || target.isPrivate || target.isArchived || target.hidden || target.parentSessionId || target.delegation || (target.projectId && target.projectId !== current.id)) throw new OrchestrationError('The recovered chat is not eligible for adoption.')
+        const busy = host.busyReason(targetId)
+        if (busy) throw new OrchestrationError(busy)
+        return { current, target }
+      }
+      const { current, target } = validate()
+      const staged = target.projectId === current.id
+      host.setReplacing(targetId, true)
+      try {
+        if (!staged) await host.setProjectId(targetId, current.id)
+        try {
+          const checked = validate()
+          if (checked.target.projectId !== checked.current.id) throw new OrchestrationError('The recovered chat changed during adoption.')
+          return updateProject(root, project.config.slug, { orchestratorSessionId: targetId })
+        } catch (error) {
+          if (!staged && this.host.getSession(targetId)?.projectId === current.id) {
+            try { await host.setProjectId(targetId, undefined) } catch (rollbackError) { console.warn('[orchestration] Could not restore recovered chat project:', rollbackError) }
+          }
+          throw error
+        }
+      } finally { host.setReplacing(targetId, false) }
+    }, config => { if (config.orchestratorSessionId) this.host.orchestratorRoleChanged?.(config.orchestratorSessionId) })
   }
 
   private async applyReplace(

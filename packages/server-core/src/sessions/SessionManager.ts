@@ -1516,6 +1516,24 @@ export class SessionManager implements ISessionManager {
     orchestratorRoleChanged: (sessionId) => this.emitBranchingCapability(sessionId),
     skippedOrchestratorName: (sessionId, keptName, fixedName) =>
       sessionLog.info(`[orchestrator] Session ${sessionId} keeps its name "${keptName}" (fixed name would be "${fixedName}"): not a name the app gave`),
+    adoption: {
+      busyReason: id => this.orchestratorBusyReason(id),
+      setReplacing: (id, on) => { if (on) this.replacingOrchestrators.add(id); else this.replacingOrchestrators.delete(id) },
+      setProjectId: async (id, projectId) => {
+        const managed = this.sessions.get(id)
+        if (!managed) throw new OrchestrationError('The recovered chat is unavailable.')
+        const previous = managed.projectId
+        managed.projectId = projectId
+        this.setMetadataWriteGuard(managed)
+        try {
+          await sessionPersistenceQueue.patchHeader(managed.workspace.rootPath, id, () => ({ projectId: managed.projectId }))
+        } catch (error) {
+          if (managed.projectId === projectId) managed.projectId = previous
+          throw error
+        }
+        this.sendEvent({ type: 'project_id_changed', sessionId: id, projectId: managed.projectId ?? null }, managed.workspace.id)
+      },
+    },
     replacement: {
       listSessions: () => Array.from(this.sessions.values(), toOrchestrationSession),
       settingsOf: (sessionId) => this.orchestratorSettingsOf(sessionId),
@@ -3656,6 +3674,12 @@ export class SessionManager implements ISessionManager {
     const workspace = getWorkspaceByNameOrId(workspaceId)
     if (!workspace) throw new Error(`Workspace not found: ${workspaceId}`)
     return this.orchestration.replaceOrchestrator(workspace.id, workspace.rootPath, projectSlug, opts)
+  }
+
+  async adoptRecoveredProjectOrchestrator(workspaceId: string, projectSlug: string, expectedOriginalId: string, targetId: string): Promise<import('@craft-agent/shared/projects').ProjectConfig> {
+    const workspace = getWorkspaceByNameOrId(workspaceId)
+    if (!workspace) throw new Error(`Workspace not found: ${workspaceId}`)
+    return this.orchestration.adoptRecoveredOrchestrator(workspace.id, workspace.rootPath, projectSlug, expectedOriginalId, targetId)
   }
 
   private orchestratorSettingsOf(sessionId: string): OrchestratorSettings {

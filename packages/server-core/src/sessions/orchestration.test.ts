@@ -55,6 +55,52 @@ describe('ProjectOrchestration', () => {
     return Object.keys(extra).length ? updateProject(root, p.slug, extra) : p
   }
 
+  it('adopts a staged recovery after a crash and refuses private or foreign chats', async () => {
+    const p = project('Atlas', { mode: 'orchestration', orchestratorSessionId: 'lost' })
+    const target: OrchestrationSessionLike = { id: 'recovered', workspaceId: WS, projectId: p.id, recoveredFrom: { sessionId: 'lost' } }
+    sessions.set(target.id, target)
+    let writes = 0
+    const controller = new ProjectOrchestration({
+      getSession: id => sessions.get(id),
+      createSession: async () => ({ id: 'unused' }),
+      setOrchestratorName: () => {},
+      adoption: { busyReason: () => null, setReplacing: () => {}, setProjectId: async (_id, id) => { writes++; target.projectId = id } },
+    })
+    target.isPrivate = true
+    await expect(controller.adoptRecoveredOrchestrator(WS, root, p.slug, 'lost', target.id)).rejects.toThrow()
+    target.isPrivate = false
+    target.projectId = 'other'
+    await expect(controller.adoptRecoveredOrchestrator(WS, root, p.slug, 'lost', target.id)).rejects.toThrow()
+    target.projectId = p.id // persisted staging survived a crash, while the old pointer remained
+    expect(loadProject(root, p.slug)!.config.orchestratorSessionId).toBe('lost')
+    expect((await controller.adoptRecoveredOrchestrator(WS, root, p.slug, 'lost', target.id)).orchestratorSessionId).toBe(target.id)
+    expect(writes).toBe(0)
+  })
+
+  it('rolls back staging when the project changes during the durable write', async () => {
+    const p = project('Atlas', { mode: 'orchestration', orchestratorSessionId: 'lost' })
+    const target: OrchestrationSessionLike = { id: 'recovered', workspaceId: WS, recoveredFrom: { sessionId: 'lost' } }
+    sessions.set(target.id, target)
+    const controller = new ProjectOrchestration({
+      getSession: id => sessions.get(id), createSession: async () => ({ id: 'unused' }), setOrchestratorName: () => {},
+      adoption: { busyReason: () => null, setReplacing: () => {}, setProjectId: async (_id, id) => { target.projectId = id; if (id) updateProject(root, p.slug, { mode: 'standard' }) } },
+    })
+    await expect(controller.adoptRecoveredOrchestrator(WS, root, p.slug, 'lost', target.id)).rejects.toThrow()
+    expect(target.projectId).toBeUndefined()
+    expect(loadProject(root, p.slug)!.config.orchestratorSessionId).toBe('lost')
+  })
+
+  it('does not commit the pointer if the header write fails', async () => {
+    const p = project('Atlas', { mode: 'orchestration', orchestratorSessionId: 'lost' })
+    sessions.set('recovered', { id: 'recovered', workspaceId: WS, recoveredFrom: { sessionId: 'lost' } })
+    const controller = new ProjectOrchestration({
+      getSession: id => sessions.get(id), createSession: async () => ({ id: 'unused' }), setOrchestratorName: () => {},
+      adoption: { busyReason: () => null, setReplacing: () => {}, setProjectId: async () => { throw new Error('disk failure') } },
+    })
+    await expect(controller.adoptRecoveredOrchestrator(WS, root, p.slug, 'lost', 'recovered')).rejects.toThrow('disk failure')
+    expect(loadProject(root, p.slug)!.config.orchestratorSessionId).toBe('lost')
+  })
+
   it('entering orchestration creates a default-profile, project-bound orchestrator and persists it', async () => {
     const p = project()
     const config = await orch.setMode(WS, root, p.slug, 'orchestration')
