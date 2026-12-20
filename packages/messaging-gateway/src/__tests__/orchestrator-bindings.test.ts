@@ -210,7 +210,7 @@ describe('orchestrator messaging handoff', () => {
     let started!: () => void
     const waiting = new Promise<void>(resolve => { release = resolve })
     const entered = new Promise<void>(resolve => { started = resolve })
-    manager.acceptPlan = async (_id: string, _path: string, authorize: () => void) => {
+    ;(manager as any).acceptPlan = async (_id: string, _path: string, authorize: () => void) => {
       started(); await waiting; authorize(); admitted.push('old')
     }
     gateway.pendingCompactAccepts.set('old', { planPath: '/plan', bindingId: binding.id, platform: 'telegram', channelId: 'channel', createdAt: Date.now() })
