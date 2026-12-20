@@ -6,7 +6,7 @@
  */
 import { afterEach, describe, expect, it } from 'bun:test'
 import { WsRpcServer, WsRpcClient } from '@craft-agent/server-core/transport'
-import { createCachedLoader } from '../cached-loader'
+import { createCachedLoader, isLoadDiscardedError } from '../cached-loader'
 
 function deferred<T>() {
   let resolve!: (v: T) => void
@@ -68,49 +68,126 @@ describe('failure handling', () => {
   })
 })
 
-describe('clear() and reads in flight', () => {
-  it('a read in flight at clear() does not repopulate the cache, even when it was queued behind another', async () => {
-    const gates: Array<ReturnType<typeof deferred<string>>> = []
-    const loader = createCachedLoader(() => { const d = deferred<string>(); gates.push(d); return d.promise }, { concurrency: 1 })
+describe('clear() and reads in flight (#176: a lock epoch)', () => {
+  it('a read in flight at clear() rejects with LOAD_DISCARDED and never lands in the cache', async () => {
+    const d = deferred<string>()
+    const loader = createCachedLoader(() => d.promise)
     const a = loader.load('a')
-    const b = loader.load('b') // queued, dispatches after the clear
     loader.clear()
-    gates[0]!.resolve('A-private')
-    await a
-    await tick()
-    expect(gates.length).toBe(2)
-    expect(loader.stats().cached).toBe(0) // a: started before clear; b is not resolved yet
-    gates[1]!.resolve('B')
-    await b
-    // b was dispatched after the relock: it is a legitimate post-clear read and may be cached
-    expect(loader.stats().cached).toBe(1)
+    d.resolve('A-private')
+    const err = await a.then(() => null, (e: unknown) => e)
+    expect(isLoadDiscardedError(err)).toBe(true)
+    expect((err as { code?: string }).code).toBe('LOAD_DISCARDED')
+    expect(loader.stats()).toMatchObject({ cached: 0, inFlight: 0, running: 0 })
   })
 
-  it('a load after clear() while the old read for the same key is still in flight joins that old read', async () => {
-    // Documents the behaviour: inFlight is not reset by clear(), so a post-relock caller gets the pre-relock read.
+  it('every caller sharing an in-flight read is refused, not only the first', async () => {
     const d = deferred<string>()
-    let reads = 0
-    const loader = createCachedLoader(() => { reads++; return d.promise })
+    const loader = createCachedLoader(() => d.promise)
+    const a = loader.load('a'); const b = loader.load('a')
+    loader.clear()
+    d.resolve('A-private')
+    const results = await Promise.allSettled([a, b])
+    expect(results.map(r => r.status)).toEqual(['rejected', 'rejected'])
+  })
+
+  it('a load queued before clear() is rejected at once and never reaches read()', async () => {
+    const gates: Array<ReturnType<typeof deferred<string>>> = []
+    const started: string[] = []
+    const loader = createCachedLoader((k) => { started.push(k); const d = deferred<string>(); gates.push(d); return d.promise }, { concurrency: 1 })
+    const a = loader.load('a')
+    const b = loader.load('b') // waiting for the only slot
+    expect(loader.stats().queued).toBe(1)
+    loader.clear()
+    expect(loader.stats().queued).toBe(0)
+    await expect(b).rejects.toThrow('LOAD_DISCARDED') // settles before a's read answers
+    gates[0]!.resolve('A-private')
+    await expect(a).rejects.toThrow('LOAD_DISCARDED')
+    await tick()
+    expect(started).toEqual(['a']) // b was never dispatched across the lock
+    expect(loader.stats()).toMatchObject({ cached: 0, inFlight: 0, queued: 0, running: 0 })
+  })
+
+  it('a load after clear() starts a fresh read instead of joining the pre-clear one', async () => {
+    const gates: Array<ReturnType<typeof deferred<string>>> = []
+    const loader = createCachedLoader(() => { const d = deferred<string>(); gates.push(d); return d.promise })
     const first = loader.load('a')
     loader.clear()
     const second = loader.load('a')
-    d.resolve('x')
-    expect(await Promise.all([first, second])).toEqual(['x', 'x'])
-    expect(reads).toBe(1)
-    expect(loader.stats().cached).toBe(0)
+    expect(gates.length).toBe(2)
+    gates[0]!.resolve('before-lock')
+    await expect(first).rejects.toThrow('LOAD_DISCARDED')
+    expect(loader.stats().inFlight).toBe(1) // the old read settling did not free the new read's key
+    gates[1]!.resolve('after-unlock')
+    expect(await second).toBe('after-unlock')
+    expect(loader.stats().cached).toBe(1)
+    expect(await loader.load('a')).toBe('after-unlock') // served from the cache, no third read
+    expect(gates.length).toBe(2)
+  })
+
+  it('a stale read that resolves late does not overwrite the new epoch\'s cached value', async () => {
+    const gates: Array<ReturnType<typeof deferred<string>>> = []
+    const loader = createCachedLoader(() => { const d = deferred<string>(); gates.push(d); return d.promise })
+    const first = loader.load('a')
+    loader.clear()
+    const second = loader.load('a')
+    gates[1]!.resolve('fresh')
+    expect(await second).toBe('fresh')
+    gates[0]!.resolve('stale-private')
+    await expect(first).rejects.toThrow('LOAD_DISCARDED')
+    expect(await loader.load('a')).toBe('fresh')
+  })
+
+  it('a pre-clear read failing after clear() keeps its error, frees its slot, and does not clear the new epoch', async () => {
+    const gates: Array<ReturnType<typeof deferred<string>>> = []
+    let locks = 0
+    const loader = createCachedLoader(() => { const d = deferred<string>(); gates.push(d); return d.promise }, {
+      concurrency: 2,
+      onPrivateLocked: () => { locks++ },
+    })
+    const old = loader.load('old')
+    loader.clear()
+    const fresh = loader.load('fresh')
+    gates[0]!.reject(locked()) // the stale read's refusal is old news
+    await expect(old).rejects.toThrow('PRIVATE_LOCKED')
+    expect(locks).toBe(0)
+    gates[1]!.resolve('F')
+    expect(await fresh).toBe('F')
+    expect(loader.stats()).toMatchObject({ cached: 1, running: 0 })
+  })
+
+  it('slots held by pre-clear reads are released when they settle, so post-clear loads still run', async () => {
+    const gates = new Map<string, ReturnType<typeof deferred<string>>>()
+    const started: string[] = []
+    const loader = createCachedLoader((k) => { started.push(k); const d = deferred<string>(); gates.set(k, d); return d.promise }, { concurrency: 1 })
+    const a = loader.load('a')
+    loader.clear()
+    const b = loader.load('b') // waits behind the stale read's slot
+    expect(started).toEqual(['a'])
+    gates.get('a')!.resolve('A')
+    await expect(a).rejects.toThrow('LOAD_DISCARDED')
+    await tick()
+    expect(started).toEqual(['a', 'b'])
+    gates.get('b')!.resolve('B')
+    expect(await b).toBe('B')
   })
 })
 
 describe('PRIVATE_LOCKED', () => {
-  it('notifies once per refused read, finitely: 6 loads against a locked server call back 6 times, not in a loop', async () => {
+  it('a refusal discards the queued loads: 6 loads against a locked server make 2 reads and notify once, not in a loop', async () => {
     let calls = 0
     let locks = 0
     const loader = createCachedLoader(async () => { calls++; throw locked() }, { concurrency: 2, onPrivateLocked: () => { locks++ } })
     const r = await Promise.allSettled(['1', '2', '3', '4', '5', '6'].map(k => loader.load(k)))
     expect(r.every(x => x.status === 'rejected')).toBe(true)
     await new Promise(res => setTimeout(res, 50))
-    expect(calls).toBe(6)
-    expect(locks).toBe(6) // see report: one per refused read; the App handler is idempotent
+    // The first refusal clears the loader (#176): the second read was already on the wire and fails with
+    // its own PRIVATE_LOCKED (old news, not reported again); the four queued loads never reach the server.
+    expect(calls).toBe(2)
+    expect(locks).toBe(1)
+    const reasons = r.map(x => (x as PromiseRejectedResult).reason as Error)
+    expect(reasons.slice(0, 2).every(e => /PRIVATE_LOCKED/.test(e.message))).toBe(true)
+    expect(reasons.slice(2).every(e => isLoadDiscardedError(e))).toBe(true)
   })
 })
 
