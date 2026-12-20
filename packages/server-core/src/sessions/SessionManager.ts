@@ -8,7 +8,7 @@ import { withValidatedFile, getWorkspaceAllowedDirs } from '@craft-agent/server-
 import { createScopedLogger, CONSOLE_LOGGER, type PlatformServices, type Logger } from '@craft-agent/server-core/runtime'
 import { basename, dirname, join, resolve } from 'path'
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'fs'
-import { readFile, writeFile, mkdir } from 'fs/promises'
+import { readFile, writeFile, mkdir, readdir } from 'fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
 import { type AgentEvent, type ChatOptions, getPermissionMode, setPermissionMode, setGuardedModeActiveResolver, clampPermissionMode, planExecutionMode, parsePermissionMode, hydratePreviousPermissionMode, getPermissionModeDiagnostics, type PermissionMode, unregisterSessionScopedToolCallbacks, mergeSessionScopedToolCallbacks, AbortReason, type AuthRequest, type AuthResult, type CredentialAuthRequest, type BrowserPaneFns, generateConversationSummary, resolveKeepBackgroundTasksAlive } from '@craft-agent/shared/agent'
 import {
@@ -42,8 +42,10 @@ import {
   type WorkspaceInfo,
 } from '@craft-agent/shared/config'
 import type { ActiveSessionInfo, ContextUsageSnapshot, PermissionRisk, SessionProcessingStatus } from '@craft-agent/core/types'
-import { loadWorkspaceConfig } from '@craft-agent/shared/workspaces'
+import { loadWorkspaceConfig, getWorkspaceSessionsPath } from '@craft-agent/shared/workspaces'
 import {
+  discoverSdkRecoveryHeader, hasClaudeSdkTranscript, readClaudeSdkTranscript, convertClaudeSdkTranscript,
+  previewSdkRecovery as summarizeSdkRecovery, persistSdkRecovery,
   // Session persistence functions
   listSessionsAsync as listStoredSessionsAsync,
   loadSession as loadStoredSession,
@@ -802,6 +804,7 @@ export interface ManagedSession {
   poolServer?: McpPoolServer
   // SDK session ID for conversation continuity
   sdkSessionId?: string
+  recoveredFrom?: StoredSession['recoveredFrom']
   /** Accept & Compact state; persisted with the session header. */
   pendingPlanExecution?: StoredSession['pendingPlanExecution']
   // Token usage for display
@@ -1310,8 +1313,9 @@ function sameBoundPr(
  * Uses pickSessionFields() for persistent fields so new fields propagate automatically.
  */
 function managedToSession(m: ManagedSession, overrides?: Partial<Session>): Session {
+  const { recoveredFrom: _recoveredFrom, ...visibleFields } = pickSessionFields(m)
   return {
-    ...pickSessionFields(m),
+    ...visibleFields,
     // Pre-computed fields from header (not in SESSION_PERSISTENT_FIELDS)
     preview: m.preview,
     lastMessageRole: m.lastMessageRole,
@@ -13324,6 +13328,68 @@ export class SessionManager implements ISessionManager {
    * 5. Emit session_created event
    * 6. Return new session ID and compatibility warnings
    */
+  private async discoverRecovery(workspaceRoot: string, id: string) {
+    return discoverSdkRecoveryHeader(workspaceRoot, id, header => {
+      if (typeof header.llmConnection !== 'string') return 'unknown'
+      const connection = getLlmConnection(header.llmConnection)
+      if (!connection) return 'unknown'
+      if (connection.providerType === 'anthropic') return 'claude'
+      if (connection.providerType === 'pi' || connection.providerType === 'pi_compat' || connection.providerType === 'codex') return 'other'
+      return 'unknown'
+    })
+  }
+
+  async listSdkRecovery(workspaceId: string, canReadPrivate: () => boolean) {
+    const workspace = getWorkspaceByNameOrId(workspaceId)
+    if (!workspace) throw new Error('Workspace not found')
+    let ids: string[]
+    try { ids = await readdir(getWorkspaceSessionsPath(workspace.rootPath)) } catch { return [] }
+    const candidates: { id: string; isPrivate: boolean }[] = []
+    for (const id of ids) {
+      const candidate = await this.discoverRecovery(workspace.rootPath, id)
+      if (candidate.outcome === 'candidate' && await hasClaudeSdkTranscript(candidate.sdkSessionId, candidate.sdkCwd)) {
+        candidates.push({ id, isPrivate: candidate.isPrivate })
+      }
+    }
+    const permitted = canReadPrivate()
+    return candidates.filter(candidate => !candidate.isPrivate || permitted).map(({ id }) => ({ id }))
+  }
+
+  private async readRecovery(workspaceId: string, id: string) {
+    const workspace = getWorkspaceByNameOrId(workspaceId)
+    if (!workspace) throw new Error('Workspace not found')
+    const candidate = await this.discoverRecovery(workspace.rootPath, id)
+    if (candidate.outcome !== 'candidate') throw new Error('Recovery is unavailable')
+    const transcript = await readClaudeSdkTranscript(candidate.sdkSessionId, candidate.sdkCwd)
+    const messages = convertClaudeSdkTranscript(transcript)
+    if (!messages.length) throw new Error('Recovery is unavailable')
+    return { workspace, candidate, transcript, messages }
+  }
+
+  async previewSdkRecovery(workspaceId: string, id: string, canReadPrivate: () => boolean) {
+    const result = await this.readRecovery(workspaceId, id)
+    const permitted = canReadPrivate()
+    if (result.candidate.isPrivate && !permitted) throw new Error('Recovery is unavailable')
+    return summarizeSdkRecovery(result.messages, result.transcript.incompleteTail)
+  }
+
+  async recoverSdkSession(workspaceId: string, id: string, canReadPrivate: () => boolean) {
+    const result = await this.readRecovery(workspaceId, id)
+    const permitted = canReadPrivate()
+    if (result.candidate.isPrivate && !permitted) throw new Error('Recovery is unavailable')
+    const config = await persistSdkRecovery(result.workspace.rootPath, result.candidate, result.messages)
+    const managed = createManagedSession(config, result.workspace, { messagesLoaded: true })
+    managed.messages = result.messages.map(storedToMessage)
+    setPermissionMode(config.id, managed.permissionMode ?? 'ask', { changedBy: 'restore' })
+    this.sessions.set(config.id, managed)
+    this.automationSystems.get(result.workspace.rootPath)?.setInitialSessionMetadata(config.id, {
+      permissionMode: config.permissionMode, labels: config.labels, isFlagged: config.isFlagged,
+      sessionStatus: config.sessionStatus, sessionName: managed.name,
+    })
+    this.notifySessionCreated(result.workspace.id, config.id)
+    return { sessionId: config.id }
+  }
+
   async importSession(
     workspaceId: string,
     bundle: SessionBundle,
