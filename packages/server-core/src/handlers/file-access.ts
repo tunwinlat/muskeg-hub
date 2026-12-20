@@ -1,9 +1,10 @@
-import { normalize, isAbsolute, relative, sep } from 'path'
+import { basename, normalize, isAbsolute, relative, sep } from 'path'
 import { homedir, tmpdir } from 'os'
-import { realpathSync } from 'node:fs'
+import { lstatSync, readdirSync, realpathSync } from 'node:fs'
 import { isAgentReadOfProtectedPath } from '@craft-agent/shared/agent/core/current-protected-paths'
 import { isAmbiguousWindowsReadPath } from '@craft-agent/shared/agent/core/protected-paths'
 import { PROTECTED_READ_DENIED, withVerifiedReadFile, type VerifiedReadFile } from '@craft-agent/shared/agent/core/verified-read'
+import { isSessionRecoverySidecar, readSessionHeader } from '@craft-agent/shared/sessions'
 
 function absoluteReadPath(filePath: string): string {
   const expanded = filePath.replace(/^~(?=[\\/]|$)/, () => homedir())
@@ -19,6 +20,30 @@ function nativePathOrLiteral(path: string): string {
     return realpathSync.native(path)
   } catch {
     return normalize(path)
+  }
+}
+
+export function isSessionSidecarPath(path: string): boolean {
+  const parts = normalize(path).toLowerCase().split(sep)
+  return parts.some((part, index) => part === 'sessions' && isSessionRecoverySidecar(parts[index + 2] ?? ''))
+}
+
+/** Recovery artifacts and files around an unreadable session header stay inside the recovery flow. */
+export function assertSessionArtifactReadable(path: string): void {
+  const missing = () => Object.assign(new Error('File not found'), { code: 'ENOENT' })
+  if (isSessionSidecarPath(path)) throw missing()
+  const parts = normalize(path).split(sep)
+  for (let index = 0; index + 2 < parts.length; index++) {
+    if (parts[index]?.toLowerCase() !== 'sessions') continue
+    const dir = parts.slice(0, index + 2).join(sep)
+    let names: string[]
+    try { names = readdirSync(dir) } catch { continue }
+    if (!names.some(name => isSessionRecoverySidecar(name.toLowerCase()))) continue
+    const main = dir + sep + 'session.jsonl'
+    try {
+      if (lstatSync(main).isFile() && readSessionHeader(main)?.id === basename(dir)) continue
+    } catch { /* missing or unreadable canonical header */ }
+    throw missing()
   }
 }
 
@@ -50,6 +75,8 @@ export async function validateFilePath(filePath: string, additionalAllowedDirs?:
   const real = nativePathOrLiteral(absolute)
   if (isAgentReadOfProtectedPath(absolute) || isAgentReadOfProtectedPath(real)) throw new Error(PROTECTED_READ_DENIED)
   checkAllowedFilePath(real, additionalAllowedDirs)
+  assertSessionArtifactReadable(absolute)
+  if (real !== absolute) assertSessionArtifactReadable(real)
   return real
 }
 
@@ -63,8 +90,13 @@ export async function withValidatedFile<T>(
   consume: (file: VerifiedReadFile) => T | Promise<T>,
   authorize?: (path: string) => Promise<void>,
 ): Promise<T> {
-  return withVerifiedReadFile(absoluteReadPath(filePath), consume, {
-    checkPath: additionalAllowedDirs === null ? undefined : path => checkAllowedFilePath(path, additionalAllowedDirs),
+  const absolute = absoluteReadPath(filePath)
+  return withVerifiedReadFile(absolute, consume, {
+    checkPath: path => {
+      if (additionalAllowedDirs !== null) checkAllowedFilePath(path, additionalAllowedDirs)
+      assertSessionArtifactReadable(path)
+      if (path !== absolute) assertSessionArtifactReadable(absolute)
+    },
     authorize,
   })
 }

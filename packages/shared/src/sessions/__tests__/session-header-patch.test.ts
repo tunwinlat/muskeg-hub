@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
+import { mkdirSync, mkdtempSync, existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { dirname, join } from 'path'
 import type { StoredMessage } from '@craft-agent/core/types'
 import { readSessionHeader, rewriteSessionHeader, writeSessionJsonl } from '../jsonl'
 import { SessionPersistenceQueue, getHeaderMetadataSignature } from '../persistence-queue'
 import { getSessionFilePath } from '../storage'
+import { isSessionTempName } from '../recovery'
+import { publishSessionFile, sessionPublicationTestHooks } from '../session-publication'
 import type { SessionHeader, StoredSession } from '../types'
 
 // Header-only saves for sessions whose messages aren't loaded (project moves): the message lines stay
@@ -19,6 +21,7 @@ describe('session header patches', () => {
   })
 
   afterEach(() => {
+    sessionPublicationTestHooks.beforeClaim = undefined
     rmSync(root, { recursive: true, force: true })
   })
 
@@ -70,7 +73,7 @@ describe('session header patches', () => {
       expect(header.labels).toEqual(['keep'])
       expect(header.messageCount).toBe(2)
       expect(messageBytes(file)).toBe(before)
-      expect(existsSync(`${file}.header.tmp`)).toBe(false)
+      expect(readdirSync(dirname(file)).filter(isSessionTempName)).toEqual([])
     })
 
     it('reads a header longer than one read chunk', async () => {
@@ -128,7 +131,30 @@ describe('session header patches', () => {
       await expect(rewriteSessionHeader(file, { projectId: 'p' }, () => { throw new Error('refused') })).rejects.toThrow('refused')
 
       expect(readFileSync(file, 'utf-8')).toBe(original)
-      expect(existsSync(`${file}.header.tmp`)).toBe(false)
+      expect(readdirSync(dirname(file)).filter(isSessionTempName)).toEqual([])
+    })
+
+    it('rebases the header patch onto a newer published transcript', async () => {
+      const file = seedFile(stored('race', {}, 1))
+      sessionPublicationTestHooks.beforeClaim = () => {
+        sessionPublicationTestHooks.beforeClaim = undefined
+        writeSessionJsonl(file, stored('race', { isPrivate: true }, 3))
+      }
+      expect(await rewriteSessionHeader(file, { projectId: 'new' })).toBe(true)
+      expect(headerOf(file)).toMatchObject({ projectId: 'new', isPrivate: true, messageCount: 3 })
+      expect(messageBytes(file).trim().split('\n')).toHaveLength(3)
+      expect(readdirSync(dirname(file)).filter(isSessionTempName)).toEqual([])
+    })
+
+    it('refuses a conflicting synchronous publication while retaining its complete snapshot', async () => {
+      const file = seedFile(stored('busy', {}, 1))
+      await publishSessionFile(file, async () => {
+        expect(() => writeSessionJsonl(file, stored('busy', {}, 3))).toThrow('Another process is publishing')
+        expect(headerOf(file).messageCount).toBe(1)
+      })
+      const temps = readdirSync(dirname(file)).filter(isSessionTempName)
+      expect(temps).toHaveLength(1)
+      expect(headerOf(join(dirname(file), temps[0]!)).messageCount).toBe(3)
     })
   })
 

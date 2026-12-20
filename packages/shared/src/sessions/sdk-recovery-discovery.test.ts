@@ -24,6 +24,8 @@ describe('SDK recovery header discovery', () => {
     const { root, dir } = await fixture();
     await writeFile(join(dir, 'session.jsonl'), header({ isPrivate: false }));
     expect((await discover(root, 'session-1', claude)).outcome).toBe('unavailable');
+    await writeFile(join(dir, 'session.jsonl.corrupt-1-write'), header({ isPrivate: false }));
+    expect((await discover(root, 'session-1', claude)).outcome).toBe('unavailable');
     await writeFile(join(dir, 'session.jsonl.corrupt-1'), 'bad');
     expect(await discover(root, 'session-1', claude)).toMatchObject({ outcome: 'candidate', isPrivate: false, sdkCwd: dir });
   });
@@ -56,6 +58,18 @@ describe('SDK recovery header discovery', () => {
     expect(await discover(root, 'session-1', claude)).toMatchObject({ isPrivate: true });
     await writeFile(join(dir, 'session.jsonl.corrupt-1'), header({ sdkSessionId: '87654321-1234-1234-1234-123456789abc', isPrivate: false }));
     expect(await discover(root, 'session-1', claude)).toMatchObject({ isPrivate: true });
+  });
+  test('new full and header temp files contribute privacy evidence to an SDK recovery', async () => {
+    const { root, dir } = await fixture();
+    await writeFile(join(dir, 'session.jsonl'), header({ isPrivate: false }));
+    await writeFile(join(dir, 'session.jsonl.corrupt-1'), 'incomplete');
+    const full = 'session.jsonl.1234.0123456789ab.tmp';
+    const patch = 'session.jsonl.header.1234.abcdef012345.tmp';
+    await writeFile(join(dir, full), header({ isPrivate: true }));
+    expect(await discover(root, 'session-1', claude)).toMatchObject({ isPrivate: true, privacyEvidence: 'private-or-conflicting' });
+    await writeFile(join(dir, full), header({ isPrivate: false }));
+    await writeFile(join(dir, patch), header({ isPrivate: true }));
+    expect(await discover(root, 'session-1', claude)).toMatchObject({ isPrivate: true, privacyEvidence: 'private-or-conflicting' });
   });
   test('refuses symlinked headers and session directories', async () => {
     const { root, dir } = await fixture();

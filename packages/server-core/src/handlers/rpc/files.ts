@@ -16,6 +16,7 @@ import type { RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handler-deps'
 import { recordPublicUpload } from './public-attachments'
 import { logFileRead } from './file-read-log'
+import { isSessionSidecarPath } from '../file-access'
 import { requestClientOpenFileDialog } from '@craft-agent/server-core/transport'
 import {
   assertCanSeeSession,
@@ -642,7 +643,7 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
             if (name.startsWith('.') || SKIP_DIRS.has(name)) continue
 
             const relativePath = relDir ? `${relDir}/${name}` : name
-            if (isLocked(relativePath)) continue
+            if (isLocked(relativePath) || isSessionSidecarPath(join(basePath, relativePath))) continue
             const isDir = entry.isDirectory()
 
             // Queue subdirectories for next BFS level
@@ -707,6 +708,7 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
     for (const entry of raw) {
       const fullPath = join(resolved, entry.name)
       const isSymlink = entry.isSymbolicLink()
+      if (isSessionSidecarPath(fullPath) || (isSymlink && isSessionSidecarPath(canonicalPath(fullPath)))) continue
       if (lockedFolders.length && isInsideAnyFolder(canonicalPath(fullPath), lockedFolders)) continue
 
       if (entry.isDirectory()) {

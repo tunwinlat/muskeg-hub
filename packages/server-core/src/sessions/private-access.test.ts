@@ -273,6 +273,20 @@ describe('assertPathReadable', () => {
     await expect(assertPathReadable(B, join(priv, 'a.png'), source, store)).rejects.toMatchObject({ code: 'PRIVATE_LOCKED' })
   })
 
+  it('keeps persistence sidecars internal even when the committed session is public', async () => {
+    const { other, source, store } = setup()
+    writeFileSync(join(other, 'session.jsonl'), '{"id":"pub"}\n')
+    for (const name of [
+      'session.jsonl.tmp', 'session.jsonl.header.tmp', 'session.jsonl.corrupt-1',
+      'session.jsonl.1234.0123456789ab.tmp', 'session.jsonl.header.1234.0123456789ab.tmp',
+    ]) {
+      const file = join(other, name)
+      writeFileSync(file, 'synthetic interrupted snapshot')
+      await expect(assertPathReadable(A, file, source, store)).rejects.toMatchObject({ code: 'ENOENT' })
+    }
+    await assertPathReadable(A, join(other, 'b.png'), source, store)
+  })
+
   it('slides the unlock only for a read inside an unlocked private session folder', async () => {
     const { priv, other, source, store, advance } = setup()
     store.unlock('conn-a', 'ws-1')

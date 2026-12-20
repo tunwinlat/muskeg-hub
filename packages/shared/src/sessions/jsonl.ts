@@ -5,11 +5,10 @@
  * Format: Line 1 = SessionHeader, Lines 2+ = StoredMessage (one per line)
  */
 
-import { openSync, readSync, closeSync, statSync, readFileSync, createWriteStream } from 'fs';
-import type { Stats } from 'fs';
-import { open, stat, readFile, writeFile, unlink } from 'fs/promises';
+import { constants, openSync, readSync, closeSync, statSync, readFileSync } from 'fs';
+import type { BigIntStats, Stats } from 'fs';
+import { lstat, open, stat, unlink } from 'fs/promises';
 import type { FileHandle } from 'fs/promises';
-import { pipeline } from 'stream/promises';
 import { dirname } from 'path';
 import type { SessionHeader, StoredSession, StoredMessage, SessionTokenUsage } from './types.ts';
 import type { PermissionMode } from '../agent/mode-types.ts';
@@ -18,9 +17,10 @@ import { toPortablePath, expandPath, normalizePath } from '../utils/paths.ts';
 import { debug } from '../utils/debug.ts';
 import { safeJsonParse } from '../utils/files.ts';
 import { withTimeout } from '../utils/async.ts';
-import { atomicWriteFileSyncDurable, beginAtomicWrite, replaceFile, syncFile } from '../utils/atomic-replace.ts';
+import { atomicWriteFileSyncDurable, beginAtomicWrite, createAtomicTempFile, replaceFile } from '../utils/atomic-replace.ts';
 import { pickSessionFields } from './utils.ts';
 import { stripResizedBase64InPlace } from './strip-resized-base64.ts';
+import { publishSessionFile, publishSessionFileSync } from './session-publication.ts';
 
 /**
  * Per-file backstop timeout for an async session-header read. Resident 8 KiB
@@ -187,57 +187,6 @@ export function readSessionHeader(sessionFile: string): SessionHeader | null {
 }
 
 /**
- * What a session file's first line says about it, for recovery of leftover temp files.
- *  - `valid`: the first line parses as a session header (an object with a string `id`)
- *  - `invalid`: there is a first line or none, but it doesn't parse (truncated, empty, garbage)
- *  - `missing`: no such file
- *  - `unreadable`: it couldn't be read (I/O error, cloud-evicted): says nothing about its content,
- *    so callers must leave it and everything depending on it alone
- */
-export type SessionHeaderState = 'valid' | 'invalid' | 'missing' | 'unreadable';
-
-function headerStateFromLine(line: string, sessionFile: string): SessionHeaderState {
-  try {
-    const header = parseHeaderLine(line, sessionFile) as unknown;
-    return header && typeof header === 'object' && typeof (header as { id?: unknown }).id === 'string'
-      ? 'valid'
-      : 'invalid';
-  } catch {
-    return 'invalid';
-  }
-}
-
-/** Classify a session file by its header line. Reads only the first line. */
-export function inspectSessionHeaderFile(sessionFile: string): SessionHeaderState {
-  let fd: number | undefined;
-  try {
-    if (isLikelyEvicted(statSync(sessionFile))) return 'unreadable';
-    fd = openSync(sessionFile, 'r');
-    return headerStateFromLine(readFirstLineSync(fd), sessionFile);
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'unreadable';
-  } finally {
-    if (fd !== undefined) {
-      try { closeSync(fd); } catch { /* already closed */ }
-    }
-  }
-}
-
-/** Async {@link inspectSessionHeaderFile}. */
-export async function inspectSessionHeaderFileAsync(sessionFile: string): Promise<SessionHeaderState> {
-  let handle: FileHandle | undefined;
-  try {
-    if (isLikelyEvicted(await stat(sessionFile))) return 'unreadable';
-    handle = await open(sessionFile, 'r');
-    return headerStateFromLine(await readFirstLineAsync(handle), sessionFile);
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'unreadable';
-  } finally {
-    await handle?.close().catch(() => { /* already closed */ });
-  }
-}
-
-/**
  * Read full session from JSONL file.
  * Parses header and all message lines.
  */
@@ -298,7 +247,9 @@ export function writeSessionJsonl(sessionFile: string, session: StoredSession): 
   ];
 
   // Never delete the old file first: rename() replaces it in one step (see utils/atomic-replace.ts)
-  atomicWriteFileSyncDurable(sessionFile, lines.join('\n') + '\n');
+  atomicWriteFileSyncDurable(sessionFile, lines.join('\n') + '\n', {
+    mode: 0o600, modeMask: 0o600, publish: replace => publishSessionFileSync(sessionFile, replace),
+  });
 }
 
 /**
@@ -322,11 +273,18 @@ export async function rewriteSessionHeader(
   // Startup recovery leaves the temp of a write going on in this process alone
   const end = beginAtomicWrite(sessionFile);
   try {
-    return await rewriteSessionHeaderUnguarded(sessionFile, patch, beforeReplace);
+    for (let attempt = 0; ; attempt++) {
+      try { return await rewriteSessionHeaderUnguarded(sessionFile, patch, beforeReplace); }
+      catch (error) {
+        if (!(error instanceof SessionHeaderChanged) || attempt >= 2) throw error;
+      }
+    }
   } finally {
     end();
   }
 }
+
+class SessionHeaderChanged extends Error {}
 
 async function rewriteSessionHeaderUnguarded(
   sessionFile: string,
@@ -335,15 +293,18 @@ async function rewriteSessionHeaderUnguarded(
 ): Promise<boolean> {
   let handle: FileHandle;
   try {
-    handle = await open(sessionFile, 'r');
+    handle = await open(sessionFile, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   } catch (error) {
     debug('[jsonl] Failed to open session file for header rewrite:', sessionFile, error);
     return false;
   }
 
-  const tmpFile = sessionFile + '.header.tmp';
+  let tmpFile: string;
   let headerLine: string;
+  let source: BigIntStats;
   try {
+    source = await handle.stat({ bigint: true });
+    if (!source.isFile()) return false;
     const stored = await readStoredHeader(handle, sessionFile);
     if (!stored) return false;
     for (const [key, value] of Object.entries(patch)) {
@@ -351,32 +312,39 @@ async function rewriteSessionHeaderUnguarded(
       else stored.header[key] = value;
     }
     headerLine = JSON.stringify(stored.header);
-    await writeFile(tmpFile, headerLine + '\n', 'utf-8');
-    if (stored.messagesStart !== -1) {
-      // From the handle the header was read from, so the lines belong to that header even if the
-      // file is replaced meanwhile
-      await pipeline(
-        handle.createReadStream({ start: stored.messagesStart, autoClose: false }),
-        createWriteStream(tmpFile, { flags: 'a' }),
-      );
+    const temp = await createAtomicTempFile(sessionFile + '.header');
+    tmpFile = temp.path;
+    try {
+      await temp.handle.writeFile(headerLine + '\n', 'utf-8');
+      if (stored.messagesStart !== -1) {
+        // Copy from the same open file that supplied the header, even if the path was replaced.
+        for await (const chunk of handle.createReadStream({ start: stored.messagesStart, autoClose: false })) {
+          await temp.handle.writeFile(chunk);
+        }
+      }
+      await temp.handle.sync();
+    } finally {
+      await temp.handle.close();
     }
-    await syncFile(tmpFile);
-  } catch (error) {
-    await unlink(tmpFile).catch(() => { /* never written */ });
-    throw error;
   } finally {
     await handle.close().catch(() => { /* already closed */ });
   }
 
-  try {
-    beforeReplace?.(parseHeaderLine(headerLine, sessionFile));
-    await replaceFile(tmpFile, sessionFile);
-  } catch (error) {
-    // The replace never deletes the original, so the temp is only a redundant copy; startup
-    // recovery removes a stray one if this cleanup is missed
-    await unlink(tmpFile).catch(() => { /* already gone */ });
-    throw error;
-  }
+  await publishSessionFile(sessionFile, async () => {
+    try {
+      const current = await lstat(sessionFile, { bigint: true });
+      if (!current.isFile() || current.dev !== source.dev || current.ino !== source.ino
+        || current.size !== source.size || current.mtimeNs !== source.mtimeNs || current.ctimeNs !== source.ctimeNs) {
+        throw new SessionHeaderChanged('Session changed during the header patch');
+      }
+      beforeReplace?.(parseHeaderLine(headerLine, sessionFile));
+    } catch (error) {
+      // A stale or vetoed header must never become a recovery candidate.
+      await unlink(tmpFile).catch(() => {});
+      throw error;
+    }
+    await replaceFile(tmpFile, sessionFile, { mode: 0o600, modeMask: 0o600 });
+  });
   return true;
 }
 

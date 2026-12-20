@@ -3,7 +3,7 @@ import { isAbsolute, join } from 'node:path';
 import { withVerifiedReadFile } from '../agent/core/verified-read.ts';
 import { expandPath } from '../utils/paths.ts';
 import { getWorkspaceSessionsPath } from '../workspaces/storage.ts';
-import { SESSION_CORRUPT_INFIX, SESSION_FILE_NAME, SESSION_TMP_SUFFIX } from './recovery.ts';
+import { isCanonicalSessionQuarantine, isSessionQuarantineName, isSessionTempName, SESSION_FILE_NAME } from './recovery.ts';
 import { isClaudeSdkSessionId } from './sdk-transcript-file.ts';
 import { isValidSessionId } from './validation.ts';
 
@@ -59,11 +59,20 @@ export async function discoverSdkRecoveryHeader(
     const dir = join(sessions, sessionId);
     if (!(await lstat(dir)).isDirectory() || await realpath(dir) !== dir) return unavailable;
     const names = await readdir(dir);
-    const quarantines = names.filter(n => n.startsWith(SESSION_FILE_NAME + SESSION_CORRUPT_INFIX) && n.length > (SESSION_FILE_NAME + SESSION_CORRUPT_INFIX).length).sort();
+    const quarantines = names.filter(isSessionQuarantineName).sort();
+    const temporary = names.filter(isSessionTempName).sort();
     const main = await readHeader(join(dir, SESSION_FILE_NAME), sessionId);
-    if (main.state === 'unreadable' || (main.state === 'valid' && !quarantines.length)) return unavailable;
+    if (main.state === 'unreadable' || (main.state === 'valid' && !quarantines.some(isCanonicalSessionQuarantine))) return unavailable;
     const headers: HeaderRead[] = [main];
-    for (const name of [SESSION_FILE_NAME + SESSION_TMP_SUFFIX, ...quarantines]) headers.push(await readHeader(join(dir, name), sessionId));
+    for (const name of [...temporary, ...quarantines]) {
+      const header = await readHeader(join(dir, name), sessionId);
+      // A concurrent save or quarantine may have moved the privacy evidence we just enumerated.
+      if (header.state === 'missing') return unavailable;
+      headers.push(header);
+    }
+    const after = (await readdir(dir)).filter(name => isSessionTempName(name) || isSessionQuarantineName(name)).sort();
+    const before = [...temporary, ...quarantines].sort();
+    if (after.length !== before.length || after.some((name, index) => name !== before[index])) return unavailable;
     const validHeaders = headers.filter((entry): entry is { state: "valid"; header: Header } => entry.state === "valid").map(entry => entry.header);
     const bindings = new Set(validHeaders.map(header => header.sdkSessionId).filter((id): id is string => typeof id === "string" && id.length > 0));
     const connections = new Set(validHeaders.map(header => header.llmConnection).filter((value): value is string => typeof value === 'string' && value.length > 0));

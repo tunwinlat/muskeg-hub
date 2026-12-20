@@ -5,6 +5,7 @@ import { toPortablePath } from '../utils/paths.js'
 import { createSessionHeader, makeSessionPathPortable, readSessionHeader, rewriteSessionHeader } from './jsonl.js'
 import { debug } from '../utils/debug.js'
 import { atomicWriteFile } from '../utils/atomic-replace.js'
+import { publishSessionFile } from './session-publication.ts'
 
 interface PendingWrite {
   data: StoredSession
@@ -169,7 +170,9 @@ class SessionPersistenceQueue {
       const finalSignature = getHeaderMetadataSignature(header)
       this.lastWrittenHeaderSignature.set(sessionId, finalSignature)
 
-      await atomicWriteFile(filePath, lines.join('\n') + '\n')
+      await atomicWriteFile(filePath, lines.join('\n') + '\n', {
+        mode: 0o600, modeMask: 0o600, publish: replace => publishSessionFile(filePath, replace),
+      })
       debug(`[PersistenceQueue] Wrote session ${sessionId}`)
     } catch (error) {
       console.error(`[PersistenceQueue] Failed to write session ${sessionId}:`, error)
