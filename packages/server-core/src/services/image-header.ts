@@ -6,16 +6,20 @@
  * bitmap, and `nativeImage` does it on the main process.
  *
  * Supported: PNG (IHDR), JPEG (any SOFn), GIF (logical screen and every frame rectangle), WebP (VP8,
- * VP8L, VP8X), BMP (DIB header) and ISO-BMFF stills (AVIF/HEIC, the largest `ispe` property).
+ * VP8L, VP8X) and BMP (DIB header). ISO-BMFF is detected but not parsed.
  *
  * Two outcomes are different on purpose: `detectImageHeaderKind` says whether the first bytes carry a
  * known image signature, and `parseImageHeaderSize` returns `null` when it can't read the size. A
  * file with a known signature whose size can't be read must be refused by callers (a decoder may
- * still decode it, e.g. libjpeg tolerates junk between markers); only a file with no known signature
- * may be passed on as "not one of ours".
+ * still decode it, e.g. libjpeg tolerates junk between markers); unknown formats are also refused.
  */
 
 import { open, type FileHandle } from 'node:fs/promises'
+
+/** Maximum source pixels accepted by bounded previews (40 MP). */
+export const IMAGE_PREVIEW_MAX_PIXELS = 40_000_000
+const GIF_WORK_BUDGET = 100_000
+const GIF_FRAME_BUDGET = 4096
 
 /** Bytes read from the start of the file. Enough for any header and for the SOF after large EXIF/ICC blocks. */
 export const IMAGE_HEADER_READ_BYTES = 512 * 1024
@@ -81,13 +85,13 @@ function gifSize(b: Buffer): ImageHeaderSize | null {
   let frames = 0
   let width = b.readUInt16LE(6)
   let height = b.readUInt16LE(8)
-  if (width * height > 40_000_000) return { width, height }
+  if (width * height > IMAGE_PREVIEW_MAX_PIXELS) return { width, height }
   const packed = b[10]!
   let offset = 13 + (packed & 0x80 ? 3 * (1 << ((packed & 7) + 1)) : 0)
   const skipSubBlocks = (from: number): number => {
     let o = from
     while (o < b.length) {
-      if (++work > 100_000) return -1
+      if (++work > GIF_WORK_BUDGET) return -1
       const len = b[o]!
       o += 1
       if (len === 0) return o
@@ -97,19 +101,19 @@ function gifSize(b: Buffer): ImageHeaderSize | null {
     return -1
   }
   while (offset < b.length) {
-    if (++work > 100_000) return null
+    if (++work > GIF_WORK_BUDGET) return null
     const block = b[offset]!
     if (block === 0x3b) return { width, height }
     if (block === 0x21) { // extension: label, then sub-blocks
       if (offset + 2 > b.length) return null
       offset = skipSubBlocks(offset + 2)
     } else if (block === 0x2c) { // image descriptor: left, top, width, height, packed
-      if (++frames > 4096 || offset + 10 > b.length) return null
+      if (++frames > GIF_FRAME_BUDGET || offset + 10 > b.length) return null
       const w = b.readUInt16LE(offset + 5)
       const h = b.readUInt16LE(offset + 7)
       width = Math.max(width, w, b.readUInt16LE(offset + 1) + w)
       height = Math.max(height, h, b.readUInt16LE(offset + 3) + h)
-      if (width * height > 40_000_000) return { width, height }
+      if (width * height > IMAGE_PREVIEW_MAX_PIXELS) return { width, height }
       const local = b[offset + 9]!
       offset += 10 + (local & 0x80 ? 3 * (1 << ((local & 7) + 1)) : 0)
       offset = skipSubBlocks(offset + 1) // LZW minimum code size, then the data
@@ -148,28 +152,6 @@ function bmpSize(b: Buffer): ImageHeaderSize | null {
   return { width: Math.abs(b.readInt32LE(18)), height: Math.abs(b.readInt32LE(22)) } // height < 0: top-down
 }
 
-/**
- * AVIF/HEIC: the largest `ispe` (image spatial extents) box wins. A file can carry several (tiles of
- * a grid, thumbnails, a decoy before the real one). This is not a reliable bound on coded image
- * dimensions and must not authorize a preview decode. Returns `null` when traversal exceeds its budget.
- */
-function isoBmffSize(b: Buffer): ImageHeaderSize | null {
-  // box: size(4) 'ispe'(4) version+flags(4) width(4) height(4)
-  let best: ImageHeaderSize | null = null
-  let hits = 0
-  let at = b.indexOf('ispe', 0, 'latin1')
-  while (at >= 0) {
-    if (++hits > 4096) return null
-    if (at >= 4 && at + 16 <= b.length && b.readUInt32BE(at - 4) >= 20) {
-      const width = b.readUInt32BE(at + 8)
-      const height = b.readUInt32BE(at + 12)
-      if (!best || width * height > best.width * best.height) best = { width, height }
-    }
-    at = b.indexOf('ispe', at + 4, 'latin1')
-  }
-  return best
-}
-
 export type ImageHeaderKind = 'png' | 'jpeg' | 'gif' | 'webp' | 'bmp' | 'isobmff'
 
 /** The format named by the first bytes of `head`, or `null` when they carry no known image signature. */
@@ -192,7 +174,6 @@ export function parseImageHeaderSize(head: Buffer): ImageHeaderSize | null {
     case 'gif': size = gifSize(head); break
     case 'webp': size = webpSize(head); break
     case 'bmp': size = bmpSize(head); break
-    case 'isobmff': size = isoBmffSize(head); break
     default: break
   }
   return size && size.width > 0 && size.height > 0 ? size : null

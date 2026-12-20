@@ -12,7 +12,7 @@
  *    Re-encoding would cost time and could grow it, and a GIF keeps its animation.
  *  - Source cannot carry transparency (JPEG, or a PNG without an alpha channel or tRNS chunk): JPEG,
  *    quality 80. A photo or screenshot is several times smaller than as PNG.
- *  - Anything else (PNG with alpha, GIF, WebP, AVIF, BMP, ...): PNG, so transparency is kept. We
+ *  - Anything else supported (PNG with alpha, GIF, WebP, BMP): PNG, so transparency is kept. We
  *    can't tell that an RGBA PNG is fully opaque without decoding its pixels, so such screenshots
  *    stay PNG; they are still resized.
  *  - When the source already fits and is a PNG/JPEG/GIF/WebP, the original bytes win if they are not
@@ -24,7 +24,8 @@
 import { readFile, stat, type FileHandle } from 'node:fs/promises'
 import { CodedError, type ImagePreviewResult } from '@craft-agent/shared/protocol'
 import type { ImageProcessor } from '../runtime/platform'
-import { detectImageHeaderKind, readImageHeader } from './image-header'
+import { IMAGE_PREVIEW_MAX_PIXELS, readImageHeader } from './image-header'
+export { IMAGE_PREVIEW_MAX_PIXELS } from './image-header'
 
 export const IMAGE_PREVIEW_DEFAULT_SIZE = 720
 export const IMAGE_PREVIEW_MIN_SIZE = 64
@@ -34,14 +35,6 @@ export const IMAGE_PREVIEW_JPEG_QUALITY = 80
 const PASS_THROUGH_MAX_BYTES = 128 * 1024
 /** A preview decodes the whole source, so refuse files that could exhaust memory. */
 export const IMAGE_PREVIEW_MAX_SOURCE_BYTES = 64 * 1024 * 1024
-
-/**
- * Sources with more pixels than this are refused before any decode (`IMAGE_TOO_LARGE`).
- * 40 MP covers every phone/camera photo (12-50 MP is common, 48 MP+ modes are rare), 8K screenshots
- * (33 MP) and 6000x6000 renders, and keeps a decode near ~0.2-0.5 s and ~160 MB of RGBA. The
- * measured abuse case, a 1 MB 16000x16000 PNG (256 MP), costs ~13 s of CPU; 8000x8000 (64 MP) ~3.8 s.
- */
-export const IMAGE_PREVIEW_MAX_PIXELS = 40_000_000
 
 /** The only preview sizes the server builds, so a client can't vary `maxSize` to miss the cache every time. */
 export const IMAGE_PREVIEW_SIZE_STEPS = [64, 256, 720, 1280] as const
@@ -67,29 +60,14 @@ export function clampImagePreviewSize(maxSize: unknown): number {
   return IMAGE_PREVIEW_SIZE_STEPS.find((step) => step >= wanted) ?? IMAGE_PREVIEW_MAX_SIZE
 }
 
-/**
- * Refuse an image whose header says it has more than `IMAGE_PREVIEW_MAX_PIXELS`, before anything
- * decodes it. Throws `IMAGE_TOO_LARGE`; a file with no recognisable header throws "Not a valid image"
- * (fail closed: dimensions we can't read cheaply can't be bounded).
- *
- * `allowUnknown` lets a file through (returns `null`) ONLY when its first bytes carry no known image
- * signature at all. Public preview handlers do not enable it. A file that
- * claims PNG/JPEG/GIF/WebP/BMP/AVIF/HEIC but whose size can't be read is still refused: decoders are
- * more forgiving than our parsers (libjpeg skips junk between markers), so "can't parse" must not
- * mean "can't be a bomb". ISO-BMFF previews, including AVIF and HEIC, are refused because their
- * container dimensions alone do not bound the coded image.
- */
-export async function assertImagePixelsWithinLimit(source: string | FileHandle | Buffer, opts: { allowUnknown: true }): Promise<{ width: number; height: number } | null>
-export async function assertImagePixelsWithinLimit(source: string | FileHandle | Buffer, opts?: { allowUnknown?: boolean }): Promise<{ width: number; height: number }>
-export async function assertImagePixelsWithinLimit(source: string | FileHandle | Buffer, opts?: { allowUnknown?: boolean }): Promise<{ width: number; height: number } | null> {
-  // Container properties do not bound the coded image. Refuse before scanning or decoding.
-  if (Buffer.isBuffer(source) && detectImageHeaderKind(source) === 'isobmff') throw new Error('Unsupported image format for preview')
-  const { kind, size } = await readImageHeader(source)
-  if (kind === 'isobmff') throw new Error('Unsupported image format for preview')
-  if (!size) {
-    if (opts?.allowUnknown && kind === null) return null
-    throw new Error('Not a valid image')
-  }
+/** Refuse formats whose dimensions cannot be safely bounded before decoding. */
+export const IMAGE_PREVIEW_UNSUPPORTED_CODE = 'IMAGE_PREVIEW_UNSUPPORTED'
+export function isImagePreviewUnsupportedError(error: unknown): boolean {
+  return (error as { code?: unknown } | null)?.code === IMAGE_PREVIEW_UNSUPPORTED_CODE
+}
+export async function assertImagePixelsWithinLimit(source: string | FileHandle | Buffer): Promise<{ width: number; height: number }> {
+  const { size } = await readImageHeader(source)
+  if (!size) throw new CodedError(IMAGE_PREVIEW_UNSUPPORTED_CODE, `${IMAGE_PREVIEW_UNSUPPORTED_CODE}: Not a valid image; Unsupported image format for preview`)
   if (size.width * size.height > IMAGE_PREVIEW_MAX_PIXELS) throw imageTooLargeError()
   return size
 }

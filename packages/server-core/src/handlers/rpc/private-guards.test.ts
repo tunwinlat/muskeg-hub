@@ -20,6 +20,8 @@ import { registerSettingsHandlers } from './settings'
 import { registerServerHandlers } from './server'
 import { registerPrWatchHandlers } from './pr-watch'
 
+const tinyPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAADElEQVQImWP4//8/AAX+Av5Y8msOAAAAAElFTkSuQmCC', 'base64')
+
 const root = mkdtempSync(join(tmpdir(), 'private-guards-'))
 afterAll(() => rmSync(root, { recursive: true, force: true }))
 
@@ -336,7 +338,7 @@ describe('other session reads', () => {
   it('previews: a locked connection is refused even when an unlocked one just cached the same file (guard before cache)', async () => {
     const { call, locked, imageCalls, sessions, advance } = unlockedHarness()
     const pic = join(sessions.get('priv')!.sessionFolderPath as string, 'pic.png')
-    writeFileSync(pic, 'png-bytes')
+    writeFileSync(pic, tinyPng)
     const preview = await call(UNLOCKED, RPC_CHANNELS.file.READ_PREVIEW_DATA_URL, pic, 64)
     expect(preview).toBe(`data:image/png;base64,${Buffer.from('PIXELS').toString('base64')}`)
     expect(await call(UNLOCKED, RPC_CHANNELS.file.READ_PREVIEW_DATA_URL, pic, 64)).toBe(preview)
@@ -373,7 +375,7 @@ describe('other session reads', () => {
     const { call, locked, debugLogs, sessions } = unlockedHarness()
     const folderPath = sessions.get('priv')!.sessionFolderPath as string
     const pic = join(folderPath, 'pic.png')
-    writeFileSync(pic, 'png-bytes')
+    writeFileSync(pic, tinyPng)
 
     await locked(call(LOCKED, RPC_CHANNELS.file.READ_DATA_URL, pic))
     await locked(call(LOCKED, RPC_CHANNELS.file.READ_PREVIEW_DATA_URL, pic, 64))
@@ -395,7 +397,7 @@ describe('other session reads', () => {
     const logged = JSON.stringify(debugLogs)
     expect(logged).not.toContain(folderPath)
     expect(logged).not.toContain('png-bytes')
-    expect(logged).not.toContain(Buffer.from('png-bytes').toString('base64'))
+    expect(logged).not.toContain(tinyPng.toString('base64'))
   })
 
   it('file read debug log never contains the file name, and repeat reads of one file share an id (#104)', async () => {
@@ -403,8 +405,8 @@ describe('other session reads', () => {
     const folderPath = sessions.get('priv')!.sessionFolderPath as string
     const secretName = 'c0ffee00-1111-2222-3333-444455556666_Holiday Album Scan.png'
     const other = 'other-image.png'
-    writeFileSync(join(folderPath, secretName), 'png-bytes')
-    writeFileSync(join(folderPath, other), 'png-bytes')
+    writeFileSync(join(folderPath, secretName), tinyPng)
+    writeFileSync(join(folderPath, other), tinyPng)
 
     await call(UNLOCKED, RPC_CHANNELS.file.READ_DATA_URL, join(folderPath, secretName))
     await call(UNLOCKED, RPC_CHANNELS.file.READ_DATA_URL, join(folderPath, secretName))
@@ -644,8 +646,8 @@ describe('session file previews', () => {
     const privateDir = h.sessions.get('priv')!.sessionFolderPath as string
     const otherDir = join(root, 'other-workspace', 'sessions', 'other')
     mkdirSync(otherDir, { recursive: true })
-    writeFileSync(join(privateDir, 'redirect-private.png'), 'image')
-    writeFileSync(join(otherDir, 'redirect-other.png'), 'image')
+    writeFileSync(join(privateDir, 'redirect-private.png'), tinyPng)
+    writeFileSync(join(otherDir, 'redirect-other.png'), tinyPng)
     for (const [id, target, name] of [['redirect-private', privateDir, 'redirect-private.png'], ['redirect-other', otherDir, 'redirect-other.png']]) {
       const path = join(root, 'sessions', id)
       symlinkSync(target, path, 'dir')
@@ -661,7 +663,7 @@ describe('session file previews', () => {
     symlinkSync(join(root, 'sessions'), join(workspaceRoot, 'sessions'), 'dir')
     workspaceSpy.mockReturnValue({ id: 'ws', name: 'W', slug: 'w', rootPath: workspaceRoot, createdAt: 0 })
     h.sessions.get('pub')!.sessionFolderPath = join(workspaceRoot, 'sessions', 'pub')
-    writeFileSync(join(root, 'sessions', 'pub', 'redirected-ancestor.png'), 'image')
+    writeFileSync(join(root, 'sessions', 'pub', 'redirected-ancestor.png'), tinyPng)
     await expect(h.call(LOCKED, RPC_CHANNELS.sessions.READ_FILE_PREVIEW, 'pub', 'redirected-ancestor.png')).rejects.toThrow('File not found')
   })
 
@@ -669,9 +671,9 @@ describe('session file previews', () => {
     const h = harness()
     const privateDir = h.sessions.get('priv')!.sessionFolderPath as string
     const publicDir = h.sessions.get('pub')!.sessionFolderPath as string
-    writeFileSync(join(privateDir, 'hard-source.png'), 'image')
+    writeFileSync(join(privateDir, 'hard-source.png'), tinyPng)
     linkSync(join(privateDir, 'hard-source.png'), join(publicDir, 'hard-link.png'))
-    writeFileSync(join(publicDir, 'single-link.png'), 'image')
+    writeFileSync(join(publicDir, 'single-link.png'), tinyPng)
     await expect(h.call(LOCKED, RPC_CHANNELS.sessions.READ_FILE_PREVIEW, 'pub', 'hard-link.png')).rejects.toThrow('File not found')
     expect(await h.call(LOCKED, RPC_CHANNELS.sessions.READ_FILE_PREVIEW, 'pub', 'single-link.png')).toBe('data:image/png;base64,UElYRUxT')
   })
@@ -686,7 +688,7 @@ describe('session file previews', () => {
       const id = mode === 'relock' ? 'priv' : 'pub'
       const client = mode === 'relock' ? UNLOCKED : LOCKED
       if (mode === 'relock') h.store.unlock(client, 'ws')
-      writeFileSync(join(h.sessions.get(id)!.sessionFolderPath as string, `deferred-${mode}.png`), 'image')
+      writeFileSync(join(h.sessions.get(id)!.sessionFolderPath as string, `deferred-${mode}.png`), tinyPng)
       const result = h.call(client, RPC_CHANNELS.sessions.READ_FILE_PREVIEW, id, `deferred-${mode}.png`)
       await rendering
       if (mode === 'relock') h.store.lock(client, 'ws')
@@ -702,7 +704,7 @@ describe('session file previews', () => {
     const h = harness(undefined, async () => { rendered = true; return Buffer.from('PIXELS') })
     h.store.unlock(UNLOCKED, 'ws')
     const imagePath = join(h.sessions.get('priv')!.sessionFolderPath as string, 'relock-on-close.png')
-    writeFileSync(imagePath, 'image')
+    writeFileSync(imagePath, tinyPng)
     const sample = await open(imagePath, 'r')
     const handlePrototype = Object.getPrototypeOf(sample)
     const close = handlePrototype.close
@@ -723,7 +725,7 @@ describe('session file previews', () => {
   })
   it('returns the same locked error for an existing and a missing file', async () => {
     const h = harness()
-    writeFileSync(join(h.sessions.get('priv')!.sessionFolderPath as string, 'locked.png'), 'image')
+    writeFileSync(join(h.sessions.get('priv')!.sessionFolderPath as string, 'locked.png'), tinyPng)
     const error = (name: string) => h.call(LOCKED, RPC_CHANNELS.sessions.READ_FILE_PREVIEW, 'priv', name).then(() => null, e => e as Error)
     const existing = await error('locked.png')
     const missing = await error('missing.png')
@@ -735,7 +737,7 @@ describe('session file previews', () => {
 
   it('refuses a previously unlocked client after relocking, with the cache warm', async () => {
     const h = unlockedHarness()
-    writeFileSync(join(h.sessions.get('priv')!.sessionFolderPath as string, 'relock.png'), 'image')
+    writeFileSync(join(h.sessions.get('priv')!.sessionFolderPath as string, 'relock.png'), tinyPng)
     const preview = () => h.call(UNLOCKED, RPC_CHANNELS.sessions.READ_FILE_PREVIEW, 'priv', 'relock.png')
     expect(await preview()).toBe('data:image/png;base64,UElYRUxT')
     h.store.lock(UNLOCKED, 'ws')
@@ -745,7 +747,7 @@ describe('session file previews', () => {
   it('refuses absolute paths, backslashes and drive-letter paths', async () => {
     const h = unlockedHarness()
     const dir = h.sessions.get('priv')!.sessionFolderPath as string
-    writeFileSync(join(dir, 'absolute.png'), 'image')
+    writeFileSync(join(dir, 'absolute.png'), tinyPng)
     for (const path of [join(dir, 'absolute.png'), 'folder\\image.png', 'C:image.png']) {
       await expect(h.call(UNLOCKED, RPC_CHANNELS.sessions.READ_FILE_PREVIEW, 'priv', path)).rejects.toThrow('File not found')
     }
@@ -755,15 +757,25 @@ describe('session file previews', () => {
     const h = unlockedHarness()
     const home = join(root, 'fake-home')
     mkdirSync(home, { recursive: true })
-    writeFileSync(join(home, 'outside.png'), 'image')
+    writeFileSync(join(home, 'outside.png'), tinyPng)
     const dir = h.sessions.get('priv')!.sessionFolderPath as string
     symlinkSync(home, join(dir, 'outside-dir'), 'dir')
     await expect(h.call(UNLOCKED, RPC_CHANNELS.sessions.READ_FILE_PREVIEW, 'priv', 'outside-dir/outside.png')).rejects.toThrow('File not found')
   })
 
+  it('refuses an unsupported session preview before either processor method', async () => {
+    let metadataCalls = 0
+    const h = harness(async () => { metadataCalls++; return { width: 1, height: 1 } })
+    const path = join(h.sessions.get('pub')!.sessionFolderPath as string, 'unsupported.bin')
+    writeFileSync(path, 'not an image')
+    await expect(h.call(LOCKED, RPC_CHANNELS.sessions.READ_FILE_PREVIEW, 'pub', 'unsupported.bin')).rejects.toThrow('File not found')
+    expect(metadataCalls).toBe(0)
+    expect(h.imageCalls).toHaveLength(0)
+  })
+
   it('lets a locked client preview a public session file', async () => {
     const h = harness()
-    writeFileSync(join(h.sessions.get('pub')!.sessionFolderPath as string, 'public.png'), 'image')
+    writeFileSync(join(h.sessions.get('pub')!.sessionFolderPath as string, 'public.png'), tinyPng)
     expect(await h.call(LOCKED, RPC_CHANNELS.sessions.READ_FILE_PREVIEW, 'pub', 'public.png')).toBe('data:image/png;base64,UElYRUxT')
   })
 
@@ -771,7 +783,7 @@ describe('session file previews', () => {
     const h = unlockedHarness()
     const dir = h.sessions.get('priv')!.sessionFolderPath as string
     mkdirSync(join(dir, 'nested'), { recursive: true })
-    writeFileSync(join(dir, 'nested', 'image.png'), 'image')
+    writeFileSync(join(dir, 'nested', 'image.png'), tinyPng)
     const files = await h.call(UNLOCKED, RPC_CHANNELS.sessions.GET_FILES, 'priv') as Array<{ name: string; children?: Array<{ name: string; relativePath: string }> }>
     expect(files.find(f => f.name === 'nested')?.children?.find(f => f.name === 'image.png')?.relativePath).toBe('nested/image.png')
   })
@@ -779,7 +791,7 @@ describe('session file previews', () => {
   it('enforces session, workspace, private lock and path boundaries even on a cache hit', async () => {
     const h = unlockedHarness()
     const dir = h.sessions.get('priv')!.sessionFolderPath as string
-    writeFileSync(join(dir, 'image.png'), 'image')
+    writeFileSync(join(dir, 'image.png'), tinyPng)
     symlinkSync(join(root, 'sessions', 'pub', 'notes.md'), join(dir, 'escape.png'))
     const rpc = RPC_CHANNELS.sessions.READ_FILE_PREVIEW
     const preview = await h.call(UNLOCKED, rpc, 'priv', 'image.png')

@@ -148,7 +148,7 @@ describe('file:readImagePreview handler', () => {
   it('fails cleanly for a file that is not an image, a directory and a missing file', async () => {
     const text = join(dir, 'notes.txt')
     writeFileSync(text, 'hello')
-    await expect(call(text)).rejects.toThrow('Failed to read image preview: Not a valid image')
+    await expect(call(text)).rejects.toThrow('IMAGE_PREVIEW_UNSUPPORTED: Not a valid image')
     await expect(call(dir)).rejects.toThrow('Failed to read image preview')
     await expect(call(join(dir, 'nope.png'))).rejects.toThrow('Failed to read image preview')
   })
@@ -198,10 +198,20 @@ describe('crafted files whose header understates their size', () => {
   })
 
   for (const [channel, invoke] of channels) {
+    it(`${channel}: refuses a normal AVIF before processing`, async () => {
+      const before = [metadataCalls, processCalls.length]
+      const path = join(dir, `${channel.replace(':', '-')}-normal.avif`)
+      writeFileSync(path, await sharp({ create: { width: 2, height: 2, channels: 3, background: 'white' } }).avif({ effort: 0 }).toBuffer())
+      const error = await failure(invoke(path))
+      expect(error).not.toBeNull()
+      if (channel === 'file:readImagePreview') expect(error?.code).toBe('IMAGE_PREVIEW_UNSUPPORTED')
+      expect([metadataCalls, processCalls.length]).toEqual(before)
+    })
     it(`${channel}: refuses ICO and TIFF before reaching the processor`, async () => {
       const before = [metadataCalls, processCalls.length]
       for (const [name, bytes] of [
         ['icon.ico', Buffer.from([0, 0, 1, 0, 1, 0, 1, 1, 0, 0, 1, 0, 32, 0, 4, 0, 0, 0, 22, 0, 0, 0, 0, 0, 0, 0])],
+        ['header-only.ico', Buffer.concat([Buffer.from([0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 1, 0, 32, 0, 24, 0, 0, 0, 22, 0, 0, 0]), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0x40, 0, 0, 0, 0x40, 0])])],
         ['image.tiff', Buffer.from([0x49, 0x49, 0x2a, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0])],
       ] as const) {
         const path = join(dir, `${channel.replace(':', '-')}-${name}`)

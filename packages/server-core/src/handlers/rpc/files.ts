@@ -9,7 +9,7 @@ import type { StoredAttachment } from '@craft-agent/core/types'
 import { readFileAttachment, validateImageForClaudeAPI, IMAGE_LIMITS } from '@craft-agent/shared/utils'
 import { getSessionAttachmentsPath, validateSessionId } from '@craft-agent/shared/sessions'
 import { getWorkspaceByNameOrId } from '@craft-agent/shared/config'
-import { resizeImageForAPI, inspectImageBuffer, isHeicMime, isHeicBuffer, decodeHeicToJpeg, thumbnailCache, buildImagePreview, clampImagePreviewSize, assertImagePixelsWithinLimit, assertDimensionsWithinLimit, readImageBytesWithinLimit, isImageTooLargeError } from '@craft-agent/server-core/services'
+import { resizeImageForAPI, inspectImageBuffer, isHeicMime, isHeicBuffer, decodeHeicToJpeg, thumbnailCache, buildImagePreview, clampImagePreviewSize, assertImagePixelsWithinLimit, assertDimensionsWithinLimit, readImageBytesWithinLimit, isImageTooLargeError, isImagePreviewUnsupportedError } from '@craft-agent/server-core/services'
 import { sanitizeFilename, withValidatedFile, getWorkspaceAllowedDirs } from '@craft-agent/server-core/handlers'
 import { MarkItDown } from 'markitdown-js'
 import type { RpcServer } from '@craft-agent/server-core/transport'
@@ -36,10 +36,10 @@ export async function renderFilePreview(file: import('@craft-agent/shared/agent/
     const source = await readImageBytesWithinLimit(file.handle)
     await assertImagePixelsWithinLimit(source)
     const processor = imageProcessor
-    if (processor.metadataIsHeaderOnly && !isHeicBuffer(source)) {
-      // The header can understate (GIF frame past its screen, AVIF decoy `ispe`): ask the decoder's own
+    if (processor.metadataIsHeaderOnly) {
+      // The header can understate (GIF frame past its screen): ask the decoder's own
       // size, which doesn't decode pixels here. Skipped where getMetadata would itself decode (Electron's
-      // nativeImage, HEIC): there the header gate above is the only protection.
+      // nativeImage): there the header gate above is the only protection.
       const meta = await processor.getMetadata(source)
       if (meta) assertDimensionsWithinLimit(meta)
     }
@@ -187,6 +187,7 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
     } catch (error) {
       if (isPrivateLockedError(error)) throw error
       // Over the pixel cap: an expected refusal, rethrown with its code. Log the extension, never the path.
+      if (isImagePreviewUnsupportedError(error)) throw error
       if (isImageTooLargeError(error)) {
         deps.platform.logger.warn('readImagePreview refused: IMAGE_TOO_LARGE', pathExtension(path))
         throw error

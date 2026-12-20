@@ -176,6 +176,14 @@ describe('file-loaders', () => {
       expect(reported).toBe(1)
     })
 
+    for (const error of [Object.assign(new Error('refused'), { code: 'IMAGE_PREVIEW_UNSUPPORTED' }), new Error('IMAGE_PREVIEW_UNSUPPORTED: refused')]) {
+      it(`does not fall back after unsupported preview refusal: ${error.message}`, async () => {
+        previewFailWith = error
+        await expect(loadInlineImage('unsupported.avif')).rejects.toBe(error)
+        expect(calls).toEqual(['inline:720:unsupported.avif'])
+      })
+    }
+
     it('IMAGE_TOO_LARGE (by code) yields a placeholder result and never reads the full-size image', async () => {
       previewFailWith = Object.assign(new Error('too big'), { code: 'IMAGE_TOO_LARGE' })
       const image = await loadInlineImage('/s/huge.png')
