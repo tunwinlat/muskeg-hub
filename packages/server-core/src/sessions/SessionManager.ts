@@ -164,7 +164,7 @@ import { canInspectSession } from './session-access'
 import { loadProjectById, loadWorkspaceProjects, type LoadedProject } from '@craft-agent/shared/projects'
 import { currentProtectedReadPaths } from '@craft-agent/shared/agent/core/current-protected-paths'
 import { resolveConfigDir } from '@craft-agent/shared/config/paths'
-import { readRecoveryOwnership } from './sdk-recovery-ownership.ts'
+import { readRecoveryOwnership, writeRecoveryOwnership } from './sdk-recovery-ownership.ts'
 import { homedir as osHomedir } from 'node:os'
 import { runGit } from '../services/git'
 import { addTurnUsage, branchStartTotals, type BranchParent } from './turn-usage'
@@ -1496,6 +1496,9 @@ export function canSteerTextPayload(
 }
 
 export class SessionManager implements ISessionManager {
+  // Retain settled failures as well as pending writes for privacy transitions.
+  private recoveryOwnershipWrites = new Map<string, Promise<void>>()
+
   private sessions: Map<string, ManagedSession> = new Map()
   private pendingPrivateWrites = new WeakSet<ManagedSession>()
   /** Whether Private is on per workspace root, valid while config.json's file identity is unchanged (see privateSessionsEnabled). */
@@ -5198,6 +5201,13 @@ export class SessionManager implements ISessionManager {
         session: sessionConfig,
         getPrivateToolFolders: () => this.getPrivateToolFolders(managed.id),
         onSdkSessionIdUpdate,
+        onFreshClaudeSession: async ({ sdkSessionId, sdkCwd }) => {
+          if (managed.sdkSessionId || managed.branchFromSdkSessionId) return
+          const write = writeRecoveryOwnership({ workspaceRoot: managed.workspace.rootPath, sessionId: managed.id, sdkCwd, sdkSessionId, isPrivate: managed.isPrivate === true })
+          this.recoveryOwnershipWrites.set(managed.id, write)
+          // Capture is best effort; retain the rejected promise for the privacy transition.
+          try { await write } catch { /* recovery remains unavailable */ }
+        },
         onSdkSessionIdCleared,
         onBranchForkInvalidated,
         getRecoveryMessages,
@@ -13356,7 +13366,6 @@ export class SessionManager implements ISessionManager {
    */
   private async discoverRecovery(workspaceRoot: string, id: string) {
     const ownership = await readRecoveryOwnership(workspaceRoot, id)
-    if (!ownership) return { outcome: 'unavailable' } as const
     const candidate = await discoverSdkRecoveryHeader(workspaceRoot, id, header => {
       if (typeof header.llmConnection !== 'string') return 'unknown'
       const connection = getLlmConnection(header.llmConnection)
@@ -13365,7 +13374,8 @@ export class SessionManager implements ISessionManager {
       if (connection.providerType === 'pi' || connection.providerType === 'pi_compat' || connection.providerType === 'codex') return 'other'
       return 'unknown'
     })
-    if (candidate.outcome !== 'candidate') return { outcome: 'unavailable' } as const
+    if (candidate.outcome === 'unsupported-backend') return { ...candidate, isPrivate: candidate.isPrivate || ownership?.isPrivate === true }
+    if (!ownership || candidate.outcome !== 'candidate') return { outcome: 'unavailable' } as const
     try {
       const { realpath } = await import('node:fs/promises')
       if (candidate.sdkSessionId !== ownership.sdkSessionId || await realpath(candidate.sdkCwd) !== ownership.sdkCwd) return { outcome: 'unavailable' } as const
