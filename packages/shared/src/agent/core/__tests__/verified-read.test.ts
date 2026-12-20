@@ -1,10 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { linkSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
+import { chmodSync, lstatSync, linkSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { atomicWriteFileSync } from '../../../utils/files.ts';
 import {
-  isKnownProtectedIdentity, noteProtectedIdentity, resetProtectedIdentitiesForTests,
+  enableProtectedIdentityHistory, isKnownProtectedIdentity, noteProtectedIdentity, PROTECTED_IDENTITY_DIRECTORY, recordReplacedProtectedFile, resetProtectedIdentitiesForTests,
 } from '../../../utils/protected-identities.ts';
 import { PROTECTED_HARDLINK_DENIED, withVerifiedReadFile } from '../verified-read.ts';
 
@@ -45,6 +46,85 @@ describe('withVerifiedReadFile', () => {
   const text = ({ handle }: { handle: { readFile(encoding: 'utf-8'): Promise<string> } }) => handle.readFile('utf-8');
 
   describe('hardlinks (#154)', () => {
+    it('refuses links to nested protected files', async () => {
+      const nested = join(config, 'codex', 'nested', 'deeper');
+      mkdirSync(nested, { recursive: true });
+      writeFileSync(join(nested, 'secret'), 'fixture');
+      const alias = join(project, 'nested-alias');
+      linkSync(join(nested, 'secret'), alias);
+      await expect(withVerifiedReadFile(alias, text)).rejects.toThrow(PROTECTED_HARDLINK_DENIED);
+    });
+
+    it('does not walk a nested symlink into a readable directory', async () => {
+      symlinkSync(project, join(config, 'codex', 'external'));
+      const alias = join(project, 'ordinary-alias');
+      linkSync(ordinary, alias);
+      await expect(withVerifiedReadFile(alias, text)).resolves.toBe('public notes');
+    });
+
+    it('checks known config and systemd credential names before a capped walk and warns once', async () => {
+      for (let i = 0; i < 4100; i++) writeFileSync(join(config, `aaa-item-${i}`), 'fixture');
+      const alias = join(project, 'known-alias');
+      linkSync(join(config, 'credentials.enc'), alias);
+      const credentialDir = join(root, 'systemd');
+      mkdirSync(credentialDir);
+      const credential = join(credentialDir, 'CRAFT_WEBUI_SESSION_SECRET');
+      writeFileSync(credential, 'synthetic credential');
+      const priorCredentialDir = process.env.CREDENTIALS_DIRECTORY;
+      process.env.CREDENTIALS_DIRECTORY = credentialDir;
+      const credentialAlias = join(project, 'credential-alias');
+      linkSync(credential, credentialAlias);
+      const warn = spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        await expect(withVerifiedReadFile(alias, text)).rejects.toThrow(PROTECTED_HARDLINK_DENIED);
+        expect(warn).toHaveBeenCalled();
+        expect(String(warn.mock.calls[0]?.[0])).not.toContain(root);
+        await expect(withVerifiedReadFile(credentialAlias, text)).rejects.toThrow(PROTECTED_HARDLINK_DENIED);
+        expect(warn).toHaveBeenCalledTimes(1);
+      } finally {
+        warn.mockRestore();
+        if (priorCredentialDir === undefined) delete process.env.CREDENTIALS_DIRECTORY;
+        else process.env.CREDENTIALS_DIRECTORY = priorCredentialDir;
+      }
+    });
+    it('retains a singly linked identity across fresh processes', async () => {
+      const alias = join(project, 'old-fixture');
+      const original = join(config, 'config.json');
+      // Separate true birth time from ctime on filesystems that expose both.
+      await Bun.sleep(25);
+      chmodSync(original, 0o600);
+      const before = lstatSync(original, { bigint: true });
+      expect(before.nlink).toBe(1n);
+      const probe = (path?: string) => spawnSync(process.execPath, [
+        'run', join(import.meta.dir, 'fixtures', 'protected-identity-probe.ts'), ...(path ? [path] : []),
+      ], { env: { ...process.env, HOME: root, USERPROFILE: root, CRAFT_CONFIG_DIR: config }, encoding: 'utf8' });
+      const primed = probe();
+      expect(primed.stderr).toBe('');
+      expect(primed.status).toBe(0);
+      if (before.birthtimeNs !== 0n && before.birthtimeNs !== before.ctimeNs) {
+        const identityDir = join(config, PROTECTED_IDENTITY_DIRECTORY, `${before.dev}_${before.ino}`);
+        expect(lstatSync(join(identityDir, String(before.birthtimeNs))).size).toBe(0);
+      }
+      linkSync(original, alias);
+      const next = join(config, 'replacement');
+      writeFileSync(next, 'synthetic replacement');
+      renameSync(next, original);
+      const after = lstatSync(alias, { bigint: true });
+      if (after.birthtimeNs !== 0n && after.birthtimeNs !== after.ctimeNs
+        && before.birthtimeNs !== 0n && before.birthtimeNs !== before.ctimeNs) {
+        expect(after.birthtimeNs).toBe(before.birthtimeNs);
+      }
+      const restarted = probe(alias);
+      expect(restarted.stderr).toBe('');
+      expect(restarted.status).toBe(0);
+      expect(restarted.stdout.trim()).toBe(PROTECTED_HARDLINK_DENIED);
+    });
+
+    it('rejects a symlink in place of the history directory', () => {
+      symlinkSync(project, join(config, PROTECTED_IDENTITY_DIRECTORY), 'dir');
+      expect(enableProtectedIdentityHistory).toThrow();
+    });
+
     it.each([
       ['config.json', ['config.json']],
       ['credentials.enc', ['credentials.enc']],
@@ -101,6 +181,19 @@ describe('withVerifiedReadFile', () => {
       await expect(withVerifiedReadFile(alias, text)).rejects.toThrow(PROTECTED_HARDLINK_DENIED);
     });
 
+    it('records the new generation at a resolved credential path outside the config dir', () => {
+      enableProtectedIdentityHistory();
+      const target = join(config, 'credentials.enc');
+      const actualPath = join(root, 'credential-store');
+      writeFileSync(actualPath, 'new synthetic credentials');
+      renameSync(target, join(config, 'old-credential-fixture'));
+      symlinkSync(actualPath, target, 'file');
+      recordReplacedProtectedFile(target, { actualPath, afterReplace: true });
+      resetProtectedIdentitiesForTests();
+      enableProtectedIdentityHistory();
+      expect(isKnownProtectedIdentity(lstatSync(actualPath, { bigint: true }))).toBe(true);
+    });
+
     it('does not record the old inode of a protected file nothing else links to', async () => {
       atomicWriteFileSync(join(config, 'config.json'), '{"fixture":"rotated-1"}', { mode: 0o600 });
       atomicWriteFileSync(join(config, 'config.json'), '{"fixture":"rotated-2"}', { mode: 0o600 });
@@ -119,8 +212,15 @@ describe('withVerifiedReadFile', () => {
   });
 
   describe('protected identity set', () => {
-    const stats = (over: Partial<{ dev: bigint; ino: bigint; nlink: bigint; birthtimeNs: bigint }>) =>
-      ({ dev: 1n, ino: 7n, nlink: 2n, birthtimeNs: 100n, ...over }) as never;
+    const stats = (over: Partial<{ dev: bigint; ino: bigint; nlink: bigint; birthtimeNs: bigint; ctimeNs: bigint }>) =>
+      ({ dev: 1n, ino: 7n, nlink: 2n, birthtimeNs: 100n, ctimeNs: 200n, ...over }) as never;
+
+    it('conservatively handles mutable ctime substituted for birth time on either side', () => {
+      noteProtectedIdentity(stats({ ino: 10n, birthtimeNs: 100n, ctimeNs: 100n }));
+      expect(isKnownProtectedIdentity(stats({ ino: 10n, birthtimeNs: 200n, ctimeNs: 200n }))).toBe(true);
+      noteProtectedIdentity(stats({ ino: 11n, birthtimeNs: 100n, ctimeNs: 200n }));
+      expect(isKnownProtectedIdentity(stats({ ino: 11n, birthtimeNs: 300n, ctimeNs: 300n }))).toBe(true);
+    });
 
     it('only remembers inodes with another name', () => {
       noteProtectedIdentity(stats({ ino: 7n, nlink: 1n }));
@@ -136,6 +236,18 @@ describe('withVerifiedReadFile', () => {
       expect(isKnownProtectedIdentity(stats({ ino: 9n, dev: 2n, birthtimeNs: 100n }))).toBe(false);
       // A file system without birth times falls back to the inode number
       expect(isKnownProtectedIdentity(stats({ ino: 9n, birthtimeNs: 0n }))).toBe(true);
+    });
+
+    it('keeps distinct durable birth values and matches the unavailable value conservatively', () => {
+      enableProtectedIdentityHistory();
+      noteProtectedIdentity(stats({ nlink: 1n }));
+      noteProtectedIdentity(stats({ nlink: 1n, birthtimeNs: 400n }));
+      resetProtectedIdentitiesForTests();
+      enableProtectedIdentityHistory();
+      expect(isKnownProtectedIdentity(stats({ birthtimeNs: 100n }))).toBe(true);
+      expect(isKnownProtectedIdentity(stats({ birthtimeNs: 400n }))).toBe(true);
+      expect(isKnownProtectedIdentity(stats({ birthtimeNs: 555n }))).toBe(false);
+      expect(isKnownProtectedIdentity(stats({ birthtimeNs: 0n }))).toBe(true);
     });
 
     it('never matches an unknown inode number (0)', () => {

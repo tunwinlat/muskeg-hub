@@ -79,6 +79,16 @@ describe('Transport — error code preservation', () => {
     expect(caught instanceof CodedError).toBe(false)
   })
 
+  it('preserves the unsupported preview refusal across the wire', async () => {
+    const { server, client } = await startPair()
+    server.handle('preview-refusal', async () => {
+      throw new CodedError('IMAGE_PREVIEW_UNSUPPORTED', 'IMAGE_PREVIEW_UNSUPPORTED: Not a valid image')
+    })
+    const error = await client.invoke('preview-refusal').then(() => null, e => e as Error & { code?: string })
+    expect(error?.code).toBe('IMAGE_PREVIEW_UNSUPPORTED')
+    expect(error?.message).toContain('IMAGE_PREVIEW_UNSUPPORTED')
+  })
+
   it('preserves `err.code` from client handler → server invokeClient', async () => {
     const { server, client } = await startPair({ clientCapabilities: [CLIENT_BROWSER_INVOKE] })
 

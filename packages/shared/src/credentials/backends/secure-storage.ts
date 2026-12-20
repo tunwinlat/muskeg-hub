@@ -554,8 +554,9 @@ export class SecureStorageBackend implements CredentialBackend {
     const tmp = this.writeVerifiedTemp(file, fileData, (onDisk) =>
       this.tryDecrypt(onDisk.subarray(HEADER_SIZE), key) !== null);
     try {
-      recordReplacedProtectedFile(file);
+      recordReplacedProtectedFile(this.configuredFile, { actualPath: file });
       renameSync(tmp, file);
+      recordReplacedProtectedFile(this.configuredFile, { actualPath: file, afterReplace: true });
     } catch (err) {
       try { unlinkSync(tmp); } catch { /* temp file may not exist */ }
       throw err;

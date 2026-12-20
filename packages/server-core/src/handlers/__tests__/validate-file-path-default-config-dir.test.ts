@@ -50,7 +50,16 @@ afterAll(() => rmSync(root, { recursive: true, force: true }))
 function probe(env: Record<string, string>, targets: string[]): Record<string, string> {
   const proc = Bun.spawnSync([process.execPath, PROBE, ...targets], {
     cwd: import.meta.dir,
-    env: { PATH: process.env.PATH ?? '', HOME: home, USERPROFILE: home, ...env },
+    // Keep the child validator's allowed temp directory aligned with the fixture root.
+    env: {
+      PATH: process.env.PATH ?? '',
+      HOME: home,
+      USERPROFILE: home,
+      TMPDIR: tmpdir(),
+      TMP: tmpdir(),
+      TEMP: tmpdir(),
+      ...env,
+    },
     stdout: 'pipe',
     stderr: 'pipe',
   })

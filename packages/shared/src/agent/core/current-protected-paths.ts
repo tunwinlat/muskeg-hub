@@ -46,6 +46,7 @@ export function currentProtectedReadPaths(
   env: NodeJS.ProcessEnv = process.env,
   home = homedir(),
   codexHome?: string,
+  identityScan?: Parameters<typeof getProtectedReadPaths>[1],
 ): string[] {
   const configDir = resolveConfigDir(env, home);
   const extraConfigDirs = additionalProtectedConfigDirs(configDir, home);
@@ -55,7 +56,7 @@ export function currentProtectedReadPaths(
     codexHome: codexHome ?? nativeCodexProfileDir(configDir, env),
     credentialsDir: env.CREDENTIALS_DIRECTORY,
     workspaceRoots: [configDir, ...extraConfigDirs].flatMap(registeredWorkspaceRoots),
-  });
+  }, identityScan);
 }
 
 /** Whether an agent-requested read of `path` would reach one of them (symlinks and `..` resolved on disk). */

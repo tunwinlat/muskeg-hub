@@ -98,6 +98,10 @@ The parent session's durable queue batches consecutive team reports into one tur
 keeps its own transcript card and ID. Model dispatch and retries rebuild the input from those
 cards and check each source's privacy again.
 
+## Image preview refusals
+
+Bounded preview RPCs refuse formats or headers they cannot safely bound before decoding. Preserve coded refusals across transports, and do not automatically retry them as raw inline files. Explicit full-file actions and existing direct-render formats are separate.
+
 ## Renderer layouts
 
 - Compact Web UI orchestrator chat (below 64rem) uses the project header as its top bar.

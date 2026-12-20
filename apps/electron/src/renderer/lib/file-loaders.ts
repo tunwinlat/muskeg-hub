@@ -98,15 +98,24 @@ export function isImageTooLargeError(error: unknown): boolean {
   return typeof message === 'string' && /\bIMAGE_TOO_LARGE\b/.test(message)
 }
 
+/** Coded errors may cross the desktop bridge as message-only errors. */
+function isUnsupportedPreviewError(error: unknown): boolean {
+  if ((error as { code?: unknown } | null)?.code === 'IMAGE_PREVIEW_UNSUPPORTED') return true
+  const message = typeof error === 'string' ? error : (error as { message?: unknown } | null)?.message
+  return typeof message === 'string' && /\bIMAGE_PREVIEW_UNSUPPORTED\b/.test(message)
+}
+
 /**
  * An image for inline display in the transcript: the bounded preview for raster files, the full
  * file for everything else (SVG, GIF, TIFF, ICO and other types outside the raster allowlist never
  * go through the preview channel). If the preview cannot be had (an older server without the
  * channel, an image the server cannot decode, a malformed reply) the full-size path is used
  * instead, so an image never fails to show just because the preview did. A preview discarded by
- * a Private lock (`LOAD_DISCARDED`) is not retried either. Two refusals are not retried: `PRIVATE_LOCKED` (the loader already reported it, and the full-size read would be
+ * a Private lock (`LOAD_DISCARDED`) is not retried either. `PRIVATE_LOCKED` is not retried (the
+ * loader already reported it, and the full-size read would be
  * refused the same way) and `IMAGE_TOO_LARGE` (the full-size read would hand the renderer the
  * very image the server declined to decode; the result is a `tooLarge` placeholder instead).
+ * `IMAGE_PREVIEW_UNSUPPORTED` also fails without a raw-file retry.
  */
 export async function loadInlineImage(path: string): Promise<InlineImage> {
   if (isPreviewableRaster(path)) {
@@ -123,6 +132,7 @@ export async function loadInlineImage(path: string): Promise<InlineImage> {
       if (isPrivateLockedError(error)) throw error
       // Private locked while the preview was pending: don't go and fetch the full-size image instead.
       if (isLoadDiscardedError(error)) throw error
+      if (isUnsupportedPreviewError(error)) throw error
       if (isImageTooLargeError(error)) return { dataUrl: '', isPreview: true, tooLarge: true }
     }
   }
