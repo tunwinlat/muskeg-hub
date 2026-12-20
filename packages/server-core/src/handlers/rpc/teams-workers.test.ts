@@ -126,7 +126,7 @@ describe('worker RPCs', () => {
 
     api.updateWorker = () => { throw new Error('Changed on disk; reload and try again.') }
     const stale = await call(RPC_CHANNELS.teams.SAVE_WORKER, 'ws-1', 'team-a', 'member-1', 'fmt', { scope: 'x' }, 'old')
-    expect(stale).toEqual({ success: false, error: 'Changed on disk; reload and try again.' })
+    expect(stale).toEqual({ success: false, error: 'Changed on disk; reload and try again.', errorCode: 'workerOperationFailed' })
   })
 
   it('deletes a worker after stopping its tasks, and refuses a path-like id', async () => {

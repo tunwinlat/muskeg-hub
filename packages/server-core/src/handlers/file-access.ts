@@ -2,7 +2,7 @@ import { basename, normalize, isAbsolute, relative, sep } from 'path'
 import { homedir, tmpdir } from 'os'
 import { lstatSync, readdirSync, realpathSync } from 'node:fs'
 import { isAgentReadOfProtectedPath } from '@craft-agent/shared/agent/core/current-protected-paths'
-import { isAmbiguousWindowsReadPath } from '@craft-agent/shared/agent/core/protected-paths'
+import { isAmbiguousWindowsReadPath, resolveThroughExistingAncestor } from '@craft-agent/shared/agent/core/protected-paths'
 import { PROTECTED_READ_DENIED, withVerifiedReadFile, type VerifiedReadFile } from '@craft-agent/shared/agent/core/verified-read'
 import { isSessionRecoverySidecar, readSessionHeader } from '@craft-agent/shared/sessions'
 
@@ -18,7 +18,12 @@ function absoluteReadPath(filePath: string): string {
 function nativePathOrLiteral(path: string): string {
   try {
     return realpathSync.native(path)
-  } catch {
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    // Resolve the existing parent of a missing leaf so containment compares canonical paths.
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      return resolveThroughExistingAncestor(path)
+    }
     return normalize(path)
   }
 }

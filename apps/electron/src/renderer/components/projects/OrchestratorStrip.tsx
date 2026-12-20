@@ -19,7 +19,7 @@ import { useTranslation } from 'react-i18next'
 import { useAtomValue } from 'jotai'
 import { ChevronDown } from 'lucide-react'
 import type { ProjectConfig } from '@craft-agent/shared/projects/types'
-import { sessionMetaMapAtom } from '@/atoms/sessions'
+import { delegationIndexAtom, sessionMetaMapAtom } from '@/atoms/sessions'
 import { useTeams } from '@/atoms/teams'
 import { useAppShellContext } from '@/context/AppShellContext'
 import { cn } from '@/lib/utils'
@@ -204,14 +204,15 @@ function ConnectedStrip({ orchestratorSessionId, onOpenSession, onOpenMap, onOpe
   const { t } = useTranslation()
   const { activeWorkspaceId, pendingPermissions } = useAppShellContext()
   const metaMap = useAtomValue(sessionMetaMapAtom)
+  const delegationIndex = useAtomValue(delegationIndexAtom)
   const teams = useTeams(activeWorkspaceId)
   const now = useMinute()
   const hasPendingPrompt = React.useCallback((id: string) => (pendingPermissions.get(id)?.length ?? 0) > 0, [pendingPermissions])
   const orchestrator = metaMap.get(orchestratorSessionId)
 
   const tree = React.useMemo(
-    () => (orchestrator ? buildMappedTree({ orchestrator, sessions: metaMap.values(), teams, hasPendingPrompt }) : null),
-    [orchestrator, metaMap, teams, hasPendingPrompt],
+    () => (orchestrator ? buildMappedTree({ orchestrator, sessions: [], delegationIndex, teams, hasPendingPrompt }) : null),
+    [orchestrator, delegationIndex, teams, hasPendingPrompt],
   )
   const model = React.useMemo(() => (tree ? buildStripModel(tree, now) : null), [tree, now])
   const visible = React.useMemo(() => (tree ? filterInactiveTeams(tree, now).visible : null), [tree, now])

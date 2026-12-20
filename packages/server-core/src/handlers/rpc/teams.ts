@@ -3,7 +3,7 @@ import { getWorkspaceByNameOrId } from '@craft-agent/shared/config'
 import { PERMISSION_MODE_ORDER } from '@craft-agent/shared/agent/modes'
 import type {
   AgentTeam, AgentTeamUpdate, MemberWorkersInfo, TeamProfileUpdate, TeamSetupInfo, TeamWorker, TeamWorkersInfo, TeamWorkerUserUpdate,
-  TeamMutationResult, WorkerTierCheck,
+  TeamMessageInfo, TeamMutationResult, WorkerTierCheck,
 } from '@craft-agent/shared/teams'
 import type { RequestContext, RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handler-deps'
@@ -24,11 +24,16 @@ export const HANDLED_CHANNELS = [
 ] as const
 
 type MutationResult = TeamMutationResult
+type FailedWorkerMutation = TeamMutationResult & { success: false; error: string }
+
+function workerFailure(error: string, errorCode: string, errorParams?: TeamMessageInfo['params']): FailedWorkerMutation {
+  return { success: false, error, errorCode, ...(errorParams ? { errorParams } : {}) }
+}
 
 /** Worker storage, tiers and connections the worker RPCs use; tests pass fakes. */
 export interface TeamsWorkersApi {
   loadTeam(root: string, teamSlug: string): AgentTeam | null
-  listTeamWorkers(root: string, teamSlug: string): { byMember: Record<string, TeamWorker[]>; issues: string[] }
+  listTeamWorkers(root: string, teamSlug: string): { byMember: Record<string, TeamWorker[]>; issues: string[]; issueCodes?: Array<TeamMessageInfo | null> }
   readWorkerStats(root: string, teamSlug: string, memberId: string): { stats: Record<string, import('@craft-agent/shared/teams').WorkerStats>; corrupt: boolean }
   updateWorker(
     root: string, teamSlug: string, memberId: string, workerId: string, revision: string,
@@ -271,14 +276,14 @@ export function registerTeamsHandlers(
 
   /** Settings: every member's workers with stats, running counts and the tier check of its configured model. */
   server.handle(RPC_CHANNELS.teams.LIST_WORKERS, async (ctx, workspaceId: string, teamSlug: string): Promise<TeamWorkersInfo> => {
-    const empty = (issue: string): TeamWorkersInfo => ({ teamSlug, members: [], issues: [issue] })
+    const empty = (issue: string, info: TeamMessageInfo): TeamWorkersInfo => ({ teamSlug, members: [], issues: [issue], issueCodes: [info] })
     const workspace = scoped(ctx, workspaceId)
-    if (!workspace) return empty(`Workspace not found: ${workspaceId}`)
+    if (!workspace) return empty(`Workspace not found: ${workspaceId}`, { code: 'workspaceNotFound', params: { id: workspaceId } })
     try {
       const api = await workersApi()
       const team = api.loadTeam(workspace.rootPath, teamSlug)
-      if (!team) return empty(`Team not found: ${teamSlug}`)
-      const { byMember, issues } = api.listTeamWorkers(workspace.rootPath, teamSlug)
+      if (!team) return empty(`Team not found: ${teamSlug}`, { code: 'teamNotFound', params: { slug: teamSlug } })
+      const { byMember, issues, issueCodes } = api.listTeamWorkers(workspace.rootPath, teamSlug)
       const profileIds = team.profiles.filter(p => p.id !== team.lead).map(p => p.id)
       // Folders whose owner has no profile any more are listed too, so the user can prune them
       const memberIds = [...new Set([...profileIds, ...Object.keys(byMember)])]
@@ -298,10 +303,10 @@ export function registerTeamsHandlers(
           })),
         }
       })
-      return { teamSlug, ...(team.workers ? { config: team.workers } : {}), members, issues }
+      return { teamSlug, ...(team.workers ? { config: team.workers } : {}), members, issues, issueCodes }
     } catch (error) {
       log?.warn(`TEAMS_LIST_WORKERS: ${(error as Error).message}`)
-      return empty((error as Error).message)
+      return empty((error as Error).message, { code: 'workerPathUnreadable', params: { file: 'workers/' } })
     }
   })
 
@@ -312,13 +317,17 @@ export function registerTeamsHandlers(
     workspaceId: string,
     ids: { teamSlug: string; memberId: string; workerId?: string },
     fn: (root: string, api: TeamsWorkersApi) => T,
-  ): Promise<({ success: true } & T) | { success: false; error: string }> {
+  ): Promise<({ success: true } & T) | FailedWorkerMutation> {
     const workspace = scoped(ctx, workspaceId)
-    if (!workspace) return { success: false, error: `Workspace not found: ${workspaceId}` }
-    if (!isId(ids.memberId) || (ids.workerId !== undefined && !isId(ids.workerId))) return { success: false, error: 'Invalid worker' }
+    if (!workspace) return workerFailure(`Workspace not found: ${workspaceId}`, 'workspaceNotFound', { id: workspaceId })
+    if (!isId(ids.memberId) || (ids.workerId !== undefined && !isId(ids.workerId))) {
+      return workerFailure('Invalid worker', 'workerIdInvalid', { id: `${ids.memberId}/${ids.workerId ?? ''}` })
+    }
     try {
       const api = await workersApi()
-      if (!api.loadTeam(workspace.rootPath, ids.teamSlug)) return { success: false, error: `Team not found: ${ids.teamSlug}` }
+      if (!api.loadTeam(workspace.rootPath, ids.teamSlug)) {
+        return workerFailure(`Team not found: ${ids.teamSlug}`, 'teamNotFound', { slug: ids.teamSlug })
+      }
       const out = fn(workspace.rootPath, api)
       await pushTeamsChanged(workspace.id, workspace.rootPath)
       return { success: true, ...out }
@@ -327,7 +336,9 @@ export function registerTeamsHandlers(
       log?.warn(`${tag}: ${message}`)
       // Whatever half-happened may still have changed a file
       await pushTeamsChanged(workspace.id, workspace.rootPath)
-      return { success: false, error: message }
+      const { teamErrorInfo } = await import('@craft-agent/shared/teams')
+      const info = teamErrorInfo(error)
+      return workerFailure(message, info?.code ?? 'workerOperationFailed', info?.params)
     }
   }
 
@@ -335,11 +346,11 @@ export function registerTeamsHandlers(
     RPC_CHANNELS.teams.SAVE_WORKER,
     async (
       ctx, workspaceId: string, teamSlug: string, memberId: string, workerId: string, update: TeamWorkerUserUpdate, revision: string,
-    ): Promise<{ success: boolean; error?: string; revision?: string }> => {
+    ): Promise<TeamMutationResult & { revision?: string }> => {
       const { WORKER_LIMITS } = await import('@craft-agent/shared/teams')
       const clean = sanitizeWorkerUserUpdate(update, WORKER_LIMITS)
-      if (clean.error !== undefined) return { success: false, error: clean.error }
-      if (typeof revision !== 'string' || !revision) return { success: false, error: 'Revision is required' }
+      if (clean.error !== undefined) return workerFailure(clean.error, 'workerUpdateInvalid')
+      if (typeof revision !== 'string' || !revision) return workerFailure('Revision is required', 'workerChanged', { id: workerId })
       const result = await workerMutation('TEAMS_SAVE_WORKER', ctx, workspaceId, { teamSlug, memberId, workerId }, (root, api) => {
         const saved = api.updateWorker(root, teamSlug, memberId, workerId, revision, clean.patch, { by: 'user', note: describeWorkerUserChange(clean.patch) })
         return { revision: saved.revision }
@@ -354,10 +365,10 @@ export function registerTeamsHandlers(
 
   server.handle(
     RPC_CHANNELS.teams.DELETE_WORKER,
-    async (ctx, workspaceId: string, teamSlug: string, memberId: string, workerId: string): Promise<{ success: boolean; error?: string }> => {
+    async (ctx, workspaceId: string, teamSlug: string, memberId: string, workerId: string): Promise<TeamMutationResult> => {
       const workspace = scoped(ctx, workspaceId)
-      if (!workspace) return { success: false, error: `Workspace not found: ${workspaceId}` }
-      if (!isId(memberId) || !isId(workerId)) return { success: false, error: 'Invalid worker' }
+      if (!workspace) return workerFailure(`Workspace not found: ${workspaceId}`, 'workspaceNotFound', { id: workspaceId })
+      if (!isId(memberId) || !isId(workerId)) return workerFailure('Invalid worker', 'workerIdInvalid', { id: `${memberId}/${workerId}` })
       // Stopped first: a task of a deleted worker would report for a profile that is gone
       deps.sessionManager.stopWorkerTasks(workspace.id, teamSlug, memberId, workerId, 'the worker was deleted')
       return workerMutation('TEAMS_DELETE_WORKER', ctx, workspaceId, { teamSlug, memberId, workerId }, (root, api) => {
@@ -371,23 +382,28 @@ export function registerTeamsHandlers(
     RPC_CHANNELS.teams.PRUNE_WORKERS,
     async (
       ctx, workspaceId: string, teamSlug: string, items: Array<{ memberId: string; workerId: string }>, opts: { delete: boolean },
-    ): Promise<{ success: boolean; archived: number; deleted: number; error?: string }> => {
-      const fail = (error: string) => ({ success: false, archived: 0, deleted: 0, error })
+    ): Promise<TeamMutationResult & { archived: number; deleted: number }> => {
+      const fail = (error: string, code: string, params?: TeamMessageInfo['params']) =>
+        ({ ...workerFailure(error, code, params), archived: 0, deleted: 0 })
       const workspace = scoped(ctx, workspaceId)
-      if (!workspace) return fail(`Workspace not found: ${workspaceId}`)
-      if (!Array.isArray(items) || items.some(i => !i || !isId(i.memberId) || !isId(i.workerId))) return fail('Invalid worker list')
+      if (!workspace) return fail(`Workspace not found: ${workspaceId}`, 'workspaceNotFound', { id: workspaceId })
+      if (!Array.isArray(items) || items.some(i => !i || !isId(i.memberId) || !isId(i.workerId))) {
+        return fail('Invalid worker list', 'workerUpdateInvalid')
+      }
       const permanently = opts?.delete === true
       let archived = 0
       let deleted = 0
       const errors: string[] = []
+      const failedIds: string[] = []
       let api: TeamsWorkersApi
+      let byMember: Record<string, TeamWorker[]>
       try {
         api = await workersApi()
-        if (!api.loadTeam(workspace.rootPath, teamSlug)) return fail(`Team not found: ${teamSlug}`)
+        if (!api.loadTeam(workspace.rootPath, teamSlug)) return fail(`Team not found: ${teamSlug}`, 'teamNotFound', { slug: teamSlug })
+        byMember = api.listTeamWorkers(workspace.rootPath, teamSlug).byMember
       } catch (error) {
-        return fail((error as Error).message)
+        return fail((error as Error).message, 'workerOperationFailed')
       }
-      const { byMember } = api.listTeamWorkers(workspace.rootPath, teamSlug)
       for (const { memberId, workerId } of items) {
         try {
           deps.sessionManager.stopWorkerTasks(workspace.id, teamSlug, memberId, workerId, permanently ? 'the worker was deleted' : 'the worker was archived')
@@ -403,13 +419,14 @@ export function registerTeamsHandlers(
             archived++
           }
         } catch (error) {
+          failedIds.push(`${memberId}/${workerId}`)
           errors.push(`${memberId}/${workerId}: ${error instanceof Error ? error.message : String(error)}`)
         }
       }
       if (archived || deleted) await pushTeamsChanged(workspace.id, workspace.rootPath)
       if (errors.length) log?.warn(`TEAMS_PRUNE_WORKERS: ${errors.join('; ')}`)
       return errors.length
-        ? { success: false, archived, deleted, error: errors.slice(0, 3).join('; ') }
+        ? { ...workerFailure(errors.slice(0, 3).join('; '), 'workerPruneIncomplete', { ids: failedIds.slice(0, 3).join(', ') }), archived, deleted }
         : { success: true, archived, deleted }
     },
   )

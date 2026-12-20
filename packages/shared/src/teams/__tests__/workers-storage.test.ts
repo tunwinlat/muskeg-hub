@@ -70,6 +70,18 @@ afterEach(() => {
 });
 
 describe('workers: block parsing', () => {
+  it('returns aligned codes and parameters for worker configuration issues', () => {
+    const parsed = parseWorkersConfig({ maxPermissionMode: 'bad', maxPerMember: 0, maxConcurrentPerTeam: 99 });
+    expect(parsed.issueCodes).toEqual([
+      { code: 'workerPermissionInvalid', params: { value: 'bad', fallback: 'guarded' } },
+      { code: 'workerCapInvalid', params: { field: 'maxPerMember', fallback: 5 } },
+      { code: 'workerCapClamped', params: { field: 'maxConcurrentPerTeam', value: 99, ceiling: 16 } },
+    ]);
+    expect(parsed.issues).toHaveLength(parsed.issueCodes.length);
+    expect(parseWorkersConfig(false).issueCodes[0]?.code).toBe('workerBlockInvalid');
+    expect(parseWorkersConfig({ enabled: 'yes' }).issueCodes[0]?.code).toBe('workerEnabledInvalid');
+    expect(parseWorkersConfig({ model: 'bad' }).issueCodes[0]?.code).toBe('workerModelInvalid');
+  });
   it('absent → defaults, disabled, no issues', () => {
     const { config, issues } = parseWorkersConfig(undefined);
     expect(config).toEqual(WORKERS_DEFAULTS);
@@ -144,7 +156,7 @@ describe('workers: block parsing', () => {
       maxConcurrentPerMember: 2,
       maxConcurrentPerTeam: 5,
     };
-    expect(parseWorkersConfig(serializeWorkersConfig(config))).toEqual({ config, issues: [] });
+    expect(parseWorkersConfig(serializeWorkersConfig(config))).toEqual({ config, issues: [], issueCodes: [] });
     expect(serializeWorkersConfig({ ...WORKERS_DEFAULTS }).model).toBe('auto');
     expect(serializeWorkersConfig({ ...config, maxPerMember: 1000 }).maxPerMember).toBe(WORKERS_CEILINGS.maxPerMember);
   });
@@ -165,11 +177,13 @@ describe('TEAM.md load/save of the workers block', () => {
     const clamped = loadTeam(root, TEAM)!;
     expect(clamped.workers?.maxPerMember).toBe(WORKERS_CEILINGS.maxPerMember);
     expect(clamped.issues?.some(i => i.endsWith(WORKERS_CLAMPED_SUFFIX))).toBe(true);
+    expect(clamped.issueCodes?.[clamped.issues!.findIndex(i => i.endsWith(WORKERS_CLAMPED_SUFFIX))]).toEqual({ code: 'workerCapClamped', params: { field: 'maxPerMember', value: 500, ceiling: 20 } });
 
     writeFileSync(join(teamDir(), 'TEAM.md'), '---\nname: Alpha\ndescription: d\nlead: lead\nworkers: nope\n---\nCharter\n');
     const broken = loadTeam(root, TEAM)!;
     expect(broken.workers?.enabled).toBe(false);
     expect(broken.issues?.some(i => i.includes('workers'))).toBe(true);
+    expect(broken.issueCodes?.[broken.issues!.findIndex(i => i.includes('workers'))]?.code).toBe('workerBlockInvalid');
   });
 
   it('saveTeam keeps unknown keys and the workers block when saving other fields', () => {
@@ -350,6 +364,17 @@ describe('invalid worker files are issues, not workers', () => {
     expect(w).toMatchObject({ id: 'ok', status: 'archived', permissionMode: 'allow-all', returns: 'pass_fail' });
     expect(w!.createdAt).toBe('2026-12-17T20:00:00.000Z');
     expect(w!.changes).toEqual([{ at: '2026-12-17T20:00:00.000Z', by: 'owner', note: 'created' }]);
+  });
+
+  it('aligns codes with persisted worker issues', () => {
+    write('ann', 'a', '---\nname: A\nowner: wrong\nscope: s\n---\nbody\n');
+    write('ann', 'b', '---\nowner: ann\nscope: s\n---\nbody\n');
+    const result = listTeamWorkers(root, TEAM);
+    expect(result.issues).toHaveLength(2);
+    expect(result.issueCodes).toEqual([
+      { code: 'workerOwnerMismatch', params: { file: 'workers/ann/a.md', member: 'ann' } },
+      { code: 'missingField', params: { file: 'workers/ann/b.md', field: 'name' } },
+    ]);
   });
 
   it('listTeamWorkers groups by folder, including folders of members that do not exist', () => {

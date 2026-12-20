@@ -4,6 +4,7 @@ import type { AgentTeam, SessionDelegation } from '@craft-agent/shared/teams/typ
 import type { SessionMeta } from '@/atoms/sessions'
 import { buildStripModel } from '../orchestrator-console'
 import { rollupCost } from '@craft-agent/shared/teams/cost'
+import { indexDelegations } from '../../teams/chat/team-chat-helpers'
 import {
   ASSIGNMENT_KEY_SEPARATOR, buildMappedTree, compareTeamNodes, costDisplay, filterInactiveTeams, isBranchActive, MAX_RUNNING_WORKER_NODES, oneLine,
   snapshotStates, stateChanges, summarizeWorkers, visibleWorkers, type MappedMemberNode, type MappedTeamNode,
@@ -34,6 +35,13 @@ const running = (id: string, slug: string, at: number, extra: Partial<SessionMet
   lead(id, slug, 'running', at, { isProcessing: true, ...extra })
 const titled = (status: SessionDelegation['status'], at: number, title: string, extra: Partial<SessionDelegation> = {}) =>
   ({ delegation: del('team', status, at, { title, ...extra }) })
+
+test('pre-indexed tree matches the full scan, including private and nested sessions', () => {
+  const sessions = [lead('a', 'backend', 'running', 1), member('b', 'a', 'backend', 'dev', 'running', 2),
+    lead('private', 'design', 'running', 3, { isPrivate: true }), member('nested', 'private', 'design', 'ux', 'running', 4)]
+  expect(buildMappedTree({ orchestrator: ORCH, sessions: [], delegationIndex: indexDelegations(sessions), teams: TEAMS }))
+    .toEqual(build(sessions))
+})
 
 test('orchestrator → assignment nodes (one per lead session) → members (by profile id), names from the team config', () => {
   const tree = build([

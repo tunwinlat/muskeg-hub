@@ -56,7 +56,7 @@ describe('withVerifiedReadFile', () => {
     });
 
     it('does not walk a nested symlink into a readable directory', async () => {
-      symlinkSync(project, join(config, 'codex', 'external'));
+      symlinkSync(project, join(config, 'codex', 'external'), 'junction');
       const alias = join(project, 'ordinary-alias');
       linkSync(ordinary, alias);
       await expect(withVerifiedReadFile(alias, text)).resolves.toBe('public notes');
@@ -86,7 +86,8 @@ describe('withVerifiedReadFile', () => {
         if (priorCredentialDir === undefined) delete process.env.CREDENTIALS_DIRECTORY;
         else process.env.CREDENTIALS_DIRECTORY = priorCredentialDir;
       }
-    });
+    // Creating and scanning thousands of files is slower on hosted Windows runners.
+    }, process.platform === 'win32' ? 90_000 : undefined);
     it('retains a singly linked identity across fresh processes', async () => {
       const alias = join(project, 'old-fixture');
       const original = join(config, 'config.json');
@@ -121,7 +122,7 @@ describe('withVerifiedReadFile', () => {
     });
 
     it('rejects a symlink in place of the history directory', () => {
-      symlinkSync(project, join(config, PROTECTED_IDENTITY_DIRECTORY), 'dir');
+      symlinkSync(project, join(config, PROTECTED_IDENTITY_DIRECTORY), 'junction');
       expect(enableProtectedIdentityHistory).toThrow();
     });
 
@@ -242,6 +243,10 @@ describe('withVerifiedReadFile', () => {
       enableProtectedIdentityHistory();
       noteProtectedIdentity(stats({ nlink: 1n }));
       noteProtectedIdentity(stats({ nlink: 1n, birthtimeNs: 400n }));
+      const identityDir = join(config, PROTECTED_IDENTITY_DIRECTORY, '1_7');
+      expect(lstatSync(identityDir).isDirectory()).toBe(true);
+      expect(lstatSync(join(identityDir, '100')).size).toBe(0);
+      expect(lstatSync(join(identityDir, '400')).size).toBe(0);
       resetProtectedIdentitiesForTests();
       enableProtectedIdentityHistory();
       expect(isKnownProtectedIdentity(stats({ birthtimeNs: 100n }))).toBe(true);
@@ -256,8 +261,12 @@ describe('withVerifiedReadFile', () => {
     });
   });
 
+  const verificationPlatforms: NodeJS.Platform[] = process.platform === 'linux'
+    ? [process.platform, 'darwin']
+    : [process.platform];
+
   describe('a path swapped after the check (#153)', () => {
-    it.each(['linux', 'darwin'] as const)('refuses a leaf replaced by a symlink to a protected file (%s verification)', async platform => {
+    it.each(verificationPlatforms)('refuses a leaf replaced by a symlink to a protected file (%s verification)', async platform => {
       let consumed = false;
       await expect(withVerifiedReadFile(ordinary, () => { consumed = true; }, {
         platform,
@@ -266,19 +275,26 @@ describe('withVerifiedReadFile', () => {
           symlinkSync(join(config, 'config.json'), ordinary, 'file');
         },
       })).rejects.toThrow('Access denied');
+      expect(lstatSync(ordinary).isSymbolicLink()).toBe(true);
       expect(consumed).toBe(false);
     });
 
-    it.each(['linux', 'darwin'] as const)('refuses a parent folder replaced by a symlink to the config dir (%s verification)', async platform => {
+    it.each(verificationPlatforms)('refuses a parent folder replaced by a symlink to the config dir (%s verification)', async platform => {
       let consumed = false;
       await expect(withVerifiedReadFile(join(project, 'config.json'), () => { consumed = true; }, {
         platform,
         authorize: async () => {
           renameSync(project, join(root, 'original-project'));
-          symlinkSync(config, project, 'dir');
+          symlinkSync(config, project, 'junction');
         },
       })).rejects.toThrow('Access denied');
+      expect(lstatSync(project).isSymbolicLink()).toBe(true);
       expect(consumed).toBe(false);
+    });
+
+    it('reads an ordinary native path with a dot segment and refuses a protected one', async () => {
+      await expect(withVerifiedReadFile(`${project}/./notes.txt`, text)).resolves.toBe('public notes');
+      await expect(withVerifiedReadFile(`${config}/./config.json`, text)).rejects.toThrow('Access denied');
     });
 
     it('refuses a file replaced by another file between the check and the open', async () => {

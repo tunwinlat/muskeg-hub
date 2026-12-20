@@ -6,6 +6,7 @@
  */
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
+import { failureText } from './team-messages'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -65,7 +66,7 @@ export function PruneWorkersDialog({ open, onOpenChange, workspaceId, teamSlug, 
     try {
       const picked = candidates.filter(c => selected.has(pruneKey(c))).map(c => ({ memberId: c.memberId, workerId: c.workerId }))
       const result = await api.pruneTeamWorkers(workspaceId, teamSlug, picked, { delete: deleteForever })
-      if (!result?.success) throw new Error(result?.error || t('teams.workers.prune.failed', 'Could not prune workers'))
+      if (!result?.success) throw new Error(failureText(t, result, t('teams.workers.prune.failed', 'Could not prune workers')))
       toast.success(deleteForever
         ? t('teams.workers.prune.deleted', { count: result.deleted, defaultValue: '{{count}} workers deleted' })
         : t('teams.workers.prune.archived', { count: result.archived, defaultValue: '{{count}} workers archived' }))

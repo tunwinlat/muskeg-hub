@@ -20,7 +20,7 @@ import { AlertCircle, ArrowUpRight, BellOff, Check, ChevronRight, CircleDashed, 
 import { toast } from 'sonner'
 import { Spinner } from '@craft-agent/ui'
 import type { AgentTeam } from '@craft-agent/shared/teams/types'
-import { markSessionPrivateLockedAtom, sessionMetaMapAtom } from '@/atoms/sessions'
+import { markSessionPrivateLockedAtom, delegationIndexAtom } from '@/atoms/sessions'
 import { projectsAtom } from '@/atoms/projects'
 import { useTeams } from '@/atoms/teams'
 import { useAppShellContext } from '@/context/AppShellContext'
@@ -35,15 +35,12 @@ import {
   delegationDisplayStatus,
   formatAge,
   formatDuration,
-  indexDelegations,
-  sameDelegationIndex,
   sameDelegationRows,
   stripExpanded,
   summaryParts,
   teamBadgeInfo,
   type DelegationCounts,
   type DelegationDisplayStatus,
-  type DelegationIndex,
   type DelegationRow,
   type HasPendingPrompt,
 } from './team-chat-helpers'
@@ -60,22 +57,6 @@ function orchestratorIdsOf(projects: ReadonlyArray<{ config: { mode?: string; or
   for (const p of projects) if (p.config.mode === 'orchestration' && p.config.orchestratorSessionId) ids.add(p.config.orchestratorSessionId)
   return ids
 }
-
-/**
- * The workspace's delegated sessions by parent, shared by every strip. Each session-map update costs
- * one cheap pass (a property check per session, allocation only for delegated ones), and the index
- * keeps its identity while no delegated session changed, so a streamed delta in an ordinary session
- * wakes no strip and builds no rows.
- */
-const delegationIndexAtom = (() => {
-  let previous: DelegationIndex | undefined
-  return atom<DelegationIndex>(get => {
-    const next = indexDelegations(get(sessionMetaMapAtom).values())
-    if (previous && sameDelegationIndex(previous, next)) return previous
-    previous = next
-    return next
-  })
-})()
 
 /** Re-renders only when a delegated session's shown fields change, not on every streamed delta. */
 function useDelegationRows(sessionId: string): DelegationRow[] {

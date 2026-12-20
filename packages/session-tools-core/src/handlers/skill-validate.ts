@@ -106,7 +106,7 @@ export async function handleSkillValidate(
   // Read and validate content
   let content: string;
   try {
-    content = ctx.fs.readFile(resolved.path);
+    content = await ctx.fs.readFile(resolved.path);
   } catch (e) {
     return errorResponse(
       `Cannot read file: ${e instanceof Error ? e.message : 'Unknown error'}`

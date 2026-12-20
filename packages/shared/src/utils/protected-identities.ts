@@ -1,4 +1,4 @@
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, realpathSync, type BigIntStats } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, realpathSync, writeFileSync, type BigIntStats } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { resolveConfigDir } from '../config/paths.ts';
 
@@ -108,7 +108,7 @@ function persist(path: string, info: Identity, birth: bigint): void {
     const marker = join(dir, String(birth));
     if (validMarker(marker)) return;
     try {
-      closeSync(openSync(marker, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600));
+      writeFileSync(marker, '', { flag: 'wx', mode: 0o600 });
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || !validMarker(marker)) throw error;
     }
