@@ -8,5 +8,5 @@ export function getMessagingSession(
   sessionId: string,
 ) {
   const session = manager.getSessionSnapshot(sessionId)
-  return session && session.workspaceId === workspaceId && !isPrivateSession(session) ? session : null
+  return session && session.workspaceId === workspaceId && !isPrivateSession(session) && !session.isArchived ? session : null
 }

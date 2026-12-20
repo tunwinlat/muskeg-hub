@@ -398,7 +398,7 @@ export class MessagingGateway {
     }
     this.clearSettledPermissions(event)
     if (bindings.length === 0) return
-    if (event.type !== 'session_deleted' && session?.workspaceId !== this.workspaceId) return
+    if (event.type !== 'session_deleted' && !getMessagingSession(this.sessionManager, this.workspaceId, event.sessionId)) return
 
     // If this session has a pending "accept & compact" that is now finishing
     // compaction, dispatch the approval now. Before the fan-out so the
@@ -438,6 +438,7 @@ export class MessagingGateway {
   private canDeliverToBinding(binding: ChannelBinding): boolean {
     const current = this.bindingStore.findByChannel(binding.platform, binding.channelId, binding.threadId)
     return current?.id === binding.id
+      && current.sessionId === binding.sessionId
       && !!getMessagingSession(this.sessionManager, this.workspaceId, binding.sessionId)
   }
 
@@ -454,12 +455,6 @@ export class MessagingGateway {
       sendFile: (...args) => guard(() => adapter.sendFile(...args)),
       sendTyping: (...args) => guard(() => adapter.sendTyping(...args)),
       editMessage: (...args) => guard(() => adapter.editMessage(...args)),
-    }
-  }
-
-  private requireMessagingTarget(sessionId: string): void {
-    if (!getMessagingSession(this.sessionManager, this.workspaceId, sessionId)) {
-      throw new Error('Session not available.')
     }
   }
 
@@ -638,6 +633,8 @@ export class MessagingGateway {
       })
       return
     }
+    const binding = this.bindingStore.findByChannel(record.platform, record.channelId, record.threadId)
+    if (!binding || binding.id !== record.bindingId || binding.sessionId !== record.sessionId || !this.canDeliverToBinding(binding)) return
     this.permissionMessages.delete(requestId)
 
     // Clear the inline keyboard before doing anything else so Telegram won't
@@ -646,7 +643,7 @@ export class MessagingGateway {
       await adapter.clearButtons(record.channelId, record.messageId).catch(() => {})
     }
 
-    if (!getMessagingSession(this.sessionManager, this.workspaceId, record.sessionId)) return
+    if (!this.canDeliverToBinding(binding)) return
 
     const allowed = action === 'allow'
     const delivered = this.sessionManager.respondToPermission(
@@ -697,22 +694,26 @@ export class MessagingGateway {
       return
     }
 
+    const binding = this.bindingStore.findByChannel(platform, press.channelId, press.threadId)
+    if (!binding || binding.id !== entry.bindingId || binding.sessionId !== entry.sessionId || !this.canDeliverToBinding(binding)) return
     // Disable the buttons so the user can't tap twice. Non-fatal if it fails.
     const record = this.planMessages.get(token)
     if (record && adapter.clearButtons) {
       await adapter.clearButtons(record.channelId, record.messageId).catch(() => {})
     }
 
+    if (!this.canDeliverToBinding(binding)) return
     this.planTokens.revoke(token)
     this.planMessages.delete(token)
-    const authorize = () => this.requireMessagingTarget(entry.sessionId)
-    if (!getMessagingSession(this.sessionManager, this.workspaceId, entry.sessionId)) return
+    const authorize = () => { if (!this.canDeliverToBinding(binding)) throw new BindingDeliveryRevoked() }
 
     if (action === 'accept') {
       try {
         await this.sessionManager.acceptPlan(entry.sessionId, entry.planPath, authorize)
+        if (!this.canDeliverToBinding(binding)) return
         await adapter.sendText(press.channelId, '✅ Plan accepted. Agent resuming.', pressOpts)
       } catch (err) {
+        if (!this.canDeliverToBinding(binding)) return
         this.log.error('acceptPlan failed', {
           event: 'plan_accept_failed',
           sessionId: entry.sessionId,
@@ -730,8 +731,7 @@ export class MessagingGateway {
     // action === 'compact': persist the "waiting for compaction" intent, send
     // /compact, and let onSessionEvent → finishPendingCompactAccept dispatch
     // the approval once compaction finishes.
-    const binding = this.bindingStore.findByChannel(platform, press.channelId, press.threadId)
-    if (!binding) return
+    if (!this.canDeliverToBinding(binding)) return
 
     this.pendingCompactAccepts.set(entry.sessionId, {
       token,
@@ -747,9 +747,11 @@ export class MessagingGateway {
 
     try {
       await this.sessionManager.setPendingPlanExecution(entry.sessionId, entry.planPath)
+      if (!this.canDeliverToBinding(binding)) return
       // Admission only: awaiting the compaction turn would hold up the chat's
       // other updates (taps included) until it finished.
       await this.sessionManager.admitMessage(entry.sessionId, '/compact', undefined, undefined, undefined, authorize)
+      if (!this.canDeliverToBinding(binding)) return
       await adapter.sendText(
         press.channelId,
         '♻️ Compacting conversation, then executing the plan…',
@@ -757,6 +759,7 @@ export class MessagingGateway {
       )
     } catch (err) {
       this.pendingCompactAccepts.delete(entry.sessionId)
+      if (!this.canDeliverToBinding(binding)) return
       this.log.error('compact dispatch failed', {
         event: 'plan_compact_failed',
         sessionId: entry.sessionId,
@@ -873,7 +876,8 @@ export class MessagingGateway {
     const entry = this.pendingCompactAccepts.get(sessionId)
     if (!entry) return
     this.pendingCompactAccepts.delete(sessionId)
-    if (!getMessagingSession(this.sessionManager, this.workspaceId, sessionId)) return
+    const binding = this.bindingStore.findByChannel(entry.platform, entry.channelId, entry.threadId)
+    if (!binding || binding.id !== entry.bindingId || binding.sessionId !== sessionId || !this.canDeliverToBinding(binding)) return
 
     if (Date.now() - entry.createdAt > COMPACT_ACCEPT_TTL_MS) {
       this.log.warn('dropping stale compact-accept entry', {
@@ -886,12 +890,15 @@ export class MessagingGateway {
     const adapter = this.adapters.get(entry.platform)
     const opts = entry.threadId !== undefined ? { threadId: entry.threadId } : {}
     try {
-      await this.sessionManager.acceptPlan(sessionId, entry.planPath, () => this.requireMessagingTarget(sessionId))
+      await this.sessionManager.acceptPlan(sessionId, entry.planPath, () => { if (!this.canDeliverToBinding(binding)) throw new BindingDeliveryRevoked() })
+      if (!this.canDeliverToBinding(binding)) return
       await this.sessionManager.clearPendingPlanExecution(sessionId)
+      if (!this.canDeliverToBinding(binding)) return
       if (adapter?.isConnected()) {
         await adapter.sendText(entry.channelId, '✅ Plan executing after compaction.', opts)
       }
     } catch (err) {
+      if (!this.canDeliverToBinding(binding)) return
       this.log.error('post-compaction acceptPlan failed', {
         event: 'plan_post_compact_accept_failed',
         sessionId,

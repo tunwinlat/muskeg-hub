@@ -15,6 +15,8 @@ import {
   mkdirSync,
   existsSync,
   copyFileSync,
+  renameSync,
+  unlinkSync,
 } from 'node:fs'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -276,17 +278,20 @@ export class BindingStore {
   }
 
   private save(): boolean {
+    const tempPath = join(this.dirPath, `.bindings-${randomUUID()}.tmp`)
     try {
       if (!existsSync(this.dirPath)) {
         mkdirSync(this.dirPath, { recursive: true })
       }
-      writeFileSync(this.filePath, JSON.stringify(this.bindings, null, 2), 'utf-8')
+      writeFileSync(tempPath, JSON.stringify(this.bindings, null, 2), { encoding: 'utf-8', mode: 0o600, flag: 'wx' })
+      renameSync(tempPath, this.filePath)
       // Fire the listener only after the write succeeds — otherwise the UI
       // shows a "binding added" event for state that will disappear on
       // restart.
       this.changeListener?.()
       return true
     } catch (err) {
+      try { unlinkSync(tempPath) } catch {}
       this.log.error('failed to save bindings store', {
         event: 'bindings_save_failed',
         filePath: this.filePath,
