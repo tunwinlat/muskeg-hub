@@ -119,7 +119,7 @@ function parseCap(
 export function parseWorkersConfig(raw: unknown): { config: TeamWorkersConfig; issues: string[]; issueCodes: TeamMessageInfo[] } {
   const issues: string[] = [];
   const issueCodes: TeamMessageInfo[] = [];
-  const off = (reason: string, info: TeamMessageInfo) => ({
+  const off = (reason: string, info: TeamMessageInfo): { config: TeamWorkersConfig; issues: string[]; issueCodes: TeamMessageInfo[] } => ({
     config: { ...WORKERS_DEFAULTS, model: { mode: 'auto' }, enabled: false },
     issues: [...issues, `TEAM.md workers: ${reason}; workers are disabled`],
     issueCodes: [...issueCodes, info],
