@@ -3681,11 +3681,22 @@ export class SessionManager implements ISessionManager {
     }
   }
 
-  /** Why the orchestrator can't be replaced now (a turn in flight or queued, work it started still running), or null. */
+  /**
+   * Why the orchestrator can't be replaced now (a turn in flight or queued, work it started still running), or null.
+   * Session-level signals only, as for an account switch: a keep-alive Claude agent keeps its live query
+   * between turns, so `agent.isProcessing()` is true for an idle chat and would refuse every switch.
+   */
   private orchestratorBusyReason(sessionId: string): string | null {
     const managed = this.sessions.get(sessionId)
     if (!managed) return null
-    if (managed.isProcessing || managed.messageQueue.length > 0 || managed.agent?.isProcessing()) {
+    if (
+      managed.isProcessing ||
+      managed.isAsyncOperationOngoing ||
+      managed.pendingActivationResend ||
+      managed.autoRetryTimer ||
+      managed.messageQueue.length > 0 ||
+      managed.pendingQueueReplays
+    ) {
       return 'The orchestrator is working on a turn right now. Stop it or wait until it finishes, then try again: its turn could still start delegations.'
     }
     if (this.hasRunningDelegations(sessionId)) {

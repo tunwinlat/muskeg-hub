@@ -229,6 +229,19 @@ it('refuses while the orchestrator is working or has a message queued', async ()
   expect(h.runtime.sessions.size).toBe(1)
 })
 
+it('switches an idle orchestrator whose keep-alive agent still holds its live query', async () => {
+  const h = harness('keepalive-idle')
+  const { project, orchestratorId } = await h.orchestrating('Atlas')
+  const old = h.runtime.sessions.get(orchestratorId)!
+  // A keep-alive Claude agent reports isProcessing() between turns (its query stays open)
+  old.agent = new Proxy({ isProcessing: () => true }, {
+    get: (target, key) => (key in target ? (target as Record<string | symbol, unknown>)[key] : () => undefined),
+  }) as never
+  old.isProcessing = false
+  const updated = await h.replace(project.slug)
+  expect(updated.orchestratorSessionId).not.toBe(orchestratorId)
+})
+
 it('refuses a standard-mode, archived or unknown project, an unknown workspace and bad options', async () => {
   const h = harness('refusals')
   const std = await h.call(h.projects.CREATE, h.workspace.id, { name: 'Std' })
