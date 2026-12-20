@@ -26,7 +26,7 @@ import type { CostMeta, CostRollup } from '@craft-agent/shared/teams/cost'
 import { isDelegationFailureDismissed } from '@craft-agent/shared/sessions/failed-dismissal'
 import type { SessionMeta } from '@/atoms/sessions'
 import { lastActivityOf } from '@/utils/project-space'
-import { buildDelegationRows, humanizeSlug, type DelegatedSession } from '../teams/chat/team-chat-helpers'
+import { buildDelegationRows, humanizeSlug, type DelegatedSession, type DelegationIndex } from '../teams/chat/team-chat-helpers'
 
 /**
  * `failed-dismissed`: a delegation that failed and the user dismissed (the failure may not be a failure
@@ -166,6 +166,7 @@ export interface MappedTree {
 }
 
 export interface BuildMappedTreeInput {
+  delegationIndex?: DelegationIndex
   orchestrator: SessionMeta
   sessions: Iterable<SessionMeta>
   teams: readonly AgentTeam[]
@@ -352,7 +353,10 @@ export function buildMappedTree(input: BuildMappedTreeInput): MappedTree {
   const { orchestrator, teams, hasPendingPrompt } = input
   // Private sessions never take part, even when Private is unlocked (S9); same for hidden/archived
   const pool: SessionMeta[] = []
-  for (const s of input.sessions) {
+  const candidates = input.delegationIndex
+    ? Array.from(input.delegationIndex.values()).flat()
+    : input.sessions
+  for (const s of candidates) {
     if (s.hidden || s.isArchived || !isProjectScoped(s)) continue
     if (s.projectId !== orchestrator.projectId) continue
     pool.push(s)

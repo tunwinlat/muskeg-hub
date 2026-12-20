@@ -35,6 +35,7 @@ import { PruneWorkersDialog } from './PruneWorkersDialog'
 import { ConfirmDialog } from './ConfirmDialog'
 import { useTeamSetupInfo } from './useTeamSetupInfo'
 import { useTeamWorkers, type TeamWorkersState } from './useTeamWorkers'
+import { failureText, translateTeamMessage } from './team-messages'
 import { workersApi } from './workers-client'
 import {
   assignedModelStatus, CAP_KEYS, capInputValue, effectiveWorkersConfig, memberTierRows, parseCapInput, selectPruneCandidates,
@@ -67,7 +68,7 @@ export function WorkersSection({ workspaceId, team, workers }: WorkersSectionPro
     setSaving(true)
     try {
       const result = await window.electronAPI.saveTeam(workspaceId, team.slug, { workers: { ...config, ...patch } })
-      if (!result?.success) throw new Error(result?.error || t('teams.saveFailed', 'Could not save'))
+      if (!result?.success) throw new Error(failureText(t, result, t('teams.saveFailed', 'Could not save')))
       return true
     } catch (err) {
       toast.error(t('teams.saveFailed', 'Could not save'), { description: err instanceof Error ? err.message : String(err) })
@@ -128,7 +129,7 @@ export function WorkersSection({ workspaceId, team, workers }: WorkersSectionPro
             {info.issues.map((issue, i) => (
               <li key={i} className="flex gap-2 text-label-sm text-destructive">
                 <AlertTriangle aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
-                <span className="break-words">{issue}</span>
+                <span className="break-words">{translateTeamMessage(t, info.issueCodes?.[i], issue)}</span>
               </li>
             ))}
           </ul>
@@ -393,7 +394,7 @@ function WorkerLists({ workspaceId, team, members, info, loading, enabled, maxPe
     setBusyId(worker.id)
     try {
       const result = await api.saveTeamWorker(workspaceId, team.slug, memberId, worker.id, { status }, worker.revision)
-      if (!result?.success) throw new Error(result?.error || t('teams.saveFailed', 'Could not save'))
+      if (!result?.success) throw new Error(failureText(t, result, t('teams.saveFailed', 'Could not save')))
       toast.success(status === 'archived' ? t('teams.workers.archived', 'Worker archived') : t('teams.workers.restored', 'Worker restored'))
       onChanged()
     } catch (err) {
@@ -408,7 +409,8 @@ function WorkerLists({ workspaceId, team, members, info, loading, enabled, maxPe
     if (!api || !deleting) return
     const result = await api.deleteTeamWorker(workspaceId, team.slug, deleting.memberId, deleting.worker.id)
     if (!result?.success) {
-      toast.error(t('teams.workers.deleteFailed', 'Could not delete the worker'), { description: result?.error })
+      const fallback = t('teams.workers.deleteFailed', 'Could not delete the worker')
+      toast.error(fallback, { description: failureText(t, result, fallback) })
       return
     }
     toast.success(t('teams.workers.deleted', 'Worker deleted'))

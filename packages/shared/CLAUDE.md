@@ -151,6 +151,10 @@ cd packages/shared && bun run tsc --noEmit
 
 Translations live in `src/i18n/locales/{lang}.json`. All user-facing strings must use `t()` (React) or `i18n.t()` (non-React).
 
+Team and worker diagnostics shown in Settings carry stable codes and interpolation parameters
+alongside English fallback text. Keep issue codes aligned with the issue array. Avoid i18next
+option names such as `defaultValue` in diagnostic parameters.
+
 ### Locale registry (single source of truth)
 
 All locale metadata lives in **`src/i18n/registry.ts`**. To add a new locale:

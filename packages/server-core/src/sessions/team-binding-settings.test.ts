@@ -166,6 +166,25 @@ describe('team binding restores the session settings (#39)', () => {
 })
 
 describe('team context after an SDK-session reset (#39)', () => {
+  it('re-sends the team context after a compaction event', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'sm-team-compact-'))
+    try {
+      const sm = new SessionManager()
+      const s = sm as any
+      s.persistSession = () => {}
+      s.loadTeamsSafe = () => [team('team-a', leadA)]
+      const m = createManagedSession({ id: 'chat', name: 'chat' }, { id: 'ws-test', name: 'Test', rootPath: tmpRoot, createdAt: 1 } as never, { messagesLoaded: true })
+      s.sessions.set('chat', m)
+      expect(typeof s.takeTeamContext(m)).toBe('string')
+      expect(s.takeTeamContext(m)).toBeNull()
+      await s.processEvent(m, { type: 'info', message: 'Compacted Conversation', compactionTrigger: 'auto' })
+      expect(typeof s.takeTeamContext(m)).toBe('string')
+      expect(s.takeTeamContext(m)).toBeNull()
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true })
+    }
+  })
+
   it('is re-sent: the fingerprint is cleared when the SDK session id is cleared', () => {
     // The fingerprint says "already sent"; a reset session has lost it, so it must be sent again
     const tmpRoot = mkdtempSync(join(tmpdir(), 'sm-team-fp-'))

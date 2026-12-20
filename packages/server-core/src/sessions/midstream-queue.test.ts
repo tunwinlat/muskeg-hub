@@ -162,7 +162,7 @@ describe('mid-stream queue runtime invariants', () => {
     managed.isProcessing = false
     ;(sm as any).processNextQueuedMessage(managed.id)
     await new Promise<void>(resolve => setImmediate(resolve))
-    expect(replay.mock.calls[0]!.slice(1)).toEqual([managed.id, 'inspect image', attachments, storedAttachments, options, managed.messages[0]!.id])
+    expect(replay.mock.calls[0]!.slice(1, 7)).toEqual([managed.id, 'inspect image', attachments, storedAttachments, options, managed.messages[0]!.id])
   })
 
   it('marks Accept & Compact ready only after a manual compaction success and preserves the fresh snapshot', async () => {

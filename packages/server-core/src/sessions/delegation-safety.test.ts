@@ -348,7 +348,8 @@ describe('delegation safety (#21, #22)', () => {
       const s = sm as any
       // The real admitMessage/sendMessage, not the stub
       delete s.admitMessage
-      const teamReport: TeamReportMeta = { fromSessionId: 'child-1', profileName: 'Ada', role: 'Researcher', teamName: 'Trivia', outcome: 'delivered' }
+      const child = session('child-1', { parent: chief })
+      const teamReport: TeamReportMeta = { fromSessionId: child.id, profileName: 'Ada', role: 'Researcher', teamName: 'Trivia', outcome: 'delivered' }
       await sm.admitMessage('chief', '[Team update — delivered] …', undefined, undefined, { teamReport }).catch(() => {})
       const stored = chief.messages.find(m => m.role === 'user')
       expect(stored?.teamReport).toEqual(teamReport)
@@ -669,15 +670,16 @@ describe('delegation safety (#21, #22)', () => {
       expect(await (sm as any).parentHasReport(chief, a)).toBe(false)
     })
 
-    it('a report turn is not "from the user" (turnFromUser false), an ordinary message is', async () => {
+    it('admitting a report preserves the active user turn’s origin', async () => {
       const chief = session('chief')
       chief.isProcessing = true
+      chief.turnFromUser = true
+      const child = session('c', { parent: chief })
       delete (sm as any).admitMessage
-      const teamReport: TeamReportMeta = { fromSessionId: 'c', profileName: 'Ada', role: 'R', teamName: 'T', outcome: 'delivered' }
-      await sm.admitMessage('chief', '[Team update — delivered] …', undefined, undefined, { teamReport } as never).catch(() => {})
-      expect(chief.turnFromUser).toBe(false)
-      await sm.admitMessage('chief', 'hello', undefined, undefined, {}).catch(() => {})
+      const teamReport: TeamReportMeta = { fromSessionId: child.id, profileName: 'Ada', role: 'R', teamName: 'T', outcome: 'delivered' }
+      await sm.admitMessage('chief', '[Team update — delivered] …', undefined, undefined, { teamReport })
       expect(chief.turnFromUser).toBe(true)
+      expect(chief.messages[0]?.isQueued).toBe(true)
     })
 
     it('check_delegations shows the child summary enveloped, and a safe title', () => {

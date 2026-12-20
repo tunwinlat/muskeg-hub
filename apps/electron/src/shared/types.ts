@@ -626,11 +626,11 @@ export interface ElectronAPI {
   /** Team workers (settings): every member's workers with stats, running counts and the tier check. */
   listTeamWorkers(workspaceId: string, teamSlug: string): Promise<TeamWorkersInfo>
   /** User edit of a worker file (also archive and restore through `status`); `revision` from the listing. */
-  saveTeamWorker(workspaceId: string, teamSlug: string, memberId: string, workerId: string, update: TeamWorkerUserUpdate, revision: string): Promise<{ success: boolean; error?: string; revision?: string }>
+  saveTeamWorker(workspaceId: string, teamSlug: string, memberId: string, workerId: string, update: TeamWorkerUserUpdate, revision: string): Promise<TeamMutationResult & { revision?: string }>
   /** Permanent delete; stops the worker's running tasks. */
-  deleteTeamWorker(workspaceId: string, teamSlug: string, memberId: string, workerId: string): Promise<{ success: boolean; error?: string }>
+  deleteTeamWorker(workspaceId: string, teamSlug: string, memberId: string, workerId: string): Promise<TeamMutationResult>
   /** Archive (or, with opts.delete, permanently delete) the listed workers. */
-  pruneTeamWorkers(workspaceId: string, teamSlug: string, items: Array<{ memberId: string; workerId: string }>, opts: { delete: boolean }): Promise<{ success: boolean; archived: number; deleted: number; error?: string }>
+  pruneTeamWorkers(workspaceId: string, teamSlug: string, items: Array<{ memberId: string; workerId: string }>, opts: { delete: boolean }): Promise<TeamMutationResult & { archived: number; deleted: number }>
   onTeamsChanged(callback: (workspaceId: string, teams: AgentTeam[]) => void): () => void
   getSkills(workspaceId: string, workingDirectory?: string): Promise<LoadedSkill[]>
   getSkillFiles?(workspaceId: string, skillSlug: string): Promise<SkillFile[]>
