@@ -8,6 +8,7 @@
  */
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
+import { failureText } from './team-messages'
 import { toast } from 'sonner'
 import type { PermissionMode } from '@craft-agent/shared/agent/modes'
 import type { TeamProfile, TeamSetupInfo, WorkerReturnKind } from '@craft-agent/shared/teams/types'
@@ -72,7 +73,7 @@ export function WorkerEditor({ open, onOpenChange, workspaceId, teamSlug, member
     setSaveError(null)
     try {
       const result = await api.saveTeamWorker(workspaceId, teamSlug, worker.owner, worker.id, update, worker.revision)
-      if (!result?.success) throw new Error(result?.error || t('teams.saveFailed', 'Could not save'))
+      if (!result?.success) throw new Error(failureText(t, result, t('teams.saveFailed', 'Could not save')))
       toast.success(t('teams.workers.saved', 'Worker saved'))
       onSaved?.()
       onOpenChange(false)

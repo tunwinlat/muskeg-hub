@@ -73,8 +73,8 @@ describe('workers: block parsing', () => {
   it('returns aligned codes and parameters for worker configuration issues', () => {
     const parsed = parseWorkersConfig({ maxPermissionMode: 'bad', maxPerMember: 0, maxConcurrentPerTeam: 99 });
     expect(parsed.issueCodes).toEqual([
-      { code: 'workerPermissionInvalid', params: { value: 'bad', defaultValue: 'guarded' } },
-      { code: 'workerCapInvalid', params: { field: 'maxPerMember', defaultValue: 5 } },
+      { code: 'workerPermissionInvalid', params: { value: 'bad', fallback: 'guarded' } },
+      { code: 'workerCapInvalid', params: { field: 'maxPerMember', fallback: 5 } },
       { code: 'workerCapClamped', params: { field: 'maxConcurrentPerTeam', value: 99, ceiling: 16 } },
     ]);
     expect(parsed.issues).toHaveLength(parsed.issueCodes.length);
@@ -371,7 +371,10 @@ describe('invalid worker files are issues, not workers', () => {
     write('ann', 'b', '---\nowner: ann\nscope: s\n---\nbody\n');
     const result = listTeamWorkers(root, TEAM);
     expect(result.issues).toHaveLength(2);
-    expect(result.issueCodes).toEqual([null, { code: 'missingField', params: { file: 'workers/ann/b.md', field: 'name' } }]);
+    expect(result.issueCodes).toEqual([
+      { code: 'workerOwnerMismatch', params: { file: 'workers/ann/a.md', member: 'ann' } },
+      { code: 'missingField', params: { file: 'workers/ann/b.md', field: 'name' } },
+    ]);
   });
 
   it('listTeamWorkers groups by folder, including folders of members that do not exist', () => {

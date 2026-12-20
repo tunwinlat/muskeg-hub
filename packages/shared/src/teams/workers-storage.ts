@@ -99,7 +99,7 @@ function parseCap(
   const n = typeof raw === 'number' ? raw : typeof raw === 'string' && /^\s*\d+\s*$/.test(raw) ? Number(raw) : NaN;
   if (!Number.isInteger(n) || n < 1) {
     issues.push(`TEAM.md workers.${key}: must be a whole number of at least 1, using the default ${def}`);
-    issueCodes.push({ code: 'workerCapInvalid', params: { field: key, defaultValue: def } });
+    issueCodes.push({ code: 'workerCapInvalid', params: { field: key, fallback: def } });
     return def;
   }
   const ceiling = WORKERS_CEILINGS[key];
@@ -149,7 +149,7 @@ export function parseWorkersConfig(raw: unknown): { config: TeamWorkersConfig; i
     if (parsed) maxPermissionMode = parsed;
     else {
       issues.push(`TEAM.md workers.maxPermissionMode: "${String(raw.maxPermissionMode)}" is not a permission mode (explore, ask, guarded, execute), using ${toCanonicalPermissionMode(maxPermissionMode)}${WORKERS_CLAMPED_SUFFIX}`);
-      issueCodes.push({ code: 'workerPermissionInvalid', params: { value: String(raw.maxPermissionMode), defaultValue: toCanonicalPermissionMode(maxPermissionMode) } });
+      issueCodes.push({ code: 'workerPermissionInvalid', params: { value: String(raw.maxPermissionMode), fallback: toCanonicalPermissionMode(maxPermissionMode) } });
     }
   }
 
@@ -407,6 +407,10 @@ interface WorkerParse {
 
 function parseWorkerRaw(raw: string, memberId: string, workerId: string, abs: string): WorkerParse {
   const where = `workers/${memberId}/${workerId}.md`;
+  const issue = (text: string, code: string, params: Record<string, string> = {}): WorkerParse => ({
+    issue: text,
+    issueCode: { code, params: { file: where, ...params } },
+  });
   let data: Record<string, unknown>;
   let body: string;
   try {
@@ -415,28 +419,30 @@ function parseWorkerRaw(raw: string, memberId: string, workerId: string, abs: st
     data = parsed.data;
     body = parsed.content.trim();
   } catch (error) {
-    return { issue: `${where}: invalid frontmatter: ${(error as Error).message}` };
+    return issue(`${where}: invalid frontmatter: ${(error as Error).message}`, 'workerFileFrontmatter');
   }
 
   const name = asString(data.name);
   if (!name) return { issue: `${where}: missing "name"`, issueCode: { code: 'missingField', params: { file: where, field: 'name' } }, data };
-  if (CONTROL_CHARS.test(name)) return { issue: `${where}: "name" contains a line break or control character`, data };
+  if (CONTROL_CHARS.test(name)) return issue(`${where}: "name" contains a line break or control character`, 'workerSingleLine', { field: 'name' });
   const owner = asString(data.owner);
-  if (owner !== memberId) return { issue: `${where}: "owner" is ${owner ? `"${owner}"` : 'missing'} but the file is in ${memberId}'s folder`, data };
+  if (owner !== memberId) return issue(`${where}: "owner" is ${owner ? `"${owner}"` : 'missing'} but the file is in ${memberId}'s folder`, 'workerOwnerMismatch', { member: memberId });
   const scope = asString(data.scope);
   if (!scope) return { issue: `${where}: missing "scope"`, issueCode: { code: 'missingField', params: { file: where, field: 'scope' } }, data };
-  if (CONTROL_CHARS.test(scope)) return { issue: `${where}: "scope" contains a line break or control character`, data };
-  if (!body) return { issue: `${where}: instructions (body) are empty`, data };
+  if (CONTROL_CHARS.test(scope)) return issue(`${where}: "scope" contains a line break or control character`, 'workerSingleLine', { field: 'scope' });
+  if (!body) return issue(`${where}: instructions (body) are empty`, 'missingField', { field: 'instructions' });
 
   const rawStatus = data.status === undefined ? 'active' : asString(data.status);
   if (rawStatus !== 'active' && rawStatus !== 'archived') {
-    return { issue: `${where}: invalid status "${String(data.status)}" (expected active or archived)`, data };
+    return issue(`${where}: invalid status "${String(data.status)}" (expected active or archived)`, 'workerFileEnum',
+      { field: 'status', expected: 'active, archived' });
   }
 
   let permissionMode = DEFAULT_WORKER_MODE;
   if (data.permissionMode !== undefined) {
     const parsed = typeof data.permissionMode === 'string' ? parsePermissionMode(data.permissionMode) : null;
-    if (!parsed) return { issue: `${where}: invalid permissionMode "${String(data.permissionMode)}" (expected explore, ask, guarded or execute)`, data };
+    if (!parsed) return issue(`${where}: invalid permissionMode "${String(data.permissionMode)}" (expected explore, ask, guarded or execute)`, 'workerFileEnum',
+      { field: 'permissionMode', expected: 'explore, ask, guarded, execute' });
     permissionMode = parsed;
   }
 
@@ -444,7 +450,8 @@ function parseWorkerRaw(raw: string, memberId: string, workerId: string, abs: st
   if (data.returns !== undefined) {
     const value = asString(data.returns);
     if (!value || !(RETURN_KINDS as readonly string[]).includes(value)) {
-      return { issue: `${where}: invalid returns "${String(data.returns)}" (expected ${RETURN_KINDS.join(', ')})`, data };
+      return issue(`${where}: invalid returns "${String(data.returns)}" (expected ${RETURN_KINDS.join(', ')})`, 'workerFileEnum',
+        { field: 'returns', expected: RETURN_KINDS.join(', ') });
     }
     returns = value as WorkerReturnKind;
   }
@@ -474,7 +481,10 @@ function readWorkerFile(teamDir: string, memberId: string, workerId: string): Wo
   try {
     read = readSafe(teamDir, rel);
   } catch (error) {
-    return { issue: `${rel.join('/')}: ${(error as Error).message}` };
+    return {
+      issue: `${rel.join('/')}: ${(error as Error).message}`,
+      issueCode: { code: 'workerPathUnreadable', params: { file: rel.join('/') } },
+    };
   }
   if (!read) return null;
   return parseWorkerRaw(read.raw, memberId, workerId, read.abs);
@@ -482,9 +492,16 @@ function readWorkerFile(teamDir: string, memberId: string, workerId: string): Wo
 
 /** All workers of one member (archived included). Symlinked or invalid files are issues, never read. */
 export function listMemberWorkers(workspaceRoot: string, teamSlug: string, memberId: string): WorkerLoadResult {
-  const result: WorkerLoadResult = { workers: [], issues: [], issueCodes: [] };
+  const issues: string[] = [];
+  const issueCodes: Array<TeamMessageInfo | null> = [];
+  const result: WorkerLoadResult = { workers: [], issues, issueCodes };
+  const addIssue = (issue: string, info: TeamMessageInfo | null): void => {
+    issues.push(issue);
+    issueCodes.push(info);
+  };
+  const folder = `workers/${String(memberId)}`;
   if (!isValidTeamSlug(teamSlug) || !isValidProfileId(memberId)) {
-    result.issues.push(`workers/${String(memberId)}: invalid member id`);
+    addIssue(`${folder}: invalid member id`, { code: 'workerIdInvalid', params: { id: folder } });
     return result;
   }
   const teamDir = getTeamDir(workspaceRoot, teamSlug);
@@ -493,36 +510,33 @@ export function listMemberWorkers(workspaceRoot: string, teamSlug: string, membe
   try {
     dir = inspectChain(teamDir, dirRel);
   } catch (error) {
-    result.issues.push(`${dirRel.join('/')}: ${(error as Error).message}`);
+    addIssue(`${folder}: ${(error as Error).message}`, { code: 'workerPathUnreadable', params: { file: folder } });
     return result;
   }
   if (!dir.exists) return result;
   if (!dir.stat?.isDirectory()) {
-    result.issues.push(`${dirRel.join('/')}: not a folder`);
+    addIssue(`${folder}: not a folder`, { code: 'workerPathUnreadable', params: { file: folder } });
     return result;
   }
   let names: string[];
   try {
     names = readdirSync(dir.abs).sort();
   } catch (error) {
-    result.issues.push(`${dirRel.join('/')}: cannot read folder: ${(error as Error).message}`);
+    addIssue(`${folder}: cannot read folder: ${(error as Error).message}`, { code: 'workerPathUnreadable', params: { file: folder } });
     return result;
   }
   for (const name of names) {
     if (name === WORKER_STATS_FILE || !name.endsWith('.md')) continue;
     const id = name.slice(0, -3);
     if (!isValidProfileId(id)) {
-      result.issues.push(`${dirRel.join('/')}/${name}: invalid worker id (file names must be lowercase letters, digits and hyphens)`);
+      const file = `${folder}/${name}`;
+      addIssue(`${file}: invalid worker id (file names must be lowercase letters, digits and hyphens)`, { code: 'workerIdInvalid', params: { id: file } });
       continue;
     }
     const parsed = readWorkerFile(teamDir, memberId, id);
     if (!parsed) continue;
     if (parsed.worker) result.workers.push(parsed.worker);
-    else if (parsed.issue) {
-      result.issues.push(parsed.issue);
-      while (result.issueCodes!.length < result.issues.length - 1) result.issueCodes!.push(null);
-      result.issueCodes!.push(parsed.issueCode ?? null);
-    }
+    else if (parsed.issue) addIssue(parsed.issue, parsed.issueCode ?? null);
   }
   return result;
 }
@@ -540,27 +554,32 @@ export function listTeamWorkers(
 ): { byMember: Record<string, TeamWorker[]>; issues: string[]; issueCodes?: Array<TeamMessageInfo | null> } {
   const byMember: Record<string, TeamWorker[]> = {};
   const issues: string[] = [];
-  if (!isValidTeamSlug(teamSlug)) return { byMember, issues: [`Invalid team slug "${String(teamSlug)}"`] };
+  const failure = (issue: string, info: TeamMessageInfo) => ({ byMember, issues: [issue], issueCodes: [info] });
+  const unreadable = (issue: string) => failure(issue, { code: 'workerPathUnreadable', params: { file: WORKERS_DIR_NAME } });
+  if (!isValidTeamSlug(teamSlug)) {
+    return failure(`Invalid team slug "${String(teamSlug)}"`, { code: 'invalidTeamSlug', params: { slug: String(teamSlug) } });
+  }
   const teamDir = getTeamDir(workspaceRoot, teamSlug);
   let root: ChainResult;
   try {
     root = inspectChain(teamDir, [WORKERS_DIR_NAME]);
   } catch (error) {
-    return { byMember, issues: [`${WORKERS_DIR_NAME}: ${(error as Error).message}`] };
+    return unreadable(`${WORKERS_DIR_NAME}: ${(error as Error).message}`);
   }
   if (!root.exists) return { byMember, issues };
-  if (!root.stat?.isDirectory()) return { byMember, issues: [`${WORKERS_DIR_NAME}: not a folder`] };
+  if (!root.stat?.isDirectory()) return unreadable(`${WORKERS_DIR_NAME}: not a folder`);
   let entries: string[];
   try {
     entries = readdirSync(root.abs).sort();
   } catch (error) {
-    return { byMember, issues: [`${WORKERS_DIR_NAME}: cannot read folder: ${(error as Error).message}`] };
+    return unreadable(`${WORKERS_DIR_NAME}: cannot read folder: ${(error as Error).message}`);
   }
   const issueCodes: Array<TeamMessageInfo | null> = [];
   for (const entry of entries) {
     if (!isValidProfileId(entry)) {
-      issues.push(`${WORKERS_DIR_NAME}/${entry}: invalid member folder name`);
-      issueCodes.push(null);
+      const folder = `${WORKERS_DIR_NAME}/${entry}`;
+      issues.push(`${folder}: invalid member folder name`);
+      issueCodes.push({ code: 'workerIdInvalid', params: { id: folder } });
       continue;
     }
     const member = listMemberWorkers(workspaceRoot, teamSlug, entry);
@@ -707,7 +726,7 @@ export function updateWorker(
   const read = readSafe(teamDir, rel);
   if (!read) throw new TeamStorageError(`Worker "${workerId}" not found`);
   if (revisionOf(read.raw) !== revision) {
-    throw new TeamStorageError(`Worker "${workerId}" changed on disk since revision ${revision}; call list_workers again and retry`);
+    throw new TeamStorageError(`Worker "${workerId}" changed on disk since revision ${revision}; call list_workers again and retry`, { code: 'workerChanged', params: { id: workerId } });
   }
   const parsed = parseWorkerRaw(read.raw, memberId, workerId, read.abs);
   if (!parsed.worker || !parsed.data) throw new TeamStorageError(parsed.issue ?? `Worker "${workerId}" is invalid`);
@@ -719,7 +738,7 @@ export function updateWorker(
   // Narrow the read-modify-write window: re-check the file is still the revision we read.
   const again = readSafe(teamDir, rel);
   if (!again || revisionOf(again.raw) !== revision) {
-    throw new TeamStorageError(`Worker "${workerId}" changed on disk during the update; call list_workers again and retry`);
+    throw new TeamStorageError(`Worker "${workerId}" changed on disk during the update; call list_workers again and retry`, { code: 'workerChanged', params: { id: workerId } });
   }
   writeSafe(teamDir, rel, text, false);
   const updated = loadWorker(workspaceRoot, teamSlug, memberId, workerId);

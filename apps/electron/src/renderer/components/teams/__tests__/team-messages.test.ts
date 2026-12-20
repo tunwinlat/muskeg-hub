@@ -21,6 +21,9 @@ describe('translateTeamMessage', () => {
   it('translates worker configuration codes with parameters', async () => {
     const t = await translator('de')
     expect(translateTeamMessage(t, { code: 'workerCapClamped', params: { field: 'maxPerMember', value: 99, ceiling: 10 } }, 'fallback')).toContain('99 überschreitet')
+    expect(translateTeamMessage(t, { code: 'workerCapInvalid', params: { field: 'maxPerMember', fallback: 3 } }, 'English fallback')).toContain('3')
+    expect(failureText(t, { error: 'Changed on disk', errorCode: 'workerChanged', errorParams: { id: 'formatter' } }, 'fallback'))
+      .toContain('„formatter“ wurde geändert')
   })
 
   it('falls back to the English text for an unknown code, a missing code and a missing info', async () => {
