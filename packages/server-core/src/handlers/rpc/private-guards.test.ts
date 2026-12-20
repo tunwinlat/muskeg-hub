@@ -807,7 +807,7 @@ describe('SDK recovery transport', () => {
     expect(await h.call(UNLOCKED, RPC_CHANNELS.sessions.GET_SDK_RECOVERY_STATUS, 'pub', 'other')).toEqual({ outcome: 'eligible', canAdopt: true })
     await expect(h.call(UNLOCKED, RPC_CHANNELS.sessions.GET_SDK_RECOVERY_STATUS, null)).rejects.toThrow('Invalid session ID')
     await expect(h.call(LOCKED, RPC_CHANNELS.sessions.PREVIEW_SDK_RECOVERY, 'x')).rejects.toThrow('Recovery is unavailable')
-    expect(await h.call(UNLOCKED, RPC_CHANNELS.sessions.RECOVER_SDK_SESSION, 'x')).toEqual({ sessionId: 'wsx' })
+    expect(await h.call(UNLOCKED, RPC_CHANNELS.sessions.RECOVER_SDK_SESSION, 'x')).toEqual({ sessionId: 'wsx', canAdopt: false })
     h.store.lock(UNLOCKED, 'ws')
     await expect(h.call(UNLOCKED, RPC_CHANNELS.sessions.RECOVER_SDK_SESSION, 'x')).rejects.toThrow('Recovery is unavailable')
   })

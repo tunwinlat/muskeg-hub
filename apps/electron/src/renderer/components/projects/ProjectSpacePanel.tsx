@@ -88,8 +88,11 @@ export function ProjectSpacePanel({ project, sessionId }: ProjectSpacePanelProps
     }).catch(() => { if (active) setRecoveryStatus({ id, status: { outcome: 'unavailable' } }) })
     return () => { active = false }
   }, [orchestratorLost, project.orchestratorSessionId, activeWorkspaceId])
-  const status = orchestratorLost && recoveryStatus?.id === project.orchestratorSessionId ? recoveryStatus.status : undefined
-  const eligible = status?.outcome === 'eligible' ? { id: recoveryStatus!.id, canAdopt: status.canAdopt } : undefined
+  const currentRecovery = orchestratorLost && recoveryStatus?.id === project.orchestratorSessionId ? recoveryStatus : undefined
+  const status = currentRecovery?.status
+  const eligible = currentRecovery?.status.outcome === 'eligible'
+    ? { id: currentRecovery.id, canAdopt: currentRecovery.status.canAdopt }
+    : undefined
   const onOrchestrator = !!orchestratorId && (!sessionId || sessionId === orchestratorId)
   const shownSessionId = sessionId ?? orchestratorId
   // A team or member session is open: it brings its own chat header
