@@ -96,3 +96,20 @@ test.skipIf(process.platform !== "linux")("abort bounds draining when a detached
   expect(output).toContain("background");
   expect(Date.now() - start).toBeLessThan(4000);
 }, 6000);
+
+// Exercise the installed SDK patch with a substitute PID; no process is signalled.
+test("releasing an exited shell twice preserves a newer PID registration", () => {
+  const sdkEntry = new URL(import.meta.resolve("@earendil-works/pi-coding-agent"));
+  const bashSource = readFileSync(new URL("./core/tools/bash.js", sdkEntry), "utf8");
+  const start = bashSource.indexOf("let trackingReleased = false;");
+  const end = bashSource.indexOf("child.once(\"exit\"", start);
+  expect(start).toBeGreaterThanOrEqual(0);
+  expect(end).toBeGreaterThan(start);
+  const makeRelease = new Function("child", "untrackDetachedChildPid", `${bashSource.slice(start, end)}; return releaseTracking;`);
+  const tracked = new Set([12345]);
+  const release = makeRelease({ pid: 12345 }, (pid: number) => tracked.delete(pid));
+  release(); // exit
+  tracked.add(12345); // substitute registration for a later spawn
+  release(); // finally, including when execution rejects
+  expect(tracked.has(12345)).toBe(true);
+});

@@ -1,11 +1,19 @@
 diff --git a/dist/core/tools/bash.js b/dist/core/tools/bash.js
 --- a/dist/core/tools/bash.js
 +++ b/dist/core/tools/bash.js
-@@ -92,24 +92,40 @@
+@@ -90,26 +90,52 @@
+                 trackDetachedChildPid(child.pid);
+             const startedAt = performance.now();
              let shellExitedAfterMs;
++            let trackingReleased = false;
++            const releaseTracking = () => {
++                if (trackingReleased) return;
++                trackingReleased = true;
++                if (child.pid) untrackDetachedChildPid(child.pid);
++            };
              child.once("exit", () => {
                  shellExitedAfterMs = performance.now() - startedAt;
-+                if (process.platform !== "win32" && shellName === "bash" && child.pid) untrackDetachedChildPid(child.pid);
++                if (process.platform !== "win32" && shellName === "bash") releaseTracking();
              });
              let timedOut = false;
              let exitedBeforeDeadlineAfterMs;
@@ -29,6 +37,10 @@ diff --git a/dist/core/tools/bash.js b/dist/core/tools/bash.js
 +                try { process.kill(-child.pid, "SIGTERM"); } catch { return; }
 +                escalationHandle ??= setTimeout(() => {
 +                    if (child.exitCode === null && child.signalCode === null) {
++                        // Darwin group signalling is not atomic; freeze before forced termination.
++                        if (process.platform === "darwin") {
++                            try { process.kill(-child.pid, "SIGSTOP"); } catch { /* best effort */ }
++                        }
 +                        try { process.kill(-child.pid, "SIGKILL"); } catch { /* already exited */ }
 +                    }
 +                }, 1000);
@@ -49,8 +61,13 @@ diff --git a/dist/core/tools/bash.js b/dist/core/tools/bash.js
                      }, timeoutMs);
                  }
                  // Stream stdout and stderr.
-@@ -144,6 +160,10 @@
-                     untrackDetachedChildPid(child.pid);
+@@ -140,10 +166,13 @@
+                 return { exitCode: resolvedExitCode };
+             }
+             finally {
+-                if (child.pid)
+-                    untrackDetachedChildPid(child.pid);
++                releaseTracking();
                  if (timeoutHandle)
                      clearTimeout(timeoutHandle);
 +                if (escalationHandle)
