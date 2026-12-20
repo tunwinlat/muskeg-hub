@@ -6,7 +6,7 @@
  */
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
-import { X } from 'lucide-react'
+import { ChevronLeft, X } from 'lucide-react'
 import type { AgentTeam } from '@craft-agent/shared/teams/types'
 import type { SessionMeta } from '@/atoms/sessions'
 import { getSessionTitle } from '@/utils/session'
@@ -22,28 +22,29 @@ export interface ProjectSessionsDrawerProps {
   onOpenSession: (sessionId: string) => void
   onClose: () => void
   closeRef?: React.Ref<HTMLButtonElement>
+  embedded?: boolean
 }
 
-export function ProjectSessionsDrawer({ id, data, teams, now, onOpenSession, onClose, closeRef }: ProjectSessionsDrawerProps) {
+export function ProjectSessionsDrawer({ id, data, teams, now, onOpenSession, onClose, closeRef, embedded }: ProjectSessionsDrawerProps) {
   const { t } = useTranslation()
   const empty = data.teams.length === 0 && data.earlier.length === 0 && data.archived.length === 0
   return (
     <aside
       id={id}
       aria-label={t('projectSpace.sessionsTitle')}
-      className="flex h-full w-80 max-w-full shrink-0 flex-col border-l border-subtle bg-background"
-      onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); onClose() } }}
+      className={cn('flex max-w-full shrink-0 flex-col', embedded ? 'min-w-0' : 'h-full w-80 border-l border-subtle bg-background')}
+      onKeyDown={embedded ? undefined : (e) => { if (e.key === 'Escape') { e.stopPropagation(); onClose() } }}
     >
       <div className="flex shrink-0 items-center gap-2 px-3 py-2">
-        <h2 className="min-w-0 flex-1 truncate text-copy font-medium text-foreground">{t('projectSpace.sessionsTitle')}</h2>
+        {!embedded && <h2 className="min-w-0 flex-1 truncate text-copy font-medium text-foreground">{t('projectSpace.sessionsTitle')}</h2>}
         <button
           ref={closeRef}
           type="button"
-          className="inline-flex size-7 items-center justify-center rounded-md text-tertiary hover:bg-fill-hover hover:text-foreground focus-visible:outline focus-visible:outline-2"
+          className={cn('inline-flex items-center justify-center rounded-md text-tertiary hover:bg-fill-hover hover:text-foreground focus-visible:outline focus-visible:outline-2', embedded ? 'size-11' : 'size-7')}
           onClick={onClose}
-          aria-label={t('common.close')}
+          aria-label={t(embedded ? 'common.back' : 'common.close')}
         >
-          <X aria-hidden="true" className="size-4" />
+          {embedded ? <ChevronLeft aria-hidden="true" className="size-4" /> : <X aria-hidden="true" className="size-4" />}
         </button>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto pb-3">

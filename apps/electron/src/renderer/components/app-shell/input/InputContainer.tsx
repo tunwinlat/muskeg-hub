@@ -114,7 +114,7 @@ export function InputContainer({
     setExpandedDuringProcessing(true)
   }, [])
 
-  const isCollapsedInCompact = compactMode && isProcessing && !expandedDuringProcessing
+  const isCollapsedInCompact = compactMode && !freeFormProps.compactProjectComposer && isProcessing && !expandedDuringProcessing
 
   // Animate height when either isProcessing flips OR the user manually expands
   // / re-collapses the input during a thinking cycle.

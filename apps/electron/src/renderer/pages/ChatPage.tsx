@@ -36,9 +36,10 @@ export interface ChatPageProps {
    * Default 'session': unchanged.
    */
   variant?: 'session' | 'orchestrator'
+  compactProjectChat?: boolean
 }
 
-const ChatPage = React.memo(function ChatPage({ sessionId, variant = 'session' }: ChatPageProps) {
+const ChatPage = React.memo(function ChatPage({ sessionId, variant = 'session', compactProjectChat }: ChatPageProps) {
   const { t } = useTranslation()
   // Diagnostic: mark when component runs
   React.useLayoutEffect(() => {
@@ -502,6 +503,7 @@ const ChatPage = React.memo(function ChatPage({ sessionId, variant = 'session' }
               isSearchModeActive={isSearchModeActive}
               onMatchInfoChange={onChatMatchInfoChange}
               connectionUnavailable={connectionUnavailable}
+              compactProjectComposer={compactProjectChat}
               compactMode={!!isCompactMode}
               enableCompactModelPicker={!!isCompactMode}
             />
@@ -545,7 +547,7 @@ const ChatPage = React.memo(function ChatPage({ sessionId, variant = 'session' }
           onPrCardOpenChange={prWatch.onCardOpenChange}
         />
       )}
-      <TeamActivityStrip sessionId={sessionId} workspaceId={session.workspaceId} />
+      {!compactProjectChat && <TeamActivityStrip sessionId={sessionId} workspaceId={session.workspaceId} />}
       <div className="flex-1 flex flex-col min-h-0">
         <ChatDisplay
           ref={chatDisplayRef}
@@ -594,6 +596,7 @@ const ChatPage = React.memo(function ChatPage({ sessionId, variant = 'session' }
           isSearchModeActive={isSearchModeActive}
           onMatchInfoChange={onChatMatchInfoChange}
           connectionUnavailable={connectionUnavailable}
+          compactProjectComposer={compactProjectChat}
           compactMode={!!isCompactMode}
           enableCompactModelPicker={!!isCompactMode}
         />

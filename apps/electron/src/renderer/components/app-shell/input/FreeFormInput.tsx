@@ -5,6 +5,7 @@ import { checkAttachmentSizes, DEFAULT_MAX_MESSAGE_BYTES, formatAttachmentBytes,
 import {
   Paperclip,
   ChevronUp,
+  Ellipsis,
 } from 'lucide-react'
 import { Icon_Home, consoleSnippetCommand } from '@craft-agent/ui'
 
@@ -104,6 +105,7 @@ export interface FollowUpInputItem {
 }
 
 export interface FreeFormInputProps {
+  compactProjectComposer?: boolean
   /** A console snippet was pasted (`$ cmd` lines or a fenced shell block): offer to run it in the background */
   onConsoleSnippetPaste?: (snippet: { command: string; text: string }) => void
   /** Placeholder text(s) for the textarea - can be array for rotation */
@@ -294,6 +296,7 @@ export function FreeFormInput({
   onFollowUpClick,
   onFollowUpIndexClick,
   compactMode = false,
+  compactProjectComposer = false,
   enableCompactModelPicker = false,
   currentConnection,
   onConnectionChange,
@@ -522,6 +525,8 @@ export function FreeFormInput({
   const [loadingCount, setLoadingCount] = React.useState(0)
   const [sourceDropdownOpen, setSourceDropdownOpen] = React.useState(false)
   const [isFocused, setIsFocused] = React.useState(false)
+  const [projectToolsOpen, setProjectToolsOpen] = React.useState(false)
+  const projectToolsId = React.useId()
   const [modelDropdownOpen, setModelDropdownOpen] = React.useState(false)
 
   // Input settings (loaded from config)
@@ -1488,6 +1493,8 @@ export function FreeFormInput({
 
   const hasContent = input.trim() || attachments.length > 0 || followUpItems.length > 0
 
+  const expandedProjectComposer = compactProjectComposer && Boolean(input || attachments.length || loadingCount || followUpItems.length)
+
   // Pre-flight image-support check: warn when staged images would be silently
   // stripped by Pi SDK because the active custom-endpoint model is text-only.
   // Gate on pi_compat — built-in catalogs (anthropic/pi) are owned by the SDK
@@ -1521,7 +1528,10 @@ export function FreeFormInput({
         className={cn(
           // Own the panel query boundary: standalone/playground composers must collapse chips
           // at the input's width too, not depend on an AppShell ancestor being present.
-          '@container/panel flex flex-col min-h-0 overflow-hidden transition-colors',
+          '@container/panel min-h-0 overflow-hidden transition-colors',
+          compactProjectComposer && !expandedProjectComposer
+            ? 'grid grid-cols-[minmax(0,1fr)_auto] grid-rows-[minmax(0,1fr)_auto]'
+            : 'flex flex-col',
           // Container styling - only when not wrapped by InputContainer
           !unstyled && 'rounded-xl bg-raised shadow-elev-2',
           // Drop target: inset focus ring + accent tint (never clipped by the card)
@@ -1645,7 +1655,8 @@ export function FreeFormInput({
             setIsFocused(false)
             onFocusChange?.(false)
           }}
-          placeholder={effectivePlaceholder}
+          placeholder={compactProjectComposer ? t('chat.composeMessage') : effectivePlaceholder}
+          aria-label={compactProjectComposer ? t('chat.composeMessage') : undefined}
           disabled={disabled}
           skills={skills}
           sources={sources}
@@ -1654,18 +1665,48 @@ export function FreeFormInput({
           // Narrow panels reserve two lines so a wrapped rotating tip is never clipped.
           className={cn(
             'px-3.5 pt-3.5 pb-3.5',
-            compactMode ? 'text-copy-lg min-h-[80px]' : 'text-copy @max-panel-medium/panel:min-h-[76px]',
+            compactProjectComposer ? 'min-h-11 text-[16px] !px-3 !py-2' : compactMode ? 'text-copy-lg min-h-[80px]' : 'text-copy @max-panel-medium/panel:min-h-[76px]',
           )}
-          style={{ lineHeight: compactMode ? 'var(--lh-copy-lg)' : 'var(--lh-copy)' }}
+          style={{ lineHeight: compactMode || compactProjectComposer ? 'var(--lh-copy-lg)' : 'var(--lh-copy)' }}
           data-tutorial="chat-input"
           spellCheck={spellCheck}
         />
         )}
-
         </div>
 
+        {compactProjectComposer && (
+          <div data-project-composer-primary className="flex shrink-0 items-center justify-end gap-0.5 px-1 py-0.5">
+            <IconButton
+              aria-label={t('chat.attachFiles')}
+              tooltip={t('chat.attachFilesTooltip')}
+              icon={<Paperclip />}
+              onClick={handleAttachClick}
+              disabled={disabled}
+              className="!size-11"
+            />
+            <CompactPermissionModeSelector
+              permissionMode={permissionMode}
+              onPermissionModeChange={onPermissionModeChange}
+              showLabel
+            />
+            <button
+              type="button"
+              aria-label={t('chat.composerTools')}
+              aria-expanded={projectToolsOpen}
+              aria-controls={projectToolsId}
+              onClick={() => setProjectToolsOpen(open => !open)}
+              className="grid size-11 shrink-0 place-items-center rounded-full text-secondary hover:bg-fill-hover focus-visible:outline focus-visible:outline-2"
+            >
+              <Ellipsis aria-hidden="true" className="size-5" />
+            </button>
+            <div className="grid size-11 shrink-0 place-items-center [&_button]:!size-11">
+              <SendButton isProcessing={isProcessing} disabled={!hasContent || disabled || disableSend} onStop={() => handleStop(false)} />
+            </div>
+          </div>
+        )}
+
         {/* Bottom Row: Controls - never shrinks into the scrolling draft region. */}
-        <div className="relative shrink-0" data-composer-actions>
+        <div className="relative col-span-2 shrink-0" data-composer-actions>
           {/* Status slot overlay - escape interrupt (highest priority), browser status, etc. */}
           <ToolbarStatusSlot
             showEscapeOverlay={isProcessing && showEscapeOverlay}
@@ -1675,7 +1716,7 @@ export function FreeFormInput({
           {/* Toolbar (mockup `.cx-bar`): attach · sources · folder · spacer · mode · model · context · send */}
           {/* The first icon's glyph lines up with the draft text (card-pad, 14px): 28px desktop
               buttons pad 6px, 36px compact ones 10px, so the row insets 8px / 4px. */}
-          <div className={cn("flex items-center gap-1 pb-1.5", compactMode ? "px-1" : "px-2", isCollapsedInCompact && "pt-1.5")}>
+          <div id={projectToolsId} className={cn("flex items-center gap-1 pb-1.5", compactMode ? "px-1" : "px-2", isCollapsedInCompact && "pt-1.5", compactProjectComposer && (projectToolsOpen ? 'flex-wrap border-t border-subtle pt-1' : 'hidden'))}>
           {/* Hidden file input for attach button (shared by compact and desktop) */}
           <input
             ref={fileInputRef}
@@ -1696,17 +1737,19 @@ export function FreeFormInput({
               ? "shrink-0 [&_[data-badge-label]]:hidden"
               : "min-w-[clamp(0px,calc(100%-11rem),6rem)] shrink overflow-hidden @max-[32rem]/panel:[&_[data-badge-label]]:hidden"
           )}>
-          <IconButton
-            aria-label={attachments.length > 0
-              ? t("chat.filesCount", { count: attachments.length })
-              : t("chat.attachFiles")
-            }
-            tooltip={t("chat.attachFilesTooltip")}
-            icon={<Paperclip />}
-            onClick={handleAttachClick}
-            disabled={disabled}
-            className="input-toolbar-btn"
-          />
+          {!compactProjectComposer && (
+            <IconButton
+              aria-label={attachments.length > 0
+                ? t("chat.filesCount", { count: attachments.length })
+                : t("chat.attachFiles")
+              }
+              tooltip={t("chat.attachFilesTooltip")}
+              icon={<Paperclip />}
+              onClick={handleAttachClick}
+              disabled={disabled}
+              className="input-toolbar-btn"
+            />
+          )}
 
           {/* Source selector chip - only show if onSourcesChange is provided */}
           {onSourcesChange && (
@@ -1786,7 +1829,7 @@ export function FreeFormInput({
           <div className="-m-1 flex min-w-0 shrink items-center gap-1 overflow-hidden p-1">
           {/* Plan usage of the session's provider (Claude/Codex), left of the mode */}
           <ProviderUsageChip sessionId={sessionId} isProcessing={isProcessing} connectionSlug={currentConnection} compact={compactMode} />
-          {compactMode
+          {!compactProjectComposer && (compactMode
             ? onPermissionModeChange && (
               <CompactPermissionModeSelector
                 permissionMode={permissionMode}
@@ -1799,7 +1842,7 @@ export function FreeFormInput({
                 onPermissionModeChange={onPermissionModeChange}
                 sessionId={sessionId}
               />
-            )}
+            ))}
 
           {/* Model/Connection selector — drawer in compact (when enabled), dropdown on desktop */}
           {compactMode ? (
@@ -1860,11 +1903,13 @@ export function FreeFormInput({
           />
 
           {/* Send/Stop Button - Always show stop when processing */}
-          <SendButton
-            isProcessing={isProcessing}
-            disabled={!hasContent || disabled || disableSend}
-            onStop={() => handleStop(false)}
-          />
+          {!compactProjectComposer && (
+            <SendButton
+              isProcessing={isProcessing}
+              disabled={!hasContent || disabled || disableSend}
+              onStop={() => handleStop(false)}
+            />
+          )}
           </div>
         </div>
       </div>

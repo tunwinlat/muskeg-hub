@@ -250,6 +250,8 @@ interface ChatDisplayProps {
   // Compact mode (for EditPopover embedding and auto-compact / WebUI mobile)
   /** Enable compact mode - hides non-essential UI elements for popover embedding */
   compactMode?: boolean
+  /** Compact composer for project chat, independent of the surrounding layout. */
+  compactProjectComposer?: boolean
   /**
    * When compactMode is true, enable the compact (drawer-based) model selector
    * next to the permission-mode pill. Defaults to false so EditPopover keeps
@@ -348,6 +350,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   onMatchInfoChange,
   // Compact mode (for EditPopover embedding and auto-compact / WebUI mobile)
   compactMode = false,
+  compactProjectComposer = false,
   enableCompactModelPicker = false,
   placeholder,
   emptyStateLabel,
@@ -1828,6 +1831,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
 
           {/* === INPUT CONTAINER: FreeForm or Structured Input === */}
           <ChatInputZone
+            compactProjectComposer={compactProjectComposer}
             compactMode={compactMode}
             permissionMode={permissionMode}
             onPermissionModeChange={onPermissionModeChange}

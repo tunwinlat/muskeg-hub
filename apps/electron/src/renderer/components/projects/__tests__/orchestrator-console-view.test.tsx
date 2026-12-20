@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import type { ReactElement } from 'react'
 import { createInstance } from 'i18next'
 import { I18nextProvider } from 'react-i18next'
+import { Dialog } from '@/components/ui/dialog'
 import en from '../../../../../../../packages/shared/src/i18n/locales/en.json'
 import type { StripChip, StripModel } from '../orchestrator-console'
 
@@ -254,6 +255,16 @@ describe('OrchestratorCommandBar', () => {
     drawerOpen: false, drawerId: 'drawer', onToggleDrawer: noop, busy: false,
     onOpenSettings: noop, onSwitchToStandard: noop, onStartFresh: noop,
   }
+
+  it('compact project chat exposes the project, Map, and a named details dialog trigger', async () => {
+    const html = await render(<Dialog><OrchestratorCommandBar {...props} compactProjectChat /></Dialog>)
+    expect(html).toContain('aria-label="Acme Website · Orchestrator"')
+    expect(html).toContain('aria-label="Map"')
+    expect(html).toContain('aria-label="Project details"')
+    expect(html).toContain('aria-haspopup="dialog"')
+    expect(html).not.toContain('/path/to/acme')
+    expect(html).not.toContain('aria-label="Project actions"')
+  })
 
   it('one header: project name, Orchestrator badge, folder, Chat | Map, Sessions, menu; derived title, no rename', async () => {
     const html = await render(<OrchestratorCommandBar {...props} />)

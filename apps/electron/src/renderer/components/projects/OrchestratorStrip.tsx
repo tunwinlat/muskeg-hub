@@ -189,6 +189,8 @@ export interface OrchestratorStripProps {
   orchestratorSessionId: string
   onOpenSession: (sessionId: string) => void
   onOpenMap: () => void
+  onOpenDetails?: () => void
+  announce?: boolean
 }
 
 class StripBoundary extends React.Component<{ fallback: React.ReactNode; children: React.ReactNode }, { failed: boolean }> {
@@ -198,7 +200,8 @@ class StripBoundary extends React.Component<{ fallback: React.ReactNode; childre
   render() { return this.state.failed ? this.props.fallback : this.props.children }
 }
 
-function ConnectedStrip({ orchestratorSessionId, onOpenSession, onOpenMap }: OrchestratorStripProps) {
+function ConnectedStrip({ orchestratorSessionId, onOpenSession, onOpenMap, onOpenDetails, announce = true }: OrchestratorStripProps) {
+  const { t } = useTranslation()
   const { activeWorkspaceId, pendingPermissions } = useAppShellContext()
   const metaMap = useAtomValue(sessionMetaMapAtom)
   const teams = useTeams(activeWorkspaceId)
@@ -215,7 +218,27 @@ function ConnectedStrip({ orchestratorSessionId, onOpenSession, onOpenMap }: Orc
   const announcement = useStateAnnouncement(visible)
 
   if (!model) return null
-  return <OrchestratorStripView model={model} onOpenSession={onOpenSession} onOpenMap={onOpenMap} announcement={announcement} />
+  if (onOpenDetails) {
+    return (
+      <>
+        <div role="status" className="sr-only">{announcement}</div>
+        {(model.working > 0 || model.attention > 0) && (
+          <button
+            type="button"
+            onClick={onOpenDetails}
+            className={cn(
+              'flex min-h-11 shrink-0 flex-wrap items-center gap-x-3 border-b border-subtle px-3 text-label-sm hover:bg-fill-hover',
+              model.attention > 0 ? 'text-info' : 'text-secondary',
+            )}
+          >
+            {model.attention > 0 && <span>{t('mappedView.workersAttention', { count: model.attention })}</span>}
+            {model.working > 0 && <span>{t('mappedView.workersWorking', { count: model.working })}</span>}
+          </button>
+        )}
+      </>
+    )
+  }
+  return <OrchestratorStripView model={model} onOpenSession={onOpenSession} onOpenMap={onOpenMap} announcement={announce ? announcement : undefined} />
 }
 
 export function OrchestratorStrip(props: OrchestratorStripProps) {

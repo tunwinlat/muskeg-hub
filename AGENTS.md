@@ -92,6 +92,13 @@ mocks don't leak into other files; `bun run test` handles that. Run them individ
   (`mkdtempSync(join(tmpdir(), ...))`) and keep paths generic.
 - Never log, print or commit real tokens, credentials or `.env` contents.
 
+## Renderer layouts
+
+- Compact Web UI orchestrator chat (below 64rem) uses the project header as its top bar.
+  Keep workspace switching, project actions, notes, and completed team activity reachable
+  from Project details, and surface work that needs attention directly above the transcript.
+  The compact composer should keep attach, permission mode, and send or stop available as a draft grows.
+
 ## Pointers
 
 - [`packages/core/CLAUDE.md`](packages/core/CLAUDE.md): type-layer rules.

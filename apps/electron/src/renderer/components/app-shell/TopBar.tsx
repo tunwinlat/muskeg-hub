@@ -137,6 +137,7 @@ export function TopBar({
 
   return (
     <div
+      data-app-topbar
       className="fixed top-0 left-0 right-0 z-panel titlebar-drag-region"
       style={{ height: 'var(--topbar-height)' }}
     >

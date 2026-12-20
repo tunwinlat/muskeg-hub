@@ -24,6 +24,10 @@ import { useProjectState, useTurnCounter } from '@/hooks/useProjectState'
 import { navigate, routes } from '@/lib/navigate'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
+import { CompactWorkspaceSwitcher } from '@/components/app-shell/CompactWorkspaceSwitcher'
+import { TeamActivityStrip } from '@/components/teams/chat/TeamActivityStrip'
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { isWebUI } from '@/lib/platform'
 import { ChatPage } from '@/pages'
 import { getSessionTitle } from '@/utils/session'
 import { buildSessionDrawer, findOrchestrator, isOrchestratorMissing, selectProjectSessions, sessionsNeedingInput } from '@/utils/project-space'
@@ -37,6 +41,18 @@ import { NeedsInputBanner } from './NeedsInputBanner'
 
 /** Chat | Map per project, for this window (not persisted: Chat is where a project opens) */
 const spaceViewAtom = atom<Record<string, SpaceView>>({})
+const compactProjectQuery = '(width < 64rem)'
+
+function subscribeToCompactWidth(onChange: () => void) {
+  if (!isWebUI) return () => {}
+  const media = window.matchMedia(compactProjectQuery)
+  media.addEventListener('change', onChange)
+  return () => media.removeEventListener('change', onChange)
+}
+
+function getCompactWidth() {
+  return isWebUI && window.matchMedia(compactProjectQuery).matches
+}
 
 export interface ProjectSpacePanelProps {
   project: ProjectConfig
@@ -46,7 +62,10 @@ export interface ProjectSpacePanelProps {
 
 export function ProjectSpacePanel({ project, sessionId }: ProjectSpacePanelProps) {
   const { t } = useTranslation()
-  const { activeWorkspaceId, pendingPermissions } = useAppShellContext()
+  const {
+    activeWorkspaceId, pendingPermissions, isFocusedPanel, workspaces, onSelectWorkspace, onRefreshWorkspaces,
+  } = useAppShellContext()
+  const compactWidth = React.useSyncExternalStore(subscribeToCompactWidth, getCompactWidth, () => false)
   const metaMap = useAtomValue(sessionMetaMapAtom)
   const teams = useTeams(activeWorkspaceId)
   const { busy, setMode, startOrchestrator, startFresh, replaceMissingOrchestrator } = useProjectMode()
@@ -62,13 +81,24 @@ export function ProjectSpacePanel({ project, sessionId }: ProjectSpacePanelProps
   // A team or member session is open: it brings its own chat header
   const teamSessionOpen = !!sessionId && sessionId !== orchestratorId
 
+  const compactProjectChat = compactWidth && onOrchestrator && view === 'chat'
   const [switchOpen, setSwitchOpen] = React.useState(false)
+  const [detailsOpen, setDetailsOpen] = React.useState(false)
+  const closeDetails = () => setDetailsOpen(false)
+  const openDetails = () => {
+    setShowDetailsSessions(false)
+    setDetailsOpen(true)
+  }
+  React.useEffect(() => {
+    if (!compactProjectChat) setDetailsOpen(false)
+  }, [compactProjectChat])
   const [drawerOpen, setDrawerOpen] = React.useState(false)
+  const [showDetailsSessions, setShowDetailsSessions] = React.useState(false)
   const drawerId = React.useId()
   const sessionsButtonRef = React.useRef<HTMLButtonElement>(null)
   const drawerCloseRef = React.useRef<HTMLButtonElement>(null)
   const chatToggleRef = React.useRef<HTMLButtonElement>(null)
-  React.useEffect(() => { if (drawerOpen) drawerCloseRef.current?.focus() }, [drawerOpen])
+  React.useEffect(() => { if (drawerOpen || (detailsOpen && showDetailsSessions)) drawerCloseRef.current?.focus() }, [drawerOpen, detailsOpen, showDetailsSessions])
   const closeDrawer = () => { setDrawerOpen(false); sessionsButtonRef.current?.focus() }
 
   const now = useMinuteClock()
@@ -85,10 +115,15 @@ export function ProjectSpacePanel({ project, sessionId }: ProjectSpacePanelProps
   )
 
   const open = (id: string) => {
+    closeDetails()
     setDrawerOpen(false)
     navigate(routes.view.projectSpace(project.slug, id))
   }
   const toOrchestrator = (next: SpaceView) => {
+    closeDetails()
+    if (compactProjectChat && next === 'map') {
+      requestAnimationFrame(() => chatToggleRef.current?.focus())
+    }
     setView(next)
     if (!onOrchestrator) navigate(routes.view.projectSpace(project.slug))
   }
@@ -101,95 +136,158 @@ export function ProjectSpacePanel({ project, sessionId }: ProjectSpacePanelProps
   const isFreshOrchestrator = !!orchestrator && !orchestrator.messageCount && !orchestrator.lastMessageRole && !orchestrator.lastFinalMessageId
 
   return (
-    <div className="@container/panel flex h-full min-h-0 flex-col">
-      <OrchestratorCommandBar
-        project={project}
-        onOrchestrator={onOrchestrator}
-        view={view}
-        hasOrchestrator={!!orchestratorId}
-        onViewChange={toOrchestrator}
-        onBackToOrchestrator={!onOrchestrator && orchestratorId ? () => navigate(routes.view.projectSpace(project.slug)) : undefined}
-        drawerOpen={drawerOpen}
-        drawerId={drawerId}
-        onToggleDrawer={() => (drawerOpen ? closeDrawer() : setDrawerOpen(true))}
-        sessionsButtonRef={sessionsButtonRef}
-        chatToggleRef={chatToggleRef}
-        busy={busy}
-        onOpenSettings={() => navigate(routes.view.projects(project.slug))}
-        onSwitchToStandard={() => void switchToStandard()}
-        onStartFresh={() => void startFresh(project)}
-        onSwitchProvider={orchestratorId ? () => setSwitchOpen(true) : undefined}
-        // A team session below has its own chat header, which already carries the window controls
-        windowControls={!teamSessionOpen}
-      />
+    <Dialog open={compactProjectChat && detailsOpen} onOpenChange={open => open ? openDetails() : closeDetails()}>
+      <div
+        className="@container/panel flex h-full min-h-0 flex-col"
+        data-compact-project-chat={compactProjectChat && isFocusedPanel !== false ? '' : undefined}
+      >
+        <OrchestratorCommandBar
+          project={project}
+          onOrchestrator={onOrchestrator}
+          view={view}
+          hasOrchestrator={!!orchestratorId}
+          onViewChange={toOrchestrator}
+          onBackToOrchestrator={!onOrchestrator && orchestratorId ? () => navigate(routes.view.projectSpace(project.slug)) : undefined}
+          drawerOpen={drawerOpen}
+          drawerId={drawerId}
+          onToggleDrawer={() => (drawerOpen ? closeDrawer() : setDrawerOpen(true))}
+          sessionsButtonRef={sessionsButtonRef}
+          chatToggleRef={chatToggleRef}
+          busy={busy}
+          onOpenSettings={() => navigate(routes.view.projects(project.slug))}
+          onSwitchToStandard={() => void switchToStandard()}
+          onStartFresh={() => void startFresh(project)}
+          onSwitchProvider={orchestratorId ? () => setSwitchOpen(true) : undefined}
+          compactProjectChat={compactProjectChat}
+          // A team session below has its own chat header, which already carries the window controls
+          windowControls={!teamSessionOpen}
+        />
 
-      <SwitchProviderDialog
-        project={project}
-        open={switchOpen && !!orchestratorId}
-        onOpenChange={setSwitchOpen}
-        // The old orchestrator is archived: a route that still names it would show it as a team session
-        onSwitched={() => { if (sessionId && sessionId === orchestratorId) navigate(routes.view.projectSpace(project.slug)) }}
-      />
+        <SwitchProviderDialog
+          project={project}
+          open={switchOpen && !!orchestratorId}
+          onOpenChange={setSwitchOpen}
+          // The old orchestrator is archived: a route that still names it would show it as a team session
+          onSwitched={() => { if (sessionId && sessionId === orchestratorId) navigate(routes.view.projectSpace(project.slug)) }}
+        />
 
-      <NeedsInputBanner sessions={blocked.map(s => ({ id: s.id, title: getSessionTitle(s) }))} onOpen={open} />
+        <NeedsInputBanner sessions={blocked.map(s => ({ id: s.id, title: getSessionTitle(s) }))} onOpen={open} />
 
-      {orchestratorLost && sessionId && (
-        <LostOrchestratorNotice compact busy={busy} onReplace={() => void replaceMissingOrchestrator(project)} />
-      )}
-
-      {orchestratorId && onOrchestrator && isFreshOrchestrator && view === 'chat' && (
-        <p className="shrink-0 border-b border-subtle px-3 py-1 text-label-sm text-tertiary">{t('projectSpace.idleHint')}</p>
-      )}
-
-      {orchestrator && onOrchestrator && view === 'chat' && (
-        <>
-          <OrchestratorStrip
-            project={project}
-            orchestratorSessionId={orchestrator.id}
-            onOpenSession={open}
-            onOpenMap={() => setView('map')}
-          />
-          <ConnectedLedger project={project} orchestrator={orchestrator} />
-        </>
-      )}
-
-      <div className="flex min-h-0 flex-1">
-        <div className={cn('min-h-0 min-w-0 flex-1')}>
-          {orchestratorLost && !sessionId ? (
-            <LostOrchestratorNotice busy={busy} onReplace={() => void replaceMissingOrchestrator(project)} />
-          ) : !orchestratorId && !sessionId ? (
-            <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
-              <Network aria-hidden="true" className="size-6 text-tertiary" />
-              <div className="text-copy font-medium text-foreground">{t('projectSpace.orchestratorMissing')}</div>
-              <p className="max-w-sm text-label text-secondary">{t('projectSpace.orchestratorMissingDesc')}</p>
-              <Button variant="primary" disabled={busy} onClick={() => void startOrchestrator(project)}>
-                {t('projectSpace.startOrchestrator')}
-              </Button>
-            </div>
-          ) : onOrchestrator && view === 'map' && orchestratorId ? (
-            <MappedView
-              project={project}
-              orchestratorSessionId={orchestratorId}
-              onOpenOrchestrator={() => setView('chat')}
-              onEscape={() => chatToggleRef.current?.focus()}
-            />
-          ) : shownSessionId ? (
-            <ChatPage key={shownSessionId} sessionId={shownSessionId} variant={shownSessionId === orchestratorId ? 'orchestrator' : 'session'} />
-          ) : null}
-        </div>
-        {drawerOpen && (
-          <ProjectSessionsDrawer
-            id={drawerId}
-            data={drawerData}
-            teams={teams}
-            now={now}
-            onOpenSession={open}
-            onClose={closeDrawer}
-            closeRef={drawerCloseRef}
-          />
+        {orchestratorLost && sessionId && (
+          <LostOrchestratorNotice compact busy={busy} onReplace={() => void replaceMissingOrchestrator(project)} />
         )}
+
+        {orchestratorId && onOrchestrator && isFreshOrchestrator && view === 'chat' && !compactProjectChat && (
+          <p className="shrink-0 border-b border-subtle px-3 py-1 text-label-sm text-tertiary">{t('projectSpace.idleHint')}</p>
+        )}
+
+        {orchestrator && onOrchestrator && view === 'chat' && (
+          <>
+            <OrchestratorStrip
+              project={project}
+              orchestratorSessionId={orchestrator.id}
+              onOpenSession={open}
+              onOpenMap={() => setView('map')}
+              onOpenDetails={compactProjectChat ? openDetails : undefined}
+            />
+            {!compactProjectChat && <ConnectedLedger project={project} orchestrator={orchestrator} />}
+          </>
+        )}
+
+        {compactProjectChat && orchestrator && (
+          <DialogContent aria-describedby={undefined} className="max-h-[85dvh] overflow-y-auto">
+            <DialogHeader className="pr-10 text-left">
+              <DialogTitle>{t(showDetailsSessions ? 'projectSpace.sessionsTitle' : 'projectSpace.details')}</DialogTitle>
+              <p className="break-words text-label text-secondary">
+                {project.name}
+                {project.workingDirectory && <span className="block break-all text-tertiary">{project.workingDirectory}</span>}
+              </p>
+            </DialogHeader>
+            {showDetailsSessions ? (
+              <ProjectSessionsDrawer
+                id={drawerId}
+                data={drawerData}
+                teams={teams}
+                now={now}
+                onOpenSession={open}
+                onClose={() => setShowDetailsSessions(false)}
+                closeRef={drawerCloseRef}
+                embedded
+              />
+            ) : (
+              <>
+                <CompactWorkspaceSwitcher
+                  workspaces={workspaces}
+                  activeWorkspaceId={activeWorkspaceId}
+                  onSelect={(id, newWindow) => { closeDetails(); return onSelectWorkspace(id, newWindow) }}
+                  onWorkspaceCreated={onRefreshWorkspaces}
+                  onWorkspaceRemoved={onRefreshWorkspaces}
+                />
+                <ConnectedLedger project={project} orchestrator={orchestrator} />
+                <OrchestratorStrip project={project} orchestratorSessionId={orchestrator.id} onOpenSession={open} onOpenMap={() => toOrchestrator('map')} announce={false} />
+                <TeamActivityStrip sessionId={orchestrator.id} workspaceId={activeWorkspaceId ?? undefined} />
+                <div className="flex flex-wrap gap-2">
+                  <Button variant="secondary" className="min-h-11" onClick={() => setShowDetailsSessions(true)}>{t('projectSpace.sessions')}</Button>
+                  <Button variant="secondary" className="min-h-11" onClick={() => toOrchestrator('map')}>{t('projectSpace.viewMap')}</Button>
+                </div>
+                <section aria-label={t('projectSpace.menu')} className="grid min-w-0 gap-1">
+                  <h3 className="text-label-sm font-medium text-secondary">{t('projectSpace.menu')}</h3>
+                  <Button variant="ghost" className="min-h-11 justify-start whitespace-normal text-left" onClick={() => { closeDetails(); navigate(routes.view.projects(project.slug)) }}>
+                    {t('projectSpace.projectSettings')}
+                  </Button>
+                  <Button variant="ghost" className="min-h-11 justify-start whitespace-normal text-left" disabled={busy} onClick={() => { closeDetails(); void switchToStandard() }}>
+                    {t('orchestrator.switch.toStandard')}
+                  </Button>
+                  <Button variant="ghost" className="min-h-11 justify-start whitespace-normal text-left" disabled={busy} onClick={() => { closeDetails(); setSwitchOpen(true) }}>
+                    {t('projectSpace.switchProvider.menu')}
+                  </Button>
+                  <Button variant="ghost" className="min-h-11 justify-start whitespace-normal text-left" disabled={busy} onClick={() => { closeDetails(); void startFresh(project) }}>
+                    {t('projectSpace.startFresh')}
+                  </Button>
+                </section>
+              </>
+            )}
+          </DialogContent>
+        )}
+
+        <div className="flex min-h-0 flex-1">
+          <div className={cn('min-h-0 min-w-0 flex-1')}>
+            {orchestratorLost && !sessionId ? (
+              <LostOrchestratorNotice busy={busy} onReplace={() => void replaceMissingOrchestrator(project)} />
+            ) : !orchestratorId && !sessionId ? (
+              <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
+                <Network aria-hidden="true" className="size-6 text-tertiary" />
+                <div className="text-copy font-medium text-foreground">{t('projectSpace.orchestratorMissing')}</div>
+                <p className="max-w-sm text-label text-secondary">{t('projectSpace.orchestratorMissingDesc')}</p>
+                <Button variant="primary" disabled={busy} onClick={() => void startOrchestrator(project)}>
+                  {t('projectSpace.startOrchestrator')}
+                </Button>
+              </div>
+            ) : onOrchestrator && view === 'map' && orchestratorId ? (
+              <MappedView
+                project={project}
+                orchestratorSessionId={orchestratorId}
+                onOpenOrchestrator={() => setView('chat')}
+                onEscape={() => chatToggleRef.current?.focus()}
+              />
+            ) : shownSessionId ? (
+              <ChatPage key={shownSessionId} sessionId={shownSessionId} variant={shownSessionId === orchestratorId ? 'orchestrator' : 'session'} compactProjectChat={compactProjectChat} />
+            ) : null}
+          </div>
+          {drawerOpen && (
+            <ProjectSessionsDrawer
+              id={drawerId}
+              data={drawerData}
+              teams={teams}
+              now={now}
+              onOpenSession={open}
+              onClose={closeDrawer}
+              closeRef={drawerCloseRef}
+            />
+          )}
+        </div>
       </div>
-    </div>
+    </Dialog>
   )
 }
 
