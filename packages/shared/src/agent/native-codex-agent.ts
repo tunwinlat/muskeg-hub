@@ -36,7 +36,7 @@ import {
   type ToolResult as SessionToolResult,
 } from '@craft-agent/session-tools-core';
 import { createToolProgressReporter } from './tool-call-options.ts';
-import { BROWSER_UPLOAD_STAGING_DIRECTORY, CONFIG_DIR } from '../config/paths.ts';
+import { BROWSER_UPLOAD_STAGING_DIRECTORY, CONFIG_DIR, resolveConfigDir } from '../config/paths.ts';
 import type { Workspace } from '../config/storage.ts';
 import { getRtkEnabled, getRtkExcludeCommands } from '../config/storage.ts';
 import { formatPreferencesForPrompt, getCoAuthorPreference } from '../config/preferences.ts';
@@ -66,8 +66,8 @@ import { BaseAgent } from './base-agent.ts';
 import { executeBrowserToolCommand } from './browser-tool-runtime.ts';
 import { createClaudeContext, type SessionToolContext } from './claude-context.ts';
 import { applyGuardedModeCheck, needsGuardedModeCheck } from './core/guarded-mode.ts';
-import { currentProtectedReadPaths } from './core/current-protected-paths.ts';
-import { resolveThroughExistingAncestor } from './core/protected-paths.ts';
+import { additionalProtectedConfigDirs, currentProtectedReadPaths } from './core/current-protected-paths.ts';
+import { MESSAGING_PROTECTED_SUBPATH, PROTECTED_NAME_PREFIX_SEPARATORS, PROTECTED_NAME_PREFIX_STEMS, resolveThroughExistingAncestor } from './core/protected-paths.ts';
 import type { PermissionRemember } from './core/permission-remember.ts';
 import { privateToolDenial } from './core/private-tool-access.ts';
 import { runPreToolUseChecks, type FileOperation, type PreToolUseInput } from './core/pre-tool-use.ts';
@@ -260,6 +260,8 @@ export interface CodexPolicyRoots {
   tmp?: string;
   /** Never readable or writable by commands (getProtectedReadPaths), in literal and real form. */
   protectedPaths?: readonly string[];
+  /** Active and extra config roots for the Linux launch-time deny globs. */
+  protectedConfigDirs?: readonly string[];
   /** Sockets of more-privileged services, denied in both profiles (serviceSocketDenyPaths). */
   serviceSockets?: readonly string[];
   /** Desktop session credentials (X11/ICE cookies), denied in both profiles. */
@@ -368,14 +370,23 @@ export function codexPermissionProfiles(roots: CodexPolicyRoots): Record<string,
     return forms.some(form => readOnly.some(base => form === base || form.startsWith(base.endsWith(sep) ? base : `${base}${sep}`)));
   };
   const workspaceWrites = writable([insideReadOnly(roots.cwd) ? undefined : roots.cwd, roots.plans, roots.data, roots.tmp]);
-  const filesystem = (writes: string[], deny: readonly string[]) => ({
-    ':root': 'read',
-    ...Object.fromEntries(writes.map(path => [path, 'write'])),
-    // Re-closed after the grants: a read entry is more specific than the writable root above it
-    ...Object.fromEntries(readOnly.filter(path => path !== ':root').map(path => [path, 'read'])),
-    // Deny last: a protected path that is also a writable root stays denied.
-    ...Object.fromEntries(sandboxDenyPaths(deny, { keepClearOf: writes, required: stagingDeny }).map(path => [path, 'deny'])),
-  });
+  const filesystem = (writes: string[], deny: readonly string[]) => {
+    const exact = sandboxDenyPaths(deny, { keepClearOf: writes, required: stagingDeny });
+    const globs = codexProtectedGlobs(roots.protectedConfigDirs ?? [], exact);
+    return {
+      ':root': 'read',
+      ...Object.fromEntries(writes.map(path => [path, 'write'])),
+      // Re-closed after the grants: a read entry is more specific than the writable root above it
+      ...Object.fromEntries(readOnly.filter(path => path !== ':root').map(path => [path, 'read'])),
+      ...(globs.length && {
+        // Relative to each config dir. WhatsApp stores regular files directly in whatsapp-auth.
+        glob_scan_max_depth: 5,
+        ...Object.fromEntries(globs.map(path => [path, 'deny'])),
+      }),
+      // Deny last: a protected path that is also a writable root stays denied.
+      ...Object.fromEntries(exact.map(path => [path, 'deny'])),
+    };
+  };
   return {
     [CODEX_EXPLORE_PROFILE]: {
       filesystem: filesystem(exploreWrites, common),
@@ -524,6 +535,83 @@ export function codexProtectedPaths(
   codexHome = getNativeCodexHost()?.profileDir,
 ): string[] {
   return currentProtectedReadPaths(env, home, codexHome);
+}
+
+function codexProtectedConfigDirs(configDir = resolveConfigDir()): string[] {
+  return [configDir, ...additionalProtectedConfigDirs(configDir)];
+}
+
+/**
+ * Positive glob alternatives for names outside the finite set already denied by directory.
+ * Match names at the first differing character, proper prefixes, and extensions of leaf IDs.
+ */
+function workspaceIdGlobs(covered: ReadonlySet<string>): string[] {
+  if (!covered.size) return ['*'];
+  const nextChars = new Map<string, Set<string>>();
+  for (const id of covered) {
+    // Avoid ambiguous escaping in Codex's matcher and cap the size of the generated profile.
+    if (!/^[a-zA-Z0-9_.-]+$/.test(id)) return [];
+    for (let index = 0; index < id.length; index++) {
+      const prefix = id.slice(0, index);
+      const chars = nextChars.get(prefix) ?? new Set();
+      chars.add(id[index]!);
+      nextChars.set(prefix, chars);
+      if (nextChars.size > 1024) return [];
+    }
+  }
+  const patterns: string[] = [];
+  for (const [prefix, next] of nextChars) {
+    const hyphen = next.delete('-') ? '-' : '';
+    patterns.push(`${prefix}[!${[...next].sort().join('')}${hyphen}]*`);
+    if (prefix && !covered.has(prefix)) patterns.push(prefix);
+  }
+  for (const id of covered) {
+    if (!nextChars.has(id)) patterns.push(`${id}?*`);
+  }
+  return patterns;
+}
+
+/**
+ * Codex 0.177.1 expands deny globs to regular files on Linux. Keep scans at each physical config
+ * root. A recursive complement of the readable entries would walk arbitrary-depth profile trees
+ * and could exhaust Codex's match cap. Exact paths still protect known directories.
+ */
+function codexProtectedGlobs(configDirs: readonly string[], exact: readonly string[]): string[] {
+  const configDir = configDirs[0];
+  if (process.platform !== 'linux' || !configDir) return [];
+  const active = resolveThroughExistingAncestor(configDir);
+  const physicalExact = exact.map(resolveThroughExistingAncestor);
+  const contains = (parent: string, child: string) => child === parent || child.startsWith(parent.endsWith(sep) ? parent : parent + sep);
+  const patterns = new Set<string>();
+  for (const dir of configDirs) {
+    if (!isAbsolute(dir)) continue;
+    const root = resolveThroughExistingAncestor(dir);
+    // Codex splits at the first glob metacharacter, even in an escaped static prefix.
+    // Keep the existing exact-path policy when a safe scan root cannot be represented.
+    if (root === '/' || /[*?\[\]{}\\]/.test(root)) continue;
+    if (physicalExact.some(path => contains(path, root))) continue;
+    const activeEntry = relative(root, active).split(sep)[0] ?? '';
+    for (const stem of PROTECTED_NAME_PREFIX_STEMS) {
+      // The default profile may contain the active one under a path with a protected name.
+      const suffix = activeEntry.charAt(stem.length);
+      if (activeEntry.startsWith(stem) && suffix && PROTECTED_NAME_PREFIX_SEPARATORS.includes(suffix)) continue;
+      patterns.add(join(root, `${stem}[${PROTECTED_NAME_PREFIX_SEPARATORS}]*`));
+    }
+    const workspaces = join(root, 'workspaces');
+    if (physicalExact.some(path => contains(path, workspaces))) continue;
+    const covered = new Set<string>();
+    for (const path of physicalExact) {
+      if (!contains(workspaces, path)) continue;
+      const id = relative(workspaces, path).split(sep)[0];
+      if (id && contains(path, join(workspaces, id, ...MESSAGING_PROTECTED_SUBPATH))) covered.add(id);
+    }
+    // Avoid file masks below exact directory denies, which break bubblewrap launches.
+    // Anchor at the config root so the walker skips child symlinks, including workspaces/.
+    for (const id of workspaceIdGlobs(covered)) {
+      patterns.add(join(root, '[w]orkspaces', id, ...MESSAGING_PROTECTED_SUBPATH, '*'));
+    }
+  }
+  return [...patterns].sort();
 }
 
 /** Codex must report the profile Craft asked for; anything else (legacy sandbox_mode in a config) fails closed. */
@@ -1115,6 +1203,7 @@ export class NativeCodexAgent extends BaseAgent {
       data: getSessionDataPath(root, this._sessionId),
       tmp: this.clientTmpDir,
       protectedPaths: [...codexProtectedPaths(), ...this.clientPrivateFolders],
+      protectedConfigDirs: codexProtectedConfigDirs(),
       serviceSockets: serviceSocketDenyPaths(),
       desktopSecrets: desktopCredentialDenyPaths(),
       x11Sockets: [X11_SOCKET_DIR],
@@ -2266,7 +2355,7 @@ export class NativeCodexAgent extends BaseAgent {
         config: {
           ...NATIVE_CODEX_UTILITY_THREAD_CONFIG,
           default_permissions: CODEX_EXPLORE_PROFILE,
-          permissions: { [CODEX_EXPLORE_PROFILE]: codexPermissionProfiles({ protectedPaths: codexProtectedPaths() })[CODEX_EXPLORE_PROFILE] },
+          permissions: { [CODEX_EXPLORE_PROFILE]: codexPermissionProfiles({ protectedPaths: codexProtectedPaths(), protectedConfigDirs: codexProtectedConfigDirs() })[CODEX_EXPLORE_PROFILE] },
         },
       }, 60_000));
       checkActiveProfile(started, CODEX_EXPLORE_PROFILE);

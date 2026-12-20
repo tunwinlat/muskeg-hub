@@ -177,8 +177,8 @@ export function getProtectedReadPaths(
  */
 export const PROTECTED_NAME_PREFIX_STEMS: readonly string[] = Object.freeze(['config.json', 'credentials.enc']);
 
-/** What may follow a stem: `.` (dated backups, `.tmp`), `~` (editor backups), `-` and `_` (`-old`, `_bak`). */
-const NAME_PREFIX_SEPARATORS = '.~-_';
+/** Backup suffix separators. Keep hyphen last so it is literal in Codex's glob character class. */
+export const PROTECTED_NAME_PREFIX_SEPARATORS = '.~_-';
 
 /** Whether `path` is, or lies under, `<dir of a stem>/<stem><separator><anything>` for a protected stem entry. */
 function isWithinProtectedNamePrefix(path: string, protectedPaths: readonly string[], caseInsensitive: boolean, paths: typeof win32): boolean {
@@ -191,7 +191,7 @@ function isWithinProtectedNamePrefix(path: string, protectedPaths: readonly stri
     if (!rel || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) continue;
     const first = rel.split(sep)[0]!;
     const next = first.charAt(stem.length);
-    if (first.startsWith(fold(stem)) && next && NAME_PREFIX_SEPARATORS.includes(next)) return true;
+    if (first.startsWith(fold(stem)) && next && PROTECTED_NAME_PREFIX_SEPARATORS.includes(next)) return true;
   }
   return false;
 }

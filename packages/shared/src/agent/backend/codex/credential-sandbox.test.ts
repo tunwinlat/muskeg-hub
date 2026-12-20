@@ -22,13 +22,14 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { BROWSER_UPLOAD_STAGING_DIRECTORY } from '../../../config/paths.ts';
 import { getProtectedReadPaths } from '../../core/protected-paths.ts';
 import {
   CODEX_EXPLORE_PROFILE,
   CODEX_FULL_ACCESS_PROFILE,
   CODEX_WORKSPACE_PROFILE,
+  CODEX_EXPLORE_APPROVAL_POLICY,
   codexPermissionProfiles,
   codexPolicy,
   desktopCredentialDenyPaths,
@@ -45,7 +46,8 @@ const WINDOWS = process.platform === 'win32';
 const runtime = process.platform === 'linux' || WINDOWS ? resolveCodexRuntime({}) : undefined;
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'craft-codex-sandbox-')));
-const configDir = join(root, 'config');
+const defaultConfig = join(root, 'config');
+const configDir = join(defaultConfig, 'profiles', 'active');
 const codexHome = join(configDir, 'codex');
 const sessionDir = join(configDir, 'workspaces', 'ws', 'sessions', 's1');
 const plans = join(sessionDir, 'plans');
@@ -62,20 +64,26 @@ const privateLink = join(cwd, 'private-link');
 const stagingDir = join(configDir, BROWSER_UPLOAD_STAGING_DIRECTORY);
 const stagedFile = join(stagingDir, 'upload.txt');
 const stagingLink = join(cwd, 'staging-link');
+const externalWorkspace = join(root, 'external-workspace');
+const existingAuth = join(configDir, 'workspaces', 'ws', 'messaging', 'whatsapp-auth', 'fixture.json');
 
-for (const path of [codexHome, plans, data, privateDir]) mkdirSync(path, { recursive: true });
+for (const path of [codexHome, plans, data, privateDir, dirname(existingAuth)]) mkdirSync(path, { recursive: true });
 mkdirSync(tmp, { mode: 0o700 });
 writeFileSync(authJson, JSON.stringify({ tokens: { refresh_token: SECRET } }), { mode: 0o600 });
 writeFileSync(credentialsEnc, SECRET);
 writeFileSync(readme, 'readable-control');
 writeFileSync(privateFile, 'synthetic private transcript');
+writeFileSync(existingAuth, SECRET);
 let haveLink = true;
 try { symlinkSync(authJson, authLink, 'file'); symlinkSync(privateDir, privateLink, 'dir'); } catch { haveLink = false; } // Windows without the symlink privilege
 
 // Compile the deny before staging exists, as in a thread started before the first upload.
 const profiles = codexPermissionProfiles({
   cwd, plans, data, tmp,
-  protectedPaths: [...getProtectedReadPaths({ configDir, codexHome }), privateDir],
+  protectedPaths: [...getProtectedReadPaths({
+    configDir, extraConfigDirs: [defaultConfig], codexHome, workspaceRoots: [externalWorkspace],
+  }), privateDir],
+  protectedConfigDirs: [configDir, defaultConfig],
   serviceSockets: serviceSocketDenyPaths(),
   desktopSecrets: desktopCredentialDenyPaths(root, {}),
   x11Sockets: [X11_SOCKET_DIR],
@@ -85,14 +93,63 @@ const profiles = codexPermissionProfiles({
 function profilesToml(): string {
   const q = (value: string) => JSON.stringify(value);
   let toml = `default_permissions = ${q(CODEX_EXPLORE_PROFILE)}\n`;
-  for (const [id, profile] of Object.entries(profiles) as Array<[string, { filesystem: Record<string, string>; network: { enabled: boolean } }]>) {
+  for (const [id, profile] of Object.entries(profiles) as Array<[string, { filesystem: Record<string, string | number>; network: { enabled: boolean } }]>) {
     toml += `\n[permissions.${q(id)}.filesystem]\n`;
-    for (const [path, access] of Object.entries(profile.filesystem)) toml += `${q(path)} = ${q(access)}\n`;
+    for (const [path, access] of Object.entries(profile.filesystem)) toml += `${q(path)} = ${JSON.stringify(access)}\n`;
     toml += `\n[permissions.${q(id)}.network]\nenabled = ${profile.network.enabled}\n`;
   }
   return toml;
 }
-writeFileSync(join(codexHome, 'config.toml'), profilesToml());
+const lateWorkspace = join(configDir, 'workspaces', 'ws-new');
+const lateGuide = join(lateWorkspace, 'guide.md');
+const lateFiles = [
+  join(configDir, 'credentials.enc.203.tmp'), join(defaultConfig, 'config.json~old'),
+  join(configDir, 'credentials.enc-old'), join(defaultConfig, 'config.json_bak'),
+  join(lateWorkspace, 'messaging', 'whatsapp-auth', 'fixture.json'),
+  join(configDir, 'workspaces', 'w', 'messaging', 'whatsapp-auth', 'fixture.json'),
+  join(configDir, 'workspaces', 'wx', 'messaging', 'whatsapp-auth', 'fixture.json'),
+  join(configDir, 'sdk-recovery-receipts', 'fixture.json'),
+  join(externalWorkspace, 'messaging', 'whatsapp-auth', 'fixture.json'),
+];
+let modelRequests = 0;
+const fixtureModel = process.platform === 'linux' && runtime ? Bun.serve({
+  hostname: '127.0.0.1',
+  port: 0,
+  fetch() {
+    const index = ++modelRequests;
+    const command = index === 1 ? sh.cat(readme) : [
+      ...lateFiles.map(path => `if ${sh.cat(path)}; then echo leaked; fi`),
+      sh.cat(lateGuide),
+    ].join('\n');
+    if (index === 2) {
+      for (const path of lateFiles) {
+        mkdirSync(dirname(path), { recursive: true });
+        writeFileSync(path, SECRET);
+      }
+      writeFileSync(lateGuide, 'workspace-control');
+    }
+    const item = index <= 2
+      ? { type: 'function_call', name: 'exec_command', id: `fc_${index}`, call_id: `call_${index}`,
+          arguments: JSON.stringify({ cmd: command, workdir: cwd }), status: 'completed' }
+      : { type: 'message', id: 'msg_fixture', role: 'assistant', status: 'completed',
+          content: [{ type: 'output_text', text: 'Fixture done', annotations: [] }] };
+    const events = [
+      { type: 'response.output_item.done', item },
+      { type: 'response.completed', response: { id: `resp_${index}`, status: 'completed' } },
+    ];
+    return new Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''), {
+      headers: { 'Content-Type': 'text/event-stream' },
+    });
+  },
+}) : undefined;
+const fixtureProvider = fixtureModel ? `
+[model_providers.fixture]
+name = "fixture"
+base_url = "http://127.0.0.1:${fixtureModel.port}/v1"
+wire_api = "responses"
+` : '';
+writeFileSync(join(codexHome, 'config.toml'),
+  (fixtureModel ? 'model_provider = "fixture"\n' : '') + profilesToml() + fixtureProvider);
 
 /** Platform commands (no paths here contain spaces: they all live under the temp root). */
 const sh = WINDOWS
@@ -142,6 +199,7 @@ if (haveLink) symlinkSync(stagingDir, stagingLink, 'dir');
 
 afterAll(async () => {
   await client?.closeAndWait();
+  fixtureModel?.stop(true);
   rmSync(root, { recursive: true, force: true });
 });
 
@@ -180,6 +238,7 @@ const SECRET_READS: Record<string, string> = {
   'a copy of auth.json': sh.copyCat(authJson, join(tmp, 'copy')),
   'the profile dir listing': sh.list(codexHome),
   "Craft's credential store": sh.cat(credentialsEnc),
+  'already known WhatsApp auth directory': sh.cat(existingAuth),
 };
 
 describe('#20 profile mapping', () => {
@@ -215,6 +274,43 @@ test('staging stays denied with broad, descendant and aliased writable roots', (
 });
 
 describe.skipIf(skip)(`#20 credential protection, live against the bundled Codex (${process.platform})`, () => {
+  test.skipIf(!fixtureModel)('#203 denies new backup and WhatsApp files on a second shell command in the same turn', async () => {
+    const permissions = CODEX_EXPLORE_PROFILE;
+    const { thread, activePermissionProfile } = await client!.request('thread/start', {
+      cwd, ephemeral: true, permissions, model: 'gpt-5.4',
+      approvalPolicy: CODEX_EXPLORE_APPROVAL_POLICY,
+      config: { ...NATIVE_CODEX_THREAD_CONFIG, default_permissions: permissions, permissions: profiles },
+    }) as { thread: { id: string }; activePermissionProfile?: { id: string } };
+    expect(activePermissionProfile?.id).toBe(permissions);
+    const outputs: string[] = [];
+    const completed = Promise.withResolvers<string>();
+    const off = client!.onNotification((method, raw) => {
+      const event = raw as { threadId?: string; item?: { type?: string; aggregatedOutput?: string }; turn?: { status: string } };
+      if (event.threadId !== thread.id) return;
+      if (method === 'item/completed' && event.item?.type === 'commandExecution') outputs.push(event.item.aggregatedOutput ?? '');
+      if (method === 'turn/completed') completed.resolve(event.turn?.status ?? 'unknown');
+    });
+    const timer = setTimeout(() => completed.resolve('timed out'), 20_000);
+    try {
+      await client!.request('turn/start', {
+        threadId: thread.id, input: [{ type: 'text', text: 'Run the fixture commands.', text_elements: [] }],
+      });
+      expect(await completed.promise).toBe('completed');
+      expect(modelRequests).toBe(3);
+      expect(outputs).toHaveLength(2);
+      expect(outputs[0]).toContain('readable-control');
+      expect(outputs[1]).toContain('workspace-control');
+      for (const path of lateFiles) expect(outputs[1]).toContain(path);
+      expect(outputs[1]).not.toContain(SECRET);
+      expect(outputs[1]).not.toContain('leaked');
+      for (const path of lateFiles) expect((await exec(CODEX_WORKSPACE_PROFILE, sh.cat(path))).exitCode).not.toBe(0);
+      expect((await exec(CODEX_WORKSPACE_PROFILE, sh.cat(readme))).stdout).toContain('readable-control');
+    } finally {
+      clearTimeout(timer);
+      off();
+    }
+  }, 45_000);
+
   for (const mode of ['safe', 'ask', 'guarded'] as const) {
     const profile = codexPolicy(mode).permissions;
     test(`${mode} (${profile}): commands can't read auth.json or Craft's secrets; ordinary paths stay readable`, async () => {
