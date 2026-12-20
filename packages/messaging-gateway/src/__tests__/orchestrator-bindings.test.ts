@@ -27,7 +27,7 @@ describe('orchestrator messaging handoff', () => {
       waitForSessionsLoaded: async () => {},
     }
     const registry = new MessagingGatewayRegistry({ sessionManager: manager as any, credentialManager: {} as any, getMessagingDir: () => root })
-    return { registry, hooks, archived, admitted, effects }
+    return { registry, hooks, archived, admitted, effects, manager }
   }
 
   it('loads an uninitialized workspace, moves bindings and cleans old renderer state', () => {
@@ -154,6 +154,27 @@ describe('orchestrator messaging handoff', () => {
       expect(gateway.pendingCompactAccepts.size).toBe(0)
     })
   }
+
+  it('does not send a plan acceptance confirmation after its binding moves during acceptance', async () => {
+    const { registry, hooks, manager } = harness()
+    hooks.platforms('ws', 'old')
+    const gateway = (registry as any).workspaces.get('ws').gateway
+    const binding = gateway.getBindingStore().bind('ws', 'old', 'telegram', 'channel')
+    let release!: () => void
+    let started!: () => void
+    const waiting = new Promise<void>(resolve => { release = resolve })
+    const entered = new Promise<void>(resolve => { started = resolve })
+    manager.acceptPlan = async () => { started(); await waiting }
+    const sent: string[] = []
+    const adapter = { sendText: async (_channel: string, text: string) => { sent.push(text) } }
+    const token = gateway.planTokens.issue(binding.id, 'old', '/plan')
+    const callback = gateway.handlePlanButton('telegram', adapter, { platform: 'telegram', channelId: 'channel', senderId: 'user', buttonId: `plan:accept:${token}` })
+    await entered
+    hooks.move('ws', 'old', 'new')
+    release()
+    await callback
+    expect(sent).toEqual([])
+  })
 
   it('reports a write failure and stops routing to the old session in memory', () => {
     const { registry, hooks } = harness()
