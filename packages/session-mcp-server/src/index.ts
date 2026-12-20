@@ -28,6 +28,7 @@ import {
   ListToolsRequestSchema,
   type Tool,
 } from '@modelcontextprotocol/sdk/types.js';
+import { withVerifiedReadFile } from '@craft-agent/shared/agent/core/verified-read';
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeveloperFeedbackEnabled } from '@craft-agent/shared/feature-flags';
@@ -156,8 +157,8 @@ function createCodexContext(config: SessionConfig): SessionToolContext {
   // File system implementation
   const fs = {
     exists: (path: string) => existsSync(path),
-    readFile: (path: string) => readFileSync(path, 'utf-8'),
-    readFileBuffer: (path: string) => readFileSync(path),
+    readFile: (path: string) => withVerifiedReadFile(path, ({ handle }) => handle.readFile('utf-8')),
+    readFileBuffer: (path: string) => withVerifiedReadFile(path, ({ handle }) => handle.readFile()),
     writeFile: (path: string, content: string) => writeFileSync(path, content, 'utf-8'),
     isDirectory: (path: string) => existsSync(path) && statSync(path).isDirectory(),
     readdir: (path: string) => readdirSync(path),

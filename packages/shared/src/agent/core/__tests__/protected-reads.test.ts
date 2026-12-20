@@ -3,15 +3,20 @@
  * auto-allowed (Explore denies, Ask/Guarded prompt, Execute runs).
  */
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { cleanupModeState, initializeModeState } from '../../mode-manager.ts';
+import { cleanupModeState, initializeModeState, setGuardedModeActiveResolver } from '../../mode-manager.ts';
 import type { PermissionMode } from '../../mode-types.ts';
 import { permissionsConfigCache } from '../../permissions-config.ts';
 import { getProtectedReadPaths } from '../protected-paths.ts';
 import { findProtectedRead, matchGlob, type ProtectedReadOptions } from '../protected-reads.ts';
-import { runPreToolUseChecks, type PreToolUseInput } from '../pre-tool-use.ts';
+import { runPreToolUseChecks, validateConfigWrite, type PreToolUseInput } from '../pre-tool-use.ts';
+
+import { fileURLToPath } from 'node:url';
+import { setPowerShellValidatorRoot } from '../../powershell-validator.ts';
+
+setPowerShellValidatorRoot(fileURLToPath(new URL('../../', import.meta.url)));
 
 const SESSION = 'protected-reads-test';
 const saved = { config: process.env.CRAFT_CONFIG_DIR, codex: process.env.CRAFT_CODEX_HOME };
@@ -261,6 +266,49 @@ describe('runPreToolUseChecks: protected reads per mode', () => {
     expect(runPreToolUseChecks(input('safe', 'Bash', { command: 'cat README.md' })).type).toBe('allow');
     expect(runPreToolUseChecks(input('ask', 'Bash', { command: `cat ${join(configDir, 'docs', 'sources.md')}` })).type).toBe('allow');
     expect(runPreToolUseChecks(input('safe', 'Read', { file_path: join(project, 'README.md') })).type).not.toBe('block');
+  });
+
+  it('classifies a protected hardlink through the same Read permission flow', () => {
+    const alias = join(project, 'alias');
+    linkSync(secret(), alias);
+    expect(runPreToolUseChecks(input('safe', 'Read', { file_path: alias })).type).toBe('block');
+    expect(runPreToolUseChecks(input('ask', 'Read', { path: alias })).type).toBe('prompt');
+    setGuardedModeActiveResolver(() => true);
+    try {
+      expect(runPreToolUseChecks(input('guarded', 'Read', { path: alias }))).toMatchObject({
+        type: 'prompt',
+      });
+    } finally {
+      setGuardedModeActiveResolver(null);
+    }
+    expect(runPreToolUseChecks(input('allow-all', 'Read', { path: alias }))).toMatchObject({ type: 'allow' });
+    expect(runPreToolUseChecks(input('safe', 'Read', { path: join(project, 'missing') })).type).not.toBe('block');
+  });
+
+  it('checks Pi Read aliases against the protected identity', () => {
+    const alias = join(project, 'alias');
+    linkSync(secret(), alias);
+    expect(runPreToolUseChecks({
+      ...input('safe', 'Read', { path: '@alias' }),
+      piReadPaths: true,
+    }).type).toBe('block');
+  });
+
+  it('validates ordinary config edits and refuses to read protected content to simulate an edit', () => {
+    const workspace = join(configDir, 'workspaces', 'ws');
+    const file = join(workspace, 'permissions.json');
+    const edit = { file_path: file, old_string: '{}', new_string: '{' };
+    writeFileSync(file, '{}');
+    expect(validateConfigWrite('Edit', edit, workspace).error).toContain('invalid config');
+
+    const source = join(workspace, 'sources', 'example');
+    mkdirSync(source, { recursive: true });
+    const config = join(source, 'config.json');
+    linkSync(secret(), config);
+    expect(validateConfigWrite('Edit', { ...edit, file_path: config }, workspace)).toMatchObject({
+      valid: false,
+      error: 'Cannot verify the current config at sources/example/config.json.',
+    });
   });
 
   it('covers a Codex profile moved elsewhere with CRAFT_CODEX_HOME', () => {

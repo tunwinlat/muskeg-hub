@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import {
   CONFIG_DIR_KNOWN_PROTECTED_ENTRIES, getProtectedReadPaths, hasWindowsShortName, isAmbiguousWindowsReadPath,
   isProtectedReadPath, resolveThroughExistingAncestor,
@@ -12,7 +12,7 @@ let dir: string;
 let config: string;
 
 beforeEach(() => {
-  dir = realpathSync(mkdtempSync(join(tmpdir(), 'craft-protected-')));
+  dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'craft-protected-')));
   config = join(dir, 'config');
   for (const d of ['codex', 'workspaces/ws/sessions/s1/plans', 'workspaces/ws/skills/a', 'docs', 'permissions', 'themes', 'tool-icons', 'logs', 'run']) {
     mkdirSync(join(config, d), { recursive: true });
@@ -44,7 +44,7 @@ describe('getProtectedReadPaths', () => {
     const real = join(dir, 'real-profile');
     mkdirSync(real);
     const link = join(dir, 'profile-link');
-    symlinkSync(real, link);
+    symlinkSync(real, link, 'junction');
     const creds = join(dir, 'creds');
     mkdirSync(creds);
     const paths = getProtectedReadPaths({ configDir: config, codexHome: link, credentialsDir: creds });
@@ -55,7 +55,7 @@ describe('getProtectedReadPaths', () => {
 
   it('covers a symlinked config dir by its real path too', () => {
     const link = join(dir, 'config-link');
-    symlinkSync(config, link);
+    symlinkSync(config, link, 'junction');
     const paths = getProtectedReadPaths({ configDir: link });
     expect(paths).toContain(join(link, 'credentials.enc'));
     expect(paths).toContain(join(config, 'credentials.enc'));
@@ -95,10 +95,10 @@ describe('isProtectedReadPath', () => {
     expect(isProtectedReadPath('../credentials.enc', paths, { cwd: join(config, 'docs') })).toBe(true);
     expect(isProtectedReadPath(join(config, 'docs/../credentials.enc'), paths)).toBe(true);
     const link = join(config, 'workspaces/ws/innocent');
-    symlinkSync(join(config, 'credentials.enc'), link);
+    symlinkSync(join(config, 'credentials.enc'), link, 'file');
     expect(isProtectedReadPath(link, paths)).toBe(true);
     const dirLink = join(dir, 'outside-link');
-    symlinkSync(join(config, 'codex'), dirLink);
+    symlinkSync(join(config, 'codex'), dirLink, 'junction');
     expect(isProtectedReadPath(join(dirLink, 'auth.json'), paths)).toBe(true);
   });
 
@@ -106,14 +106,18 @@ describe('isProtectedReadPath', () => {
     const paths = getProtectedReadPaths({ configDir: config });
     const upper = join(config, 'CREDENTIALS.ENC');
     expect(isProtectedReadPath(upper, paths, { platform: 'darwin' })).toBe(true);
-    expect(isProtectedReadPath(upper, paths, { platform: 'linux' })).toBe(false);
+    expect(isProtectedReadPath(upper, paths, {
+      platform: 'linux',
+      resolvePhysical: path => ({ path, opaque: false }),
+    })).toBe(false);
+    expect(isProtectedReadPath(upper, paths)).toBe(process.platform !== 'linux');
   });
 });
 
 describe('resolveThroughExistingAncestor', () => {
   it('keeps the missing tail on the real path of the nearest existing ancestor', () => {
     const link = join(dir, 'cfg-link');
-    symlinkSync(config, link);
+    symlinkSync(config, link, 'junction');
     expect(resolveThroughExistingAncestor(join(link, 'a/b.txt'))).toBe(join(config, 'a/b.txt'));
   });
 });
@@ -179,7 +183,7 @@ describe('an active config dir nested inside an extra (default) config dir', () 
     expect(paths).toContain(join(extra, 'profiles', 'other')); // a sibling instance stays protected
     // neither the active dir nor any ancestor of it (below or at the default dir) is a deny entry
     for (const held of [extra, join(extra, 'profiles'), active]) expect(paths).not.toContain(held);
-    expect(paths.filter(p => active === p || active.startsWith(p + '/'))).toEqual([]);
+    expect(paths.filter(p => active === p || active.startsWith(p + sep))).toEqual([]);
     // the active dir keeps its own rules
     for (const name of ['config.json', 'logs']) expect(paths).toContain(join(active, name));
     expect(paths).not.toContain(join(active, 'workspaces'));
@@ -197,7 +201,7 @@ describe('an active config dir nested inside an extra (default) config dir', () 
 
   it('holds when the active dir is spelled through a symlink', () => {
     const link = join(dir, 'link-to-work');
-    symlinkSync(active, link);
+    symlinkSync(active, link, 'junction');
     const paths = getProtectedReadPaths({ configDir: link, extraConfigDirs: [extra] });
     expect(paths).not.toContain(join(extra, 'profiles'));
     expect(paths).not.toContain(active);

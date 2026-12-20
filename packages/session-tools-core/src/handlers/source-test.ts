@@ -120,7 +120,7 @@ export async function handleSourceTest(
 
   // 5. Completeness check
   lines.push('\n## Completeness Check');
-  const completenessResult = checkCompleteness(ctx, sourcePath, source);
+  const completenessResult = await checkCompleteness(ctx, source);
   lines.push(...completenessResult.lines);
   if (completenessResult.hasWarning) hasWarnings = true;
 
@@ -324,11 +324,10 @@ function isEmoji(str: string): boolean {
 // Completeness Check
 // ============================================================
 
-function checkCompleteness(
+async function checkCompleteness(
   ctx: SessionToolContext,
-  sourcePath: string,
   source: SourceConfig
-): { lines: string[]; hasWarning: boolean } {
+): Promise<{ lines: string[]; hasWarning: boolean }> {
   const lines: string[] = [];
   let hasWarning = false;
 
@@ -340,7 +339,7 @@ function checkCompleteness(
     lines.push('  Recommended: Add guide.md with usage instructions for the agent');
   } else {
     try {
-      const guideContent = ctx.fs.readFile(guidePath);
+      const guideContent = await ctx.fs.readFile(guidePath);
       const guideSize = guideContent.length;
       const wordCount = guideContent.split(/\s+/).filter(Boolean).length;
       lines.push(`✓ guide.md exists (${wordCount} words, ${formatBytes(guideSize)})`);

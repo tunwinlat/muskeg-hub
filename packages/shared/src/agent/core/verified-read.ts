@@ -1,4 +1,4 @@
-import { closeSync, constants, lstatSync, openSync, opendirSync, readlinkSync, realpathSync, type BigIntStats } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, opendirSync, readFileSync, readlinkSync, realpathSync, type BigIntStats } from 'node:fs';
 import { open, type FileHandle } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { enableProtectedIdentityHistory, isKnownProtectedIdentity, noteProtectedIdentity, PROTECTED_IDENTITY_DIRECTORY } from '../../utils/protected-identities.ts';
@@ -8,7 +8,7 @@ import { isProtectedReadPath } from './protected-paths.ts';
 
 export const PROTECTED_READ_DENIED = 'Access denied: cannot read sensitive files';
 export const PROTECTED_HARDLINK_DENIED = 'Access denied: this file is a hard link to a protected file';
-const CHANGED_FILE = 'Access denied: file path changed before it could be opened';
+export const CHANGED_FILE = 'Access denied: file path changed before it could be opened';
 
 function sameIdentity(a: BigIntStats, b: BigIntStats): boolean {
   return a.ino !== 0n && a.dev === b.dev && a.ino === b.ino;
@@ -128,6 +128,94 @@ function parentsUnchanged(parents: Array<{ path: string; info: BigIntStats }>): 
   });
 }
 
+function prepareRead(requestedPath: string, platform: NodeJS.Platform, checkPath?: (path: string) => void) {
+  const protectedPaths = currentProtectedReadPaths();
+  const check = (path: string) => {
+    if (isProtectedReadPath(path, protectedPaths)) throw new Error(PROTECTED_READ_DENIED);
+    checkPath?.(path);
+  };
+  // Refuse device namespaces and protected spellings before opening anything.
+  if (isProtectedReadPath(requestedPath, protectedPaths)) throw new Error(PROTECTED_READ_DENIED);
+  const path = realpathSync.native(requestedPath);
+  check(path);
+  const before = entry(path);
+  if (!before.isFile()) throw new Error('Access denied: expected a regular file');
+  // A file with several links is fine (package managers hardlink node_modules). A link to a
+  // protected file is not: it is refused below, on the opened file's identity.
+  const parents = platform === 'linux' ? [] : parentEntries(path);
+  return { path, before, parents };
+}
+
+function verifyOpenedPath(
+  fd: number, stats: BigIntStats, path: string, before: BigIntStats,
+  parents: ReturnType<typeof parentEntries>, platform: NodeJS.Platform,
+): void {
+  if (!stats.isFile()) throw new Error(PROTECTED_READ_DENIED);
+  if (!sameIdentity(before, stats) || before.ctimeNs !== stats.ctimeNs) throw new Error(CHANGED_FILE);
+  if (platform === 'linux') {
+    // readlink reports the opened dentry, including a rename or deletion since open.
+    if (readlinkSync(`/proc/self/fd/${fd}`) !== path) throw new Error(CHANGED_FILE);
+  } else {
+    if (realpathSync.native(path) !== path) throw new Error(CHANGED_FILE);
+    if (!parentsUnchanged(parents)) {
+      // An unrelated file created or removed in a folder on the way changes that folder's
+      // timestamps too, so a changed timestamp alone proves nothing. Look again once, against a
+      // fresh snapshot: the path must still resolve to itself and its leaf must still be the
+      // opened file, which a replaced folder or file cannot satisfy.
+      const retry = parentEntries(path);
+      if (realpathSync.native(path) !== path || !sameIdentity(stats, entry(path)) || !parentsUnchanged(retry)) {
+        throw new Error(CHANGED_FILE);
+      }
+    }
+  }
+}
+
+function assertUnprotectedIdentity(requestedPath: string, path: string, stats: BigIntStats): void {
+  // Refresh the secret roots after opening. Configuration and messaging state can appear while
+  // a read awaits authorization or I/O. A path lookup here never supplies the bytes.
+  const liveProtectedPaths = currentProtectedReadPaths();
+  if (isProtectedReadPath(path, liveProtectedPaths) || isProtectedReadPath(requestedPath, liveProtectedPaths)) {
+    throw new Error(PROTECTED_READ_DENIED);
+  }
+  if (isHardlinkToProtectedFile(stats)) throw new Error(PROTECTED_HARDLINK_DENIED);
+}
+
+const readFlags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+
+function withVerifiedReadFileSync<T>(requestedPath: string, consume: (fd: number) => T): T {
+  const platform = process.platform;
+  const { path, before, parents } = prepareRead(requestedPath, platform);
+  const fd = openSync(path, readFlags);
+  try {
+    const stats = fstatSync(fd, { bigint: true });
+    try {
+      verifyOpenedPath(fd, stats, path, before, parents, platform);
+    } catch {
+      // SDK preflight may defer ordinary filesystem errors, but an opened file must be verifiable.
+      throw new Error(CHANGED_FILE);
+    }
+    assertUnprotectedIdentity(requestedPath, path, stats);
+    return consume(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Read config Edit input while the synchronous permission pipeline owns the descriptor. */
+export function readVerifiedTextSync(requestedPath: string): string {
+  return withVerifiedReadFileSync(requestedPath, fd => readFileSync(fd, 'utf-8'));
+}
+
+/** Classify the opened identity for SDK tools which reopen the path after the hook returns. */
+export function isVerifiedProtectedRead(requestedPath: string): boolean {
+  try {
+    return withVerifiedReadFileSync(requestedPath, () => false);
+  } catch (error) {
+    if (error instanceof Error && (error.message === PROTECTED_READ_DENIED || error.message === PROTECTED_HARDLINK_DENIED)) return true;
+    throw error;
+  }
+}
+
 export interface VerifiedReadFile {
   path: string;
   handle: FileHandle;
@@ -150,54 +238,18 @@ export async function withVerifiedReadFile<T>(
   } = {},
 ): Promise<T> {
   const platform = options.platform ?? process.platform;
-  const protectedPaths = currentProtectedReadPaths();
-  const check = (path: string) => {
-    if (isProtectedReadPath(path, protectedPaths)) throw new Error(PROTECTED_READ_DENIED);
-    options.checkPath?.(path);
-  };
-  // Refuse device namespaces and protected spellings before opening anything.
-  if (isProtectedReadPath(requestedPath, protectedPaths)) throw new Error(PROTECTED_READ_DENIED);
-  const path = realpathSync.native(requestedPath);
-  check(path);
-  const before = entry(path);
-  if (!before.isFile()) throw new Error('Access denied: expected a regular file');
-  // A file with several links is fine (package managers hardlink node_modules). A link to a
-  // protected file is not: it is refused below, on the opened file's identity.
-  const parents = platform === 'linux' ? [] : parentEntries(path);
+  const { path, before, parents } = prepareRead(requestedPath, platform, options.checkPath);
   await options.authorize?.(path);
 
-  const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
+  const handle = await open(path, readFlags)
     .catch((error: NodeJS.ErrnoException) => {
       if (error.code === 'ELOOP') throw new Error(CHANGED_FILE);
       throw error;
     });
   try {
     const stats = await handle.stat({ bigint: true });
-    if (!stats.isFile()) throw new Error(PROTECTED_READ_DENIED);
-    if (!sameIdentity(before, stats) || before.ctimeNs !== stats.ctimeNs) throw new Error(CHANGED_FILE);
-    if (platform === 'linux') {
-      // readlink reports the opened dentry, including a rename or deletion since open.
-      if (readlinkSync(`/proc/self/fd/${handle.fd}`) !== path) throw new Error(CHANGED_FILE);
-    } else {
-      if (realpathSync.native(path) !== path) throw new Error(CHANGED_FILE);
-      if (!parentsUnchanged(parents)) {
-        // An unrelated file created or removed in a folder on the way changes that folder's
-        // timestamps too, so a changed timestamp alone proves nothing. Look again once, against a
-        // fresh snapshot: the path must still resolve to itself and its leaf must still be the
-        // opened file, which a replaced folder or file cannot satisfy.
-        const retry = parentEntries(path);
-        if (realpathSync.native(path) !== path || !sameIdentity(stats, entry(path)) || !parentsUnchanged(retry)) {
-          throw new Error(CHANGED_FILE);
-        }
-      }
-    }
-    // Refresh the secret roots after opening. Configuration and messaging state can appear while
-    // a read awaits authorization or I/O. A path lookup here never supplies the bytes.
-    const liveProtectedPaths = currentProtectedReadPaths();
-    if (isProtectedReadPath(path, liveProtectedPaths) || isProtectedReadPath(requestedPath, liveProtectedPaths)) {
-      throw new Error(PROTECTED_READ_DENIED);
-    }
-    if (isHardlinkToProtectedFile(stats)) throw new Error(PROTECTED_HARDLINK_DENIED);
+    verifyOpenedPath(handle.fd, stats, path, before, parents, platform);
+    assertUnprotectedIdentity(requestedPath, path, stats);
     return await consume({ path, handle, stats });
   } finally {
     await handle.close();

@@ -23,9 +23,9 @@ import {
   CREATE_WORKER_TOOL, UPDATE_WORKER_TOOL, commandNamesWorkerFiles, describeCreateWorkerForPrompt, describeUpdateWorkerForPrompt,
   isSubstantiveWorkerUpdate, isWorkerFileWritePath, workerToolDenial,
 } from './worker-tool-call.ts';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, resolve, sep } from 'node:path';
 import { expandPath } from '../../utils/paths.ts';
 import {
   detectConfigFileType,
@@ -60,6 +60,8 @@ import { getBashRememberKey, getFileWriteRememberKey, getNetworkCommandHosts, ty
 import { rewriteBashWithRtk } from './rtk-rewrite.ts';
 import { currentProtectedReadPaths } from './current-protected-paths.ts';
 import { findProtectedRead, type ProtectedReadHit } from './protected-reads.ts';
+import { toolPaths } from './private-tool-access.ts';
+import { CHANGED_FILE, isVerifiedProtectedRead, readVerifiedTextSync } from './verified-read.ts';
 import { getSessionDataPath, getSessionPath } from '../../sessions/storage.ts';
 import { assertMediaOptionsAllowed, MediaStore, resolveMediaInputPathDetailed } from '../../media/store.ts';
 import { getSessionScopedToolCallbacks } from '../session-scoped-tool-callback-registry.ts';
@@ -402,17 +404,16 @@ export function validateConfigWrite(
   } else if (toolName === 'Edit') {
     // For Edit, simulate the replacement on the current file content
     try {
-      const currentContent = readFileSync(filePath, 'utf-8');
+      const currentContent = readVerifiedTextSync(filePath);
       const oldString = input.old_string as string;
       const newString = input.new_string as string;
       const replaceAll = input.replace_all as boolean | undefined;
       contentToValidate = replaceAll
         ? currentContent.replaceAll(oldString, newString)
         : currentContent.replace(oldString, newString);
-    } catch {
-      // File doesn't exist yet or can't be read — skip validation
-      // (Write tool will create it; Edit will fail on its own)
-      return { valid: true };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { valid: true };
+      return { valid: false, error: `Cannot verify the current config at ${detection.displayFile}.` };
     }
   }
 
@@ -655,6 +656,8 @@ export interface PreToolUseInput {
   dataFolderPath?: string;
   /** Working directory override (for skill resolution) */
   workingDirectory?: string;
+  /** Whether Read accepts Pi-specific path aliases and filename variants. */
+  piReadPaths?: boolean;
   /** Currently active source slugs */
   activeSourceSlugs: string[];
   /** All available sources (for source-exists check) */
@@ -870,11 +873,38 @@ export function runPreToolUseChecks(ctx: PreToolUseInput): PreToolUseCheckResult
   // Session tools that read files in the server (call_llm attachments, ...) are checked here,
   // before call_llm's intercept below.
   if (effectivePermissionMode !== 'allow-all') {
-    const hit = findProtectedRead(toolName, input, {
+    let hit = findProtectedRead(toolName, input, {
       protectedPaths: currentProtectedReadPaths(),
       cwd: workingDirectory ?? workspaceRootPath,
       sessionDir: getSessionPath(workspaceRootPath, sessionId),
     });
+    if (!hit && toolName === 'Read') {
+      const candidate = ctx.piReadPaths ? input.path ?? input.file_path : input.file_path ?? input.path;
+      if (typeof candidate === 'string' && candidate) {
+        const cwd = workingDirectory ?? workspaceRootPath;
+        let candidates: string[];
+        try {
+          candidates = toolPaths(candidate, ctx.piReadPaths ?? false, true);
+        } catch {
+          return { type: 'block', reason: 'Could not resolve the Read path.' };
+        }
+        for (const variant of candidates) {
+          // Retain the raw spelling so the OS resolves any symlinks before subsequent .. segments.
+          const path = isAbsolute(variant) ? variant : cwd + sep + variant;
+          try {
+            if (isVerifiedProtectedRead(path)) {
+              hit = { reason: 'protected', path };
+              break;
+            }
+          } catch (error) {
+            if (error instanceof Error && (error.message === CHANGED_FILE || (error as NodeJS.ErrnoException).code === 'ELOOP')) {
+              return { type: 'block', reason: CHANGED_FILE };
+            }
+            // Leave missing, unsupported and ordinary filesystem errors to the SDK.
+          }
+        }
+      }
+    }
     if (hit) {
       onDebug?.(`Protected read (${hit.reason}): ${toolName} → ${hit.path}`);
       const why = describeProtectedRead(hit);
