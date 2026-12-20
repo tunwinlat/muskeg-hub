@@ -1375,6 +1375,7 @@
   "projectSpace.earlierSessions": "更早的会话",
   "projectSpace.idleHint": "在你发送第一条消息之前，编排器保持空闲。",
   "projectSpace.menu": "项目操作",
+  "projectSpace.messagingDisconnected": "{{platforms}} 频道已与旧编排器断开连接。请将其重新绑定到新编排器。",
   "projectSpace.needsInputBanner_one": "{{count}} 个团队会话正在等待你的输入",
   "projectSpace.needsInputBanner_other": "{{count}} 个团队会话正在等待你的输入",
   "projectSpace.needsInputDot": "有团队会话正在等待你的输入",

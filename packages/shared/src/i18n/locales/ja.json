@@ -1375,6 +1375,7 @@
   "projectSpace.earlierSessions": "以前のセッション",
   "projectSpace.idleHint": "最初のメッセージを送るまで、オーケストレーターは待機しています。",
   "projectSpace.menu": "プロジェクトの操作",
+  "projectSpace.messagingDisconnected": "{{platforms}} のチャンネルは以前のオーケストレーターから切断されました。新しいオーケストレーターに再度紐付けてください。",
   "projectSpace.needsInputBanner_one": "{{count}} 件のチームセッションが入力を待っています",
   "projectSpace.needsInputBanner_other": "{{count}} 件のチームセッションが入力を待っています",
   "projectSpace.needsInputDot": "チームのセッションが入力を待っています",

@@ -15,6 +15,8 @@ This file accumulates release notes for the next unreleased version. PRs that ad
 
 ## Improvements
 
+- **Messaging follows the orchestrator** — Messaging channels now follow an orchestrator switch. If a channel cannot move, a warning asks you to bind it again. (#217)
+
 - **The usage chip updates by itself and costs less** — Claude and Codex usage now arrives as the provider reports it, so the chip no longer polls every two minutes, and several windows or sessions on one account share a single lookup. Codex usage no longer starts a background Codex process on its own; opening the chip's popover loads it when nothing recent is known. The chip's text is translated and "resets in" follows your language.
 - **Muskeg Hub names on the wire** — MCP servers, OAuth servers and Codex now see Muskeg Hub instead of Craft Agents. MCP sign-in without dynamic registration uses the client ID `muskeg-hub`, and the handshake names are `muskeg-hub` and `muskeg-hub-validator`. Existing MCP OAuth connections keep the client ID they were authorized with, so they keep refreshing without signing in again; new ones use `muskeg-hub`.
 - **Codex tools appear as `mcp__muskeg__*`** — Muskeg Hub's built-in Codex bridge is now named `muskeg`, and Codex reports `muskeg_hub` as the client. Sandbox profiles are now `muskeg-explore` and `muskeg-workspace`. Threads started earlier resume as before, and always-allow rules are unchanged. An MCP server you named `craft` in Codex is now treated as your own server.

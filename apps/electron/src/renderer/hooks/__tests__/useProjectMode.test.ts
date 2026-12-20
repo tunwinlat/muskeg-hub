@@ -1,5 +1,5 @@
 import { describe, expect, it, mock } from 'bun:test'
-import { runStartFresh, runSwitchProvider } from '../useProjectMode'
+import { runStartFresh, runSwitchProvider, unmovedPlatformNames } from '../useProjectMode'
 
 function fakeApi(fail?: string) {
   const replace = mock(async (..._a: unknown[]) => {
@@ -42,5 +42,15 @@ describe('runSwitchProvider (#192)', () => {
   it('lets a refusal (running delegations) reach the caller', async () => {
     const { api } = fakeApi('Project has 2 running delegations')
     await expect(runSwitchProvider(api, 'ws', 'alpha', { llmConnection: 'c', model: 'm', thinkingLevel: 'low' })).rejects.toThrow('running delegations')
+  })
+})
+
+describe('unmovedPlatformNames', () => {
+  it('returns no warning names for absent or empty platforms', () => {
+    expect(unmovedPlatformNames()).toEqual([])
+    expect(unmovedPlatformNames([])).toEqual([])
+  })
+  it('maps known names, removes duplicates and preserves unknown ids', () => {
+    expect(unmovedPlatformNames(['telegram', 'whatsapp', 'lark', 'telegram', 'other'])).toEqual(['Telegram', 'WhatsApp', 'Lark', 'other'])
   })
 })
