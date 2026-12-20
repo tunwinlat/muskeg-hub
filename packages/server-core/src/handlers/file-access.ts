@@ -1,11 +1,19 @@
-import { normalize, isAbsolute, relative, sep } from 'path'
+import { normalize, isAbsolute, relative, sep, win32 } from 'path'
 import { homedir, tmpdir } from 'os'
 import { realpathSync } from 'node:fs'
 import { isAgentReadOfProtectedPath } from '@craft-agent/shared/agent/core/current-protected-paths'
 import { isAmbiguousWindowsReadPath, resolveThroughExistingAncestor } from '@craft-agent/shared/agent/core/protected-paths'
 import { PROTECTED_READ_DENIED, withVerifiedReadFile, type VerifiedReadFile } from '@craft-agent/shared/agent/core/verified-read'
 
-function absoluteReadPath(filePath: string): string {
+export function assertLocalReadPath(filePath: string): void {
+  const expanded = filePath.replace(/^~(?=[\\/]|$)/, () => homedir())
+  if ([filePath, expanded, win32.normalize(filePath), win32.normalize(expanded)].some(path => /^[\\/]{2}/.test(path))) {
+    throw new Error(PROTECTED_READ_DENIED)
+  }
+}
+
+function absoluteReadPath(filePath: string, allowSelectedNetworkPath = false): string {
+  if (!allowSelectedNetworkPath) assertLocalReadPath(filePath)
   const expanded = filePath.replace(/^~(?=[\\/]|$)/, () => homedir())
   if (process.platform === 'win32' && isAmbiguousWindowsReadPath(expanded)) {
     throw new Error(PROTECTED_READ_DENIED)
@@ -68,7 +76,7 @@ export async function withValidatedFile<T>(
   consume: (file: VerifiedReadFile) => T | Promise<T>,
   authorize?: (path: string) => Promise<void>,
 ): Promise<T> {
-  return withVerifiedReadFile(absoluteReadPath(filePath), consume, {
+  return withVerifiedReadFile(absoluteReadPath(filePath, additionalAllowedDirs === null), consume, {
     checkPath: additionalAllowedDirs === null ? undefined : path => checkAllowedFilePath(path, additionalAllowedDirs),
     authorize,
   })

@@ -9,6 +9,7 @@ import { classifyExternalUrl, formatBlockedUrlError } from '@craft-agent/shared/
 import { LEGACY_DEEPLINK_SCHEMES, getPrimaryDeepLinkScheme, isAppDeepLinkProtocol } from '@craft-agent/shared/branding'
 import { isUsableGitBashPath, validateGitBashPath } from '@craft-agent/server-core/services'
 import { validateFilePath, withValidatedFile, getWorkspaceAllowedDirs } from '@craft-agent/server-core/handlers'
+import { assertLocalReadPath } from '../file-access'
 import type { RequestContext, RpcServer } from '@craft-agent/server-core/transport'
 import type { UpdateInfo } from '@craft-agent/shared/protocol'
 import { getAppVersion } from '@craft-agent/shared/version'
@@ -384,6 +385,7 @@ export function registerSystemCoreHandlers(server: RpcServer, deps: HandlerDeps)
   })
 
   const preflightClientPath = async (ctx: RequestContext, path: string) => {
+    assertLocalReadPath(path)
     const expanded = path.startsWith('~') ? path.replace(/^~/, homedir()) : path
     const allowedDirs = getWorkspaceAllowedDirs(ctx.workspaceId)
     const safePath = await validateFilePath(resolve(expanded), allowedDirs)

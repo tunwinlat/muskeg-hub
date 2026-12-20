@@ -1,12 +1,33 @@
-import { describe, it, expect } from 'bun:test'
+import { describe, it, expect, spyOn } from 'bun:test'
+import * as fs from 'node:fs'
 import { homedir, tmpdir } from 'os'
 import { join, sep } from 'path'
 import { validateFilePath } from '../utils'
+import { assertLocalReadPath } from '../file-access'
 
 const home = homedir()
 const tmp = tmpdir()
 
 describe('validateFilePath', () => {
+  it('refuses network and device spellings before filesystem access', async () => {
+    const realpath = spyOn(fs.realpathSync, 'native').mockImplementation(() => { throw new Error('unexpected filesystem access') })
+    const lstat = spyOn(fs, 'lstatSync').mockImplementation(() => { throw new Error('unexpected filesystem access') })
+    try {
+      for (const path of ['\\\\host\\share\\file', '//host/share/file', '/\\host\\share', '\\/host/share', '\\\\host@SSL@443\\share\\file', '\\\\?\\UNC\\host\\share', '\\\\.\\pipe\\x', '\\\\?\\C:\\file']) {
+        await expect(validateFilePath(path)).rejects.toThrow()
+      }
+      expect(realpath).not.toHaveBeenCalled()
+      expect(lstat).not.toHaveBeenCalled()
+    } finally {
+      realpath.mockRestore()
+      lstat.mockRestore()
+    }
+  })
+  it('accepts local path spellings across platforms', () => {
+    for (const path of ['C:\\Users\\me\\out.mp4', 'C:/x/out.png', '/home/me/out.pdf', '~/out.mp4']) {
+      expect(() => assertLocalReadPath(path)).not.toThrow()
+    }
+  })
   it('allows paths inside home directory', async () => {
     const path = join(home, 'Documents', 'test.txt')
     const result = await validateFilePath(path)
