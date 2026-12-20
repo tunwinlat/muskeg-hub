@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from 'node:fs'
+import { writeFileSync } from 'node:fs'
 import { writeFile, unlink, mkdir, readdir, stat } from 'fs/promises'
 import { isAbsolute, join, resolve, dirname, extname, parse as parsePath } from 'path'
 import { homedir } from 'os'
@@ -6,10 +6,10 @@ import { validatePathFormat } from '../../utils/path-validation'
 import { randomUUID } from 'crypto'
 import { RPC_CHANNELS, isPrivateSession, type FileAttachment, type ImagePreviewResult, type DirectoryListingResult, type SendMessageOptions } from '@craft-agent/shared/protocol'
 import type { StoredAttachment } from '@craft-agent/core/types'
-import { readFileAttachment, validateImageForClaudeAPI, IMAGE_LIMITS } from '@craft-agent/shared/utils'
+import { readFileAttachment, validateImageForClaudeAPI, IMAGE_LIMITS, MAX_FILE_SIZE } from '@craft-agent/shared/utils'
 import { getSessionAttachmentsPath, validateSessionId } from '@craft-agent/shared/sessions'
 import { getWorkspaceByNameOrId } from '@craft-agent/shared/config'
-import { resizeImageForAPI, inspectImageBuffer, isHeicMime, isHeicBuffer, decodeHeicToJpeg, thumbnailCache, buildImagePreview, clampImagePreviewSize, assertImagePixelsWithinLimit, assertDimensionsWithinLimit, readImageBytesWithinLimit, isImageTooLargeError, isImagePreviewUnsupportedError } from '@craft-agent/server-core/services'
+import { resizeImageForAPI, inspectImageBuffer, isHeicMime, isHeicBuffer, decodeHeicToJpeg, thumbnailCache, buildImagePreview, clampImagePreviewSize, assertImagePixelsWithinLimit, assertDimensionsWithinLimit, readImageBytesWithinLimit, readBoundedFile, isImageTooLargeError, isImagePreviewUnsupportedError } from '@craft-agent/server-core/services'
 import { sanitizeFilename, withValidatedFile, getWorkspaceAllowedDirs } from '@craft-agent/server-core/handlers'
 import { MarkItDown } from 'markitdown-js'
 import type { RpcServer } from '@craft-agent/server-core/transport'
@@ -54,19 +54,29 @@ export async function renderFilePreview(file: import('@craft-agent/shared/agent/
 
 /** The file extension only: enough to debug a preview, with no path or file name in the log. */
 function pathExtension(path: unknown): string {
-  return typeof path === 'string' ? extname(path).toLowerCase().slice(0, 8) : ''
+  const ext = typeof path === 'string' ? extname(path).toLowerCase() : ''
+  return /^\.[a-z0-9]{1,8}$/.test(ext) ? ext : ''
 }
 
 /**
- * What to log when a preview fails: the error code (ENOENT, EACCES) or its message when that carries
- * no path, plus the extension. System and sharp errors quote the path ("ENOENT: ..., open '/x'",
- * "Input file is missing: /x"), and a file name can expose a Private session's content.
+ * What to log when a preview fails: only a simple error code and a safe extension.
  */
 function describePreviewFailure(error: unknown, path: unknown): string {
   const code = (error as { code?: unknown } | null)?.code
-  const message = error instanceof Error ? error.message : ''
-  const detail = typeof code === 'string' ? code : (message && !/[\\/]/.test(message) ? message : (error instanceof Error ? error.name : 'unknown'))
+  const detail = typeof code === 'string' && /^[A-Z0-9_]+$/.test(code) ? code : 'unknown'
   return `${detail} (${pathExtension(path) || 'no extension'})`
+}
+
+const FILE_READ_MAX_BYTES = 64 * 1024 * 1024
+
+async function safeThumbnail(source: Buffer, processor: HandlerDeps['platform']['imageProcessor']): Promise<Buffer> {
+  if (source.length > FILE_READ_MAX_BYTES) throw new Error('Image is too large to preview')
+  await assertImagePixelsWithinLimit(source)
+  if (processor.metadataIsHeaderOnly) {
+    const metadata = await processor.getMetadata(source)
+    if (metadata) assertDimensionsWithinLimit(metadata)
+  }
+  return processor.process(source, { resize: { width: 200, height: 200 }, format: 'png' })
 }
 
 export const HANDLED_CHANNELS = [
@@ -95,15 +105,15 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
     try {
       const workspaceId = ctx.workspaceId ?? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
       return await withValidatedFile(path, getWorkspaceAllowedDirs(workspaceId),
-        ({ handle }) => handle.readFile('utf-8'), target => guardPath(ctx, target))
+        async ({ handle, stats }) => (await readBoundedFile(handle, FILE_READ_MAX_BYTES, Number(stats.size))).toString('utf-8'), target => guardPath(ctx, target))
     } catch (error) {
       if (isPrivateLockedError(error)) throw error
       const message = error instanceof Error ? error.message : 'Unknown error'
       // ENOENT is expected for optional config files (e.g. automations.json)
       if (error instanceof Error && 'code' in error && (error as NodeJS.ErrnoException).code === 'ENOENT') {
-        deps.platform.logger.debug('readFile: file not found:', path)
+        deps.platform.logger.debug('readFile: file not found')
       } else {
-        deps.platform.logger.error('readFile error:', path, message)
+        deps.platform.logger.error('readFile error')
       }
       throw new Error(`Failed to read file: ${message}`)
     }
@@ -116,9 +126,9 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
       const startedAt = performance.now()
       const workspaceId = ctx.workspaceId ?? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
       const { buffer, safePath, checkMs } = await withValidatedFile(path, getWorkspaceAllowedDirs(workspaceId),
-        async ({ handle, path: safePath }) => {
+        async ({ handle, stats, path: safePath }) => {
           const checkMs = performance.now() - startedAt
-          return { buffer: await handle.readFile(), safePath, checkMs }
+          return { buffer: await readBoundedFile(handle, FILE_READ_MAX_BYTES, Number(stats.size)), safePath, checkMs }
         }, target => guardPath(ctx, target))
       const ext = safePath.split('.').pop()?.toLowerCase() ?? ''
 
@@ -143,7 +153,7 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
     } catch (error) {
       if (isPrivateLockedError(error)) throw error
       const message = error instanceof Error ? error.message : 'Unknown error'
-      deps.platform.logger.error('readFileDataUrl error:', message)
+      deps.platform.logger.error('readFileDataUrl error')
       throw new Error(`Failed to read file as data URL: ${message}`)
     }
   })
@@ -204,11 +214,11 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
     try {
       const workspaceId = ctx.workspaceId ?? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
       return await withValidatedFile(path, getWorkspaceAllowedDirs(workspaceId),
-        async ({ handle }) => new Uint8Array(await handle.readFile()), target => guardPath(ctx, target))
+        async ({ handle, stats }) => new Uint8Array(await readBoundedFile(handle, FILE_READ_MAX_BYTES, Number(stats.size))), target => guardPath(ctx, target))
     } catch (error) {
       if (isPrivateLockedError(error)) throw error
       const message = error instanceof Error ? error.message : 'Unknown error'
-      deps.platform.logger.error('readFileBinary error:', message)
+      deps.platform.logger.error('readFileBinary error')
       throw new Error(`Failed to read file as binary: ${message}`)
     }
   })
@@ -233,29 +243,25 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
     try {
       const workspaceId = ctx.workspaceId ?? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
       return await withValidatedFile(path, getWorkspaceAllowedDirs(workspaceId), async file => {
-        let contents: Buffer | undefined
-        const read = () => contents ??= readFileSync(file.handle.fd)
-        const attachment = readFileAttachment(file.path, { size: Number(file.stats.size), read })
+        const contents = await readBoundedFile(file.handle, MAX_FILE_SIZE, Number(file.stats.size))
+        const read = () => contents
+        const attachment = readFileAttachment(file.path, { size: contents.length, read })
         if (!attachment) return null
 
         try {
           ;(attachment as { thumbnailBase64?: string }).thumbnailBase64 = await thumbnailCache.get(file.path, 'attachment:200', async () => {
-            const thumbnail = await deps.platform.imageProcessor.process(read(), {
-              resize: { width: 200, height: 200 },
-              format: 'png',
-            })
+            const thumbnail = await safeThumbnail(read(), deps.platform.imageProcessor)
             return thumbnail.toString('base64')
           }, file.stats)
         } catch (thumbError) {
           // Thumbnail generation failed (non-image file or corrupt) — icon fallback
-          deps.platform.logger.info('Thumbnail generation failed (using fallback):', thumbError instanceof Error ? thumbError.message : thumbError)
+          deps.platform.logger.info('Thumbnail generation failed (using fallback)')
         }
         return attachment
       }, target => guardPath(ctx, target))
     } catch (error) {
       if (isPrivateLockedError(error)) throw error
-      const message = error instanceof Error ? error.message : 'Unknown error'
-      deps.platform.logger.error('readFileAttachment error:', message)
+      deps.platform.logger.error('readFileAttachment error')
       return null
     }
   })
@@ -265,27 +271,18 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
   // previous user-initiated OS-picker / Finder-drag attach, so the path implies consent.
   // NOT exposed to agent code — no equivalent MCP tool. Kept separate from readFileAttachment
   // on purpose to preserve the agent-facing read's narrow trust boundary.
-  const USER_ATTACHMENT_MAX_BYTES = 50 * 1024 * 1024
   server.handle(RPC_CHANNELS.file.READ_USER_ATTACHMENT, async (ctx, path: string) => {
     try {
       if (!path || typeof path !== 'string' || !isAbsolute(path)) return null
       await guardPath(ctx, path)
       // Drafts may sit anywhere, but their contents still come from a verified handle.
       return await withValidatedFile(path, null, async file => {
-        const size = Number(file.stats.size)
-        if (size > USER_ATTACHMENT_MAX_BYTES) {
-          deps.platform.logger.warn(`[readUserAttachment] file exceeds ${USER_ATTACHMENT_MAX_BYTES} bytes, skipping: ${path}`)
-          return null
-        }
-        let contents: Buffer | undefined
-        const read = () => contents ??= readFileSync(file.handle.fd)
-        const attachment = readFileAttachment(path, { size, read })
+        const contents = await readBoundedFile(file.handle, MAX_FILE_SIZE, Number(file.stats.size))
+        const read = () => contents
+        const attachment = readFileAttachment(path, { size: contents.length, read })
         if (!attachment) return null
         try {
-          const thumbBuffer = await deps.platform.imageProcessor.process(read(), {
-            resize: { width: 200, height: 200 },
-            format: 'png',
-          })
+          const thumbBuffer = await safeThumbnail(read(), deps.platform.imageProcessor)
           ;(attachment as { thumbnailBase64?: string }).thumbnailBase64 = thumbBuffer.toString('base64')
         } catch {
           // Non-image or corrupt — icon fallback, same as readFileAttachment
@@ -293,7 +290,7 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
         return attachment
       }, target => guardPath(ctx, target))
     } catch (error) {
-      deps.platform.logger.error('readUserAttachment error:', error instanceof Error ? error.message : error)
+      deps.platform.logger.error('readUserAttachment error')
       return null
     }
   })
@@ -301,14 +298,12 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
   // Generate thumbnail from base64 data (for drag-drop files where we don't have a path)
   server.handle(RPC_CHANNELS.file.GENERATE_THUMBNAIL, async (_ctx, base64: string, _mimeType: string): Promise<string | null> => {
     try {
+      if (base64.length > Math.ceil(FILE_READ_MAX_BYTES / 3) * 4) return null
       const buffer = Buffer.from(base64, 'base64')
-      const thumbBuffer = await deps.platform.imageProcessor.process(buffer, {
-        resize: { width: 200, height: 200 },
-        format: 'png',
-      })
+      const thumbBuffer = await safeThumbnail(buffer, deps.platform.imageProcessor)
       return thumbBuffer.toString('base64')
     } catch (error) {
-      deps.platform.logger.info('generateThumbnail failed:', error instanceof Error ? error.message : error)
+      deps.platform.logger.info('generateThumbnail failed')
       return null
     }
   })
@@ -381,6 +376,7 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
       let resizedBase64: string | undefined
       // May change below: HEIC/HEIF is transcoded to JPEG (nothing downstream can read HEIC).
       let finalMimeType = attachment.mimeType
+      let finalBytes: Buffer
 
       // 1. Save the file (with image validation and resizing)
       if (attachment.base64) {
@@ -393,119 +389,126 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
 
         // For images: validate and resize if needed for Claude API compatibility
         if (attachment.type === 'image') {
-          // HEIC/HEIF (iOS photos/screenshots) can't be decoded by Chromium, the
-          // model API, or our thumbnailer — transcode to JPEG up front so every
-          // downstream step (validate, resize, thumbnail, upload) sees plain JPEG.
+          // HEIC conversion is the existing ingestion path, before thumbnail processing.
           if (isHeicMime(attachment.mimeType) || isHeicBuffer(decoded)) {
-            try {
-              decoded = await decodeHeicToJpeg(decoded)
-            } catch (heicError) {
-              const reason = heicError instanceof Error ? heicError.message : String(heicError)
-              throw new Error(`Could not decode HEIC/HEIF image "${attachment.name}": ${reason}`)
-            }
+            decoded = await decodeHeicToJpeg(decoded)
             finalMimeType = 'image/jpeg'
             finalSize = decoded.length
             resizedBase64 = decoded.toString('base64')
-            // Store with a .jpg name so re-reads and the agent's Read tool see JPEG.
             const jpegName = `${safeName.replace(/\.[^.]+$/, '')}.jpg`
             storedFileName = `${id}_${jpegName}`
             storedPath = join(attachmentsDir, storedFileName)
           }
-
-          const imageInspection = await inspectImageBuffer(decoded, deps.platform.imageProcessor)
-          const imageSize = imageInspection.status === 'ok'
-            ? { width: imageInspection.width, height: imageInspection.height }
-            : null
-
-          // Determine if we should resize
-          let shouldResize = false
-          let targetSize: { width: number; height: number } | undefined
-
-          if (imageInspection.status === 'processor_unavailable') {
-            deps.platform.logger.warn('Image processing unavailable while validating attachment:', imageInspection.error?.message ?? 'unknown error')
-            if (decoded.length > IMAGE_LIMITS.MAX_SIZE) {
-              throw new Error('Image processing is unavailable, so oversized images cannot be validated or resized automatically. Please attach a smaller image.')
+          let safeToInspect = false
+          try {
+            if (decoded.length > FILE_READ_MAX_BYTES) throw new Error('Image is too large')
+            await assertImagePixelsWithinLimit(decoded)
+            if (deps.platform.imageProcessor.metadataIsHeaderOnly) {
+              const metadata = await deps.platform.imageProcessor.getMetadata(decoded)
+              if (metadata) assertDimensionsWithinLimit(metadata)
             }
-          } else if (imageInspection.status === 'invalid_image') {
-            throw new Error(imageInspection.error?.message || 'Invalid or unsupported image file')
-          } else {
-            // Validate image for Claude API
-            const validation = validateImageForClaudeAPI(decoded.length, imageSize!.width, imageSize!.height)
-
-            shouldResize = validation.needsResize ?? false
-            targetSize = validation.suggestedSize
-
-            if (!validation.valid && validation.errorCode === 'dimension_exceeded') {
-              // Image exceeds 8000px limit - calculate resize to fit within limits
-              const maxDim = IMAGE_LIMITS.MAX_DIMENSION
-              const scale = Math.min(maxDim / imageSize!.width, maxDim / imageSize!.height)
-              targetSize = {
-                width: Math.floor(imageSize!.width * scale),
-                height: Math.floor(imageSize!.height * scale),
-              }
-              shouldResize = true
-              deps.platform.logger.info(`Image exceeds ${maxDim}px limit (${imageSize!.width}x${imageSize!.height}), will resize to ${targetSize.width}x${targetSize.height}`)
-            } else if (!validation.valid && validation.errorCode === 'size_exceeded') {
-              // File >5MB — try resize+compress instead of rejecting
-              shouldResize = true
-              deps.platform.logger.info(`Image exceeds 5MB (${(decoded.length / 1024 / 1024).toFixed(1)}MB), will attempt resize`)
-            } else if (!validation.valid) {
-              throw new Error(validation.error)
-            }
+            safeToInspect = true
+          } catch {
+            // Keep the original attachment, without asking a decoder to inspect unsafe bytes.
           }
+          if (safeToInspect) {
+            const imageInspection = await inspectImageBuffer(decoded, deps.platform.imageProcessor)
+            const imageSize = imageInspection.status === 'ok'
+              ? { width: imageInspection.width, height: imageInspection.height }
+              : null
 
-          // If resize is needed (either recommended or required), do it now
-          if (shouldResize) {
-            const isPhoto = finalMimeType === 'image/jpeg'
+            // Determine if we should resize
+            let shouldResize = false
+            let targetSize: { width: number; height: number } | undefined
 
-            if (targetSize) {
-              // Dimension-exceeded: resize to specific target dimensions
-              deps.platform.logger.info(`Resizing image from ${imageSize!.width}x${imageSize!.height} to ${targetSize.width}x${targetSize.height}`)
-              try {
-                decoded = await deps.platform.imageProcessor.process(decoded, {
-                  resize: { width: targetSize.width, height: targetSize.height },
-                  format: isPhoto ? 'jpeg' : 'png',
-                  quality: isPhoto ? IMAGE_LIMITS.JPEG_QUALITY_HIGH : undefined,
-                })
+            if (imageInspection.status === 'processor_unavailable') {
+              deps.platform.logger.warn('Image processing unavailable while validating attachment')
+              if (decoded.length > IMAGE_LIMITS.MAX_SIZE) {
+                throw new Error('Image processing is unavailable, so oversized images cannot be validated or resized automatically. Please attach a smaller image.')
+              }
+            } else if (imageInspection.status === 'invalid_image') {
+              throw new Error(imageInspection.error?.message || 'Invalid or unsupported image file')
+            } else {
+              // Validate image for Claude API
+              const validation = validateImageForClaudeAPI(decoded.length, imageSize!.width, imageSize!.height)
+
+              shouldResize = validation.needsResize ?? false
+              targetSize = validation.suggestedSize
+
+              if (!validation.valid && validation.errorCode === 'dimension_exceeded') {
+                // Image exceeds 8000px limit - calculate resize to fit within limits
+                const maxDim = IMAGE_LIMITS.MAX_DIMENSION
+                const scale = Math.min(maxDim / imageSize!.width, maxDim / imageSize!.height)
+                targetSize = {
+                  width: Math.floor(imageSize!.width * scale),
+                  height: Math.floor(imageSize!.height * scale),
+                }
+                shouldResize = true
+                deps.platform.logger.info(`Image exceeds ${maxDim}px limit (${imageSize!.width}x${imageSize!.height}), will resize to ${targetSize.width}x${targetSize.height}`)
+              } else if (!validation.valid && validation.errorCode === 'size_exceeded') {
+                // File >5MB — try resize+compress instead of rejecting
+                shouldResize = true
+                deps.platform.logger.info(`Image exceeds 5MB (${(decoded.length / 1024 / 1024).toFixed(1)}MB), will attempt resize`)
+              } else if (!validation.valid) {
+                throw new Error(validation.error)
+              }
+            }
+
+            // If resize is needed (either recommended or required), do it now
+            if (shouldResize) {
+              const isPhoto = finalMimeType === 'image/jpeg'
+
+              if (targetSize) {
+                // Dimension-exceeded: resize to specific target dimensions
+                deps.platform.logger.info(`Resizing image from ${imageSize!.width}x${imageSize!.height} to ${targetSize.width}x${targetSize.height}`)
+                try {
+                  decoded = await deps.platform.imageProcessor.process(decoded, {
+                    resize: { width: targetSize.width, height: targetSize.height },
+                    format: isPhoto ? 'jpeg' : 'png',
+                    quality: isPhoto ? IMAGE_LIMITS.JPEG_QUALITY_HIGH : undefined,
+                  })
+                  wasResized = true
+                  finalSize = decoded.length
+
+                  // Re-validate final size after resize
+                  if (decoded.length > IMAGE_LIMITS.MAX_SIZE) {
+                    decoded = await deps.platform.imageProcessor.process(decoded, { format: 'jpeg', quality: IMAGE_LIMITS.JPEG_QUALITY_FALLBACK })
+                    finalSize = decoded.length
+                    if (decoded.length > IMAGE_LIMITS.MAX_SIZE) {
+                      throw new Error(`Image still too large after resize (${(decoded.length / 1024 / 1024).toFixed(1)}MB). Please use a smaller image.`)
+                    }
+                  }
+                } catch (resizeError) {
+                  deps.platform.logger.error('Image resize failed')
+                  const reason = resizeError instanceof Error ? resizeError.message : String(resizeError)
+                  throw new Error(`Image too large (${imageSize!.width}x${imageSize!.height}) and automatic resize failed: ${reason}. Please manually resize it before attaching.`)
+                }
+              } else {
+                // Size-exceeded or optimal resize — use shared utility for full pipeline
+                const result = await resizeImageForAPI(decoded, { isPhoto })
+                if (!result) {
+                  throw new Error(`Image too large (${(decoded.length / 1024 / 1024).toFixed(1)}MB) and could not be compressed enough. Please use a smaller image.`)
+                }
+                decoded = result.buffer
                 wasResized = true
                 finalSize = decoded.length
+              }
 
-                // Re-validate final size after resize
-                if (decoded.length > IMAGE_LIMITS.MAX_SIZE) {
-                  decoded = await deps.platform.imageProcessor.process(decoded, { format: 'jpeg', quality: IMAGE_LIMITS.JPEG_QUALITY_FALLBACK })
-                  finalSize = decoded.length
-                  if (decoded.length > IMAGE_LIMITS.MAX_SIZE) {
-                    throw new Error(`Image still too large after resize (${(decoded.length / 1024 / 1024).toFixed(1)}MB). Please use a smaller image.`)
-                  }
-                }
-              } catch (resizeError) {
-                deps.platform.logger.error('Image resize failed:', resizeError)
-                const reason = resizeError instanceof Error ? resizeError.message : String(resizeError)
-                throw new Error(`Image too large (${imageSize!.width}x${imageSize!.height}) and automatic resize failed: ${reason}. Please manually resize it before attaching.`)
-              }
-            } else {
-              // Size-exceeded or optimal resize — use shared utility for full pipeline
-              const result = await resizeImageForAPI(decoded, { isPhoto })
-              if (!result) {
-                throw new Error(`Image too large (${(decoded.length / 1024 / 1024).toFixed(1)}MB) and could not be compressed enough. Please use a smaller image.`)
-              }
-              decoded = result.buffer
-              wasResized = true
-              finalSize = decoded.length
+              deps.platform.logger.info(`Image resized: ${attachment.size} -> ${finalSize} bytes (${Math.round((1 - finalSize / attachment.size) * 100)}% reduction)`)
+
+              // Store resized base64 to return to renderer
+              // This is used when sending to Claude API instead of original large base64
+              resizedBase64 = decoded.toString('base64')
             }
-
-            deps.platform.logger.info(`Image resized: ${attachment.size} -> ${finalSize} bytes (${Math.round((1 - finalSize / attachment.size) * 100)}% reduction)`)
-
-            // Store resized base64 to return to renderer
-            // This is used when sending to Claude API instead of original large base64
-            resizedBase64 = decoded.toString('base64')
           }
         }
 
+        finalBytes = decoded
         await writeAttachmentFile(storedPath, decoded)
       } else if (attachment.text) {
         // Text files - save as UTF-8
-        await writeAttachmentFile(storedPath, attachment.text)
+        finalBytes = Buffer.from(attachment.text, 'utf8')
+        await writeAttachmentFile(storedPath, finalBytes)
       } else {
         throw new Error('Attachment has no content (neither base64 nor text)')
       }
@@ -516,16 +519,13 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
       const thumbFileName = `${id}_thumb.png`
       const thumbPath = join(attachmentsDir, thumbFileName)
       try {
-        const pngBuffer = await deps.platform.imageProcessor.process(storedPath, {
-          resize: { width: 200, height: 200 },
-          format: 'png',
-        })
+        const pngBuffer = await safeThumbnail(finalBytes, deps.platform.imageProcessor)
         await writeAttachmentFile(thumbPath, pngBuffer)
         thumbnailPath = thumbPath
         thumbnailBase64 = pngBuffer.toString('base64')
       } catch (thumbError) {
         // Thumbnail generation failed (non-image or corrupt) — icon fallback
-        deps.platform.logger.info('Thumbnail generation failed (using fallback):', thumbError instanceof Error ? thumbError.message : thumbError)
+        deps.platform.logger.info('Thumbnail generation failed (using fallback)')
       }
 
       // 3. Convert Office files to markdown (for sending to Claude)
@@ -542,12 +542,12 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
           }
           await writeAttachmentFile(mdPath, result.textContent)
           markdownPath = mdPath
-          deps.platform.logger.info(`Converted Office file to markdown: ${mdPath}`)
+          deps.platform.logger.info('Converted Office file to markdown')
         } catch (convertError) {
           // Conversion failed - throw so user knows the file can't be processed
           // Claude can't read raw Office binary, so a failed conversion = unusable file
           const errorMsg = convertError instanceof Error ? convertError.message : String(convertError)
-          deps.platform.logger.error('Office to markdown conversion failed:', errorMsg)
+          deps.platform.logger.error('Office to markdown conversion failed')
           throw new Error(`Failed to convert "${attachment.name}" to readable format: ${errorMsg}`)
         }
       }
@@ -582,7 +582,7 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
       }
 
       const message = error instanceof Error ? error.message : 'Unknown error'
-      deps.platform.logger.error('storeAttachment error:', message)
+      deps.platform.logger.error('storeAttachment error')
       throw new Error(`Failed to store attachment: ${message}`)
     }
   })

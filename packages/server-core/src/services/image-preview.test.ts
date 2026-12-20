@@ -40,6 +40,20 @@ async function write(name: string, image: Sharp): Promise<string> {
 
 const decode = (dataUrl: string) => Buffer.from(dataUrl.slice(dataUrl.indexOf(',') + 1), 'base64')
 
+it('bounds positional reads against the size recorded when the handle was opened', async () => {
+  const path = join(dir, 'growing-read')
+  writeFileSync(path, 'abc')
+  const handle = await open(path, 'r')
+  try {
+    expect((await readImageBytesWithinLimit(handle, 3, 3)).toString()).toBe('abc')
+    await expect(readImageBytesWithinLimit(handle, 2, 3)).rejects.toThrow()
+    writeFileSync(path, 'abcd')
+    await expect(readImageBytesWithinLimit(handle, 8, 3)).rejects.toThrow('changed')
+  } finally {
+    await handle.close()
+  }
+})
+
 describe('clampImagePreviewSize', () => {
   it('defaults, and snaps up to the fixed steps 64/256/720/1280', () => {
     expect(clampImagePreviewSize(undefined)).toBe(IMAGE_PREVIEW_DEFAULT_SIZE)
