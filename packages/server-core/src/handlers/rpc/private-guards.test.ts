@@ -2,8 +2,8 @@
  * Server-side Private enforcement on the RPC handlers (#14, #13 server part): each guarded RPC with
  * a locked and an unlocked connection, over a stand-in session manager and an injected unlock store.
  */
-import { afterAll, describe, expect, it, spyOn } from 'bun:test'
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync, symlinkSync } from 'node:fs'
+import { afterAll, afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test'
+import { linkSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
@@ -30,7 +30,7 @@ function folder(id: string) {
   return path
 }
 
-function harness(getMetadata = async () => ({ width: 8, height: 8 })) {
+function harness(getMetadata = async () => ({ width: 8, height: 8 }), processImage?: () => Promise<Buffer>) {
   let now = 5_000_000
   const store = new PrivateUnlockStore(() => now)
   const handlers = new Map<string, HandlerFn>()
@@ -95,7 +95,7 @@ function harness(getMetadata = async () => ({ width: 8, height: 8 })) {
   const imageCalls: string[] = []
   const imageProcessor = {
     getMetadata,
-    async process(input: string) { imageCalls.push(input); return Buffer.from('PIXELS') },
+    async process(input: string) { imageCalls.push(input); return processImage ? processImage() : Buffer.from('PIXELS') },
   }
   const deps = { sessionManager, platform: { logger: log, imageProcessor }, privateUnlocks: store } as unknown as HandlerDeps
   registerSessionsHandlers(server, deps)
@@ -627,6 +627,68 @@ describe('prWatch', () => {
 
 
 describe('session file previews', () => {
+  let workspaceSpy: ReturnType<typeof spyOn>
+  beforeEach(() => {
+    workspaceSpy = spyOn(config, 'getWorkspaceByNameOrId').mockReturnValue({ id: 'ws', name: 'W', slug: 'w', rootPath: root, createdAt: 0 })
+  })
+  afterEach(() => workspaceSpy.mockRestore())
+
+  it('refuses session roots redirected to private or other workspace folders', async () => {
+    const h = harness()
+    const privateDir = h.sessions.get('priv')!.sessionFolderPath as string
+    const otherDir = join(root, 'other-workspace', 'sessions', 'other')
+    mkdirSync(otherDir, { recursive: true })
+    writeFileSync(join(privateDir, 'redirect-private.png'), 'image')
+    writeFileSync(join(otherDir, 'redirect-other.png'), 'image')
+    for (const [id, target, name] of [['redirect-private', privateDir, 'redirect-private.png'], ['redirect-other', otherDir, 'redirect-other.png']]) {
+      const path = join(root, 'sessions', id)
+      symlinkSync(target, path, 'dir')
+      h.sessions.set(id, { id, workspaceId: 'ws', sessionFolderPath: path })
+      await expect(h.call(LOCKED, RPC_CHANNELS.sessions.READ_FILE_PREVIEW, id, name)).rejects.toThrow('File not found')
+    }
+  })
+
+  it('refuses a redirected workspace sessions directory', async () => {
+    const h = harness()
+    const workspaceRoot = join(root, 'redirected-workspace')
+    mkdirSync(workspaceRoot, { recursive: true })
+    symlinkSync(join(root, 'sessions'), join(workspaceRoot, 'sessions'), 'dir')
+    workspaceSpy.mockReturnValue({ id: 'ws', name: 'W', slug: 'w', rootPath: workspaceRoot, createdAt: 0 })
+    h.sessions.get('pub')!.sessionFolderPath = join(workspaceRoot, 'sessions', 'pub')
+    writeFileSync(join(root, 'sessions', 'pub', 'redirected-ancestor.png'), 'image')
+    await expect(h.call(LOCKED, RPC_CHANNELS.sessions.READ_FILE_PREVIEW, 'pub', 'redirected-ancestor.png')).rejects.toThrow('File not found')
+  })
+
+  it('refuses hardlinked images while allowing single-link images', async () => {
+    const h = harness()
+    const privateDir = h.sessions.get('priv')!.sessionFolderPath as string
+    const publicDir = h.sessions.get('pub')!.sessionFolderPath as string
+    writeFileSync(join(privateDir, 'hard-source.png'), 'image')
+    linkSync(join(privateDir, 'hard-source.png'), join(publicDir, 'hard-link.png'))
+    writeFileSync(join(publicDir, 'single-link.png'), 'image')
+    await expect(h.call(LOCKED, RPC_CHANNELS.sessions.READ_FILE_PREVIEW, 'pub', 'hard-link.png')).rejects.toThrow('File not found')
+    expect(await h.call(LOCKED, RPC_CHANNELS.sessions.READ_FILE_PREVIEW, 'pub', 'single-link.png')).toBe('data:image/png;base64,UElYRUxT')
+  })
+
+  for (const mode of ['relock', 'private flip'] as const) {
+    it(`rechecks access after render when ${mode} occurs`, async () => {
+      let started!: () => void
+      let finish!: () => void
+      const rendering = new Promise<void>(resolve => { started = resolve })
+      const released = new Promise<void>(resolve => { finish = resolve })
+      const h = harness(undefined, async () => { started(); await released; return Buffer.from('PIXELS') })
+      const id = mode === 'relock' ? 'priv' : 'pub'
+      const client = mode === 'relock' ? UNLOCKED : LOCKED
+      if (mode === 'relock') h.store.unlock(client, 'ws')
+      writeFileSync(join(h.sessions.get(id)!.sessionFolderPath as string, `deferred-${mode}.png`), 'image')
+      const result = h.call(client, RPC_CHANNELS.sessions.READ_FILE_PREVIEW, id, `deferred-${mode}.png`)
+      await rendering
+      if (mode === 'relock') h.store.lock(client, 'ws')
+      else h.sessions.get(id)!.isPrivate = true
+      finish()
+      await h.locked(result)
+    })
+  }
   it('returns the same locked error for an existing and a missing file', async () => {
     const h = harness()
     writeFileSync(join(h.sessions.get('priv')!.sessionFolderPath as string, 'locked.png'), 'image')
