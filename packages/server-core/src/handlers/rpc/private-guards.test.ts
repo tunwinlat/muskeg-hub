@@ -49,6 +49,10 @@ function harness(getMetadata = async () => ({ width: 8, height: 8 }), processIma
   const calls: Array<{ method: string; args: unknown[] }> = []
   const record = (method: string, result?: unknown) => (...args: unknown[]) => { calls.push({ method, args }); return result }
   const sessionManager = {
+    async listSdkRecovery(workspaceId: string, allowed: () => boolean) { return allowed() ? [{ id: workspaceId }] : [] },
+    async getSdkRecoveryStatus(workspaceId: string, id: string, allowed: () => boolean) { return allowed() ? { outcome: 'eligible', canAdopt: workspaceId === 'ws' && id === 'pub' } : { outcome: 'unavailable' } },
+    async previewSdkRecovery(workspaceId: string, id: string, allowed: () => boolean) { if (!allowed()) throw new Error('Recovery is unavailable'); return { workspaceId, id } },
+    async recoverSdkSession(workspaceId: string, id: string, allowed: () => boolean) { if (!allowed()) throw new Error('Recovery is unavailable'); return { sessionId: workspaceId + id, canAdopt: false } },
     async waitForSessionsLoaded() {},
     async waitForInit() {},
     getSessions: (workspaceId?: string) => [...sessions.values()].filter(s => !workspaceId || s.workspaceId === workspaceId).map(s => ({ ...s })),
@@ -122,7 +126,8 @@ function harness(getMetadata = async () => ({ width: 8, height: 8 }), processIma
     const err = await promise.then(() => null, (e: unknown) => e as Error & { code?: string })
     expect(err?.code).not.toBe('PRIVATE_LOCKED')
   }
-  return { call, calls, imageCalls, debugLogs, store, locked, notLocked, advance: (ms: number) => { now += ms }, sessions }
+  const callContext = (ctx: RequestContext, channel: string, ...args: unknown[]) => Promise.resolve().then(() => handlers.get(channel)!(ctx, ...args))
+  return { call, callContext, calls, imageCalls, debugLogs, store, locked, notLocked, advance: (ms: number) => { now += ms }, sessions }
 }
 
 const UNLOCKED = 'conn-unlocked'
@@ -786,5 +791,24 @@ describe('session file previews', () => {
     }
     const files = await h.call(UNLOCKED, RPC_CHANNELS.sessions.GET_FILES, 'priv') as Array<{ name: string; relativePath: string }>
     expect(files.find(f => f.name === 'image.png')?.relativePath).toBe('image.png')
+  })
+})
+
+
+describe('SDK recovery transport', () => {
+  it('scopes the workspace and private unlock to the calling connection', async () => {
+    const h = harness()
+    h.store.unlock(UNLOCKED, 'ws')
+    h.store.unlock(LOCKED, 'other')
+    await expect(h.callContext({ clientId: UNLOCKED, workspaceId: null, webContentsId: null }, RPC_CHANNELS.sessions.LIST_SDK_RECOVERY)).rejects.toThrow('Workspace unavailable')
+    expect(await h.call(UNLOCKED, RPC_CHANNELS.sessions.LIST_SDK_RECOVERY, 'other')).toEqual([{ id: 'ws' }])
+    expect(await h.call(LOCKED, RPC_CHANNELS.sessions.LIST_SDK_RECOVERY)).toEqual([])
+    expect(await h.call(LOCKED, RPC_CHANNELS.sessions.GET_SDK_RECOVERY_STATUS, 'priv')).toEqual({ outcome: 'unavailable' })
+    expect(await h.call(UNLOCKED, RPC_CHANNELS.sessions.GET_SDK_RECOVERY_STATUS, 'pub', 'other')).toEqual({ outcome: 'eligible', canAdopt: true })
+    await expect(h.call(UNLOCKED, RPC_CHANNELS.sessions.GET_SDK_RECOVERY_STATUS, null)).rejects.toThrow('Invalid session ID')
+    await expect(h.call(LOCKED, RPC_CHANNELS.sessions.PREVIEW_SDK_RECOVERY, 'x')).rejects.toThrow('Recovery is unavailable')
+    expect(await h.call(UNLOCKED, RPC_CHANNELS.sessions.RECOVER_SDK_SESSION, 'x')).toEqual({ sessionId: 'wsx', canAdopt: false })
+    h.store.lock(UNLOCKED, 'ws')
+    await expect(h.call(UNLOCKED, RPC_CHANNELS.sessions.RECOVER_SDK_SESSION, 'x')).rejects.toThrow('Recovery is unavailable')
   })
 })

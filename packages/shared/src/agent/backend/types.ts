@@ -221,6 +221,8 @@ export interface CoreBackendConfig {
 
   /** Callback when SDK session ID is captured/updated */
   onSdkSessionIdUpdate?: (sdkSessionId: string) => void;
+  /** Evidence from a fresh Claude SDK init, never from hydration or resume. */
+  onFreshClaudeSession?: (evidence: { sdkSessionId: string; sdkCwd: string }) => Promise<void>;
 
   /** Callback when SDK session ID is cleared (e.g., after failed resume) */
   onSdkSessionIdCleared?: () => void;

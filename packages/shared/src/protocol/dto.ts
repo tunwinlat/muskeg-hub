@@ -49,6 +49,7 @@ export type BuiltInStatusId = 'todo' | 'in-progress' | 'needs-review' | 'done' |
  * Extends core Session with messages array and processing state.
  */
 export interface Session {
+  isRecovered?: boolean
   id: string
   workspaceId: string
   workspaceName: string

@@ -8,6 +8,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { getSessionFilePath, readSessionHeader } from '@craft-agent/shared/sessions'
 import { SessionManager, createManagedSession } from './SessionManager'
+import { ownershipKey, readRecoveryOwnership, writeRecoveryOwnership } from './sdk-recovery-ownership'
+import { mkdirSync } from 'node:fs'
 
 type Managed = ReturnType<typeof createManagedSession>
 type Internals = {
@@ -15,6 +17,8 @@ type Internals = {
   persistSession(session: Managed): void
   privateEnabledCache: Map<string, { signature: string; enabled: boolean }>
   privateSessionsEnabled(rootPath: string): boolean
+  recoveryOwnershipWrites: Map<string, Promise<void>>
+  captureFreshRecoveryOwnership(session: Managed, sdkSessionId: string, sdkCwd: string): Promise<void>
 }
 
 describe('Private: clearPrivateSessions and setSessionPrivate', () => {
@@ -142,5 +146,50 @@ describe('Private: clearPrivateSessions and setSessionPrivate', () => {
     rmSync(join(root, 'config.json'))
     await addSession('a', false)
     await expect(manager.setSessionPrivate('a', true)).rejects.toThrow('not enabled')
+  })
+
+  it('captures a private floor when fresh initialization races a privacy move', async () => {
+    const previous = process.env.CRAFT_CONFIG_DIR
+    process.env.CRAFT_CONFIG_DIR = join(root, 'isolated-config')
+    try {
+      const session = await addSession('racing', false)
+      const gate = Promise.withResolvers<void>()
+      runtime.recoveryOwnershipWrites.set(session.id, gate.promise)
+      const move = manager.setSessionPrivate(session.id, true)
+      expect(session.isPrivate).toBeFalsy()
+      await runtime.captureFreshRecoveryOwnership(session, '12345678-1234-1234-1234-123456789abc', root)
+      expect((await readRecoveryOwnership(root, session.id))?.isPrivate).toBe(true)
+      gate.resolve()
+      await move
+      expect((await readRecoveryOwnership(root, session.id))?.isPrivate).toBe(true)
+    } finally {
+      if (previous === undefined) delete process.env.CRAFT_CONFIG_DIR
+      else process.env.CRAFT_CONFIG_DIR = previous
+    }
+  })
+
+  it('raises existing recovery privacy, permits absence, and refuses corrupt ownership', async () => {
+    const previous = process.env.CRAFT_CONFIG_DIR
+    process.env.CRAFT_CONFIG_DIR = join(root, 'isolated-config')
+    try {
+      const bound = await addSession('bound', false)
+      await addSession('missing', false)
+      const corrupt = await addSession('corrupt', false)
+      await writeRecoveryOwnership({ workspaceRoot: root, sessionId: bound.id, sdkCwd: root, sdkSessionId: '12345678-1234-1234-1234-123456789abc', isPrivate: false })
+      await manager.setSessionPrivate(bound.id, true)
+      await manager.setSessionPrivate(bound.id, false)
+      expect((await readRecoveryOwnership(root, bound.id))?.isPrivate).toBe(true)
+      await manager.setSessionPrivate('missing', true)
+      expect(runtime.sessions.get('missing')?.isPrivate).toBe(true)
+      const dir = join(root, 'isolated-config', 'sdk-recovery-ownership')
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(join(dir, `${ownershipKey(root, corrupt.id)}.json`), '{')
+      await expect(manager.setSessionPrivate(corrupt.id, true)).rejects.toThrow('Invalid recovery ownership')
+      expect(corrupt.isPrivate).toBeUndefined()
+      expect(readSessionHeader(getSessionFilePath(root, corrupt.id))?.isPrivate).toBeFalsy()
+    } finally {
+      if (previous === undefined) delete process.env.CRAFT_CONFIG_DIR
+      else process.env.CRAFT_CONFIG_DIR = previous
+    }
   })
 })

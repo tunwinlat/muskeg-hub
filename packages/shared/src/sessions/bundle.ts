@@ -130,6 +130,8 @@ export function serializeSession(
     // workspaceRootPath will be set by the importing server
   }
 
+  delete header.recoveredFrom
+
   return {
     version: 1,
     session: {

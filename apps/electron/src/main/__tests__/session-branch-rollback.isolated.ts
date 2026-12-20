@@ -16,6 +16,8 @@ let mockedProvider: 'anthropic' | 'pi' = 'anthropic'
 const actualSharedAgentModule = await import('../../../../../packages/shared/src/agent/index.ts')
 const actualSharedConfigModule = await import('../../../../../packages/shared/src/config/index.ts')
 const actualSharedAgentBackendModule = await import('../../../../../packages/shared/src/agent/backend/index.ts')
+const actualSharedSessionsModule = await import('../../../../../packages/shared/src/sessions/index.ts')
+const actualSharedWorkspacesModule = await import('../../../../../packages/shared/src/workspaces/index.ts')
 
 mock.module('electron', () => ({
   app: {
@@ -114,6 +116,7 @@ mock.module('@craft-agent/shared/config', () => ({
 }))
 
 mock.module('@craft-agent/shared/workspaces', () => ({
+  ...actualSharedWorkspacesModule,
   loadWorkspaceConfig: () => ({
     defaults: {
       permissionMode: 'ask',
@@ -203,6 +206,7 @@ mock.module('@craft-agent/shared/automations', () => ({
 }))
 
 mock.module('@craft-agent/shared/sessions', () => ({
+  ...actualSharedSessionsModule,
   listSessions: () => [],
   loadSession: (_root: string, id: string) => storedById.get(id) ?? null,
   saveSession: async (session: any) => {

@@ -1,6 +1,7 @@
+import { bindRecoveryCandidate } from './sdk-recovery-binding'
 import type { EventSink, RpcServer } from '@craft-agent/server-core/transport'
 import type { PrivateSessionRef } from './private-access'
-import { isPrivateSession } from '@craft-agent/shared/protocol'
+import { isPrivateSession, CodedError } from '@craft-agent/shared/protocol'
 import { CLIENT_BROWSER_INVOKE } from '@craft-agent/server-core/transport'
 import type { ISessionManager, IBrowserPaneManager, ExecutePromptAutomationInput, AdmittedMessage, MessageAdmission } from '@craft-agent/server-core/handlers'
 import { RemoteBrowserPaneManager } from './RemoteBrowserPaneManager'
@@ -8,7 +9,7 @@ import { withValidatedFile, getWorkspaceAllowedDirs } from '@craft-agent/server-
 import { createScopedLogger, CONSOLE_LOGGER, type PlatformServices, type Logger } from '@craft-agent/server-core/runtime'
 import { basename, dirname, join, resolve } from 'path'
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'fs'
-import { readFile, writeFile, mkdir } from 'fs/promises'
+import { readFile, writeFile, mkdir, readdir } from 'fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
 import { type AgentEvent, type ChatOptions, getPermissionMode, setPermissionMode, setGuardedModeActiveResolver, clampPermissionMode, planExecutionMode, parsePermissionMode, hydratePreviousPermissionMode, getPermissionModeDiagnostics, type PermissionMode, unregisterSessionScopedToolCallbacks, mergeSessionScopedToolCallbacks, AbortReason, type AuthRequest, type AuthResult, type CredentialAuthRequest, type BrowserPaneFns, generateConversationSummary, resolveKeepBackgroundTasksAlive } from '@craft-agent/shared/agent'
 import {
@@ -42,8 +43,10 @@ import {
   type WorkspaceInfo,
 } from '@craft-agent/shared/config'
 import type { ActiveSessionInfo, ContextUsageSnapshot, PermissionRisk, SessionProcessingStatus } from '@craft-agent/core/types'
-import { loadWorkspaceConfig } from '@craft-agent/shared/workspaces'
+import { loadWorkspaceConfig, getWorkspaceSessionsPath } from '@craft-agent/shared/workspaces'
 import {
+  discoverSdkRecoveryHeader, hasClaudeSdkTranscript, readClaudeSdkTranscript, convertClaudeSdkTranscript, UnsupportedSdkLineageError,
+  previewSdkRecovery as summarizeSdkRecovery, persistSdkRecovery,
   // Session persistence functions
   listSessionsAsync as listStoredSessionsAsync,
   loadSession as loadStoredSession,
@@ -162,6 +165,7 @@ import { canInspectSession } from './session-access'
 import { loadProjectById, loadWorkspaceProjects, type LoadedProject } from '@craft-agent/shared/projects'
 import { currentProtectedReadPaths } from '@craft-agent/shared/agent/core/current-protected-paths'
 import { resolveConfigDir } from '@craft-agent/shared/config/paths'
+import { readRecoveryOwnership, readRecoveryOwnershipStrict, writeRecoveryOwnership, writeRecoveryReceipt, hasRecoveryReceipt } from './sdk-recovery-ownership.ts'
 import { homedir as osHomedir } from 'node:os'
 import { runGit } from '../services/git'
 import { addTurnUsage, branchStartTotals, type BranchParent } from './turn-usage'
@@ -802,6 +806,7 @@ export interface ManagedSession {
   poolServer?: McpPoolServer
   // SDK session ID for conversation continuity
   sdkSessionId?: string
+  recoveredFrom?: StoredSession['recoveredFrom']
   /** Accept & Compact state; persisted with the session header. */
   pendingPlanExecution?: StoredSession['pendingPlanExecution']
   // Token usage for display
@@ -1310,8 +1315,10 @@ function sameBoundPr(
  * Uses pickSessionFields() for persistent fields so new fields propagate automatically.
  */
 function managedToSession(m: ManagedSession, overrides?: Partial<Session>): Session {
+  const { recoveredFrom: _recoveredFrom, ...visibleFields } = pickSessionFields(m)
   return {
-    ...pickSessionFields(m),
+    ...visibleFields,
+    isRecovered: !!m.recoveredFrom,
     // Pre-computed fields from header (not in SESSION_PERSISTENT_FIELDS)
     preview: m.preview,
     lastMessageRole: m.lastMessageRole,
@@ -1490,8 +1497,13 @@ export function canSteerTextPayload(
 }
 
 export class SessionManager implements ISessionManager {
+  // Retain settled failures as well as pending writes for privacy transitions.
+  private recoveryOwnershipWrites = new Map<string, Promise<void>>()
+
   private sessions: Map<string, ManagedSession> = new Map()
   private pendingPrivateWrites = new WeakSet<ManagedSession>()
+  private recoveryPrivacyRevisions = new Map<string, number>()
+  private recoveryPrivacyInFlight = new Map<string, number>()
   /** Whether Private is on per workspace root, valid while config.json's file identity is unchanged (see privateSessionsEnabled). */
   private privateEnabledCache = new Map<string, { signature: string; enabled: boolean }>()
   private pendingAgentTaskSlugs = new Map<string, Set<string>>()
@@ -1511,6 +1523,36 @@ export class SessionManager implements ISessionManager {
     orchestratorRoleChanged: (sessionId) => this.emitBranchingCapability(sessionId),
     skippedOrchestratorName: (sessionId, keptName, fixedName) =>
       sessionLog.info(`[orchestrator] Session ${sessionId} keeps its name "${keptName}" (fixed name would be "${fixedName}"): not a name the app gave`),
+    adoption: {
+      verifyReceipt: async (root, originalId, targetId) => {
+        const ownership = await readRecoveryOwnership(root, originalId)
+        const target = this.sessions.get(targetId)
+        const nonce = target?.recoveredFrom?.recoveryNonce
+        const valid = !!ownership && !ownership.isPrivate && await hasRecoveryReceipt(root, originalId, targetId, nonce)
+        return valid && this.sessions.get(targetId) === target && target?.recoveredFrom?.recoveryNonce === nonce
+      },
+      privacyGuard: (workspaceId, root, originalId, targetId) => {
+        const originalRevision = this.recoveryPrivacyRevisions.get(originalId) ?? 0
+        const targetRevision = this.recoveryPrivacyRevisions.get(targetId) ?? 0
+        return () => getWorkspaceByNameOrId(workspaceId)?.rootPath === root && !this.recoveryPrivacyInFlight.has(originalId) && !this.recoveryPrivacyInFlight.has(targetId) && (this.recoveryPrivacyRevisions.get(originalId) ?? 0) === originalRevision && (this.recoveryPrivacyRevisions.get(targetId) ?? 0) === targetRevision
+      },
+      busyReason: id => this.orchestratorBusyReason(id),
+      setReplacing: (id, on) => { if (on) this.replacingOrchestrators.add(id); else this.replacingOrchestrators.delete(id) },
+      setProjectId: async (id, projectId) => {
+        const managed = this.sessions.get(id)
+        if (!managed) throw new OrchestrationError('The recovered chat is unavailable.')
+        const previous = managed.projectId
+        managed.projectId = projectId
+        this.setMetadataWriteGuard(managed)
+        try {
+          await sessionPersistenceQueue.patchHeader(managed.workspace.rootPath, id, () => ({ projectId: managed.projectId }))
+        } catch (error) {
+          if (managed.projectId === projectId) managed.projectId = previous
+          throw error
+        }
+        this.sendEvent({ type: 'project_id_changed', sessionId: id, projectId: managed.projectId ?? null }, managed.workspace.id)
+      },
+    },
     replacement: {
       listSessions: () => Array.from(this.sessions.values(), toOrchestrationSession),
       settingsOf: (sessionId) => this.orchestratorSettingsOf(sessionId),
@@ -3653,6 +3695,12 @@ export class SessionManager implements ISessionManager {
     return this.orchestration.replaceOrchestrator(workspace.id, workspace.rootPath, projectSlug, opts)
   }
 
+  async adoptRecoveredProjectOrchestrator(workspaceId: string, projectSlug: string, expectedOriginalId: string, targetId: string): Promise<import('@craft-agent/shared/projects').ProjectConfig> {
+    const workspace = getWorkspaceByNameOrId(workspaceId)
+    if (!workspace) throw new Error(`Workspace not found: ${workspaceId}`)
+    return this.orchestration.adoptRecoveredOrchestrator(workspace.id, workspace.rootPath, projectSlug, expectedOriginalId, targetId)
+  }
+
   private orchestratorSettingsOf(sessionId: string): OrchestratorSettings {
     const managed = this.sessions.get(sessionId)
     return {
@@ -5168,6 +5216,9 @@ export class SessionManager implements ISessionManager {
         session: sessionConfig,
         getPrivateToolFolders: () => this.getPrivateToolFolders(managed.id),
         onSdkSessionIdUpdate,
+        onFreshClaudeSession: async ({ sdkSessionId, sdkCwd }) => {
+          await this.captureFreshRecoveryOwnership(managed, sdkSessionId, sdkCwd)
+        },
         onSdkSessionIdCleared,
         onBranchForkInvalidated,
         getRecoveryMessages,
@@ -6856,7 +6907,7 @@ export class SessionManager implements ISessionManager {
       const response = await fetch(`${allowed.baseUrl}/s/api`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(storedSession)
+        body: JSON.stringify({ ...storedSession, recoveredFrom: undefined })
       })
 
       if (!response.ok) {
@@ -6935,7 +6986,7 @@ export class SessionManager implements ISessionManager {
       const response = await fetch(`${target.baseUrl}/s/api/${managed.sharedId}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(storedSession)
+        body: JSON.stringify({ ...storedSession, recoveredFrom: undefined })
       })
 
       if (!response.ok) {
@@ -10126,47 +10177,66 @@ export class SessionManager implements ISessionManager {
     const changed = [...family].filter(session =>
       !!session.isPrivate !== isPrivate || this.pendingPrivateWrites.has(session),
     )
-    if (!isPrivate) {
-      // A public root may contain an independently private descendant. Check the entire
-      // transition before changing anything, including when the root itself is already public.
-      for (const session of changed) authorizeRelease?.(session.id)
+    for (const session of changed) {
+      this.recoveryPrivacyRevisions.set(session.id, (this.recoveryPrivacyRevisions.get(session.id) ?? 0) + 1)
+      this.recoveryPrivacyInFlight.set(session.id, (this.recoveryPrivacyInFlight.get(session.id) ?? 0) + 1)
     }
+    try {
+      if (isPrivate) {
+        for (const session of changed) {
+          await this.recoveryOwnershipWrites.get(session.id)
+          const binding = await readRecoveryOwnershipStrict(session.workspace.rootPath, session.id)
+          if (binding) await writeRecoveryOwnership({ workspaceRoot: session.workspace.rootPath, sessionId: session.id, ...binding, isPrivate: true })
+        }
+      }
+      if (!isPrivate) {
+        // A public root may contain an independently private descendant. Check the entire
+        // transition before changing anything, including when the root itself is already public.
+        for (const session of changed) authorizeRelease?.(session.id)
+      }
 
-    // Every viewer must see the new privacy state for the whole family before any I/O yields.
-    for (const session of changed) {
-      if (isPrivate && session.taskSlug && !session.parentSessionId) {
-        setTaskPrivate(root.workspace.rootPath, session.taskSlug, true)
+      // Every viewer must see the new privacy state for the whole family before any I/O yields.
+      for (const session of changed) {
+        if (isPrivate && session.taskSlug && !session.parentSessionId) {
+          setTaskPrivate(root.workspace.rootPath, session.taskSlug, true)
+        }
       }
-    }
-    for (const session of changed) {
-      session.isPrivate = isPrivate || undefined
-      this.pendingPrivateWrites.add(session)
-      this.setMetadataWriteGuard(session)
-    }
-    const reportParents = new Set(changed.flatMap(session => {
-      const parent = session.isPrivate && session.delegation && session.parentSessionId
-        ? this.sessions.get(session.parentSessionId) : undefined
-      return parent && !parent.isPrivate ? [parent] : []
-    }))
-    for (const parent of reportParents) this.redactDeferredTeamReports(parent)
-    const written = await mapWithConcurrency(changed, PROJECT_MOVE_WRITE_CONCURRENCY, async (session) => {
-      await sessionPersistenceQueue.patchHeader(session.workspace.rootPath, session.id, () => ({
-        isPrivate: session.isPrivate,
+      for (const session of changed) {
+        session.isPrivate = isPrivate || undefined
+        this.pendingPrivateWrites.add(session)
+        this.setMetadataWriteGuard(session)
+      }
+      const reportParents = new Set(changed.flatMap(session => {
+        const parent = session.isPrivate && session.delegation && session.parentSessionId
+          ? this.sessions.get(session.parentSessionId) : undefined
+        return parent && !parent.isPrivate ? [parent] : []
       }))
-      // Another move may have completed while this write was queued.
-      if (this.sessions.get(session.id) !== session || !!session.isPrivate !== isPrivate) return true
-      const header = readSessionHeader(getSessionFilePath(session.workspace.rootPath, session.id))
-      if (!header || !!header.isPrivate !== isPrivate) return false
-      if (!isPrivate && session.taskSlug && !session.parentSessionId
-        && ![...this.sessions.values()].some(other => other.workspace.id === session.workspace.id
-          && other.taskSlug === session.taskSlug && !other.parentSessionId && other.isPrivate)) {
-        setTaskPrivate(session.workspace.rootPath, session.taskSlug, false)
+      for (const parent of reportParents) this.redactDeferredTeamReports(parent)
+      const written = await mapWithConcurrency(changed, PROJECT_MOVE_WRITE_CONCURRENCY, async (session) => {
+        await sessionPersistenceQueue.patchHeader(session.workspace.rootPath, session.id, () => ({
+          isPrivate: session.isPrivate,
+        }))
+        // Another move may have completed while this write was queued.
+        if (this.sessions.get(session.id) !== session || !!session.isPrivate !== isPrivate) return true
+        const header = readSessionHeader(getSessionFilePath(session.workspace.rootPath, session.id))
+        if (!header || !!header.isPrivate !== isPrivate) return false
+        if (!isPrivate && session.taskSlug && !session.parentSessionId
+          && ![...this.sessions.values()].some(other => other.workspace.id === session.workspace.id
+            && other.taskSlug === session.taskSlug && !other.parentSessionId && other.isPrivate)) {
+          setTaskPrivate(session.workspace.rootPath, session.taskSlug, false)
+        }
+        this.pendingPrivateWrites.delete(session)
+        this.sendEvent({ type: 'session_metadata_changed', sessionId: session.id, changes: { isPrivate } }, session.workspace.id)
+        return true
+      })
+      if (written.includes(false)) throw new Error('Could not persist privacy for the whole session family. Retry the move.')
+    } finally {
+      for (const session of changed) {
+        const count = (this.recoveryPrivacyInFlight.get(session.id) ?? 1) - 1
+        if (count) this.recoveryPrivacyInFlight.set(session.id, count)
+        else this.recoveryPrivacyInFlight.delete(session.id)
       }
-      this.pendingPrivateWrites.delete(session)
-      this.sendEvent({ type: 'session_metadata_changed', sessionId: session.id, changes: { isPrivate } }, session.workspace.id)
-      return true
-    })
-    if (written.includes(false)) throw new Error('Could not persist privacy for the whole session family. Retry the move.')
+    }
   }
 
   // ============================================
@@ -13324,6 +13394,139 @@ export class SessionManager implements ISessionManager {
    * 5. Emit session_created event
    * 6. Return new session ID and compatibility warnings
    */
+  private async captureFreshRecoveryOwnership(managed: ManagedSession, sdkSessionId: string, sdkCwd: string) {
+    if (managed.sdkSessionId || managed.branchFromSdkSessionId) return
+    // A move marks its revision before yielding. A capture started earlier is awaited by
+    // the move; one started during it must conservatively persist a private floor itself.
+    const write = writeRecoveryOwnership({ workspaceRoot: managed.workspace.rootPath, sessionId: managed.id, sdkCwd, sdkSessionId, isPrivate: managed.isPrivate === true || this.recoveryPrivacyInFlight.has(managed.id) })
+    this.recoveryOwnershipWrites.set(managed.id, write)
+    try { await write } catch { /* retain failure so a privacy transition fails closed */ }
+  }
+
+  private async discoverRecovery(workspaceRoot: string, id: string) {
+    const ownership = await readRecoveryOwnership(workspaceRoot, id)
+    const candidate = await discoverSdkRecoveryHeader(workspaceRoot, id, header => {
+      if (typeof header.llmConnection !== 'string') return 'unknown'
+      const connection = getLlmConnection(header.llmConnection)
+      if (!connection) return 'unknown'
+      if (connection.providerType === 'anthropic') return 'claude'
+      if (connection.providerType === 'pi' || connection.providerType === 'pi_compat' || connection.providerType === 'codex') return 'other'
+      return 'unknown'
+    })
+    if (candidate.outcome === 'unsupported-backend') return { ...candidate, isPrivate: candidate.isPrivate || ownership?.isPrivate === true }
+    if (!ownership || candidate.outcome !== 'candidate') return { outcome: 'unavailable' } as const
+    return await bindRecoveryCandidate(candidate, ownership) ?? { outcome: 'unavailable' } as const
+  }
+
+  async listSdkRecovery(workspaceId: string, canReadPrivate: () => boolean) {
+    const workspace = getWorkspaceByNameOrId(workspaceId)
+    if (!workspace) throw new Error('Workspace not found')
+    let ids: string[]
+    try { ids = await readdir(getWorkspaceSessionsPath(workspace.rootPath)) } catch { return [] }
+    const candidates: { id: string; isPrivate: boolean; revision: number }[] = []
+    for (const id of ids) {
+      const revision = this.recoveryPrivacyRevisions.get(id) ?? 0
+      if (this.recoveryPrivacyInFlight.has(id)) continue
+      const candidate = await this.discoverRecovery(workspace.rootPath, id)
+      if (candidate.outcome === 'candidate' && (!candidate.isPrivate || canReadPrivate()) && await hasClaudeSdkTranscript(candidate.sdkSessionId, candidate.sdkCwd)) {
+        candidates.push({ id, isPrivate: candidate.isPrivate, revision })
+      }
+    }
+    const permitted = canReadPrivate()
+    return candidates.filter(candidate => !this.recoveryPrivacyInFlight.has(candidate.id) && (this.recoveryPrivacyRevisions.get(candidate.id) ?? 0) === candidate.revision && (!candidate.isPrivate || permitted)).map(({ id }) => ({ id }))
+  }
+
+  async getSdkRecoveryStatus(workspaceId: string, id: string, canReadPrivate: () => boolean): Promise<{ outcome: 'eligible'; canAdopt: boolean } | { outcome: 'unsupported-backend' | 'unavailable' }> {
+    const workspace = getWorkspaceByNameOrId(workspaceId)
+    if (!workspace) throw new Error('Workspace not found')
+    const revision = this.recoveryPrivacyRevisions.get(id) ?? 0
+    const changed = () => this.recoveryPrivacyInFlight.has(id) || (this.recoveryPrivacyRevisions.get(id) ?? 0) !== revision
+    if (changed()) return { outcome: 'unavailable' }
+    const candidate = await this.discoverRecovery(workspace.rootPath, id)
+    if (changed()) return { outcome: 'unavailable' }
+    if (candidate.outcome === 'unavailable') return { outcome: 'unavailable' }
+    if (candidate.isPrivate && !canReadPrivate()) return { outcome: 'unavailable' }
+    if (candidate.outcome === 'unsupported-backend') return { outcome: 'unsupported-backend' }
+    const exists = await hasClaudeSdkTranscript(candidate.sdkSessionId, candidate.sdkCwd)
+    if (!exists || changed() || (candidate.isPrivate && !canReadPrivate())) return { outcome: 'unavailable' }
+    return { outcome: 'eligible', canAdopt: !candidate.isPrivate }
+  }
+
+  private async readRecovery(workspaceId: string, id: string, canReadPrivate: () => boolean) {
+    const workspace = getWorkspaceByNameOrId(workspaceId)
+    if (!workspace) throw new Error('Workspace not found')
+    const revision = this.recoveryPrivacyRevisions.get(id) ?? 0
+    if (this.recoveryPrivacyInFlight.has(id)) throw new Error('Recovery is unavailable')
+    const candidate = await this.discoverRecovery(workspace.rootPath, id)
+    if (candidate.outcome !== 'candidate') throw new Error('Recovery is unavailable')
+    if (candidate.isPrivate && !canReadPrivate()) throw new Error('Recovery is unavailable')
+    let transcript: Awaited<ReturnType<typeof readClaudeSdkTranscript>>
+    let messages: ReturnType<typeof convertClaudeSdkTranscript>
+    try {
+      transcript = await readClaudeSdkTranscript(candidate.sdkSessionId, candidate.sdkCwd)
+      messages = convertClaudeSdkTranscript(transcript)
+      if (!messages.length) throw new Error('Empty transcript')
+    } catch (error) {
+      if (this.recoveryPrivacyInFlight.has(id) || (this.recoveryPrivacyRevisions.get(id) ?? 0) !== revision || (candidate.isPrivate && !canReadPrivate())) throw new Error('Recovery is unavailable')
+      if (error instanceof UnsupportedSdkLineageError) throw new CodedError('SDK_RECOVERY_UNSUPPORTED_LINEAGE', 'This transcript has a branched or compacted history that cannot be recovered safely. Nothing was changed.')
+      throw new CodedError('SDK_RECOVERY_UNREADABLE', 'The agent transcript could not be read. Nothing was changed.')
+    }
+    const binding = await readRecoveryOwnership(workspace.rootPath, id)
+    if (!binding || binding.sdkSessionId !== candidate.sdkSessionId || binding.sdkCwd !== candidate.sdkCwd) throw new Error('Recovery is unavailable')
+    candidate.isPrivate ||= binding.isPrivate
+    const guard = () => {
+      if (this.recoveryPrivacyInFlight.has(id) || (this.recoveryPrivacyRevisions.get(id) ?? 0) !== revision || (candidate.isPrivate && !canReadPrivate())) throw new Error('Recovery is unavailable')
+    }
+    guard()
+    return { workspace, candidate, transcript, messages, guard }
+  }
+
+  async previewSdkRecovery(workspaceId: string, id: string, canReadPrivate: () => boolean) {
+    const result = await this.readRecovery(workspaceId, id, canReadPrivate)
+    result.guard()
+    return summarizeSdkRecovery(result.messages, result.transcript.incompleteTail)
+  }
+
+  async recoverSdkSession(workspaceId: string, id: string, canReadPrivate: () => boolean) {
+    const result = await this.readRecovery(workspaceId, id, canReadPrivate)
+    const permitted = canReadPrivate()
+    if (result.candidate.isPrivate && !permitted) throw new Error('Recovery is unavailable')
+    let managed: ManagedSession | undefined
+    const config = await persistSdkRecovery(result.workspace.rootPath, result.candidate, result.messages, {
+      generateId: () => {
+        for (let attempt = 0; attempt < 100; attempt++) {
+          const id = generateSessionId(result.workspace.rootPath)
+          if (!this.sessions.has(id)) return id
+        }
+        throw new Error('Unable to allocate recovery session')
+      },
+      beforePublish: (id, config) => {
+        result.guard()
+        if (this.sessions.has(id)) throw new Error('Recovery is unavailable')
+        managed = createManagedSession(config, result.workspace, { messagesLoaded: true })
+        managed.messages = result.messages.map(storedToMessage)
+      },
+      onPublished: config => { this.sessions.set(config.id, managed!) },
+    })
+    let canAdopt = false
+    if (!result.candidate.isPrivate) {
+      try {
+        result.guard()
+        await writeRecoveryReceipt(result.workspace.rootPath, id, config.id, config.recoveredFrom!.recoveryNonce!, result.guard)
+        result.guard()
+        canAdopt = await hasRecoveryReceipt(result.workspace.rootPath, id, config.id, this.sessions.get(config.id)?.recoveredFrom?.recoveryNonce)
+        result.guard()
+      } catch { canAdopt = false }
+    }
+    setPermissionMode(config.id, managed!.permissionMode ?? 'ask', { changedBy: 'restore' })
+    this.automationSystems.get(result.workspace.rootPath)?.setInitialSessionMetadata(config.id, {
+      permissionMode: config.permissionMode, labels: config.labels, isFlagged: config.isFlagged,
+      sessionStatus: config.sessionStatus, sessionName: managed!.name,
+    })
+    this.notifySessionCreated(result.workspace.id, config.id)
+    return { sessionId: config.id, canAdopt }
+  }
+
   async importSession(
     workspaceId: string,
     bundle: SessionBundle,

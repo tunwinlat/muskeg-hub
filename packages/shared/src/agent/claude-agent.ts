@@ -1863,6 +1863,12 @@ export class ClaudeAgent extends BaseAgent {
         plugins: [],
       };
 
+      // Ownership is established only by an init from a genuinely fresh query.
+      // Custom Claude storage locations are outside the recovery scanner's scope.
+      let captureFreshInit = !_isRetry && !this.sessionId && !this.config.session?.sdkSessionId && !this.branchFromSdkSessionId &&
+        !options.resume && !(options as Options & { sessionId?: string }).sessionId &&
+        !process.env.CLAUDE_CONFIG_DIR && !options.env?.CLAUDE_CONFIG_DIR;
+
       // Capture the binary path the SDK will actually use (Electron-bundled custom
       // path, CLI/dev-runtime path from getDefaultOptions, or undefined for SDK
       // auto-discovery via node_modules). Used by the ENOENT classifier to tell
@@ -1988,6 +1994,10 @@ This is a branched conversation. All prior messages in this conversation are par
         // Flag-OFF: `turnMessageSource === this.currentQuery` (unchanged). Flag-ON:
         // it's the per-turn channel, so breaking/ending here never closes the query.
         for await (const message of turnMessageSource) {
+          if (captureFreshInit && message.type === 'system' && message.subtype === 'init') {
+            captureFreshInit = false;
+            await this.config.onFreshClaudeSession?.({ sdkSessionId: message.session_id, sdkCwd: resolvedCwd });
+          }
           // Track if we got any text content from assistant
           if ('type' in message && message.type === 'assistant' && 'message' in message) {
             const assistantMsg = message.message as { content?: unknown[] };

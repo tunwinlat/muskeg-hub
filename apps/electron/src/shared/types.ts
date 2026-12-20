@@ -251,6 +251,10 @@ export type WindowVibrancy = 'under-window' | 'mica'
 export interface ElectronAPI {
   // Session management
   getSessions(): Promise<Session[]>
+  listSdkRecovery(): Promise<{ id: string }[]>
+  getSdkRecoveryStatus(id: string): Promise<{ outcome: 'eligible'; canAdopt: boolean } | { outcome: 'unsupported-backend' | 'unavailable' }>
+  previewSdkRecovery(id: string): Promise<{ messageCount: number; lastActivity: number | null; incompleteTail: boolean }>
+  recoverSdkSession(id: string): Promise<{ sessionId: string; canAdopt: boolean }>
   getUnreadSummary(): Promise<UnreadSummary>
   /** Plan usage of the session's provider account (Claude/Codex), or null. */
   /** `allowSpawn`: an explicit request (popover open) may start a short-lived Codex reader when no recent snapshot exists. */
@@ -844,6 +848,7 @@ export interface ElectronAPI {
   /** Switch a project between 'standard' and 'orchestration'. Entering orchestration ensures a live orchestrator session. */
   setProjectMode(workspaceId: string, projectSlug: string, mode: import('@craft-agent/shared/projects/types').ProjectMode, opts?: { replaceMissingOrchestrator?: boolean }): Promise<import('@craft-agent/shared/projects/types').ProjectConfig>
   replaceProjectOrchestrator(workspaceId: string, projectSlug: string, opts?: import('@craft-agent/shared/projects/types').ReplaceOrchestratorOptions): Promise<import('@craft-agent/shared/projects/types').ReplaceOrchestratorResult>
+  adoptRecoveredProjectOrchestrator(projectSlug: string, expectedOriginalId: string, targetId: string): Promise<import('@craft-agent/shared/projects/types').ProjectConfig>
   /** The project's STATE.md ledger (read-only). `markdown` is null when the project has none yet or it can't be read safely. Refetch on mount and after the orchestrator's turn; there is no change event. */
   getProjectState(workspaceId: string, projectIdOrSlug: string): Promise<{ markdown: string | null }>
   onProjectsChanged(callback: (workspaceId: string, projects: unknown) => void): () => void

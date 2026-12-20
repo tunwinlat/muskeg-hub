@@ -44,8 +44,17 @@ it('puts an automation in a project, runs it there, and takes it out when the pr
       }
       const log = { info() {}, warn() {}, error() {}, debug() {} }
       registerAutomationsHandlers(server, { platform: { logger: log }, sessionManager: {} })
-      registerProjectsHandlers(server, { platform: { logger: log }, sessionManager: {} })
+      let adoptionArgs
+      registerProjectsHandlers(server, { platform: { logger: log }, sessionManager: {
+        async adoptRecoveredProjectOrchestrator(...args) { adoptionArgs = args; return { slug: 'adopted' } },
+      } })
       const call = (channel, ...args) => handlers.get(channel)({ clientId: 'c', workspaceId: workspace.id, webContentsId: null }, ...args)
+
+      const adopt = handlers.get(RPC_CHANNELS.projects.ADOPT_RECOVERED_ORCHESTRATOR)
+      await assert.rejects(adopt({ clientId: 'c', workspaceId: null, webContentsId: null }, 'alpha', 'old', 'new'), /Workspace unavailable/)
+      await assert.rejects(call(RPC_CHANNELS.projects.ADOPT_RECOVERED_ORCHESTRATOR, 'alpha', {}, 'new'), /Invalid adoption request/)
+      assert.deepEqual(await call(RPC_CHANNELS.projects.ADOPT_RECOVERED_ORCHESTRATOR, 'alpha', 'old', 'new', 'other-workspace'), { slug: 'adopted' })
+      assert.deepEqual(adoptionArgs, [workspace.id, 'alpha', 'old', 'new'])
 
       // Set: only that automation changes, and the rest of its entry stays as written
       await call(RPC_CHANNELS.automations.SET_PROJECT, workspace.id, 'LabelAdd', 0, alpha.id)

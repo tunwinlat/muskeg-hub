@@ -15,6 +15,7 @@ export const HANDLED_CHANNELS = [
   RPC_CHANNELS.projects.DELETE_ASSET,
   RPC_CHANNELS.projects.SET_MODE,
   RPC_CHANNELS.projects.REPLACE_ORCHESTRATOR,
+  RPC_CHANNELS.projects.ADOPT_RECOVERED_ORCHESTRATOR,
   RPC_CHANNELS.projects.GET_STATE,
 ] as const
 
@@ -26,6 +27,17 @@ export function registerProjectsHandlers(server: RpcServer, deps: HandlerDeps): 
     const projects = loadWorkspaceProjects(workspaceRootPath)
     pushTyped(server, RPC_CHANNELS.projects.CHANGED, { to: 'workspace', workspaceId }, workspaceId, projects)
   }
+
+  server.handle(RPC_CHANNELS.projects.ADOPT_RECOVERED_ORCHESTRATOR, async (ctx, projectSlug: string, expectedOriginalId: string, targetId: string) => {
+    const workspaceId = ctx.workspaceId ?? (ctx.webContentsId != null ? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId) : undefined)
+    if (!workspaceId) throw new Error('Workspace unavailable')
+    const workspace = getWorkspaceByNameOrId(workspaceId)
+    if (!workspace) throw new Error('Workspace unavailable')
+    if (![projectSlug, expectedOriginalId, targetId].every(value => typeof value === 'string' && value.length > 0 && value.length <= 200 && !/[\u0000-\u001f\u007f]/.test(value))) throw new Error('Invalid adoption request')
+    const updated = await deps.sessionManager.adoptRecoveredProjectOrchestrator(workspace.id, projectSlug, expectedOriginalId, targetId)
+    await broadcastChanged(workspace.id, workspace.rootPath)
+    return updated
+  })
 
   // List all projects for a workspace
   server.handle(RPC_CHANNELS.projects.GET, async (_ctx, workspaceId: string) => {
