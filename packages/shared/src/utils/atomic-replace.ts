@@ -46,6 +46,8 @@ export interface AtomicReplaceOptions {
    * target has (see {@link replaceFile}).
    */
   mode?: number;
+  /** Intersect the replacement's permissions with this mask (e.g. 0600 for session data). */
+  modeMask?: number;
 }
 
 /** The fs calls the helpers make, replaceable by tests (a crash is simulated by a rename that throws). */
@@ -135,8 +137,8 @@ function regularMode(st: { mode: number; isFile(): boolean }): number | undefine
 /** The mode the replacement gets: the target's, else `options.mode`, else the temp file's own. */
 function modeFor(existing: number | undefined, options: AtomicReplaceOptions): number | undefined {
   if ((options.platform ?? process.platform) === 'win32') return undefined; // only a read-only bit there
-  if (existing !== undefined) return existing & MODE_BITS;
-  return options.mode === undefined ? undefined : options.mode & MODE_BITS;
+  const mode = existing ?? options.mode;
+  return mode === undefined ? undefined : mode & (options.modeMask ?? MODE_BITS);
 }
 
 /**
@@ -252,9 +254,8 @@ function syncDirectorySync(dir: string): void {
 
 export interface AtomicWriteOptions extends AtomicReplaceOptions {
   /**
-   * Use a temp file with a unique name (pid + random) beside the target, removed again if the write
-   * fails: for writers that can overlap. Default: `<target>.tmp`, left in place when the replace
-   * fails (it then holds the newest data, and startup recovery looks for it by that name).
+   * Discard the temp on failure. All callers get a unique temp; by default it is retained for
+   * recovery, including after a failed rename.
    */
   uniqueTmp?: boolean;
 }
@@ -264,8 +265,20 @@ export function uniqueTmpPath(target: string): string {
   return `${target}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
 }
 
-function plan(target: string, options: AtomicWriteOptions): string {
-  return options.uniqueTmp ? uniqueTmpPath(target) : `${target}.tmp`;
+export async function createAtomicTempFile(target: string, mode = 0o600) {
+  for (;;) {
+    const path = uniqueTmpPath(target);
+    try { return { path, handle: await open(path, 'wx', mode) }; }
+    catch (error) { if (errorCode(error) !== 'EEXIST') throw error; }
+  }
+}
+
+function createAtomicTempFileSync(target: string, mode: number) {
+  for (;;) {
+    const path = uniqueTmpPath(target);
+    try { return { path, fd: openSync(path, 'wx', mode) }; }
+    catch (error) { if (errorCode(error) !== 'EEXIST') throw error; }
+  }
 }
 
 /**
@@ -276,23 +289,24 @@ function plan(target: string, options: AtomicWriteOptions): string {
 export async function atomicWriteFile(
   target: string,
   data: string | Uint8Array,
-  options: AtomicWriteOptions = {},
+  options: AtomicWriteOptions & { publish?: (replace: () => Promise<void>) => Promise<void> } = {},
 ): Promise<void> {
   const end = beginAtomicWrite(target);
   let tmpFile: string | undefined;
   try {
-    tmpFile = plan(target, options);
     // An existing target's mode is applied by replaceFile after the write: until then the data is
     // owner-only, so a 0600 file is never briefly readable under a looser umask
     const exists = await lstat(target).then(st => st.isFile(), () => false);
-    const handle = await open(tmpFile, 'w', exists ? 0o600 : options.mode);
+    const { path, handle } = await createAtomicTempFile(target, exists ? 0o600 : (options.mode ?? 0o666));
+    tmpFile = path;
     try {
       await handle.writeFile(data, typeof data === 'string' ? 'utf-8' : undefined);
       await handle.sync();
     } finally {
       await handle.close();
     }
-    await replaceFile(tmpFile, target, options);
+    const replace = () => replaceFile(path, target, options);
+    await (options.publish ? options.publish(replace) : replace());
   } catch (error) {
     if (options.uniqueTmp && tmpFile) { try { unlinkSync(tmpFile); } catch { /* never created, or renamed */ } }
     throw error;
@@ -305,14 +319,14 @@ export async function atomicWriteFile(
 export function atomicWriteFileSyncDurable(
   target: string,
   data: string | Uint8Array,
-  options: AtomicWriteOptions = {},
+  options: AtomicWriteOptions & { publish?: (replace: () => void) => void } = {},
 ): void {
   const end = beginAtomicWrite(target);
   let tmpFile: string | undefined;
   try {
-    tmpFile = plan(target, options);
     const exists = (() => { try { return lstatSync(target).isFile(); } catch { return false; } })();
-    const fd = openSync(tmpFile, 'w', exists ? 0o600 : options.mode);
+    const { path, fd } = createAtomicTempFileSync(target, exists ? 0o600 : (options.mode ?? 0o666));
+    tmpFile = path;
     try {
       const bytes = typeof data === 'string' ? Buffer.from(data, 'utf-8') : data;
       let written = 0;
@@ -321,7 +335,9 @@ export function atomicWriteFileSyncDurable(
     } finally {
       closeSync(fd);
     }
-    replaceFileSync(tmpFile, target, options);
+    const replace = () => replaceFileSync(path, target, options);
+    if (options.publish) options.publish(replace);
+    else replace();
   } catch (error) {
     if (options.uniqueTmp && tmpFile) { try { unlinkSync(tmpFile); } catch { /* never created, or renamed */ } }
     throw error;

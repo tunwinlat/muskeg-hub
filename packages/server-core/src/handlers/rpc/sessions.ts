@@ -7,7 +7,7 @@ import { isTaskPrivate } from '@craft-agent/shared/tasks'
 import { perf } from '@craft-agent/shared/utils'
 import { isValidThinkingLevel, THINKING_LEVEL_IDS } from '@craft-agent/shared/agent/thinking-levels'
 import { isPermissionMode, PERMISSION_MODE_ORDER } from '@craft-agent/shared/agent/modes'
-import { validateSessionId } from '@craft-agent/shared/sessions'
+import { isSessionPersistenceFile, validateSessionId } from '@craft-agent/shared/sessions'
 
 const VALID_THINKING_LEVELS_LIST = THINKING_LEVEL_IDS.map(id => `'${id}'`).join(', ')
 import { pushTyped, type RpcServer } from '@craft-agent/server-core/transport'
@@ -97,7 +97,7 @@ async function scanSessionDirectory(dirPath: string, rootPath = dirPath): Promis
 
   for (const entry of entries) {
     // Skip internal and hidden files
-    if (entry.name === 'session.jsonl' || entry.name.startsWith('.')) continue
+    if (isSessionPersistenceFile(entry.name.toLowerCase()) || entry.name.startsWith('.')) continue
 
     const fullPath = join(dirPath, entry.name)
 
@@ -711,7 +711,7 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
       assertCanSeeSession(ctx, session, privateUnlocks)
     }
     authorizeSession()
-    if (typeof relativePath !== 'string' || !relativePath || isAbsolute(relativePath) || relativePath.includes('\\') || /^[a-zA-Z]:/.test(relativePath) || relativePath.split(/[\\/]/).some(part => !part || part === '.' || part === '..' || part.startsWith('.') || part === 'session.jsonl')) throw missing()
+    if (typeof relativePath !== 'string' || !relativePath || isAbsolute(relativePath) || relativePath.includes('\\') || /^[a-zA-Z]:/.test(relativePath) || relativePath.split(/[\\/]/).some(part => !part || part === '.' || part === '..' || part.startsWith('.') || isSessionPersistenceFile(part.toLowerCase()))) throw missing()
     const sessionPath = sessionManager.getSessionPath(sessionId)
     if (!sessionPath) throw missing()
     try {
@@ -732,7 +732,7 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
         return { preview, path: file.path }
       }, async target => {
         const rel = relative(root, target)
-        if (!rel || rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel) || rel.split(sep).some(part => part.startsWith('.') || part === 'session.jsonl')) throw missing()
+        if (!rel || rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel) || rel.split(sep).some(part => part.startsWith('.') || isSessionPersistenceFile(part.toLowerCase()))) throw missing()
         await assertPathReadable(ctx, target, sessionManager, privateUnlocks)
       })
       await assertPathReadable(ctx, path, sessionManager, privateUnlocks)

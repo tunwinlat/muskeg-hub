@@ -70,4 +70,27 @@ describe('verified file reads', () => {
     await expect(withValidatedFile(file, [], contents)).resolves.toBe('{"fixture":"public"}')
     await expect(withValidatedFile(publicAlias, null, contents)).resolves.toBe('{"fixture":"public"}')
   })
+
+  test('denies session persistence sidecars at the common attachment read boundary', async () => {
+    const session = join(project, 'sessions', 'fixture')
+    mkdirSync(session, { recursive: true })
+    writeFileSync(join(session, 'session.jsonl'), '{"id":"fixture"}\n')
+    const retained = join(session, 'session.jsonl.corrupt-123-write')
+    const alias = join(project, 'alias.txt')
+    writeFileSync(retained, 'synthetic private transcript')
+    symlinkSync(retained, alias, 'file')
+    await expect(withValidatedFile(retained, [project], contents)).rejects.toThrow('File not found')
+    await expect(withValidatedFile(alias, null, contents)).rejects.toThrow('File not found')
+  })
+
+  test('denies artifacts next to an unreadable session header with recovery evidence', async () => {
+    const session = join(project, 'sessions', 'fixture')
+    const attachment = join(session, 'attachments', 'fixture.txt')
+    mkdirSync(join(session, 'attachments'), { recursive: true })
+    writeFileSync(attachment, 'synthetic attachment')
+    writeFileSync(join(session, 'session.jsonl.corrupt-123'), '{"id":"fixture","isPrivate":true}\n')
+    await expect(withValidatedFile(attachment, [project], contents)).rejects.toThrow('File not found')
+    writeFileSync(join(session, 'session.jsonl'), '{"id":"fixture"}\n')
+    await expect(withValidatedFile(attachment, [project], contents)).resolves.toBe('synthetic attachment')
+  })
 })

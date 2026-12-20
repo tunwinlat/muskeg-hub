@@ -65,7 +65,9 @@ describe('atomic replace', () => {
       restore = setAtomicReplaceOpsForTests({ rename: async () => { throw errno('EIO'); } });
       await expect(atomicWriteFile(target, 'new contents')).rejects.toThrow('EIO');
       expect(readFileSync(target, 'utf-8')).toBe('old contents');
-      expect(readFileSync(`${target}.tmp`, 'utf-8')).toBe('new contents');
+      const leftovers = readdirSync(dir).filter(name => name.endsWith('.tmp'));
+      expect(leftovers).toHaveLength(1);
+      expect(readFileSync(join(dir, leftovers[0]!), 'utf-8')).toBe('new contents');
     });
 
     it('sync: the target keeps its previous contents', () => {

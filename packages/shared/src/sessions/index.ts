@@ -36,6 +36,7 @@ export { stripResizedBase64, stripResizedBase64InPlace } from './strip-resized-b
 export { SESSION_PERSISTENT_FIELDS } from './types.ts';
 export type { SdkRecoveryDiscovery } from './sdk-recovery-discovery.ts';
 export { discoverSdkRecoveryHeader } from './sdk-recovery-discovery.ts';
+export { isSessionPersistenceFile, isSessionRecoverySidecar } from './recovery.ts';
 export { hasClaudeSdkTranscript, readClaudeSdkTranscript } from './sdk-transcript-file.ts';
 export { UnsupportedSdkLineageError } from './sdk-transcript-parser.ts';
 export { convertClaudeSdkTranscript } from './sdk-recovery-conversion.ts';

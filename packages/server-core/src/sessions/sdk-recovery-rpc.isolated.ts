@@ -1,5 +1,5 @@
 import { expect, it } from 'bun:test'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, unlinkSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, unlinkSync, rmSync, utimesSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir, homedir } from 'node:os'
 import { WsRpcServer } from '../transport/server'
@@ -94,6 +94,8 @@ if (!process.env.SDK_RECOVERY_TEST_CHILD) {
     const original = readFileSync(header)
     const temporary = join(root, 'sessions', 'original', 'session.jsonl.tmp')
     writeFileSync(temporary, 'synthetic incomplete temporary file')
+    const stale = new Date(Date.now() - 120_000)
+    utimesSync(temporary, stale, stale)
     const temporaryBytes = readFileSync(temporary)
     expect(await call(rpc.GET_SDK_RECOVERY_STATUS, 'original')).toMatchObject({ outcome: 'eligible', canAdopt: true })
     expect(await call(rpc.PREVIEW_SDK_RECOVERY, 'original')).toMatchObject({ messageCount: 1, incompleteTail: false })

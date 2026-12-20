@@ -27,6 +27,7 @@ import { realpathSync } from 'node:fs'
 import { join, normalize, sep } from 'node:path'
 import { CodedError, isPrivateSession, type BrowserInstanceInfo, type Session } from '@craft-agent/shared/protocol'
 import { getWorkspaces } from '@craft-agent/shared/config'
+import { assertSessionArtifactReadable } from '../handlers/file-access'
 import { isTaskPrivate, listPrivateTaskSlugs, taskDir, tasksRoot } from '@craft-agent/shared/tasks'
 
 /** How long an unlock lasts without use. Sliding: refreshed whenever the connection reaches a private session. */
@@ -464,6 +465,8 @@ export async function assertPathReadable(
   const target = canonical(path)
   const lexical = foldPath(path)
   if (folders.length > 0 && (isInsideAnyFolder(target, folders) || isInsideAnyFolder(lexical, folders))) throw privateLockedError()
+  assertSessionArtifactReadable(path)
+  if (target !== lexical) assertSessionArtifactReadable(target)
   // Task artifacts are stored beside sessions, including after the orchestrator is deleted.
   // Ordinary attachment and image reads do not scan workspace task directories.
   const taskSegment = `${sep}tasks${sep}`

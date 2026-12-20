@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test'
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync, lutimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { StoredMessage } from '@craft-agent/core/types'
 import { writeSessionJsonl, rewriteSessionHeader } from '../jsonl'
 import { SessionPersistenceQueue } from '../persistence-queue'
-import { recoverSessionFolder, recoverSessionFolderAsync, planSessionRecovery, recoveryTestHooks } from '../recovery'
+import { recoverSessionFolder, recoverSessionFolderAsync, planSessionRecovery, recoveryTestHooks, isSessionTempName, LEGACY_TEMP_GRACE_MS } from '../recovery'
 import { getSessionFilePath, listSessions, listSessionsAsync, loadSession } from '../storage'
 import { beginAtomicWrite, setAtomicReplaceOpsForTests } from '../../utils/atomic-replace'
 import type { StoredSession } from '../types'
@@ -42,10 +42,22 @@ describe('session crash safety', () => {
   const filesOf = (id: string) => readdirSync(dirOf(id)).sort()
   const corruptFilesOf = (id: string) => filesOf(id).filter(f => f.startsWith('session.jsonl.corrupt-'))
 
+  const tempFilesOf = (id: string) => filesOf(id).filter(isSessionTempName)
+
+  function ageLegacyTemp(path: string): void {
+    const old = new Date(Date.now() - 2 * LEGACY_TEMP_GRACE_MS)
+    if (lstatSync(path).isSymbolicLink()) lutimesSync(path, old, old)
+    else utimesSync(path, old, old)
+  }
+
   /** A session folder holding the given files (name → content). */
   function folder(id: string, files: Record<string, string>): void {
     mkdirSync(dirOf(id), { recursive: true })
-    for (const [name, content] of Object.entries(files)) writeFileSync(join(dirOf(id), name), content)
+    for (const [name, content] of Object.entries(files)) {
+      const path = join(dirOf(id), name)
+      writeFileSync(path, content)
+      if (isSessionTempName(name)) ageLegacyTemp(path)
+    }
   }
 
   /** The bytes of a complete session file written by the real writer. */
@@ -70,7 +82,9 @@ describe('session crash safety', () => {
       expect(textIn(file)).toBe('before')
       expect(loadSession(root, 's1')?.messages[0]).toMatchObject({ content: 'before' })
       // the newer copy waits in the temp file, where startup recovery finds it
-      expect(textIn(`${file}.tmp`)).toBe('after')
+      const temps = tempFilesOf('s1')
+      expect(temps).toHaveLength(1)
+      expect(textIn(join(dirname(file), temps[0]!))).toBe('after')
     })
 
     it('the persistence queue: a crash after the temp write leaves session.jsonl untouched', async () => {
@@ -91,7 +105,9 @@ describe('session crash safety', () => {
       }
 
       expect(textIn(file)).toBe('before')
-      expect(textIn(`${file}.tmp`)).toBe('after')
+      const temps = tempFilesOf('s2')
+      expect(temps).toHaveLength(1)
+      expect(textIn(join(dirname(file), temps[0]!))).toBe('after')
     })
 
     it('the persistence queue retries an EPERM on Windows without deleting session.jsonl', async () => {
@@ -121,7 +137,7 @@ describe('session crash safety', () => {
       expect(textIn(file)).toBe('before')
     })
 
-    it('rewriteSessionHeader: a crash at the rename leaves the file and removes its temp copy', async () => {
+    it('rewriteSessionHeader: a failed rename leaves the canonical and patched copy intact', async () => {
       const file = getSessionFilePath(root, 's4')
       mkdirSync(dirname(file), { recursive: true })
       writeSessionJsonl(file, stored('s4', 'before'))
@@ -131,7 +147,11 @@ describe('session crash safety', () => {
       await expect(rewriteSessionHeader(file, { projectId: 'p' })).rejects.toThrow('killed')
 
       expect(readFileSync(file, 'utf-8')).toBe(bytes)
-      expect(existsSync(`${file}.header.tmp`)).toBe(false)
+      const temps = tempFilesOf('s4')
+      expect(temps).toHaveLength(1)
+      const copy = readFileSync(join(dirname(file), temps[0]!), 'utf-8')
+      expect(JSON.parse(copy.split('\n')[0]!).projectId).toBe('p')
+      expect(copy.slice(copy.indexOf('\n'))).toBe(bytes.slice(bytes.indexOf('\n')))
     })
   })
 
@@ -154,7 +174,7 @@ describe('session crash safety', () => {
           expect(loadSession(root, 'lost')?.messages[0]).toMatchObject({ content: 'precious transcript' })
         })
 
-        it('keeps a valid session.jsonl and removes the leftover temp file', async () => {
+        it('keeps a valid session.jsonl and preserves the interrupted snapshot', async () => {
           folder('both', {
             'session.jsonl': fileContent('both', 'committed'),
             'session.jsonl.tmp': fileContent('both', 'uncommitted'),
@@ -163,7 +183,9 @@ describe('session crash safety', () => {
           const sessions = await list(root)
 
           expect(ids(sessions)).toEqual(['both'])
-          expect(filesOf('both')).toEqual(['session.jsonl'])
+          expect(tempFilesOf('both')).toHaveLength(0)
+          expect(corruptFilesOf('both')).toHaveLength(1)
+          expect(textIn(join(dirOf('both'), corruptFilesOf('both')[0]!))).toBe('uncommitted')
           expect(textIn(join(dirOf('both'), 'session.jsonl'))).toBe('committed')
         })
 
@@ -218,7 +240,7 @@ describe('session crash safety', () => {
 
           expect(ids(sessions)).toEqual(['hdr-extra', 'hdr-only'])
           expect(textIn(join(dirOf('hdr-only'), 'session.jsonl'))).toBe('from header tmp')
-          expect(filesOf('hdr-extra')).toEqual(['session.jsonl'])
+          expect(corruptFilesOf('hdr-extra')).toHaveLength(1)
           expect(corruptFilesOf('hdr-cut')).toHaveLength(1)
           expect(existsSync(join(dirOf('hdr-cut'), 'session.jsonl.header.tmp'))).toBe(false)
         })
@@ -285,35 +307,20 @@ describe('session crash safety', () => {
       expect(filesOf('weird')).toEqual(['session.jsonl', 'session.jsonl.tmp'])
     })
 
-    it('reports what it did', async () => {
-      folder('a', { 'session.jsonl.tmp': fileContent('a', 'x') })
-      folder('b', { 'session.jsonl.tmp': TRUNCATED })
-      folder('c', { 'session.jsonl': fileContent('c', 'x'), 'session.jsonl.tmp': TRUNCATED })
-      const warn = console.warn
-      const warnings: string[] = []
-      console.warn = (...args: unknown[]) => { warnings.push(args.map(String).join(' ')) }
-      try {
-        expect(recoverSessionFolder(dirOf('a')).outcome).toBe('recovered')
-        expect((await recoverSessionFolderAsync(dirOf('b'))).outcome).toBe('quarantined')
-        expect(recoverSessionFolder(dirOf('c')).outcome).toBe('removed-tmp')
-        expect(recoverSessionFolder(dirOf('c')).outcome).toBe('none')
-      } finally {
-        console.warn = warn
-      }
-      expect(warnings.some(w => w.includes('Recovered'))).toBe(true)
-      expect(warnings.some(w => w.includes('no usable session.jsonl'))).toBe(true)
+    it('reports quarantine beside a committed copy and is idempotent', () => {
+      folder('with-main', { 'session.jsonl': fileContent('with-main', 'x'), 'session.jsonl.tmp': TRUNCATED })
+      expect(recoverSessionFolder(dirOf('with-main')).outcome).toBe('quarantined')
+      expect(recoverSessionFolder(dirOf('with-main')).outcome).toBe('none')
     })
 
-    it('planSessionRecovery never deletes anything unless a valid session.jsonl exists', () => {
-      const states = ['valid', 'invalid', 'missing'] as const
-      for (const main of states) {
-        for (const tmp of ['valid', 'invalid'] as const) {
-          const actions = planSessionRecovery(main, [{ name: 'session.jsonl.tmp', state: tmp, mtimeMs: 1 }])
-          const deletes = actions.filter(a => a.op === 'remove')
-          if (main === 'valid') expect(deletes).toHaveLength(1)
-          else expect(deletes).toHaveLength(0)
-        }
-      }
+    it('plans only complete candidates for promotion', () => {
+      const complete = { name: 'session.jsonl.tmp', state: 'valid', mtimeMs: 1, complete: true } as const
+      const partial = { name: 'session.jsonl.header.tmp', state: 'valid', mtimeMs: 2, complete: false } as const
+      expect(planSessionRecovery('missing', [partial, complete])).toEqual([
+        { op: 'promote', name: complete.name },
+        { op: 'quarantine', name: partial.name },
+      ])
+      expect(planSessionRecovery('valid', [complete])).toEqual([{ op: 'quarantine', name: complete.name }])
       expect(planSessionRecovery('unreadable', [{ name: 'session.jsonl.tmp', state: 'valid', mtimeMs: 1 }])).toEqual([])
       expect(planSessionRecovery('missing', [{ name: 'session.jsonl.tmp', state: 'unreadable', mtimeMs: 1 }])).toEqual([])
     })
@@ -412,6 +419,7 @@ describe('session crash safety', () => {
         folder('twice', { 'session.jsonl.tmp': `${TRUNCATED}-first` })
         recoverSessionFolder(dirOf('twice'))
         writeFileSync(join(dirOf('twice'), 'session.jsonl.tmp'), `${TRUNCATED}-second`)
+        ageLegacyTemp(join(dirOf('twice'), 'session.jsonl.tmp'))
         recoverSessionFolder(dirOf('twice'))
 
         const kept = corruptFilesOf('twice')
@@ -425,6 +433,137 @@ describe('session crash safety', () => {
 
     const posix = process.platform === 'win32' ? it.skip : it
 
+    posix('protects a separate process paused after fsync and recovers its snapshot after interruption', async () => {
+      folder('other-process', { 'session.jsonl': fileContent('other-process', 'committed') })
+      const file = join(dirOf('other-process'), 'session.jsonl')
+      const moduleUrl = new URL('../../utils/atomic-replace.ts', import.meta.url).href
+      const child = Bun.spawn([process.execPath, '--eval', `
+        import { atomicWriteFile, setAtomicReplaceOpsForTests } from ${JSON.stringify(moduleUrl)};
+        setAtomicReplaceOpsForTests({ rename: async () => {
+          console.log('ready');
+          await new Promise(() => setInterval(() => {}, 1000));
+        } });
+        await atomicWriteFile(process.argv[1], process.argv[2], { mode: 0o600 });
+      `, file, fileContent('other-process', 'interrupted')], { stdout: 'pipe', stderr: 'inherit' })
+      try {
+        const output = await child.stdout.getReader().read()
+        expect(new TextDecoder().decode(output.value).trim()).toBe('ready')
+        const [name] = tempFilesOf('other-process')
+        expect(name).toContain(`.${child.pid}.`)
+        ageLegacyTemp(join(dirname(file), name!))
+        expect(recoverSessionFolder(dirname(file)).outcome).toBe('none')
+        expect((await recoverSessionFolderAsync(dirname(file))).outcome).toBe('none')
+        expect(textIn(join(dirname(file), name!))).toBe('interrupted')
+      } finally {
+        child.kill('SIGKILL')
+        await child.exited
+      }
+      const result = recoverSessionFolder(dirname(file))
+      expect(result.outcome).toBe('quarantined')
+      expect(textIn(file)).toBe('committed')
+      expect(textIn(result.quarantined[0]!)).toBe('interrupted')
+      expect(lstatSync(result.quarantined[0]!).mode & 0o777).toBe(0o600)
+    })
+
+    it('waits for a fresh legacy temp and recovers it after the quiet period', () => {
+      folder('fresh', {})
+      const path = join(dirOf('fresh'), 'session.jsonl.header.tmp')
+      writeFileSync(path, fileContent('fresh', 'legacy save'))
+      expect(recoverSessionFolder(dirOf('fresh')).outcome).toBe('none')
+      ageLegacyTemp(path)
+      expect(recoverSessionFolder(dirOf('fresh')).outcome).toBe('recovered')
+      expect(textIn(join(dirOf('fresh'), 'session.jsonl'))).toBe('legacy save')
+    })
+
+    it('prefers a complete older candidate over newer files with valid headers and broken bodies', () => {
+      for (const [id, breakBody] of [
+        ['cut-last', (content: string) => content.slice(0, -8)],
+        ['missing-body', (content: string) => content.split('\n')[0]! + '\n'],
+        ['bad-middle', (content: string) => content.replace('\n', '\n{bad json}\n')],
+      ] as const) {
+        const complete = fileContent(id, 'complete copy')
+        const partial = breakBody(fileContent(id, 'newer but incomplete'))
+        folder(id, { 'session.jsonl.header.tmp': complete, 'session.jsonl.tmp': partial })
+        utimesSync(join(dirOf(id), 'session.jsonl.header.tmp'), new Date(1_000_000), new Date(1_000_000))
+        const result = recoverSessionFolder(dirOf(id))
+        expect(result.outcome).toBe('recovered')
+        expect(readFileSync(join(dirOf(id), 'session.jsonl'), 'utf8')).toBe(complete)
+        expect(readFileSync(result.quarantined[0]!, 'utf8')).toBe(partial)
+      }
+    })
+
+    it('keeps a complete fallback with no final newline when the legacy count matches', () => {
+      const id = 'legacy-no-newline'
+      const bytes = fileContent(id, 'legacy save').trimEnd()
+      folder(id, { 'session.jsonl.tmp': bytes })
+      expect(recoverSessionFolder(dirOf(id)).outcome).toBe('recovered')
+      expect(readFileSync(join(dirOf(id), 'session.jsonl'), 'utf8')).toBe(bytes)
+    })
+
+    it('does not promote a transcript with weakened privacy when another snapshot is Private', () => {
+      const id = 'private-crash'
+      const latest = fileContent(id, 'later public copy')
+      const [header, message] = latest.split('\n')
+      folder(id, {
+        'session.jsonl.tmp': latest,
+        'session.jsonl.header.tmp': JSON.stringify({ ...JSON.parse(header!), isPrivate: true }) + '\n' + message!.slice(0, -4),
+      })
+      expect(recoverSessionFolder(dirOf(id)).outcome).toBe('none')
+      expect(tempFilesOf(id)).toHaveLength(2)
+      expect(existsSync(join(dirOf(id), 'session.jsonl'))).toBe(false)
+    })
+
+    it('finishes promotion when an earlier recovery died after linking the canonical name', () => {
+      const id = 'after-recovery-link'
+      folder(id, { 'session.jsonl.tmp': fileContent(id, 'only copy') })
+      const canonical = join(dirOf(id), 'session.jsonl')
+      linkSync(join(dirOf(id), 'session.jsonl.tmp'), canonical)
+      expect(recoverSessionFolder(dirOf(id)).outcome).toBe('recovered')
+      expect(filesOf(id)).toEqual(['session.jsonl'])
+      expect(textIn(canonical)).toBe('only copy')
+      expect(lstatSync(canonical).nlink).toBe(1)
+    })
+
+    it('finishes restoring an existing commit after a crash during interrupted recovery', () => {
+      const id = 'after-restore-link'
+      const saved = 'session.jsonl.corrupt-123'
+      folder(id, { [saved]: fileContent(id, 'committed bytes') })
+      const canonical = join(dirOf(id), 'session.jsonl')
+      linkSync(join(dirOf(id), saved), canonical)
+      expect(recoverSessionFolder(dirOf(id)).outcome).toBe('recovered')
+      expect(filesOf(id)).toEqual(['session.jsonl'])
+      expect(textIn(canonical)).toBe('committed bytes')
+    })
+
+    posix('restricts permissions when retaining a write that failed over a legacy public-readable file', () => {
+      const id = 'legacy-mode'
+      folder(id, { 'session.jsonl': fileContent(id, 'committed') })
+      const file = join(dirOf(id), 'session.jsonl')
+      chmodSync(file, 0o644)
+      restore = setAtomicReplaceOpsForTests({ renameSync: () => { throw new Error('write interrupted') } })
+      expect(() => writeSessionJsonl(file, stored(id, 'interrupted', { isPrivate: true }))).toThrow('write interrupted')
+      expect(lstatSync(file).mode & 0o777).toBe(0o644)
+      expect(lstatSync(join(dirOf(id), tempFilesOf(id)[0]!)).mode & 0o777).toBe(0o600)
+    })
+
+    posix('preserves existing files at old temporary names during each write path', async () => {
+      folder('exclusive', { 'session.jsonl': fileContent('exclusive', 'original') })
+      const outside = join(root, 'unrelated.txt')
+      writeFileSync(outside, 'unrelated contents')
+      const file = join(dirOf('exclusive'), 'session.jsonl')
+      symlinkSync(outside, file + '.tmp')
+      symlinkSync(outside, file + '.header.tmp')
+      writeSessionJsonl(file, stored('exclusive', 'sync'))
+      const queue = new SessionPersistenceQueue(10_000)
+      queue.enqueue(stored('exclusive', 'async'))
+      await queue.flush('exclusive')
+      expect(await rewriteSessionHeader(file, { name: 'patched' })).toBe(true)
+      expect(loadSession(root, 'exclusive')).toMatchObject({ name: 'patched', messages: [{ content: 'async' }] })
+      expect(readFileSync(outside, 'utf8')).toBe('unrelated contents')
+      expect(lstatSync(file + '.tmp').isSymbolicLink()).toBe(true)
+      expect(lstatSync(file + '.header.tmp').isSymbolicLink()).toBe(true)
+    })
+
     posix('never promotes a symlinked session.jsonl.tmp, and sets the link aside without touching its target', async () => {
       const warn = silence()
       try {
@@ -436,6 +575,7 @@ describe('session crash safety', () => {
           const id = `linked-${list.length}-${Math.random().toString(36).slice(2, 6)}`
           mkdirSync(dirOf(id), { recursive: true })
           symlinkSync(outside, join(dirOf(id), 'session.jsonl.tmp'))
+          ageLegacyTemp(join(dirOf(id), 'session.jsonl.tmp'))
 
           const listed = await list(root)
 
@@ -452,7 +592,7 @@ describe('session crash safety', () => {
       }
     })
 
-    posix('a symlinked header temp file is handled the same, and next to a valid session.jsonl only the link is removed', () => {
+    posix('a symlinked header temp file is handled the same, and the link is preserved beside a valid session.jsonl', () => {
       const warn = silence()
       try {
         const outside = join(root, 'outside-2.jsonl')
@@ -460,14 +600,16 @@ describe('session crash safety', () => {
         writeFileSync(outside, outsideBytes)
         folder('l-hdr', {})
         symlinkSync(outside, join(dirOf('l-hdr'), 'session.jsonl.header.tmp'))
+        ageLegacyTemp(join(dirOf('l-hdr'), 'session.jsonl.header.tmp'))
         recoverSessionFolder(dirOf('l-hdr'))
         expect(existsSync(join(dirOf('l-hdr'), 'session.jsonl'))).toBe(false)
         expect(corruptFilesOf('l-hdr')).toHaveLength(1)
 
         folder('l-ok', { 'session.jsonl': fileContent('l-ok', 'committed') })
         symlinkSync(outside, join(dirOf('l-ok'), 'session.jsonl.tmp'))
+        ageLegacyTemp(join(dirOf('l-ok'), 'session.jsonl.tmp'))
         recoverSessionFolder(dirOf('l-ok'))
-        expect(filesOf('l-ok')).toEqual(['session.jsonl'])
+        expect(corruptFilesOf('l-ok')).toHaveLength(1)
         expect(textIn(join(dirOf('l-ok'), 'session.jsonl'))).toBe('committed')
         expect(readFileSync(outside, 'utf-8')).toBe(outsideBytes)
       } finally {
@@ -521,7 +663,7 @@ describe('session crash safety', () => {
         await expect(rewriteSessionHeader(file, { projectId: 'p' }, () => { beforeReplace++ })).resolves.toBe(true)
         expect(JSON.parse(readFileSync(file, 'utf-8').split('\n')[0]!).projectId).toBe('p')
         expect(textIn(file)).toBe('body')
-        expect(existsSync(`${file}.header.tmp`)).toBe(false)
+        expect(tempFilesOf('dirsync-hdr')).toHaveLength(0)
         expect(beforeReplace).toBe(1)
       } finally {
         warn.mockRestore()
