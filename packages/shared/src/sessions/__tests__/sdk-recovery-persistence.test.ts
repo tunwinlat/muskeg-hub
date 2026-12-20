@@ -3,6 +3,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync } from 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { persistSdkRecovery, previewSdkRecovery } from '../sdk-recovery-persistence.ts';
+import { serializeSession } from '../bundle.ts';
 import { loadSession } from '../storage.ts';
 
 describe('SDK recovery persistence', () => {
@@ -21,6 +22,7 @@ describe('SDK recovery persistence', () => {
     expect(result.sdkCwd).toBe(join(root, 'sessions', 'recovered'));
     expect(result.isPrivate).toBe(true);
     const loaded = loadSession(root, result.id)!;
+    expect(serializeSession(root, result.id)?.session.header.recoveredFrom).toBeUndefined();
     expect(loaded.recoveredFrom).toEqual({ sessionId: 'existing', sdkSessionId: 'sdk-id', sdkCwd: '/old/cwd' });
     expect(loaded.messages[0]?.content).toBe('secret');
     expect(previewSdkRecovery(messages, true)).toEqual({ messageCount: 1, lastActivity: 123, incompleteTail: true });
@@ -35,4 +37,11 @@ describe('SDK recovery persistence', () => {
     const result = await persistSdkRecovery(root, { outcome: 'candidate', sessionId: 'old', sdkSessionId: 'sdk', sdkCwd: '/old', isPrivate: false }, [{ id: 'm', type: 'assistant', content: 'reply' }], { generateId: () => 'recovered' });
     expect(loadSession(root, result.id)?.isPrivate).toBe(false);
   });
+});
+
+test('refuses publication when private access is revoked', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'sdk-relock-'));
+  const candidate = { outcome: 'candidate' as const, sessionId: 'old', sdkSessionId: 'sdk', sdkCwd: '/old', isPrivate: true };
+  await expect(persistSdkRecovery(root, candidate, [{ id: 'm', type: 'assistant', content: 'reply' }], { generateId: () => 'new', beforePublish: () => { throw new Error('locked') } })).rejects.toThrow('locked');
+  expect(await Bun.file(join(root, 'sessions', 'new', 'session.jsonl')).exists()).toBe(false);
 });

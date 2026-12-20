@@ -6885,7 +6885,7 @@ export class SessionManager implements ISessionManager {
       const response = await fetch(`${allowed.baseUrl}/s/api`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(storedSession)
+        body: JSON.stringify({ ...storedSession, recoveredFrom: undefined })
       })
 
       if (!response.ok) {
@@ -6964,7 +6964,7 @@ export class SessionManager implements ISessionManager {
       const response = await fetch(`${target.baseUrl}/s/api/${managed.sharedId}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(storedSession)
+        body: JSON.stringify({ ...storedSession, recoveredFrom: undefined })
       })
 
       if (!response.ok) {
@@ -13372,7 +13372,7 @@ export class SessionManager implements ISessionManager {
     const candidates: { id: string; isPrivate: boolean }[] = []
     for (const id of ids) {
       const candidate = await this.discoverRecovery(workspace.rootPath, id)
-      if (candidate.outcome === 'candidate' && await hasClaudeSdkTranscript(candidate.sdkSessionId, candidate.sdkCwd)) {
+      if (candidate.outcome === 'candidate' && (!candidate.isPrivate || canReadPrivate()) && await hasClaudeSdkTranscript(candidate.sdkSessionId, candidate.sdkCwd)) {
         candidates.push({ id, isPrivate: candidate.isPrivate })
       }
     }
@@ -13422,7 +13422,7 @@ export class SessionManager implements ISessionManager {
     const result = await this.readRecovery(workspaceId, id, canReadPrivate)
     const permitted = canReadPrivate()
     if (result.candidate.isPrivate && !permitted) throw new Error('Recovery is unavailable')
-    const config = await persistSdkRecovery(result.workspace.rootPath, result.candidate, result.messages)
+    const config = await persistSdkRecovery(result.workspace.rootPath, result.candidate, result.messages, { beforePublish: () => { if (result.candidate.isPrivate && !canReadPrivate()) throw new Error('Recovery is unavailable') } })
     const managed = createManagedSession(config, result.workspace, { messagesLoaded: true })
     managed.messages = result.messages.map(storedToMessage)
     setPermissionMode(config.id, managed.permissionMode ?? 'ask', { changedBy: 'restore' })

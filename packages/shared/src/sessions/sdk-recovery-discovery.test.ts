@@ -47,6 +47,16 @@ describe('SDK recovery header discovery', () => {
     expect((await discover(root, 'session-1', claude)).outcome).toBe('unavailable');
     expect((await discover(root, 'session-1', () => 'other')).outcome).toBe('unsupported-backend');
   });
+  test('aggregates privacy across all surviving headers', async () => {
+    const { root, dir } = await fixture();
+    await writeFile(join(dir, 'session.jsonl'), header({ isPrivate: false }));
+    await writeFile(join(dir, 'session.jsonl.corrupt-1'), header({ isPrivate: true }));
+    expect(await discover(root, 'session-1', claude)).toMatchObject({ isPrivate: true });
+    await writeFile(join(dir, 'session.jsonl.corrupt-1'), JSON.stringify({ id: 'session-1', isPrivate: true }));
+    expect(await discover(root, 'session-1', claude)).toMatchObject({ isPrivate: true });
+    await writeFile(join(dir, 'session.jsonl.corrupt-1'), header({ sdkSessionId: '87654321-1234-1234-1234-123456789abc', isPrivate: false }));
+    expect(await discover(root, 'session-1', claude)).toMatchObject({ isPrivate: true });
+  });
   test('refuses symlinked headers and session directories', async () => {
     const { root, dir } = await fixture();
     await writeFile(join(root, 'external'), header());

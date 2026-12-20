@@ -64,13 +64,18 @@ export async function discoverSdkRecoveryHeader(
     if (main.state === 'unreadable' || (main.state === 'valid' && !quarantines.length)) return unavailable;
     const headers: HeaderRead[] = [main];
     for (const name of [SESSION_FILE_NAME + SESSION_TMP_SUFFIX, ...quarantines]) headers.push(await readHeader(join(dir, name), sessionId));
+    const validHeaders = headers.filter((entry): entry is { state: "valid"; header: Header } => entry.state === "valid").map(entry => entry.header);
+    const bindings = new Set(validHeaders.map(header => header.sdkSessionId).filter((id): id is string => typeof id === "string" && id.length > 0));
+    const connections = new Set(validHeaders.map(header => header.llmConnection).filter((value): value is string => typeof value === 'string' && value.length > 0));
+    const cwds = new Set(validHeaders.map(header => header.sdkCwd ?? header.workingDirectory).filter((value): value is string => typeof value === 'string' && value.length > 0));
+    const isPrivate = bindings.size > 1 || connections.size > 1 || cwds.size > 1 || validHeaders.length === 0 || validHeaders.some(header => header.isPrivate !== false);
     for (const entry of headers) {
       if (entry.state === 'unreadable') return unavailable;
       if (entry.state !== 'valid') continue;
       const header = entry.header;
       if (typeof header.sdkSessionId !== 'string' || !header.sdkSessionId) continue;
       const backend = await resolveBackend(header);
-      if (backend === 'other') return { outcome: 'unsupported-backend', isPrivate: header.isPrivate !== false };
+      if (backend === 'other') return { outcome: 'unsupported-backend', isPrivate };
       if (backend !== 'claude') return unavailable;
       if (!isClaudeSdkSessionId(header.sdkSessionId)) continue;
       const cwd = header.sdkCwd ?? header.workingDirectory ?? dir;
@@ -78,7 +83,7 @@ export async function discoverSdkRecoveryHeader(
       const sdkCwd = expandPath(cwd);
       if (!isAbsolute(sdkCwd) || sdkCwd.includes('\0')) return unavailable;
       return { outcome: 'candidate', sessionId, sdkSessionId: header.sdkSessionId, sdkCwd,
-        isPrivate: typeof header.isPrivate === 'boolean' ? header.isPrivate : true,
+        isPrivate,
         ...(typeof header.name === 'string' ? { name: header.name } : {}),
         ...(typeof header.createdAt === 'number' && Number.isFinite(header.createdAt) ? { createdAt: header.createdAt } : {}),
         ...(typeof header.lastUsedAt === 'number' && Number.isFinite(header.lastUsedAt) ? { lastUsedAt: header.lastUsedAt } : {}) };
