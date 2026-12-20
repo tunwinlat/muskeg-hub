@@ -203,8 +203,7 @@ export function configureNativeCodex(configDir: string, env: NodeJS.ProcessEnv =
   const profileDir = nativeCodexProfileDir(configDir, env);
   let migratedFrom: string | undefined;
   // One-time move of the profile used by the earlier opt-in setup (keeps sign-in and threads).
-  // Kept on purpose (#38 D4): it only runs when the variable is set and the new profile is absent,
-  // and the fork has published no release yet, so no install is known to be past it.
+  // Keep direct upgrades from the opt-in setup working if they skip a release that ran this migration.
   const legacy = env.CRAFT_CODEX_PILOT_PROFILE;
   if (!existsSync(profileDir) && legacy && isAbsolute(legacy) && legacy !== profileDir && existsSync(legacy)) {
     if (migrateLegacyProfile(legacy, profileDir)) migratedFrom = legacy;
