@@ -1,5 +1,5 @@
-import { readFile, writeFile, stat } from 'fs/promises'
-import { join } from 'path'
+import { readFile, writeFile, stat, realpath } from 'fs/promises'
+import { join, relative, isAbsolute, sep } from 'path'
 import { RPC_CHANNELS, type FileAttachment, type SendMessageOptions, type SessionEvent, type SessionSearchOptions } from '@craft-agent/shared/protocol'
 import type { StoredAttachment } from '@craft-agent/core/types'
 import { getWorkspaceByNameOrId } from '@craft-agent/shared/config'
@@ -12,6 +12,8 @@ const VALID_THINKING_LEVELS_LIST = THINKING_LEVEL_IDS.map(id => `'${id}'`).join(
 import { pushTyped, type RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handler-deps'
 import { claimPublicUploads } from './public-attachments'
+import { renderFilePreview } from './files'
+import { withValidatedFile } from '../file-access'
 import { setTransferableHandler } from './transfer'
 import { projectMoveDestination, projectMoveSelection, projectRestoreStates } from '../../sessions/project-move'
 import {
@@ -85,7 +87,7 @@ export function cleanupSessionFileWatchForClient(clientId: string): void {
 // Recursive directory scanner for session files
 // Filters out internal files (session.jsonl) and hidden files (. prefix)
 // Returns only non-empty directories
-async function scanSessionDirectory(dirPath: string): Promise<import('@craft-agent/shared/protocol').SessionFile[]> {
+async function scanSessionDirectory(dirPath: string, rootPath = dirPath): Promise<import('@craft-agent/shared/protocol').SessionFile[]> {
   const { readdir, stat } = await import('fs/promises')
   const entries = await readdir(dirPath, { withFileTypes: true })
   const files: import('@craft-agent/shared/protocol').SessionFile[] = []
@@ -98,11 +100,12 @@ async function scanSessionDirectory(dirPath: string): Promise<import('@craft-age
 
     if (entry.isDirectory()) {
       // Recursively scan subdirectory
-      const children = await scanSessionDirectory(fullPath)
+      const children = await scanSessionDirectory(fullPath, rootPath)
       // Only include non-empty directories
       if (children.length > 0) {
         files.push({
           name: entry.name,
+          relativePath: relative(rootPath, fullPath),
           path: fullPath,
           type: 'directory',
           children,
@@ -112,6 +115,7 @@ async function scanSessionDirectory(dirPath: string): Promise<import('@craft-age
       const stats = await stat(fullPath)
       files.push({
         name: entry.name,
+        relativePath: relative(rootPath, fullPath),
         path: fullPath,
         type: 'file',
         size: stats.size,
@@ -150,6 +154,7 @@ export const HANDLED_CHANNELS = [
   RPC_CHANNELS.sessions.GET_PERMISSION_MODE_STATE,
   RPC_CHANNELS.sessions.SEARCH_CONTENT,
   RPC_CHANNELS.sessions.GET_FILES,
+  RPC_CHANNELS.sessions.READ_FILE_PREVIEW,
   RPC_CHANNELS.sessions.GET_NOTES,
   RPC_CHANNELS.sessions.SET_NOTES,
   RPC_CHANNELS.sessions.WATCH_FILES,
@@ -664,6 +669,28 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
     } catch (error) {
       log.error('Failed to get session files:', error)
       return []
+    }
+  })
+
+  server.handle(RPC_CHANNELS.sessions.READ_FILE_PREVIEW, async (ctx, sessionId: string, relativePath: string, maxSize = 64) => {
+    const missing = () => new Error('File not found')
+    const session = sessionManager.getSessionSnapshot(sessionId)
+    const workspaceId = ctx.workspaceId ?? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
+    if (!session || !workspaceId || session.workspaceId !== workspaceId) throw missing()
+    guardSession(ctx, sessionId)
+    if (typeof relativePath !== 'string' || !relativePath || isAbsolute(relativePath) || relativePath.split(/[\/]/).some(part => !part || part === '.' || part === '..' || part.startsWith('.') || part === 'session.jsonl')) throw missing()
+    const sessionPath = sessionManager.getSessionPath(sessionId)
+    if (!sessionPath) throw missing()
+    try {
+      const root = await realpath(sessionPath)
+      const size = Number.isFinite(maxSize) ? Math.max(16, Math.min(256, Math.floor(maxSize))) : 64
+      return await withValidatedFile(join(root, relativePath), [root], file => renderFilePreview(file, size, platform.imageProcessor), async target => {
+        const rel = relative(root, target)
+        if (!rel || rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel) || rel.split(sep).some(part => part.startsWith('.') || part === 'session.jsonl')) throw missing()
+      })
+    } catch (error) {
+      if ((error as { code?: string })?.code === 'IMAGE_TOO_LARGE') throw error
+      throw missing()
     }
   })
 

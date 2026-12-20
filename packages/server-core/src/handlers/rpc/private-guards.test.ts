@@ -3,7 +3,7 @@
  * a locked and an unlocked connection, over a stand-in session manager and an injected unlock store.
  */
 import { afterAll, describe, expect, it, spyOn } from 'bun:test'
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
@@ -622,5 +622,25 @@ describe('prWatch', () => {
       await notLocked(call(LOCKED, channel, 'pub', ...args))
     }
     expect(await call(UNLOCKED, RPC_CHANNELS.prWatch.SUBSCRIBE, 'priv')).toMatchObject({ subscriptionId: null })
+  })
+})
+
+
+describe('session file previews', () => {
+  it('enforces session, workspace, private lock and path boundaries even on a cache hit', async () => {
+    const h = unlockedHarness()
+    const dir = h.sessions.get('priv')!.sessionFolderPath as string
+    writeFileSync(join(dir, 'image.png'), 'image')
+    symlinkSync(join(root, 'sessions', 'pub', 'notes.md'), join(dir, 'escape.png'))
+    const rpc = RPC_CHANNELS.sessions.READ_FILE_PREVIEW
+    const preview = await h.call(UNLOCKED, rpc, 'priv', 'image.png')
+    expect(preview).toBe('data:image/png;base64,UElYRUxT')
+    await h.locked(h.call(LOCKED, rpc, 'priv', 'image.png'))
+    h.sessions.set('other', { ...h.sessions.get('priv')!, id: 'other', workspaceId: 'other' })
+    for (const [id, path] of [['missing', 'image.png'], ['other', 'image.png'], ['priv', '../pub/notes.md'], ['priv', 'escape.png'], ['priv', 'session.jsonl'], ['priv', 'absent.png']]) {
+      await expect(h.call(UNLOCKED, rpc, id, path)).rejects.toThrow('File not found')
+    }
+    const files = await h.call(UNLOCKED, RPC_CHANNELS.sessions.GET_FILES, 'priv') as Array<{ name: string; relativePath: string }>
+    expect(files.find(f => f.name === 'image.png')?.relativePath).toBe('image.png')
   })
 })

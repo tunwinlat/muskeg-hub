@@ -734,6 +734,7 @@ export interface FileAttachment {
 }
 
 export interface SessionFile {
+  relativePath?: string
   name: string
   path: string
   type: 'file' | 'directory'

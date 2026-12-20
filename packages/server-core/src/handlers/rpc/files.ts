@@ -28,6 +28,30 @@ import {
   privateUnlocks as defaultPrivateUnlocks,
 } from '../../sessions/private-access'
 
+export async function renderFilePreview(file: import('@craft-agent/shared/agent/core/verified-read').VerifiedReadFile, size: number, imageProcessor: HandlerDeps['platform']['imageProcessor']): Promise<string> {
+  return await thumbnailCache.get(file.path, `preview:${size}`, async () => {
+    // Header only: refuse an over-cap image before decoding it. A file with a known image signature
+    // whose size can't be read is refused too; only unrecognised files (SVG/ICO/...) pass on.
+    // Read once from the verified handle, never from the path again, and check those same bytes
+    const source = await readImageBytesWithinLimit(file.handle)
+    await assertImagePixelsWithinLimit(source, { allowUnknown: true })
+    const processor = imageProcessor
+    if (processor.metadataIsHeaderOnly && !isHeicBuffer(source)) {
+      // The header can understate (GIF frame past its screen, AVIF decoy `ispe`): ask the decoder's own
+      // size, which doesn't decode pixels here. Skipped where getMetadata would itself decode (Electron's
+      // nativeImage, HEIC): there the header gate above is the only protection.
+      const meta = await processor.getMetadata(source)
+      if (meta) assertDimensionsWithinLimit(meta)
+    }
+    const preview = await processor.process(source, {
+      resize: { width: size, height: size },
+      fit: 'inside',
+      format: 'png',
+    })
+    return `data:image/png;base64,${preview.toString('base64')}`
+  }, file.stats)
+}
+
 /** The file extension only: enough to debug a preview, with no path or file name in the log. */
 function pathExtension(path: unknown): string {
   return typeof path === 'string' ? extname(path).toLowerCase().slice(0, 8) : ''
@@ -134,27 +158,7 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
       const { dataUrl, safePath, checkMs } = await withValidatedFile(path, getWorkspaceAllowedDirs(workspaceId), async file => {
         const checkMs = performance.now() - startedAt
         // Guarded above; the cache only skips re-decoding an unchanged file
-        const dataUrl = await thumbnailCache.get(file.path, `preview:${size}`, async () => {
-          // Header only: refuse an over-cap image before decoding it. A file with a known image signature
-          // whose size can't be read is refused too; only unrecognised files (SVG/ICO/...) pass on.
-          // Read once from the verified handle, never from the path again, and check those same bytes
-          const source = await readImageBytesWithinLimit(file.handle)
-          await assertImagePixelsWithinLimit(source, { allowUnknown: true })
-          const processor = deps.platform.imageProcessor
-          if (processor.metadataIsHeaderOnly && !isHeicBuffer(source)) {
-            // The header can understate (GIF frame past its screen, AVIF decoy `ispe`): ask the decoder's own
-            // size, which doesn't decode pixels here. Skipped where getMetadata would itself decode (Electron's
-            // nativeImage, HEIC): there the header gate above is the only protection.
-            const meta = await processor.getMetadata(source)
-            if (meta) assertDimensionsWithinLimit(meta)
-          }
-          const preview = await processor.process(source, {
-            resize: { width: size, height: size },
-            fit: 'inside',
-            format: 'png',
-          })
-          return `data:image/png;base64,${preview.toString('base64')}`
-        }, file.stats)
+        const dataUrl = await renderFilePreview(file, size, deps.platform.imageProcessor)
         return { dataUrl, safePath: file.path, checkMs }
       }, target => guardPath(ctx, target))
       logFileRead(deps.platform.logger, { rpc: `readPreviewDataUrl:${size}`, path: safePath, bytes: dataUrl.length, ms: performance.now() - startedAt, checkMs })
