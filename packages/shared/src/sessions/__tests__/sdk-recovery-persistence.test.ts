@@ -12,7 +12,7 @@ describe('SDK recovery persistence', () => {
     mkdirSync(join(root, 'sessions', 'existing'), { recursive: true });
     const original = join(root, 'sessions', 'existing', 'session.jsonl');
     writeFileSync(original, 'original bytes');
-    const candidate = { outcome: 'candidate' as const, sessionId: 'existing', sdkSessionId: 'sdk-id', sdkCwd: '/old/cwd', isPrivate: true, name: 'secret' };
+    const candidate = { outcome: 'candidate' as const, sessionId: 'existing', sdkSessionId: 'sdk-id', sdkCwd: '/old/cwd', isPrivate: true, name: 'secret', createdAt: 100, lastUsedAt: 200 };
     const messages = [{ id: 'm', type: 'user' as const, content: 'secret', timestamp: 123 }];
     const ids = ['existing', 'recovered'];
     const result = await persistSdkRecovery(root, candidate, messages, { generateId: () => ids.shift()! });
@@ -21,6 +21,7 @@ describe('SDK recovery persistence', () => {
     expect(result.sdkSessionId).toBeUndefined();
     expect(result.sdkCwd).toBe(join(root, 'sessions', 'recovered'));
     expect(result.isPrivate).toBe(true);
+    expect([result.name, result.createdAt, result.lastUsedAt]).toEqual(['secret', 100, 200]);
     const loaded = loadSession(root, result.id)!;
     expect(serializeSession(root, result.id)?.session.header.recoveredFrom).toBeUndefined();
     expect(loaded.recoveredFrom).toEqual({ sessionId: 'existing', sdkSessionId: 'sdk-id', sdkCwd: '/old/cwd' });
@@ -43,5 +44,5 @@ test('refuses publication when private access is revoked', async () => {
   const root = mkdtempSync(join(tmpdir(), 'sdk-relock-'));
   const candidate = { outcome: 'candidate' as const, sessionId: 'old', sdkSessionId: 'sdk', sdkCwd: '/old', isPrivate: true };
   await expect(persistSdkRecovery(root, candidate, [{ id: 'm', type: 'assistant', content: 'reply' }], { generateId: () => 'new', beforePublish: () => { throw new Error('locked') } })).rejects.toThrow('locked');
-  expect(await Bun.file(join(root, 'sessions', 'new', 'session.jsonl')).exists()).toBe(false);
+  expect(existsSync(join(root, 'sessions', 'new'))).toBe(false);
 });

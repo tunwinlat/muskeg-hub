@@ -1,4 +1,5 @@
-import { mkdir, open, link, unlink, rmdir } from 'node:fs/promises';
+import { mkdir, open, unlink, rmdir, realpath } from 'node:fs/promises';
+import { linkSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { StoredMessage } from '@craft-agent/core/types';
@@ -18,9 +19,11 @@ export function previewSdkRecovery(messages: readonly StoredMessage[], incomplet
 }
 
 /** Candidate and messages must come from discovery and transcript conversion, never client paths. */
-export async function persistSdkRecovery(workspaceRoot: string, candidate: Candidate, messages: StoredMessage[], options?: { generateId?: () => string; beforePublish?: () => void }): Promise<SessionConfig> {
+export async function persistSdkRecovery(workspaceRoot: string, candidate: Candidate, messages: StoredMessage[], options?: { generateId?: () => string; beforePublish?: (id: string, config: SessionConfig) => void; onPublished?: (config: SessionConfig) => void }): Promise<SessionConfig> {
   if (!messages.length) throw new Error('Transcript contains no recoverable messages');
-  const sessions = ensureSessionsDir(workspaceRoot);
+  const root = await realpath(workspaceRoot);
+  const sessions = ensureSessionsDir(root);
+  if (await realpath(sessions) !== join(root, 'sessions')) throw new Error('Invalid sessions directory');
   let id = '';
   let dir = '';
   for (let attempt = 0; attempt < 100; attempt++) {
@@ -39,7 +42,8 @@ export async function persistSdkRecovery(workspaceRoot: string, candidate: Candi
   for (const subdir of ['plans', 'attachments', 'long_responses', 'data', 'downloads']) { await mkdir(join(dir, subdir), { mode: 0o700 }); createdSubdirs.push(subdir); }
   const now = Date.now();
   const session: StoredSession = {
-    id, workspaceRootPath: workspaceRoot, sdkCwd: dir, createdAt: now, lastUsedAt: now,
+    id, workspaceRootPath: root, sdkCwd: dir, createdAt: candidate.createdAt ?? now, lastUsedAt: candidate.lastUsedAt ?? previewSdkRecovery(messages, false).lastActivity ?? now,
+    name: candidate.name,
     isPrivate: candidate.isPrivate !== false,
     recoveredFrom: { sessionId: candidate.sessionId, sdkSessionId: candidate.sdkSessionId, sdkCwd: candidate.sdkCwd },
     messages, tokenUsage: { inputTokens: 0, outputTokens: 0, totalTokens: 0, contextTokens: 0, costUsd: 0 },
@@ -50,11 +54,12 @@ export async function persistSdkRecovery(workspaceRoot: string, candidate: Candi
   tempCreated = true;
   try { await handle.writeFile(lines); await handle.sync(); } finally { await handle.close(); }
   // link is an atomic no-replace publication; a pre-existing destination is never overwritten.
-  options?.beforePublish?.();
-  await link(temp, join(dir, 'session.jsonl'));
-  published = true;
-  await unlink(temp);
   const { messages: _messages, tokenUsage: _usage, ...config } = session;
+  options?.beforePublish?.(id, config);
+  linkSync(temp, join(dir, 'session.jsonl'));
+  published = true;
+  options?.onPublished?.(config);
+  await unlink(temp).catch(() => {});
   return config;
   } catch (error) {
     if (!published) {
