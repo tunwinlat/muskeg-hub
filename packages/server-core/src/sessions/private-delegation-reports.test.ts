@@ -16,6 +16,7 @@ type Internals = {
   ensureMessagesLoaded(session: Managed): Promise<void>
   recoverReportText(session: Managed): Promise<string | undefined>
   deliverReportNow(session: Managed): Promise<void>
+  clearReportPending(session: Managed): void
   finishDelegation(session: Managed, outcome: 'delivered' | 'failed', text: string): boolean
   buildTeamsFns(session: Managed): TeamsCapability
   takeDeferredTeamReports(session: Managed, retry?: boolean): string | null
@@ -162,6 +163,17 @@ describe('Private delegation reports', () => {
     await runtime.deliverReportNow(member)
     expect(runtime.recoverReportText).not.toHaveBeenCalled()
     expectStub(capture.mock.calls[0]![1])
+    expect(member.delegation.reportPending).toBeUndefined()
+  })
+
+  it('handles a contended background flush when clearing a delivered report', async () => {
+    member.delegation = { ...member.delegation!, status: 'delivered', reportPending: true }
+    runtime.flushSession = mock(async () => {
+      throw Object.assign(new Error('Publication is busy'), { code: 'EBUSY' })
+    })
+    runtime.clearReportPending(member)
+    await new Promise(resolve => setImmediate(resolve))
+    expect(runtime.flushSession).toHaveBeenCalledWith(member.id)
     expect(member.delegation.reportPending).toBeUndefined()
   })
 

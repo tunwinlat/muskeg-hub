@@ -164,6 +164,8 @@ describe('serializeSession', () => {
 
     writeFileSync(join(sessionDir, 'session.jsonl.tmp'), 'x')
     writeFileSync(join(sessionDir, 'session.jsonl.header.tmp'), 'x')
+    writeFileSync(join(sessionDir, 'session.jsonl.1234.0123456789ab.tmp'), 'x')
+    writeFileSync(join(sessionDir, 'session.jsonl.header.1234.0123456789ab.tmp'), 'x')
     writeFileSync(join(sessionDir, 'session.jsonl.corrupt-1700000000000'), 'x')
 
     const bundle = serializeSession(tmpDir, session.id)

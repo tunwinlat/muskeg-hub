@@ -5127,7 +5127,7 @@ export class SessionManager implements ISessionManager {
           sessionLog.info(`SDK session ID captured for ${managed.id}: ${sdkSessionId}`)
         }
         this.persistSession(managed)
-        sessionPersistenceQueue.flush(managed.id)
+        void sessionPersistenceQueue.flush(managed.id).catch(() => { /* queue logged the failure */ })
       }
 
       const onSdkSessionIdCleared = () => {
@@ -5136,7 +5136,7 @@ export class SessionManager implements ISessionManager {
         managed.teamContextFingerprint = undefined
         sessionLog.info(`SDK session ID cleared for ${managed.id} (resume recovery)`)
         this.persistSession(managed)
-        sessionPersistenceQueue.flush(managed.id)
+        void sessionPersistenceQueue.flush(managed.id).catch(() => { /* queue logged the failure */ })
       }
 
       const onBranchForkInvalidated = () => {
@@ -5147,7 +5147,7 @@ export class SessionManager implements ISessionManager {
         managed.teamContextFingerprint = undefined
         sessionLog.info(`Branch fork invalidated for ${managed.id}: cleared all fork metadata`)
         this.persistSession(managed)
-        sessionPersistenceQueue.flush(managed.id)
+        void sessionPersistenceQueue.flush(managed.id).catch(() => { /* queue logged the failure */ })
       }
 
       const getRecoveryMessages = () => {
@@ -8626,7 +8626,7 @@ export class SessionManager implements ISessionManager {
             sessionLog.info(`Captured SDK session ID via fallback: ${sdkId}`)
             // Also flush here since we're in fallback mode
             this.persistSession(managed)
-            sessionPersistenceQueue.flush(managed.id)
+            void sessionPersistenceQueue.flush(managed.id).catch(() => { /* queue logged the failure */ })
           }
         }
 
@@ -11137,7 +11137,7 @@ export class SessionManager implements ISessionManager {
     child.delegation = { ...child.delegation, reportPending: undefined }
     if (this.isDeletedOrDeleting(child)) return  // never write a deleted session back
     this.persistSession(child)
-    void this.flushSession(child.id)
+    void this.flushSession(child.id).catch(() => { /* queue logged the failure */ })
   }
 
   private isDeletedOrDeleting(managed: ManagedSession): boolean {

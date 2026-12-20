@@ -1,259 +1,316 @@
-/**
- * Startup recovery of leftover session temp files (issue #185).
- *
- * Session writes go through a temp file that is renamed over `session.jsonl`
- * (`utils/atomic-replace.ts`). A process killed mid-write can leave the temp file behind, and
- * older builds deleted `session.jsonl` before the rename, so the temp file could be the only copy
- * of a transcript. Deleting it at startup (the old behavior) then lost the session for good.
- *
- * Per session folder, with `session.jsonl.tmp` (a full-session write) and
- * `session.jsonl.header.tmp` (a header patch) as candidates:
- *  - no candidate: nothing to do (the usual case; costs two metadata lookups)
- *  - `session.jsonl` has a valid header: it is the committed copy; the candidates are removed
- *  - `session.jsonl` is missing or invalid: the newest candidate with a valid header is moved into
- *    place (an invalid `session.jsonl` is first set aside); every other candidate is set aside
- *  - nothing is deleted when no valid `session.jsonl` exists: files that can't be used are renamed
- *    to `session.jsonl.corrupt-<timestamp>-<random>` (a name that is free, checked right before
- *    the rename), so they can be inspected or repaired by hand
- *  - a file that can't be read at all (I/O error, cloud-evicted) leaves the folder untouched
- *  - only regular files are ever promoted: a temp file that is a symlink (or anything else) is
- *    set aside by renaming it, which moves the link, never what it points to
- *  - a folder whose `session.jsonl` is being written by this process is skipped
- *  - the decision and the actions run without yielding, each action re-checks its file's identity
- *    (inode, size, mtime), and a folder already being recovered is skipped
- */
-
-import { lstatSync, renameSync, unlinkSync } from 'node:fs';
+/** Recover interrupted session writes while preserving their original bytes (#185, #187). */
+import {
+  closeSync, constants, fchmodSync, fstatSync, fsyncSync, linkSync, lstatSync, openSync, readdirSync, readSync, renameSync, unlinkSync,
+} from 'node:fs';
 import type { Stats } from 'node:fs';
-import { lstat } from 'node:fs/promises';
+import { readdir } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
-import { join } from 'node:path';
-import { inspectSessionHeaderFile, type SessionHeaderState } from './jsonl.ts';
+import { basename, join } from 'node:path';
+import { isLikelyEvicted, SESSION_HEADER_MAX_BYTES } from './jsonl.ts';
 import { isAtomicWriteInFlight } from '../utils/atomic-replace.ts';
-import { debug } from '../utils/debug.ts';
+import { mayBeLive, tryClaimSessionPublication } from './session-publication.ts';
 
 export const SESSION_FILE_NAME = 'session.jsonl';
-/** Temp file of a full session write. */
 export const SESSION_TMP_SUFFIX = '.tmp';
-/** Temp file of a header patch (`rewriteSessionHeader`). */
 export const SESSION_HEADER_TMP_SUFFIX = '.header.tmp';
-/** Prefix (after `session.jsonl`) of files set aside by recovery: `session.jsonl.corrupt-<ms>`. */
 export const SESSION_CORRUPT_INFIX = '.corrupt-';
 
-const CANDIDATE_SUFFIXES = [SESSION_TMP_SUFFIX, SESSION_HEADER_TMP_SUFFIX] as const;
+const LEGACY_TEMPS = new Set([SESSION_FILE_NAME + SESSION_TMP_SUFFIX, SESSION_FILE_NAME + SESSION_HEADER_TMP_SUFFIX]);
+const UNIQUE_TEMP = /^session\.jsonl(?:\.header)?\.([1-9]\d{0,9})\.[a-f0-9]{12}\.tmp$/;
+export const LEGACY_TEMP_GRACE_MS = 60_000;
+// Limit exceptional recovery reads. A candidate beyond these limits is retained, not promoted.
+const MAX_MESSAGE_BYTES = 32 * 1024 * 1024;
+const MAX_CANDIDATE_BYTES = 128 * 1024 * 1024;
 
-export type SessionRecoveryOutcome =
-  | 'none'          // no temp file, or nothing safe to do
-  | 'removed-tmp'   // session.jsonl is valid; leftover temp file(s) removed
-  | 'recovered'     // a temp file was moved into place as session.jsonl
-  | 'quarantined';  // unusable files were set aside as .corrupt-*; no session.jsonl was restored
+export function isSessionTempName(name: string): boolean {
+  return LEGACY_TEMPS.has(name) || UNIQUE_TEMP.test(name);
+}
+
+export function isSessionQuarantineName(name: string): boolean {
+  return name.startsWith(SESSION_FILE_NAME + SESSION_CORRUPT_INFIX);
+}
+
+export function isCanonicalSessionQuarantine(name: string): boolean {
+  // Legacy quarantines did not distinguish the original canonical file from failed writes.
+  return isSessionQuarantineName(name) && !name.endsWith('-write');
+}
+
+export function isSessionPersistenceFile(name: string): boolean {
+  return name === SESSION_FILE_NAME || isSessionRecoverySidecar(name);
+}
+
+export function isSessionRecoverySidecar(name: string): boolean {
+  return isSessionTempName(name) || isSessionQuarantineName(name)
+    || /^\.recovery-[a-f0-9-]{36}\.tmp$/.test(name);
+}
+
+function mightBeActive(name: string, stats: Stats, now: number): boolean {
+  const pid = UNIQUE_TEMP.exec(name)?.[1];
+  if (!pid) return now - stats.mtimeMs < LEGACY_TEMP_GRACE_MS;
+  return mayBeLive(Number(pid));
+}
 
 export interface SessionRecoveryResult {
-  outcome: SessionRecoveryOutcome;
-  /** Files set aside, as paths of their new names. */
+  outcome: 'none' | 'recovered' | 'quarantined';
   quarantined: string[];
 }
+
+type SessionHeaderState = 'valid' | 'invalid' | 'missing' | 'unreadable';
 
 interface Candidate {
   name: string;
   state: SessionHeaderState;
   mtimeMs: number;
+  complete?: boolean;
 }
 
-export type Action =
-  | { op: 'remove'; name: string }
-  | { op: 'quarantine'; name: string }
-  | { op: 'promote'; name: string };
+export type Action = { op: 'quarantine' | 'promote'; name: string };
 
-/** Decide what to do from what was found. Pure: no file system access. */
+/** A committed header stays authoritative. Uncommitted bytes are preserved under quarantine names. */
 export function planSessionRecovery(main: SessionHeaderState, candidates: Candidate[]): Action[] {
-  if (candidates.length === 0) return [];
-  // A file we couldn't read may be fine: touching any of the folder could lose it
   if (main === 'unreadable' || candidates.some(c => c.state === 'unreadable')) return [];
-
-  if (main === 'valid') {
-    return candidates.map(c => ({ op: 'remove', name: c.name }));
-  }
-
-  const usable = candidates
-    .filter(c => c.state === 'valid')
-    .sort((a, b) => b.mtimeMs - a.mtimeMs);
-  const best = usable[0];
+  const best = main === 'valid' ? undefined : candidates
+    .filter(c => c.state === 'valid' && c.complete)
+    .sort((a, b) => b.mtimeMs - a.mtimeMs || a.name.localeCompare(b.name))[0];
   const actions: Action[] = [];
   if (best && main === 'invalid') actions.push({ op: 'quarantine', name: SESSION_FILE_NAME });
   if (best) actions.push({ op: 'promote', name: best.name });
-  for (const c of candidates) {
-    if (c !== best) actions.push({ op: 'quarantine', name: c.name });
+  for (const candidate of candidates) {
+    if (candidate !== best) actions.push({ op: 'quarantine', name: candidate.name });
   }
   return actions;
 }
 
-function candidateNames(): string[] {
-  return CANDIDATE_SUFFIXES.map(suffix => SESSION_FILE_NAME + suffix);
-}
-
-/** Never reuses a name: a random part, and the name is checked to be free right before the rename. */
-function newQuarantinePath(sessionDir: string, stamp: number): string {
-  for (;;) {
-    const target = join(sessionDir, `${SESSION_FILE_NAME}${SESSION_CORRUPT_INFIX}${stamp}-${randomBytes(3).toString('hex')}`);
-    if (!lstatOrNull(target)) return target;
+function statIfPresent(path: string): Stats | undefined {
+  try { return lstatSync(path); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
 }
 
-function describe(actions: Action[]): SessionRecoveryOutcome {
-  if (actions.some(a => a.op === 'promote')) return 'recovered';
-  if (actions.some(a => a.op === 'quarantine')) return 'quarantined';
-  if (actions.some(a => a.op === 'remove')) return 'removed-tmp';
-  return 'none';
+function sameFile(before: Stats | undefined, after: Stats | undefined): boolean {
+  if (!before || !after) return before === after;
+  return before.dev === after.dev && before.ino === after.ino && before.mode === after.mode
+    && before.size === after.size && before.mtimeMs === after.mtimeMs;
 }
 
-function logOutcome(sessionDir: string, outcome: SessionRecoveryOutcome, promoted: string | undefined, quarantined: string[]): void {
-  if (outcome === 'recovered') {
-    console.warn(`[sessions] Recovered ${sessionDir}: ${promoted} was the newest intact copy and is now ${SESSION_FILE_NAME}` +
-      (quarantined.length ? `; set aside ${quarantined.join(', ')}` : ''));
-  } else if (outcome === 'quarantined') {
-    console.warn(`[sessions] ${sessionDir} has no usable ${SESSION_FILE_NAME}; kept the damaged files as ${quarantined.join(', ')}`);
-  } else if (outcome === 'removed-tmp') {
-    debug(`[sessions] Removed leftover temp file(s) of a crashed write in ${sessionDir}`);
-  }
-}
-
-// ---------------------------------------------------------------------------------------------
-// File identity
-// ---------------------------------------------------------------------------------------------
-
-/** What identifies a file between looking at it and acting on it. */
-interface Identity { dev: number; ino: number; mtimeMs: number; size: number; regular: boolean }
-
-function lstatOrNull(path: string): Stats | null {
-  try { return lstatSync(path); } catch { return null; }
-}
-
-function identityOf(st: Stats | null): Identity | null {
-  return st ? { dev: st.dev, ino: st.ino, mtimeMs: st.mtimeMs, size: st.size, regular: st.isFile() } : null;
-}
-
-function sameIdentity(a: Identity | null, b: Identity | null): boolean {
-  if (!a || !b) return a === b;
-  return a.dev === b.dev && a.ino === b.ino && a.mtimeMs === b.mtimeMs && a.size === b.size;
-}
-
-interface Looked {
-  state: SessionHeaderState;
-  identity: Identity | null;
-}
-
-/**
- * Classify one file by its header. Uses `lstat`, so a symlink is never followed: a main file that
- * is not a regular file is `unreadable` (left alone); a temp file that is not a regular file (a
- * symlink to somewhere else, a directory, a FIFO) is `invalid`, so it is never promoted and only
- * ever renamed (which moves the link, not what it points to) or unlinked. The file is looked at
- * again after its header was read: one that changed meanwhile is `unreadable`.
- */
-function look(path: string, kind: 'main' | 'candidate'): Looked {
-  const before = identityOf(lstatOrNull(path));
-  if (!before) return { state: 'missing', identity: null };
-  if (!before.regular) return { state: kind === 'main' ? 'unreadable' : 'invalid', identity: before };
-  const state = inspectSessionHeaderFile(path);
-  const after = identityOf(lstatOrNull(path));
-  if (!sameIdentity(before, after)) return { state: 'unreadable', identity: after };
-  return { state, identity: before };
-}
-
-// ---------------------------------------------------------------------------------------------
-// Recovery
-// ---------------------------------------------------------------------------------------------
-
-/**
- * Folders being recovered right now in this process. Recovery runs start to finish without yielding
- * to the event loop (the async variant only does its cheap "is there a temp file" check
- * asynchronously), so two runs cannot interleave; this keeps that true if the code is ever split
- * up: a second caller, sync or async, skips a folder that is already being recovered.
- */
-const recovering = new Set<string>();
-
-/** Tests only: runs just before each recovery action, so a test can change the folder under it. */
-export const recoveryTestHooks: { beforeAction?: (op: Action['op'], name: string) => void } = {};
-
-/**
- * Recover or clean up the temp files of one session folder. Never throws: a failure is logged and
- * leaves the folder as it was. Call before reading the folder's `session.jsonl`.
- *
- * Each action re-checks the file it acts on (same inode, size and mtime as when it was looked at)
- * and stops, leaving the rest of the folder alone, when one changed; a temp file is only ever
- * moved onto `session.jsonl` while that name is still free.
- */
-export function recoverSessionFolder(sessionDir: string): SessionRecoveryResult {
-  const none: SessionRecoveryResult = { outcome: 'none', quarantined: [] };
-  const jsonlFile = join(sessionDir, SESSION_FILE_NAME);
-  if (recovering.has(sessionDir)) return none;
-  recovering.add(sessionDir);
+function restrictSidecarMode(path: string, stats: Stats): Stats | undefined {
+  if (process.platform === 'win32' || !stats.isFile() || stats.nlink !== 1 || (stats.mode & 0o7177) === 0) return stats;
+  const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {
-    const present = candidateNames().filter(name => lstatOrNull(join(sessionDir, name)));
-    if (present.length === 0) return none;
-    if (isAtomicWriteInFlight(jsonlFile)) return none;
+    const opened = fstatSync(fd);
+    if (!sameFile(stats, opened) || stats.ctimeMs !== opened.ctimeMs || opened.nlink !== 1) return undefined;
+    fchmodSync(fd, opened.mode & 0o600);
+    return fstatSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
 
-    const main = look(jsonlFile, 'main');
-    const candidates = present
-      .map(name => ({ name, ...look(join(sessionDir, name), 'candidate') }))
-      .filter(c => c.state !== 'missing');
+interface Inspection {
+  state: SessionHeaderState;
+  complete?: boolean;
+  privateEvidence?: boolean;
+}
 
-    const actions = planSessionRecovery(main.state, candidates.map(c => ({
-      name: c.name, state: c.state, mtimeMs: c.identity?.mtimeMs ?? 0,
-    })));
-    if (actions.length === 0) return none;
+function inspect(path: string, stats: Stats | undefined, sessionId: string, checkBody = false): Inspection {
+  if (!stats) return { state: 'missing' };
+  if (!stats.isFile() || stats.nlink !== 1) return { state: 'invalid' };
+  if (isLikelyEvicted(stats)) return { state: 'unreadable' };
 
-    const expected = new Map<string, Identity | null>([[SESSION_FILE_NAME, main.identity]]);
-    for (const c of candidates) expected.set(c.name, c.identity);
+  let fd: number | undefined;
+  let header: Record<string, unknown> | undefined;
+  let messages = 0;
+  let complete = false;
+  try {
+    fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    const opened = fstatSync(fd);
+    if (!opened.isFile() || !sameFile(stats, opened) || stats.ctimeMs !== opened.ctimeMs) return { state: 'unreadable' };
 
-    const stamp = Date.now();
-    const done: Action[] = [];
-    const quarantined: string[] = [];
-    let promoted: string | undefined;
-    for (const action of actions) {
-      const path = join(sessionDir, action.name);
-      recoveryTestHooks.beforeAction?.(action.op, action.name);
-      if (!sameIdentity(expected.get(action.name) ?? null, identityOf(lstatOrNull(path)))) {
-        console.warn(`[sessions] ${path} changed while it was being checked; leaving ${sessionDir} as it is`);
-        break;
-      }
-      if (action.op === 'remove') {
-        try { unlinkSync(path); } catch { /* already gone */ }
-      } else if (action.op === 'quarantine') {
-        const target = newQuarantinePath(sessionDir, stamp);
-        renameSync(path, target);
-        quarantined.push(target);
-        expected.set(action.name, null);
-      } else {
-        // session.jsonl must still be absent (or already set aside by this run): never replace one
-        if (lstatOrNull(jsonlFile)) {
-          console.warn(`[sessions] ${jsonlFile} appeared while ${sessionDir} was being recovered; leaving ${action.name} as it is`);
+    const chunk = Buffer.allocUnsafe(64 * 1024);
+    let parts: Buffer[] = [];
+    let lineBytes = 0;
+    let position = 0;
+    while (position < stats.size) {
+      const bytesRead = readSync(fd, chunk, 0, Math.min(chunk.length, stats.size - position), position);
+      if (bytesRead === 0) break;
+      position += bytesRead;
+      for (let start = 0; start < bytesRead;) {
+        const newline = chunk.indexOf(10, start);
+        const ended = newline !== -1 && newline < bytesRead;
+        const end = ended ? newline : bytesRead;
+        lineBytes += end - start;
+        if (lineBytes > (header ? MAX_MESSAGE_BYTES : SESSION_HEADER_MAX_BYTES)) {
+          return header ? { state: 'valid', privateEvidence: isPrivate(header) } : { state: 'unreadable' };
+        }
+        const part = chunk.subarray(start, end);
+        const eof = !ended && position === stats.size;
+        if (!ended && !eof) {
+          parts.push(Buffer.from(part));
           break;
         }
-        renameSync(path, jsonlFile);
-        promoted = action.name;
+        const line = (parts.length ? Buffer.concat([...parts, part], lineBytes) : part).toString('utf8').trim();
+        start = end + 1;
+        parts = [];
+        lineBytes = 0;
+        if (!header) {
+          const value = parseObject(line);
+          if (!value || typeof value.id !== 'string') return { state: 'invalid' };
+          // Treat a valid committed header for another ID as unknown. Keep the canonical file in place.
+          if (value.id !== sessionId) return { state: checkBody ? 'invalid' : 'unreadable' };
+          header = value;
+          if (!checkBody || stats.size > MAX_CANDIDATE_BYTES) {
+            return { state: 'valid', privateEvidence: isPrivate(header) };
+          }
+        } else if (line) {
+          if (!parseObject(line)) return { state: 'valid', privateEvidence: isPrivate(header) };
+          messages++;
+        }
+        // Older JSONL without a final newline can be proven complete by its exact message count.
+        const expected = header.messageCount;
+        const countMatches = Number.isSafeInteger(expected) && expected === messages;
+        complete = (ended && (expected === undefined || countMatches)) || (eof && countMatches);
       }
-      done.push(action);
     }
-    const outcome = describe(done);
-    logOutcome(sessionDir, outcome, promoted, quarantined);
-    return { outcome, quarantined };
+    const after = fstatSync(fd);
+    if (!sameFile(opened, after) || opened.ctimeMs !== after.ctimeMs) return { state: 'unreadable' };
+    if (header) return { state: 'valid', complete: position === stats.size && complete, privateEvidence: isPrivate(header) };
+    return { state: 'invalid' };
   } catch (error) {
-    console.warn(`[sessions] Could not check leftover temp files in ${sessionDir}; left as they are:`, error);
-    return none;
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { state: 'missing' };
+    return { state: 'unreadable' };
   } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+function parseObject(line: string): Record<string, unknown> | undefined {
+  try {
+    const value: unknown = JSON.parse(line);
+    if (value && typeof value === 'object' && !Array.isArray(value)) return value as Record<string, unknown>;
+  } catch { /* incomplete or malformed JSONL record */ }
+}
+
+function isPrivate(header: Record<string, unknown>): boolean {
+  return header.isPrivate !== undefined && header.isPrivate !== false;
+}
+
+const recovering = new Set<string>();
+
+/** Tests only: runs immediately before rechecking the identity for a filesystem action. */
+export const recoveryTestHooks: { beforeAction?: (op: Action['op'], name: string) => void } = {};
+
+function syncPromotion(sessionDir: string): boolean {
+  if (process.platform === 'win32') return true;
+  try {
+    const fd = openSync(sessionDir, 'r');
+    try { fsyncSync(fd); }
+    finally { closeSync(fd); }
+    return true;
+  } catch {
+    // The canonical link exists. Keep the temporary link until the publication is durable.
+    return false;
+  }
+}
+
+/** Recover one folder before reading its header. Folders without temp files need only a listing. */
+export function recoverSessionFolder(sessionDir: string): SessionRecoveryResult {
+  const result: SessionRecoveryResult = { outcome: 'none', quarantined: [] };
+  const jsonlFile = join(sessionDir, SESSION_FILE_NAME);
+  if (recovering.has(sessionDir) || isAtomicWriteInFlight(jsonlFile)) return result;
+  recovering.add(sessionDir);
+  let release: (() => void) | undefined;
+  try {
+    const initial = readdirSync(sessionDir);
+    if (!initial.some(isSessionTempName) && !initial.some(isCanonicalSessionQuarantine)) return result;
+    release = tryClaimSessionPublication(sessionDir);
+    if (!release) return result;
+    const names = readdirSync(sessionDir);
+    const now = Date.now();
+    let present = names.filter(isSessionTempName).flatMap(name => {
+      const stats = statIfPresent(join(sessionDir, name));
+      return stats ? [{ name, stats }] : [];
+    });
+    // A live candidate may be the only complete snapshot. Wait for it to commit or its owner to exit.
+    if (present.some(c => mightBeActive(c.name, c.stats, now))) return result;
+
+    const sessionId = basename(sessionDir);
+    let mainStats = statIfPresent(jsonlFile);
+    // A process can die after publishing the link and before removing its temporary name.
+    if (mainStats?.isFile() && mainStats.nlink === 2) {
+      const alias = present.find(c => sameFile(mainStats, c.stats))?.name
+        ?? names.filter(isCanonicalSessionQuarantine).find(name => sameFile(mainStats, statIfPresent(join(sessionDir, name))));
+      if (alias && syncPromotion(sessionDir)) {
+        const path = join(sessionDir, alias);
+        if (!sameFile(mainStats, statIfPresent(jsonlFile)) || !sameFile(mainStats, statIfPresent(path))) return result;
+        unlinkSync(path);
+        mainStats = statIfPresent(jsonlFile);
+        present = present.filter(c => c.name !== alias);
+        result.outcome = 'recovered';
+      }
+    }
+    if (!present.length) return result;
+    const main = mainStats && (!mainStats.isFile() || mainStats.nlink !== 1)
+      ? { state: 'unreadable' as const } : inspect(jsonlFile, mainStats, sessionId);
+    const candidates = present.map(candidate => ({
+      ...candidate,
+      ...inspect(join(sessionDir, candidate.name), candidate.stats, sessionId, main.state !== 'valid'),
+      mtimeMs: candidate.stats.mtimeMs,
+    }));
+    const actions = planSessionRecovery(main.state, candidates);
+    const promotion = actions.find(action => action.op === 'promote');
+    if (promotion && !candidates.find(c => c.name === promotion.name)?.privateEvidence) {
+      // Never expose the contents of a fallback snapshot under a weaker privacy classification.
+      if (candidates.some(c => c.privateEvidence)) return result;
+      for (const name of names.filter(isSessionQuarantineName)) {
+        const path = join(sessionDir, name);
+        const evidence = inspect(path, statIfPresent(path), sessionId);
+        if (evidence.privateEvidence || evidence.state === 'unreadable') return result;
+      }
+    }
+
+    for (const action of actions) {
+      const path = join(sessionDir, action.name);
+      const isMain = action.name === SESSION_FILE_NAME;
+      let expected = isMain ? mainStats : present.find(c => c.name === action.name)?.stats;
+      recoveryTestHooks.beforeAction?.(action.op, action.name);
+      const current = statIfPresent(path);
+      if (!sameFile(expected, current) || expected?.ctimeMs !== current?.ctimeMs) break;
+      if (!current) break;
+      expected = restrictSidecarMode(path, current);
+      const ready = statIfPresent(path);
+      if (!expected || !sameFile(expected, ready) || expected.ctimeMs !== ready?.ctimeMs) break;
+      if (action.op === 'quarantine') {
+        const target = join(sessionDir, `${SESSION_FILE_NAME}${SESSION_CORRUPT_INFIX}${now}-${randomBytes(12).toString('hex')}${isMain ? '' : '-write'}`);
+        renameSync(path, target);
+        result.quarantined.push(target);
+        if (result.outcome === 'none') result.outcome = 'quarantined';
+        if (isMain && !sameFile(expected, statIfPresent(target))) {
+          // A writer committed between the final check and rename. Restore that generation if the
+          // canonical name is still free. Either way its bytes remain preserved.
+          linkSync(target, jsonlFile);
+          if (syncPromotion(sessionDir)) unlinkSync(target);
+          break;
+        }
+      } else {
+        // Atomic no-replace publication: a writer can commit at any point between the check and link.
+        linkSync(path, jsonlFile);
+        result.outcome = 'recovered';
+        if (syncPromotion(sessionDir) && sameFile(expected, statIfPresent(path))) unlinkSync(path);
+      }
+    }
+    return result;
+  } catch {
+    // Changed paths, access errors and filesystems without hard links all leave the bytes on disk.
+    return result;
+  } finally {
+    release?.();
     recovering.delete(sessionDir);
   }
 }
 
-/**
- * Async {@link recoverSessionFolder}, for the startup listing. The common case, a folder without a
- * temp file, costs two asynchronous `lstat` calls and nothing else; only a folder that has one is
- * handled by the synchronous routine (a few small reads and renames), so the whole decision runs
- * without interleaving with a concurrent `listSessions` on the same folder.
- */
 export async function recoverSessionFolderAsync(sessionDir: string): Promise<SessionRecoveryResult> {
-  const found = await Promise.all(candidateNames().map(name => lstat(join(sessionDir, name)).then(() => true, () => false)));
-  if (!found.some(Boolean)) return { outcome: 'none', quarantined: [] };
-  return recoverSessionFolder(sessionDir);
+  const names = await readdir(sessionDir).catch(() => []);
+  return names.some(name => isSessionTempName(name) || isCanonicalSessionQuarantine(name))
+    ? recoverSessionFolder(sessionDir) : { outcome: 'none', quarantined: [] };
 }
