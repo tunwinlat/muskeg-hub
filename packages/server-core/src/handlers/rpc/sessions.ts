@@ -699,18 +699,18 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
       const root = await realpath(sessionPath)
       if (root !== join(sessionsRoot, sessionId)) throw missing()
       const size = Number.isFinite(maxSize) ? Math.max(16, Math.min(256, Math.floor(maxSize))) : 64
-      return await withValidatedFile(join(root, relativePath), [root], async file => {
+      const { preview, path } = await withValidatedFile(join(root, relativePath), [root], async file => {
         if (file.stats.nlink > 1) throw missing()
         const preview = await renderFilePreview(file, size, platform.imageProcessor)
-        authorizeSession()
-        await assertPathReadable(ctx, file.path, sessionManager, privateUnlocks)
-        authorizeSession()
-        return preview
+        return { preview, path: file.path }
       }, async target => {
         const rel = relative(root, target)
         if (!rel || rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel) || rel.split(sep).some(part => part.startsWith('.') || part === 'session.jsonl')) throw missing()
         await assertPathReadable(ctx, target, sessionManager, privateUnlocks)
       })
+      await assertPathReadable(ctx, path, sessionManager, privateUnlocks)
+      authorizeSession()
+      return preview
     } catch (error) {
       if (isPrivateLockedError(error)) throw error
       throw missing()

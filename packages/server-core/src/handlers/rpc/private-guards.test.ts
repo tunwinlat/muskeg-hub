@@ -4,6 +4,7 @@
  */
 import { afterAll, afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test'
 import { linkSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync, symlinkSync } from 'node:fs'
+import { open } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
@@ -689,6 +690,32 @@ describe('session file previews', () => {
       await h.locked(result)
     })
   }
+
+  it('rechecks access when the connection relocks while the verified handle closes', async () => {
+    let rendered = false
+    let relocked = false
+    const h = harness(undefined, async () => { rendered = true; return Buffer.from('PIXELS') })
+    h.store.unlock(UNLOCKED, 'ws')
+    const imagePath = join(h.sessions.get('priv')!.sessionFolderPath as string, 'relock-on-close.png')
+    writeFileSync(imagePath, 'image')
+    const sample = await open(imagePath, 'r')
+    const handlePrototype = Object.getPrototypeOf(sample)
+    const close = handlePrototype.close
+    await sample.close()
+    const closeSpy = spyOn(handlePrototype, 'close').mockImplementation(async function (this: typeof sample) {
+      if (rendered && !relocked) {
+        relocked = true
+        h.store.lock(UNLOCKED, 'ws')
+      }
+      return close.call(this)
+    })
+    try {
+      await h.locked(h.call(UNLOCKED, RPC_CHANNELS.sessions.READ_FILE_PREVIEW, 'priv', 'relock-on-close.png'))
+      expect(relocked).toBe(true)
+    } finally {
+      closeSpy.mockRestore()
+    }
+  })
   it('returns the same locked error for an existing and a missing file', async () => {
     const h = harness()
     writeFileSync(join(h.sessions.get('priv')!.sessionFolderPath as string, 'locked.png'), 'image')
