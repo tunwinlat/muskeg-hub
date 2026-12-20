@@ -237,6 +237,7 @@ export interface TeamWorkersInfo {
   members: MemberWorkersInfo[];
   /** Worker files that failed to load or validate (file name + reason). */
   issues: string[];
+  issueCodes?: Array<TeamMessageInfo | null>;
 }
 
 /** User edits from settings (never `owner`, `id`, `createdAt`, `changes`). `status` lets the user unarchive. */

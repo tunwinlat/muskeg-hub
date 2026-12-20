@@ -28,7 +28,7 @@ type MutationResult = TeamMutationResult
 /** Worker storage, tiers and connections the worker RPCs use; tests pass fakes. */
 export interface TeamsWorkersApi {
   loadTeam(root: string, teamSlug: string): AgentTeam | null
-  listTeamWorkers(root: string, teamSlug: string): { byMember: Record<string, TeamWorker[]>; issues: string[] }
+  listTeamWorkers(root: string, teamSlug: string): { byMember: Record<string, TeamWorker[]>; issues: string[]; issueCodes?: Array<import('@craft-agent/shared/teams/types').TeamMessageInfo | null> }
   readWorkerStats(root: string, teamSlug: string, memberId: string): { stats: Record<string, import('@craft-agent/shared/teams').WorkerStats>; corrupt: boolean }
   updateWorker(
     root: string, teamSlug: string, memberId: string, workerId: string, revision: string,
@@ -278,7 +278,7 @@ export function registerTeamsHandlers(
       const api = await workersApi()
       const team = api.loadTeam(workspace.rootPath, teamSlug)
       if (!team) return empty(`Team not found: ${teamSlug}`)
-      const { byMember, issues } = api.listTeamWorkers(workspace.rootPath, teamSlug)
+      const { byMember, issues, issueCodes } = api.listTeamWorkers(workspace.rootPath, teamSlug)
       const profileIds = team.profiles.filter(p => p.id !== team.lead).map(p => p.id)
       // Folders whose owner has no profile any more are listed too, so the user can prune them
       const memberIds = [...new Set([...profileIds, ...Object.keys(byMember)])]
@@ -298,7 +298,7 @@ export function registerTeamsHandlers(
           })),
         }
       })
-      return { teamSlug, ...(team.workers ? { config: team.workers } : {}), members, issues }
+      return { teamSlug, ...(team.workers ? { config: team.workers } : {}), members, issues, issueCodes }
     } catch (error) {
       log?.warn(`TEAMS_LIST_WORKERS: ${(error as Error).message}`)
       return empty((error as Error).message)

@@ -401,6 +401,7 @@ export function capChanges(changes: WorkerChange[]): WorkerChange[] {
 interface WorkerParse {
   worker?: TeamWorker;
   issue?: string;
+  issueCode?: TeamMessageInfo;
   data?: Record<string, unknown>;
 }
 
@@ -418,12 +419,12 @@ function parseWorkerRaw(raw: string, memberId: string, workerId: string, abs: st
   }
 
   const name = asString(data.name);
-  if (!name) return { issue: `${where}: missing "name"`, data };
+  if (!name) return { issue: `${where}: missing "name"`, issueCode: { code: 'missingField', params: { file: where, field: 'name' } }, data };
   if (CONTROL_CHARS.test(name)) return { issue: `${where}: "name" contains a line break or control character`, data };
   const owner = asString(data.owner);
   if (owner !== memberId) return { issue: `${where}: "owner" is ${owner ? `"${owner}"` : 'missing'} but the file is in ${memberId}'s folder`, data };
   const scope = asString(data.scope);
-  if (!scope) return { issue: `${where}: missing "scope"`, data };
+  if (!scope) return { issue: `${where}: missing "scope"`, issueCode: { code: 'missingField', params: { file: where, field: 'scope' } }, data };
   if (CONTROL_CHARS.test(scope)) return { issue: `${where}: "scope" contains a line break or control character`, data };
   if (!body) return { issue: `${where}: instructions (body) are empty`, data };
 
@@ -481,7 +482,7 @@ function readWorkerFile(teamDir: string, memberId: string, workerId: string): Wo
 
 /** All workers of one member (archived included). Symlinked or invalid files are issues, never read. */
 export function listMemberWorkers(workspaceRoot: string, teamSlug: string, memberId: string): WorkerLoadResult {
-  const result: WorkerLoadResult = { workers: [], issues: [] };
+  const result: WorkerLoadResult = { workers: [], issues: [], issueCodes: [] };
   if (!isValidTeamSlug(teamSlug) || !isValidProfileId(memberId)) {
     result.issues.push(`workers/${String(memberId)}: invalid member id`);
     return result;
@@ -517,7 +518,11 @@ export function listMemberWorkers(workspaceRoot: string, teamSlug: string, membe
     const parsed = readWorkerFile(teamDir, memberId, id);
     if (!parsed) continue;
     if (parsed.worker) result.workers.push(parsed.worker);
-    else if (parsed.issue) result.issues.push(parsed.issue);
+    else if (parsed.issue) {
+      result.issues.push(parsed.issue);
+      while (result.issueCodes!.length < result.issues.length - 1) result.issueCodes!.push(null);
+      result.issueCodes!.push(parsed.issueCode ?? null);
+    }
   }
   return result;
 }
@@ -525,13 +530,14 @@ export function listMemberWorkers(workspaceRoot: string, teamSlug: string, membe
 export interface WorkerLoadResult {
   workers: TeamWorker[];
   issues: string[];
+  issueCodes?: Array<TeamMessageInfo | null>;
 }
 
 /** All members' workers keyed by folder name (including folders whose owner no longer exists). */
 export function listTeamWorkers(
   workspaceRoot: string,
   teamSlug: string,
-): { byMember: Record<string, TeamWorker[]>; issues: string[] } {
+): { byMember: Record<string, TeamWorker[]>; issues: string[]; issueCodes?: Array<TeamMessageInfo | null> } {
   const byMember: Record<string, TeamWorker[]> = {};
   const issues: string[] = [];
   if (!isValidTeamSlug(teamSlug)) return { byMember, issues: [`Invalid team slug "${String(teamSlug)}"`] };
@@ -550,16 +556,19 @@ export function listTeamWorkers(
   } catch (error) {
     return { byMember, issues: [`${WORKERS_DIR_NAME}: cannot read folder: ${(error as Error).message}`] };
   }
+  const issueCodes: Array<TeamMessageInfo | null> = [];
   for (const entry of entries) {
     if (!isValidProfileId(entry)) {
       issues.push(`${WORKERS_DIR_NAME}/${entry}: invalid member folder name`);
+      issueCodes.push(null);
       continue;
     }
     const member = listMemberWorkers(workspaceRoot, teamSlug, entry);
     byMember[entry] = member.workers;
     issues.push(...member.issues);
+    issueCodes.push(...member.issues.map((_, i) => member.issueCodes?.[i] ?? null));
   }
-  return { byMember, issues };
+  return { byMember, issues, issueCodes };
 }
 
 /** One worker, or null when missing, refused (symlink etc.) or invalid. */

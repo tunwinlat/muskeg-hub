@@ -35,6 +35,7 @@ import { PruneWorkersDialog } from './PruneWorkersDialog'
 import { ConfirmDialog } from './ConfirmDialog'
 import { useTeamSetupInfo } from './useTeamSetupInfo'
 import { useTeamWorkers, type TeamWorkersState } from './useTeamWorkers'
+import { translateTeamMessage } from './team-messages'
 import { workersApi } from './workers-client'
 import {
   assignedModelStatus, CAP_KEYS, capInputValue, effectiveWorkersConfig, memberTierRows, parseCapInput, selectPruneCandidates,
@@ -128,7 +129,7 @@ export function WorkersSection({ workspaceId, team, workers }: WorkersSectionPro
             {info.issues.map((issue, i) => (
               <li key={i} className="flex gap-2 text-label-sm text-destructive">
                 <AlertTriangle aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
-                <span className="break-words">{issue}</span>
+                <span className="break-words">{translateTeamMessage(t, info.issueCodes?.[i], issue)}</span>
               </li>
             ))}
           </ul>

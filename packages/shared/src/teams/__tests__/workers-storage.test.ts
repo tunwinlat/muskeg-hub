@@ -366,6 +366,14 @@ describe('invalid worker files are issues, not workers', () => {
     expect(w!.changes).toEqual([{ at: '2026-12-17T20:00:00.000Z', by: 'owner', note: 'created' }]);
   });
 
+  it('aligns codes with persisted worker issues', () => {
+    write('ann', 'a', '---\nname: A\nowner: wrong\nscope: s\n---\nbody\n');
+    write('ann', 'b', '---\nowner: ann\nscope: s\n---\nbody\n');
+    const result = listTeamWorkers(root, TEAM);
+    expect(result.issues).toHaveLength(2);
+    expect(result.issueCodes).toEqual([null, { code: 'missingField', params: { file: 'workers/ann/b.md', field: 'name' } }]);
+  });
+
   it('listTeamWorkers groups by folder, including folders of members that do not exist', () => {
     newWorker('ann', 'One');
     write('ghost', 'g', '---\nname: G\nowner: ghost\nscope: s\n---\nbody\n');
