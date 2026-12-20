@@ -42,7 +42,7 @@ export function RecoveryDialog({ sourceId, project, copy, onClose, onRecovered }
 
   React.useEffect(() => {
     let active = true
-    window.electronAPI.previewSdkRecovery(sourceId).then(result => {
+    Promise.resolve().then(() => window.electronAPI.previewSdkRecovery(sourceId)).then(result => {
       if (active) setPreview(result)
     }).catch(() => { if (active) setError(true) })
     return () => { active = false }

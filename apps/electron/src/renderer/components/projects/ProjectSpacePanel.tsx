@@ -17,6 +17,7 @@ import { AlertTriangle, Network } from 'lucide-react'
 import { toast } from 'sonner'
 import type { ProjectConfig } from '@craft-agent/shared/projects/types'
 import { sessionMetaMapAtom } from '@/atoms/sessions'
+import { privateUnlockedWorkspacesAtom } from '@/atoms/private-sessions'
 import { useTeams } from '@/atoms/teams'
 import { useAppShellContext } from '@/context/AppShellContext'
 import { useProjectMode } from '@/hooks/useProjectMode'
@@ -61,7 +62,13 @@ export interface ProjectSpacePanelProps {
   sessionId?: string
 }
 
-export function ProjectSpacePanel({ project, sessionId }: ProjectSpacePanelProps) {
+export function ProjectSpacePanel(props: ProjectSpacePanelProps) {
+  const { activeWorkspaceId } = useAppShellContext()
+  const unlocked = useAtomValue(privateUnlockedWorkspacesAtom).has(activeWorkspaceId ?? '')
+  return <ProjectSpacePanelForScope key={JSON.stringify([activeWorkspaceId, unlocked])} {...props} />
+}
+
+function ProjectSpacePanelForScope({ project, sessionId }: ProjectSpacePanelProps) {
   const { t, i18n } = useTranslation()
   const {
     activeWorkspaceId, pendingPermissions, isFocusedPanel, workspaces, onSelectWorkspace, onRefreshWorkspaces,
@@ -83,7 +90,7 @@ export function ProjectSpacePanel({ project, sessionId }: ProjectSpacePanelProps
     let active = true
     const id = orchestratorLost ? project.orchestratorSessionId : undefined
     setRecoveryStatus(undefined)
-    if (id) window.electronAPI.getSdkRecoveryStatus(id).then(status => {
+    if (id) Promise.resolve().then(() => window.electronAPI.getSdkRecoveryStatus(id)).then(status => {
       if (active) setRecoveryStatus({ id, status })
     }).catch(() => { if (active) setRecoveryStatus({ id, status: { outcome: 'unavailable' } }) })
     return () => { active = false }

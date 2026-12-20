@@ -25,7 +25,7 @@ function RecoveryListForContext() {
     let active = true
     setRows(undefined)
     setError(false)
-    window.electronAPI.listSdkRecovery().then(result => { if (active) setRows(result) }).catch(() => { if (active) setError(true) })
+    Promise.resolve().then(() => window.electronAPI.listSdkRecovery()).then(result => { if (active) setRows(result) }).catch(() => { if (active) setError(true) })
     return () => { active = false }
   }, [open, attempt])
   return <>
