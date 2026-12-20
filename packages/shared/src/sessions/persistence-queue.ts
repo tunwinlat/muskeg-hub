@@ -5,11 +5,11 @@ import { toPortablePath } from '../utils/paths.js'
 import { createSessionHeader, makeSessionPathPortable, readSessionHeader, rewriteSessionHeader } from './jsonl.js'
 import { debug } from '../utils/debug.js'
 import { atomicWriteFile } from '../utils/atomic-replace.js'
-import { publishSessionFile } from './session-publication.ts'
+import { publishSessionFile, SessionPublicationBusy } from './session-publication.ts'
 
 interface PendingWrite {
   data: StoredSession
-  timer: ReturnType<typeof setTimeout>
+  timer?: ReturnType<typeof setTimeout>
 }
 
 interface HeaderMetadataSignature {
@@ -61,6 +61,7 @@ function mergeHeaderWithExternalMetadata(localHeader: SessionHeader, diskHeader:
  */
 class SessionPersistenceQueue {
   private pending = new Map<string, PendingWrite>()
+  private activeWrites = new Map<string, PendingWrite>()
   /** Per session: its last write, which the next one waits for (removed once nothing waits). */
   private writeChains = new Map<string, Promise<void>>()
   private lastWrittenHeaderSignature = new Map<string, string>()
@@ -81,7 +82,7 @@ class SessionPersistenceQueue {
     }
 
     const timer = setTimeout(() => {
-      void this.flush(session.id)
+      void this.flush(session.id).catch(() => { /* write logged the failure and retained the pending snapshot */ })
     }, this.debounceMs)
 
     this.pending.set(session.id, { data: session, timer })
@@ -107,6 +108,8 @@ class SessionPersistenceQueue {
     if (!entry) return
 
     this.pending.delete(sessionId)
+    this.activeWrites.set(sessionId, entry)
+    const previousSig = this.lastWrittenHeaderSignature.get(sessionId)
 
     try {
       const { data } = entry
@@ -127,9 +130,11 @@ class SessionPersistenceQueue {
       // Create JSONL content: header + messages (one per line)
       // Filter out intermediate messages - they're transient streaming status updates
       const localHeader = createSessionHeader(storageSession)
-      const localSig = getHeaderMetadataSignature(localHeader)
       const diskHeader = readSessionHeader(filePath)
-      const previousSig = this.lastWrittenHeaderSignature.get(sessionId)
+      // Only the explicit header patch releases Private. Another process may have persisted it
+      // since this process last loaded its in-memory session.
+      if (diskHeader?.isPrivate === true) localHeader.isPrivate = true
+      const localSig = getHeaderMetadataSignature(localHeader)
       const diskSig = diskHeader ? getHeaderMetadataSignature(diskHeader) : undefined
 
       // Queue writes should never clobber session metadata changed externally
@@ -171,17 +176,36 @@ class SessionPersistenceQueue {
       this.lastWrittenHeaderSignature.set(sessionId, finalSignature)
 
       await atomicWriteFile(filePath, lines.join('\n') + '\n', {
-        mode: 0o600, modeMask: 0o600, publish: replace => publishSessionFile(filePath, replace),
+        mode: 0o600,
+        modeMask: 0o600,
+        publish: replace => publishSessionFile(filePath, async () => {
+          if (!header.isPrivate && readSessionHeader(filePath)?.isPrivate === true) {
+            throw new SessionPublicationBusy('Session became Private before publication')
+          }
+          await replace()
+        }),
       })
       debug(`[PersistenceQueue] Wrote session ${sessionId}`)
     } catch (error) {
+      if (this.activeWrites.get(sessionId) === entry) {
+        if (previousSig === undefined) this.lastWrittenHeaderSignature.delete(sessionId)
+        else this.lastWrittenHeaderSignature.set(sessionId, previousSig)
+        if (error instanceof SessionPublicationBusy && !this.pending.has(sessionId)) {
+          // Keep the newest snapshot for the next flush or enqueue. Its failed attempt is already
+          // on disk as a temp, so avoid a timer loop that would create more copies indefinitely.
+          this.pending.set(sessionId, { data: entry.data })
+        }
+      }
       console.error(`[PersistenceQueue] Failed to write session ${sessionId}:`, error)
+      if (error instanceof SessionPublicationBusy) throw error
+    } finally {
+      this.activeWrites.delete(sessionId)
     }
   }
 
   /**
    * Write a session's pending snapshot now, after its writes in progress (none pending: just wait
-   * for those). Resolves once everything queued for the session before the call is on disk.
+   * for those). Publication contention rejects and leaves the newest snapshot pending.
    */
   async flush(sessionId: string): Promise<void> {
     const entry = this.pending.get(sessionId)
@@ -195,8 +219,8 @@ class SessionPersistenceQueue {
    * Change header fields of a session whose messages aren't loaded, without reading its transcript
    * (`rewriteSessionHeader`). Runs in turn with the session's other writes: a snapshot still
    * pending goes to disk first, then the patch, read from `getPatch` at that moment so it carries
-   * the latest values. A failure is logged, not thrown: the in-memory session stays right and its
-   * next full write repairs the file.
+   * the latest values. Publication contention rejects so callers can report or retry the change.
+   * Other write failures retain the existing logging behavior.
    *
    * Like `write`, it records the new header's signature before the file is replaced, so the
    * watcher takes the patch for our own write. Otherwise a session this run never wrote has no
@@ -230,6 +254,7 @@ class SessionPersistenceQueue {
         if (previousSignature === undefined) this.lastWrittenHeaderSignature.delete(sessionId)
         else this.lastWrittenHeaderSignature.set(sessionId, previousSignature)
         console.error(`[PersistenceQueue] Failed to patch header of session ${sessionId}:`, error)
+        if (error instanceof SessionPublicationBusy) throw error
       }
     })
   }
@@ -238,6 +263,7 @@ class SessionPersistenceQueue {
    * Cancel a pending write for a session (e.g., when deleting the session).
    */
   cancel(sessionId: string): void {
+    this.activeWrites.delete(sessionId)
     const entry = this.pending.get(sessionId)
     if (entry) {
       clearTimeout(entry.timer)

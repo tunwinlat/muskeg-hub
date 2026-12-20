@@ -20,7 +20,7 @@ import { withTimeout } from '../utils/async.ts';
 import { atomicWriteFileSyncDurable, beginAtomicWrite, createAtomicTempFile, replaceFile } from '../utils/atomic-replace.ts';
 import { pickSessionFields } from './utils.ts';
 import { stripResizedBase64InPlace } from './strip-resized-base64.ts';
-import { publishSessionFile, publishSessionFileSync } from './session-publication.ts';
+import { publishSessionFile, publishSessionFileSync, SessionPublicationBusy } from './session-publication.ts';
 
 /**
  * Per-file backstop timeout for an async session-header read. Resident 8 KiB
@@ -248,7 +248,14 @@ export function writeSessionJsonl(sessionFile: string, session: StoredSession): 
 
   // Never delete the old file first: rename() replaces it in one step (see utils/atomic-replace.ts)
   atomicWriteFileSyncDurable(sessionFile, lines.join('\n') + '\n', {
-    mode: 0o600, modeMask: 0o600, publish: replace => publishSessionFileSync(sessionFile, replace),
+    mode: 0o600,
+    modeMask: 0o600,
+    publish: replace => publishSessionFileSync(sessionFile, () => {
+      if (!header.isPrivate && readSessionHeader(sessionFile)?.isPrivate === true) {
+        throw new SessionPublicationBusy('Session became Private before publication');
+      }
+      replace();
+    }),
   });
 }
 

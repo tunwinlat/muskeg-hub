@@ -159,6 +159,64 @@ describe('session header patches', () => {
   })
 
   describe('SessionPersistenceQueue.patchHeader', () => {
+    it('keeps a concurrent Private commit when a stale full snapshot is flushed', async () => {
+      const queue = new SessionPersistenceQueue(10_000)
+      const file = seedFile(stored('privacy-race', {}, 1))
+      queue.enqueue(stored('privacy-race', {}, 3))
+      sessionPublicationTestHooks.beforeClaim = () => {
+        sessionPublicationTestHooks.beforeClaim = undefined
+        writeSessionJsonl(file, stored('privacy-race', { isPrivate: true }, 1))
+      }
+      const error = console.error
+      console.error = () => {}
+      try {
+        await expect(queue.flush('privacy-race')).rejects.toThrow('Session became Private')
+      } finally {
+        console.error = error
+      }
+      expect(headerOf(file)).toMatchObject({ isPrivate: true, messageCount: 1 })
+      await queue.flush('privacy-race')
+      expect(headerOf(file)).toMatchObject({ isPrivate: true, messageCount: 3 })
+    })
+
+    it('reports contention and can flush the retained snapshot after the publisher releases', async () => {
+      const queue = new SessionPersistenceQueue(10_000)
+      const file = seedFile(stored('contended', {}, 1))
+      const error = console.error
+      console.error = () => {} // expected publication timeout
+      try {
+        await publishSessionFile(file, async () => {
+          queue.enqueue(stored('contended', {}, 3))
+          await expect(queue.flush('contended')).rejects.toMatchObject({ code: 'EBUSY' })
+          expect(queue.hasPending('contended')).toBe(true)
+          expect(headerOf(file).messageCount).toBe(1)
+        })
+      } finally {
+        console.error = error
+      }
+      await queue.flush('contended')
+      expect(headerOf(file).messageCount).toBe(3)
+      expect(queue.hasPending('contended')).toBe(false)
+    })
+
+    it('reports a Private header patch that did not commit because of publication contention', async () => {
+      const queue = new SessionPersistenceQueue(10_000)
+      const file = seedFile(stored('private-contention'))
+      const error = console.error
+      console.error = () => {} // expected publication timeout
+      try {
+        await publishSessionFile(file, async () => {
+          await expect(queue.patchHeader(root, 'private-contention', () => ({ isPrivate: true })))
+            .rejects.toMatchObject({ code: 'EBUSY' })
+          expect(headerOf(file).isPrivate).toBeUndefined()
+        })
+      } finally {
+        console.error = error
+      }
+      await queue.patchHeader(root, 'private-contention', () => ({ isPrivate: true }))
+      expect(headerOf(file).isPrivate).toBe(true)
+    })
+
     it('patches the header of a session with nothing queued', async () => {
       const queue = new SessionPersistenceQueue(10_000)
       const file = seedFile(stored('cold'))

@@ -45,8 +45,12 @@ export function tryClaimSessionPublication(sessionDir: string): (() => void) | u
   release();
 }
 
-function busyError(): NodeJS.ErrnoException {
-  return Object.assign(new Error('Another process is publishing this session'), { code: 'EBUSY' });
+export class SessionPublicationBusy extends Error {
+  readonly code = 'EBUSY';
+
+  constructor(message = 'Another process is publishing this session') {
+    super(message);
+  }
 }
 
 /** Tests only: allows a second publication to win before the async writer claims the folder. */
@@ -64,13 +68,13 @@ export async function publishSessionFile(target: string, publish: () => Promise<
     }
     await new Promise(resolve => setTimeout(resolve, 10 + Math.random() * 30));
   }
-  throw busyError();
+  throw new SessionPublicationBusy();
 }
 
 export function publishSessionFileSync(target: string, publish: () => void): void {
   const release = tryClaimSessionPublication(dirname(target));
   // Waiting synchronously could deadlock a publication already active in this process.
-  if (!release) throw busyError();
+  if (!release) throw new SessionPublicationBusy();
   try { publish(); }
   finally { release(); }
 }
