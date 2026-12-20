@@ -1406,6 +1406,7 @@
   "projectSpace.recovery.unavailable": "Nem érhető el helyreállítható átirat, vagy nincs hozzáférés.",
   "projectSpace.recovery.unknownDate": "Ismeretlen",
   "projectSpace.recovery.unsupportedBackend": "Ez a háttérrendszer nem támogatja a helyreállítást.",
+  "projectSpace.recovery.unsupportedLineage": "Ez az előzmény nem állítható helyre biztonságosan. Semmi sem változott.",
   "projectSpace.replaceMissing": "Új vezérlő indítása",
   "projectSpace.replaceMissingConfirmDesc": "A projekt vezérlő csevegését nem sikerült betölteni, ezért új vezérlő veszi át a helyét. Semmi sem törlődik.",
   "projectSpace.replaceMissingTitle": "Új vezérlőt indít?",

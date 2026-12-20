@@ -1,6 +1,8 @@
 import * as React from 'react'
+import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { recoveryError } from './recovery-error'
 
 /** Copy is supplied by the entry point so all visible text can be localized. */
 export interface RecoveryCopy {
@@ -13,6 +15,8 @@ export interface RecoveryCopy {
   retry: string
   cancel: string
   error: string
+  unsupportedLineage: string
+  success: string
   adoptionTitle: string
   adoptionDescription: string
   adopt: string
@@ -31,7 +35,7 @@ interface Props {
 /** Mounted only while open; cancelling before confirmation performs no writes. */
 export function RecoveryDialog({ sourceId, project, copy, onClose, onRecovered }: Props) {
   const [preview, setPreview] = React.useState<Awaited<ReturnType<typeof window.electronAPI.previewSdkRecovery>>>()
-  const [error, setError] = React.useState(false)
+  const [error, setError] = React.useState<false | 'generic' | 'lineage'>(false)
   const [busy, setBusy] = React.useState(false)
   const [recoveredId, setRecoveredId] = React.useState<string>()
   const [attempt, setAttempt] = React.useState(0)
@@ -40,17 +44,19 @@ export function RecoveryDialog({ sourceId, project, copy, onClose, onRecovered }
   const busyRef = React.useRef(false)
   const cancelRef = React.useRef<HTMLButtonElement>(null)
 
+  React.useEffect(() => { if (recoveredId) cancelRef.current?.focus() }, [recoveredId])
+
   React.useEffect(() => {
     let active = true
     Promise.resolve().then(() => window.electronAPI.previewSdkRecovery(sourceId)).then(result => {
       if (active) setPreview(result)
-    }).catch(() => { if (active) setError(true) })
+    }).catch(error => { if (active) setError(recoveryError(error)) })
     return () => { active = false }
   }, [sourceId, attempt])
 
   const close = () => {
     if (busyRef.current) return
-    if (recoveredId) onRecovered(recoveredId)
+    if (recoveredId) { toast.success(copy.success); onRecovered(recoveredId) }
     else onClose()
   }
   const recover = async () => {
@@ -62,9 +68,9 @@ export function RecoveryDialog({ sourceId, project, copy, onClose, onRecovered }
       const result = await window.electronAPI.recoverSdkSession(sourceId)
       if (!mountedRef.current) return
       if (project?.canAdopt && result.canAdopt) setRecoveredId(result.sessionId)
-      else onRecovered(result.sessionId)
-    } catch {
-      setError(true)
+      else { toast.success(copy.success); onRecovered(result.sessionId) }
+    } catch (error) {
+      setError(recoveryError(error))
     } finally {
       busyRef.current = false
       setBusy(false)
@@ -77,9 +83,9 @@ export function RecoveryDialog({ sourceId, project, copy, onClose, onRecovered }
     setError(false)
     try {
       await window.electronAPI.adoptRecoveredProjectOrchestrator(project.slug, sourceId, recoveredId)
-      if (mountedRef.current) onRecovered(recoveredId)
+      if (mountedRef.current) { toast.success(copy.success); onRecovered(recoveredId) }
     } catch {
-      setError(true)
+      setError('generic')
     } finally {
       busyRef.current = false
       setBusy(false)
@@ -97,7 +103,7 @@ export function RecoveryDialog({ sourceId, project, copy, onClose, onRecovered }
             <p>{copy.explanation}</p>
           </div>
         )}
-        {error && <p role="alert">{recoveredId ? copy.adoptionError : copy.error}</p>}
+        <p role="alert">{error ? recoveredId ? copy.adoptionError : error === 'lineage' ? copy.unsupportedLineage : copy.error : null}</p>
         <DialogFooter>
           <Button ref={cancelRef} variant="secondary" disabled={busy} onClick={close}>{recoveredId ? copy.decline : copy.cancel}</Button>
           <Button variant="primary" disabled={busy || (!recoveredId && !preview && !error)} onClick={() => {

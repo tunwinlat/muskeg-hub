@@ -1406,6 +1406,7 @@
   "projectSpace.recovery.unavailable": "復元可能な記録がないか、アクセスできません。",
   "projectSpace.recovery.unknownDate": "不明",
   "projectSpace.recovery.unsupportedBackend": "このバックエンドでは復元できません。",
+  "projectSpace.recovery.unsupportedLineage": "この履歴は安全に復元できません。変更はありません。",
   "projectSpace.replaceMissing": "新しいオーケストレーターを開始",
   "projectSpace.replaceMissingConfirmDesc": "このプロジェクトのオーケストレーターのチャットを読み込めなかったため、新しいオーケストレーターが代わりになります。何も削除されません。",
   "projectSpace.replaceMissingTitle": "新しいオーケストレーターを開始しますか？",

@@ -1436,6 +1436,7 @@
   "projectSpace.recovery.unavailable": "Nie ma dostępnego zapisu do odzyskania lub nie można uzyskać do niego dostępu.",
   "projectSpace.recovery.unknownDate": "Nieznana",
   "projectSpace.recovery.unsupportedBackend": "Odzyskiwanie nie jest obsługiwane przez ten backend.",
+  "projectSpace.recovery.unsupportedLineage": "Nie można bezpiecznie odtworzyć tej historii. Niczego nie zmieniono.",
   "projectSpace.replaceMissing": "Uruchom nowego orkiestratora",
   "projectSpace.replaceMissingConfirmDesc": "Nie udało się wczytać czatu orkiestratora tego projektu, więc zastąpi go nowy orkiestrator. Nic nie zostanie usunięte.",
   "projectSpace.replaceMissingTitle": "Uruchomić nowego orkiestratora?",

@@ -1406,6 +1406,7 @@
   "projectSpace.recovery.unavailable": "没有可恢复的记录，或无法访问该记录。",
   "projectSpace.recovery.unknownDate": "未知",
   "projectSpace.recovery.unsupportedBackend": "此后端不支持恢复。",
+  "projectSpace.recovery.unsupportedLineage": "无法安全地重建此历史记录。未作任何更改。",
   "projectSpace.replaceMissing": "启动新的编排器",
   "projectSpace.replaceMissingConfirmDesc": "无法加载此项目的编排器聊天，因此将由新的编排器取而代之。不会删除任何内容。",
   "projectSpace.replaceMissingTitle": "启动新的编排器？",

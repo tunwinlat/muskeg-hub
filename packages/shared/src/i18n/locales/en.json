@@ -1406,6 +1406,7 @@
   "projectSpace.recovery.unavailable": "No recoverable transcript is available, or it cannot be accessed.",
   "projectSpace.recovery.unknownDate": "Unknown",
   "projectSpace.recovery.unsupportedBackend": "Recovery is not supported for this backend.",
+  "projectSpace.recovery.unsupportedLineage": "This history cannot be reconstructed safely. Nothing changed.",
   "projectSpace.replaceMissing": "Start a new orchestrator",
   "projectSpace.replaceMissingConfirmDesc": "This project's orchestrator chat couldn’t be loaded, so a new orchestrator will take its place. Nothing is deleted.",
   "projectSpace.replaceMissingTitle": "Start a new orchestrator?",

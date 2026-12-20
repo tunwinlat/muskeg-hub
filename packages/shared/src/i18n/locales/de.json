@@ -1406,6 +1406,7 @@
   "projectSpace.recovery.unavailable": "Es ist kein wiederherstellbares Transkript verfügbar oder der Zugriff darauf ist nicht möglich.",
   "projectSpace.recovery.unknownDate": "Unbekannt",
   "projectSpace.recovery.unsupportedBackend": "Die Wiederherstellung wird für dieses Backend nicht unterstützt.",
+  "projectSpace.recovery.unsupportedLineage": "Dieser Verlauf kann nicht sicher wiederhergestellt werden. Es wurde nichts geändert.",
   "projectSpace.replaceMissing": "Neuen Orchestrator starten",
   "projectSpace.replaceMissingConfirmDesc": "Der Orchestrator-Chat dieses Projekts konnte nicht geladen werden, daher übernimmt ein neuer Orchestrator. Es wird nichts gelöscht.",
   "projectSpace.replaceMissingTitle": "Neuen Orchestrator starten?",

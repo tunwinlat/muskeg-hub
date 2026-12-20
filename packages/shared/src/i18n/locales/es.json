@@ -1406,6 +1406,7 @@
   "projectSpace.recovery.unavailable": "No hay una transcripción recuperable disponible o no se puede acceder a ella.",
   "projectSpace.recovery.unknownDate": "Desconocida",
   "projectSpace.recovery.unsupportedBackend": "La recuperación no es compatible con este proveedor.",
+  "projectSpace.recovery.unsupportedLineage": "No se puede reconstruir este historial de forma segura. No se ha cambiado nada.",
   "projectSpace.replaceMissing": "Iniciar un nuevo orquestador",
   "projectSpace.replaceMissingConfirmDesc": "No se pudo cargar el chat del orquestador de este proyecto, así que un nuevo orquestador ocupará su lugar. No se elimina nada.",
   "projectSpace.replaceMissingTitle": "¿Iniciar un nuevo orquestador?",

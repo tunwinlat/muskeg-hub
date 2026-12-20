@@ -44,7 +44,7 @@ function RecoveryListForContext() {
       title: t('sdkRecovery.recoverTitle'), loading: t('projectSpace.recovery.loading'),
       preview: (count, lastActivity) => t('sdkRecovery.preview', { count, date: lastActivity ? new Date(lastActivity).toLocaleString(i18n.resolvedLanguage) : t('projectSpace.recovery.unknownDate') }),
       incompleteTail: t('projectSpace.recovery.incompleteTail'), explanation: t('projectSpace.recovery.explanation'),
-      recover: t('projectSpace.recovery.recover'), retry: t('projectSpace.recovery.retry'), cancel: t('projectSpace.recovery.cancel'), error: t('projectSpace.recovery.error'),
+      recover: t('projectSpace.recovery.recover'), retry: t('projectSpace.recovery.retry'), cancel: t('projectSpace.recovery.cancel'), error: t('projectSpace.recovery.error'), unsupportedLineage: t('projectSpace.recovery.unsupportedLineage'), success: t('sdkRecovery.banner'),
       adoptionTitle: t('projectSpace.recovery.adoptionTitle'), adoptionDescription: t('projectSpace.recovery.adoptionDescription'), adopt: t('projectSpace.recovery.adopt'), decline: t('projectSpace.recovery.decline'), adoptionError: t('projectSpace.recovery.adoptionError'),
     }} />}
   </>
