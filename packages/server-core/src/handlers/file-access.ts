@@ -19,9 +19,8 @@ function nativePathOrLiteral(path: string): string {
     return realpathSync.native(path)
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code
-    // Windows can return an 8.3 path from tmpdir(). Expand its existing ancestor
-    // even when the leaf is missing, so containment uses the same spelling as the roots.
-    if (process.platform === 'win32' && (code === 'ENOENT' || code === 'ENOTDIR')) {
+    // Resolve the existing parent of a missing leaf so containment compares canonical paths.
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
       return resolveThroughExistingAncestor(path)
     }
     return normalize(path)

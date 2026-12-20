@@ -21,6 +21,9 @@ describe('shell path preflight', () => {
     mkdirSync(config)
     writeFileSync(join(config, 'config.json'), 'private fixture')
     writeFileSync(join(root, 'public.txt'), 'public fixture')
+    const ordinaryDir = join(root, 'ordinary')
+    mkdirSync(ordinaryDir)
+    symlinkSync(ordinaryDir, join(root, 'ordinary-link'), 'junction')
     linkSync(join(config, 'config.json'), join(root, 'linked.txt'))
     symlinkSync(join(config, 'config.json'), join(root, 'symbolic.txt'), 'file')
     process.env.CRAFT_CONFIG_DIR = config
@@ -52,7 +55,10 @@ describe('shell path preflight', () => {
       await handler(ctx, join(root, 'public.txt'))
       await handler(ctx, root)
       await handler(ctx, join(literalRoot, 'missing.txt'))
-      expect(calls).toEqual([join(root, 'public.txt'), root, join(root, 'missing.txt')])
+      await handler(ctx, join(root, 'ordinary-link', 'missing.txt'))
+      expect(calls).toEqual([
+        join(root, 'public.txt'), root, join(root, 'missing.txt'), join(root, 'ordinary', 'missing.txt'),
+      ])
     })
   }
 })
