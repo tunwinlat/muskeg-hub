@@ -1,5 +1,5 @@
 import { readFile, writeFile, stat, realpath } from 'fs/promises'
-import { join, relative, isAbsolute, sep } from 'path'
+import { join, relative, resolve, isAbsolute, sep } from 'path'
 import { RPC_CHANNELS, type FileAttachment, type SendMessageOptions, type SessionEvent, type SessionSearchOptions } from '@craft-agent/shared/protocol'
 import type { StoredAttachment } from '@craft-agent/core/types'
 import { getWorkspaceByNameOrId } from '@craft-agent/shared/config'
@@ -7,6 +7,7 @@ import { isTaskPrivate } from '@craft-agent/shared/tasks'
 import { perf } from '@craft-agent/shared/utils'
 import { isValidThinkingLevel, THINKING_LEVEL_IDS } from '@craft-agent/shared/agent/thinking-levels'
 import { isPermissionMode, PERMISSION_MODE_ORDER } from '@craft-agent/shared/agent/modes'
+import { validateSessionId } from '@craft-agent/shared/sessions'
 
 const VALID_THINKING_LEVELS_LIST = THINKING_LEVEL_IDS.map(id => `'${id}'`).join(', ')
 import { pushTyped, type RpcServer } from '@craft-agent/server-core/transport'
@@ -18,7 +19,9 @@ import { setTransferableHandler } from './transfer'
 import { projectMoveDestination, projectMoveSelection, projectRestoreStates } from '../../sessions/project-move'
 import {
   assertCanSeeSession,
+  assertPathReadable,
   canSeeSession,
+  isPrivateLockedError,
   privateUnlocks as defaultPrivateUnlocks,
   sessionForViewer,
   sessionsLoaded,
@@ -674,22 +677,42 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
 
   server.handle(RPC_CHANNELS.sessions.READ_FILE_PREVIEW, async (ctx, sessionId: string, relativePath: string, maxSize = 64) => {
     const missing = () => new Error('File not found')
-    const session = sessionManager.getSessionSnapshot(sessionId)
     const workspaceId = ctx.workspaceId ?? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
-    if (!session || !workspaceId || session.workspaceId !== workspaceId) throw missing()
-    guardSession(ctx, sessionId)
+    const authorizeSession = () => {
+      const session = sessionManager.getSessionSnapshot(sessionId)
+      if (!session || !workspaceId || session.workspaceId !== workspaceId) throw missing()
+      assertCanSeeSession(ctx, session, privateUnlocks)
+    }
+    authorizeSession()
     if (typeof relativePath !== 'string' || !relativePath || isAbsolute(relativePath) || relativePath.includes('\\') || /^[a-zA-Z]:/.test(relativePath) || relativePath.split(/[\\/]/).some(part => !part || part === '.' || part === '..' || part.startsWith('.') || part === 'session.jsonl')) throw missing()
     const sessionPath = sessionManager.getSessionPath(sessionId)
     if (!sessionPath) throw missing()
     try {
+      validateSessionId(sessionId)
+      const workspace = getWorkspaceByNameOrId(workspaceId!)
+      if (!workspace || workspace.id !== workspaceId) throw missing()
+      const sessionsPath = join(workspace.rootPath, 'sessions')
+      if (resolve(sessionPath) !== resolve(sessionsPath, sessionId)) throw missing()
+      const workspaceRoot = await realpath(workspace.rootPath)
+      const sessionsRoot = await realpath(sessionsPath)
+      if (sessionsRoot !== join(workspaceRoot, 'sessions')) throw missing()
       const root = await realpath(sessionPath)
+      if (root !== join(sessionsRoot, sessionId)) throw missing()
       const size = Number.isFinite(maxSize) ? Math.max(16, Math.min(256, Math.floor(maxSize))) : 64
-      return await withValidatedFile(join(root, relativePath), [root], file => renderFilePreview(file, size, platform.imageProcessor), async target => {
+      return await withValidatedFile(join(root, relativePath), [root], async file => {
+        if (file.stats.nlink > 1) throw missing()
+        const preview = await renderFilePreview(file, size, platform.imageProcessor)
+        authorizeSession()
+        await assertPathReadable(ctx, file.path, sessionManager, privateUnlocks)
+        authorizeSession()
+        return preview
+      }, async target => {
         const rel = relative(root, target)
         if (!rel || rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel) || rel.split(sep).some(part => part.startsWith('.') || part === 'session.jsonl')) throw missing()
+        await assertPathReadable(ctx, target, sessionManager, privateUnlocks)
       })
     } catch (error) {
-      if ((error as { code?: string })?.code === 'IMAGE_TOO_LARGE') throw error
+      if (isPrivateLockedError(error)) throw error
       throw missing()
     }
   })
