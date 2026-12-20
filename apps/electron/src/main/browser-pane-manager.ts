@@ -1955,7 +1955,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     // Chromium opens an upload by path when the page submits. Never hand it the agent's path:
     // copy the verified bytes into a private folder and upload the copy (browser-upload-staging.ts).
     let staged: StagedUpload | undefined
-    staged = await stageUploadFiles(filePaths, getWorkspaceAllowedDirs(this.resolveLaunchWorkspaceId()), app.getPath('temp'), {
+    staged = await stageUploadFiles(filePaths, getWorkspaceAllowedDirs(this.resolveLaunchWorkspaceId()), {
       onDispose: () => { if (staged) instance.stagedUploads.delete(staged) },
     })
     if (instance.window.isDestroyed()) {

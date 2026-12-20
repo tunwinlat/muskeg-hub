@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
 import {
-  existsSync, truncateSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync,
-  symlinkSync, writeFileSync,
+  chmodSync, existsSync, truncateSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync,
+  symlinkSync, utimesSync, writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { stageUploadFiles } from '../browser-upload-staging'
+import { dirname, join } from 'node:path'
+import { BROWSER_UPLOAD_STAGING_DIRECTORY } from '@craft-agent/shared/config/paths'
+import { STAGED_UPLOAD_COUNT_LIMIT, STAGED_UPLOAD_FILE_LIMIT, STAGED_UPLOAD_TTL_MS, stageUploadFiles, type StageOptions } from '../browser-upload-staging'
 
 // The browser tool's uploadFile must never hand Chromium the agent's path: it uploads a private
 // copy made from the verified handle. Fixtures are throwaway files in a temp dir.
@@ -21,10 +22,9 @@ describe('stageUploadFiles', () => {
     root = realpathSync(mkdtempSync(join(tmpdir(), 'upload-staging-')))
     config = join(root, 'instance')
     project = join(root, 'project')
-    staging = join(root, 'app-temp')
+    staging = join(config, BROWSER_UPLOAD_STAGING_DIRECTORY)
     mkdirSync(config)
     mkdirSync(project)
-    mkdirSync(staging)
     writeFileSync(join(config, 'config.json'), '{"fixture":"private"}', { mode: 0o600 })
     writeFileSync(join(config, 'credentials.enc'), 'fixture-credentials', { mode: 0o600 })
     writeFileSync(join(project, 'report.txt'), 'quarterly numbers')
@@ -38,11 +38,14 @@ describe('stageUploadFiles', () => {
     rmSync(root, { recursive: true, force: true })
   })
 
+  const stage = (paths: string[], allowedDirs: string[], options: StageOptions = {}) =>
+    stageUploadFiles(paths, allowedDirs, { configDir: process.env.CRAFT_CONFIG_DIR, ...options })
+
   const nothingLeft = () => expect(readdirSync(staging)).toEqual([])
 
   it('uploads a private copy of an ordinary file, not the agent\'s path', async () => {
     const original = join(project, 'report.txt')
-    const staged = await stageUploadFiles([original], [project], staging)
+    const staged = await stage([original], [project])
     try {
       expect(staged.paths).toHaveLength(1)
       const copy = staged.paths[0]!
@@ -70,7 +73,7 @@ describe('stageUploadFiles', () => {
     mkdirSync(join(project, 'b'))
     writeFileSync(join(project, 'a', 'data.csv'), 'first')
     writeFileSync(join(project, 'b', 'data.csv'), 'second')
-    const staged = await stageUploadFiles([join(project, 'a', 'data.csv'), join(project, 'b', 'data.csv')], [project], staging)
+    const staged = await stage([join(project, 'a', 'data.csv'), join(project, 'b', 'data.csv')], [project])
     try {
       expect(staged.paths.map(p => readFileSync(p, 'utf-8'))).toEqual(['first', 'second'])
       expect(new Set(staged.paths).size).toBe(2)
@@ -80,27 +83,27 @@ describe('stageUploadFiles', () => {
   })
 
   it('refuses a protected file and leaves nothing behind', async () => {
-    await expect(stageUploadFiles([join(config, 'config.json')], [project], staging)).rejects.toThrow('Access denied')
+    await expect(stage([join(config, 'config.json')], [project])).rejects.toThrow('Access denied')
     nothingLeft()
   })
 
   it('refuses a hardlink to a protected file and leaves nothing behind', async () => {
     const alias = join(project, 'invoice.txt')
     linkSync(join(config, 'credentials.enc'), alias)
-    await expect(stageUploadFiles([alias], [project], staging)).rejects.toThrow('hard link to a protected file')
+    await expect(stage([alias], [project])).rejects.toThrow('hard link to a protected file')
     nothingLeft()
   })
 
   it('refuses the whole request when one of several files is a hardlink to a protected file', async () => {
     const alias = join(project, 'invoice.txt')
     linkSync(join(config, 'config.json'), alias)
-    await expect(stageUploadFiles([join(project, 'report.txt'), alias], [project], staging)).rejects.toThrow('protected file')
+    await expect(stage([join(project, 'report.txt'), alias], [project])).rejects.toThrow('protected file')
     nothingLeft()
   })
 
   it('refuses a leaf swapped for a symlink to a protected file after the check', async () => {
     const target = join(project, 'report.txt')
-    await expect(stageUploadFiles([target], [project], staging, {
+    await expect(stage([target], [project], {
       authorize: async () => {
         renameSync(target, join(project, 'original.txt'))
         symlinkSync(join(config, 'config.json'), target, 'file')
@@ -111,7 +114,7 @@ describe('stageUploadFiles', () => {
 
   it('refuses a parent folder swapped for a symlink to the config dir after the check', async () => {
     writeFileSync(join(project, 'config.json'), '{"fixture":"public"}')
-    await expect(stageUploadFiles([join(project, 'config.json')], [project], staging, {
+    await expect(stage([join(project, 'config.json')], [project], {
       authorize: async () => {
         renameSync(project, join(root, 'original-project'))
         symlinkSync(config, project, 'dir')
@@ -121,21 +124,93 @@ describe('stageUploadFiles', () => {
   })
 
   it('reports a missing file by name', async () => {
-    await expect(stageUploadFiles([join(project, 'gone.txt')], [project], staging)).rejects.toThrow('File not found')
+    await expect(stage([join(project, 'gone.txt')], [project])).rejects.toThrow('File not found')
     nothingLeft()
   })
 
   it('rejects oversized files and cleans partial copies', async () => {
     const path = join(project, 'large.bin')
     writeFileSync(path, '')
-    truncateSync(path, 100 * 1024 * 1024 + 1)
-    await expect(stageUploadFiles([path], [project], staging)).rejects.toThrow('Upload size limit exceeded')
+    truncateSync(path, STAGED_UPLOAD_FILE_LIMIT + 1)
+    await expect(stage([path], [project])).rejects.toThrow('Upload size limit exceeded')
     nothingLeft()
+  })
+
+  it('rejects the request total even when every file is within its own limit', async () => {
+    const path = join(project, 'large.bin')
+    writeFileSync(path, '')
+    truncateSync(path, STAGED_UPLOAD_FILE_LIMIT)
+    await expect(stage([path, path, path], [project])).rejects.toThrow('Upload size limit exceeded')
+    nothingLeft()
+  })
+
+  it('refuses excessive file counts before creating staging', async () => {
+    const files = Array<string>(STAGED_UPLOAD_COUNT_LIMIT + 1).fill(join(project, 'report.txt'))
+    await expect(stage(files, [project])).rejects.toThrow('Too many upload files')
+    expect(existsSync(staging)).toBe(false)
+  })
+
+  it('accepts a profile alias and passes Chromium the canonical staging path', async () => {
+    const alias = join(root, 'profile-alias')
+    symlinkSync(config, alias, 'junction')
+    process.env.CRAFT_CONFIG_DIR = alias
+    const staged = await stage([join(project, 'report.txt')], [project])
+    try {
+      expect(staged.paths[0]!.startsWith(staging)).toBe(true)
+    } finally {
+      await staged.dispose()
+    }
+  })
+
+  it('refuses a staging symlink and preserves its target', async () => {
+    symlinkSync(project, staging, 'junction')
+    await expect(stage([join(project, 'report.txt')], [project])).rejects.toThrow('staging directory is unsafe')
+    expect(readdirSync(project)).toEqual(['report.txt'])
+  })
+
+  it.skipIf(process.platform === 'win32')('refuses staging with public permissions', async () => {
+    mkdirSync(staging)
+    chmodSync(staging, 0o755)
+    await expect(stage([join(project, 'report.txt')], [project])).rejects.toThrow('staging directory is unsafe')
+    nothingLeft()
+  })
+
+  it.skipIf(process.platform === 'win32')('prunes only stale recognized entries from exited processes', async () => {
+    const processFixture = Bun.spawn([process.execPath, '-e', ''], { stdout: 'ignore', stderr: 'ignore' })
+    await processFixture.exited
+    const old = new Date(Date.now() - STAGED_UPLOAD_TTL_MS - 60_000)
+    const active = await stage([join(project, 'report.txt')], [project])
+    utimesSync(dirname(dirname(active.paths[0]!)), old, old)
+    function fixture(name: string, contents: 'regular' | 'unexpected', stale: boolean): string {
+      const entry = join(staging, name)
+      mkdirSync(entry, { mode: 0o700 })
+      const folder = join(entry, contents === 'regular' ? '0' : 'unrecognized')
+      mkdirSync(folder, { mode: 0o700 })
+      writeFileSync(join(folder, 'copy.txt'), 'fixture', { mode: 0o600 })
+      if (stale) utimesSync(entry, old, old)
+      return entry
+    }
+    const prefix = `upload-${processFixture.pid}-11111111-1111-4111-8111-11111111111`
+    const stale = fixture(prefix + '0', 'regular', true)
+    const fresh = fixture(prefix + '1', 'regular', false)
+    const malformed = fixture(prefix + '2', 'unexpected', true)
+    const unrelated = fixture('unrelated', 'regular', true)
+    const linked = join(staging, prefix + '3')
+    symlinkSync(unrelated, linked, 'dir')
+    const second = await stage([join(project, 'report.txt')], [project])
+    try {
+      expect(existsSync(stale)).toBe(false)
+      for (const path of [fresh, malformed, unrelated, linked, active.paths[0]!]) {
+        expect(existsSync(path)).toBe(true)
+      }
+    } finally {
+      await Promise.all([active.dispose(), second.dispose()])
+    }
   })
 
   it('notifies the owner when copies expire', async () => {
     let notifications = 0
-    await stageUploadFiles([join(project, 'report.txt')], [project], staging, {
+    await stage([join(project, 'report.txt')], [project], {
       ttlMs: 20, onDispose: () => { notifications++ },
     })
     await new Promise(resolve => setTimeout(resolve, 200))
@@ -144,13 +219,12 @@ describe('stageUploadFiles', () => {
   })
 
   it('removes the copies when disposed, twice is fine, and after its time limit', async () => {
-    const first = await stageUploadFiles([join(project, 'report.txt')], [project], staging)
+    const first = await stage([join(project, 'report.txt')], [project])
     expect(existsSync(first.paths[0]!)).toBe(true)
-    await first.dispose()
-    await first.dispose()
+    await Promise.all([first.dispose(), first.dispose()])
     expect(existsSync(first.paths[0]!)).toBe(false)
 
-    const timed = await stageUploadFiles([join(project, 'report.txt')], [project], staging, { ttlMs: 20 })
+    const timed = await stage([join(project, 'report.txt')], [project], { ttlMs: 20 })
     expect(existsSync(timed.paths[0]!)).toBe(true)
     await new Promise(resolve => setTimeout(resolve, 200))
     expect(existsSync(timed.paths[0]!)).toBe(false)
