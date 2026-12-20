@@ -12,7 +12,7 @@ type Header = Record<string, unknown>;
 type HeaderRead = { state: 'valid'; header: Header } | { state: 'missing' | 'empty' | 'malformed' | 'unreadable' };
 export type SdkRecoveryDiscovery =
   | { outcome: 'candidate'; sessionId: string; sdkSessionId: string; sdkCwd: string; isPrivate: boolean; name?: string; createdAt?: number; lastUsedAt?: number }
-  | { outcome: 'unsupported-backend' }
+  | { outcome: 'unsupported-backend'; isPrivate: boolean }
   | { outcome: 'unavailable' };
 
 async function readHeader(path: string, sessionId: string): Promise<HeaderRead> {
@@ -70,7 +70,7 @@ export async function discoverSdkRecoveryHeader(
       const header = entry.header;
       if (typeof header.sdkSessionId !== 'string' || !header.sdkSessionId) continue;
       const backend = await resolveBackend(header);
-      if (backend === 'other') return { outcome: 'unsupported-backend' };
+      if (backend === 'other') return { outcome: 'unsupported-backend', isPrivate: header.isPrivate !== false };
       if (backend !== 'claude') return unavailable;
       if (!isClaudeSdkSessionId(header.sdkSessionId)) continue;
       const cwd = header.sdkCwd ?? header.workingDirectory ?? dir;

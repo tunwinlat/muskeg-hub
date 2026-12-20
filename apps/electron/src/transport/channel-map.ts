@@ -20,6 +20,7 @@ export const CHANNEL_MAP = {
   // Session management
   getSessions: invoke(RPC_CHANNELS.sessions.GET),
   listSdkRecovery: invoke(RPC_CHANNELS.sessions.LIST_SDK_RECOVERY),
+  getSdkRecoveryStatus: invoke(RPC_CHANNELS.sessions.GET_SDK_RECOVERY_STATUS),
   previewSdkRecovery: invoke(RPC_CHANNELS.sessions.PREVIEW_SDK_RECOVERY),
   recoverSdkSession: invoke(RPC_CHANNELS.sessions.RECOVER_SDK_SESSION),
   getUnreadSummary: invoke(RPC_CHANNELS.sessions.GET_UNREAD_SUMMARY),
@@ -460,6 +461,7 @@ export const CHANNEL_MAP = {
   deleteProjectAsset: invoke(RPC_CHANNELS.projects.DELETE_ASSET),
   setProjectMode: invoke(RPC_CHANNELS.projects.SET_MODE),
   replaceProjectOrchestrator: invoke(RPC_CHANNELS.projects.REPLACE_ORCHESTRATOR),
+  adoptRecoveredProjectOrchestrator: invoke(RPC_CHANNELS.projects.ADOPT_RECOVERED_ORCHESTRATOR),
   getProjectState: invoke(RPC_CHANNELS.projects.GET_STATE),
   onProjectsChanged: listener(RPC_CHANNELS.projects.CHANGED),
 

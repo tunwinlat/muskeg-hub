@@ -20,6 +20,7 @@ export const RPC_CHANNELS = {
   sessions: {
     GET: 'sessions:get',
     LIST_SDK_RECOVERY: 'sessions:listSdkRecovery',
+    GET_SDK_RECOVERY_STATUS: 'sessions:getSdkRecoveryStatus',
     PREVIEW_SDK_RECOVERY: 'sessions:previewSdkRecovery',
     RECOVER_SDK_SESSION: 'sessions:recoverSdkSession',
     GET_UNREAD_SUMMARY: 'sessions:getUnreadSummary',
@@ -514,6 +515,7 @@ export const RPC_CHANNELS = {
     SET_MODE: 'projects:setMode',
     /** (workspaceId, projectSlug, opts?: ReplaceOrchestratorOptions) → ProjectConfig. Archives the project's current orchestrator and starts a new one ("Switch provider…" / "Start fresh orchestrator"), keeping the fixed name and project linkage. Refused while the project has running delegations. */
     REPLACE_ORCHESTRATOR: 'projects:replaceOrchestrator',
+    ADOPT_RECOVERED_ORCHESTRATOR: 'projects:adoptRecoveredOrchestrator',
     /** (workspaceId, projectIdOrSlug) → { markdown: string | null }. Read-only STATE.md ledger of the project; null when there is none (or it can't be read safely). The path comes from the project config only. */
     GET_STATE: 'projects:getState',
     CHANGED: 'projects:changed',

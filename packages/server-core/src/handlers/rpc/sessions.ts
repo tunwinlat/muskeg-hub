@@ -136,6 +136,7 @@ async function scanSessionDirectory(dirPath: string, rootPath = dirPath): Promis
 export const HANDLED_CHANNELS = [
   RPC_CHANNELS.sessions.GET,
   RPC_CHANNELS.sessions.LIST_SDK_RECOVERY,
+  RPC_CHANNELS.sessions.GET_SDK_RECOVERY_STATUS,
   RPC_CHANNELS.sessions.PREVIEW_SDK_RECOVERY,
   RPC_CHANNELS.sessions.RECOVER_SDK_SESSION,
   RPC_CHANNELS.sessions.GET_UNREAD_SUMMARY,
@@ -199,6 +200,11 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
   server.handle(RPC_CHANNELS.sessions.LIST_SDK_RECOVERY, async ctx => {
     const { workspaceId, canReadPrivate } = recoveryAccess(ctx)
     return sessionManager.listSdkRecovery(workspaceId, canReadPrivate)
+  })
+  server.handle(RPC_CHANNELS.sessions.GET_SDK_RECOVERY_STATUS, async (ctx, id: string) => {
+    const { workspaceId, canReadPrivate } = recoveryAccess(ctx)
+    if (typeof id !== 'string' || !id || id.length > 200) throw new Error('Invalid session ID')
+    return sessionManager.getSdkRecoveryStatus(workspaceId, id, canReadPrivate)
   })
   server.handle(RPC_CHANNELS.sessions.PREVIEW_SDK_RECOVERY, async (ctx, id: string) => {
     const { workspaceId, canReadPrivate } = recoveryAccess(ctx)

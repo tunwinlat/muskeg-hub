@@ -1,6 +1,6 @@
 import type { EventSink, RpcServer } from '@craft-agent/server-core/transport'
 import type { PrivateSessionRef } from './private-access'
-import { isPrivateSession } from '@craft-agent/shared/protocol'
+import { isPrivateSession, CodedError } from '@craft-agent/shared/protocol'
 import { CLIENT_BROWSER_INVOKE } from '@craft-agent/server-core/transport'
 import type { ISessionManager, IBrowserPaneManager, ExecutePromptAutomationInput, AdmittedMessage, MessageAdmission } from '@craft-agent/server-core/handlers'
 import { RemoteBrowserPaneManager } from './RemoteBrowserPaneManager'
@@ -13380,26 +13380,46 @@ export class SessionManager implements ISessionManager {
     return candidates.filter(candidate => !candidate.isPrivate || permitted).map(({ id }) => ({ id }))
   }
 
-  private async readRecovery(workspaceId: string, id: string) {
+  async getSdkRecoveryStatus(workspaceId: string, id: string, canReadPrivate: () => boolean): Promise<{ outcome: 'eligible'; canAdopt: boolean } | { outcome: 'unsupported-backend' | 'unavailable' }> {
+    const workspace = getWorkspaceByNameOrId(workspaceId)
+    if (!workspace) throw new Error('Workspace not found')
+    const candidate = await this.discoverRecovery(workspace.rootPath, id)
+    if (candidate.outcome === 'unavailable') return { outcome: 'unavailable' }
+    if (candidate.isPrivate && !canReadPrivate()) return { outcome: 'unavailable' }
+    if (candidate.outcome === 'unsupported-backend') return { outcome: 'unsupported-backend' }
+    const exists = await hasClaudeSdkTranscript(candidate.sdkSessionId, candidate.sdkCwd)
+    if (!exists || (candidate.isPrivate && !canReadPrivate())) return { outcome: 'unavailable' }
+    return { outcome: 'eligible', canAdopt: !candidate.isPrivate }
+  }
+
+  private async readRecovery(workspaceId: string, id: string, canReadPrivate: () => boolean) {
     const workspace = getWorkspaceByNameOrId(workspaceId)
     if (!workspace) throw new Error('Workspace not found')
     const candidate = await this.discoverRecovery(workspace.rootPath, id)
     if (candidate.outcome !== 'candidate') throw new Error('Recovery is unavailable')
-    const transcript = await readClaudeSdkTranscript(candidate.sdkSessionId, candidate.sdkCwd)
-    const messages = convertClaudeSdkTranscript(transcript)
-    if (!messages.length) throw new Error('Recovery is unavailable')
+    if (candidate.isPrivate && !canReadPrivate()) throw new Error('Recovery is unavailable')
+    let transcript: Awaited<ReturnType<typeof readClaudeSdkTranscript>>
+    let messages: ReturnType<typeof convertClaudeSdkTranscript>
+    try {
+      transcript = await readClaudeSdkTranscript(candidate.sdkSessionId, candidate.sdkCwd)
+      messages = convertClaudeSdkTranscript(transcript)
+      if (!messages.length) throw new Error('Empty transcript')
+    } catch {
+      if (candidate.isPrivate && !canReadPrivate()) throw new Error('Recovery is unavailable')
+      throw new CodedError('SDK_RECOVERY_UNREADABLE', 'The agent transcript could not be read. Nothing was changed.')
+    }
     return { workspace, candidate, transcript, messages }
   }
 
   async previewSdkRecovery(workspaceId: string, id: string, canReadPrivate: () => boolean) {
-    const result = await this.readRecovery(workspaceId, id)
+    const result = await this.readRecovery(workspaceId, id, canReadPrivate)
     const permitted = canReadPrivate()
     if (result.candidate.isPrivate && !permitted) throw new Error('Recovery is unavailable')
     return summarizeSdkRecovery(result.messages, result.transcript.incompleteTail)
   }
 
   async recoverSdkSession(workspaceId: string, id: string, canReadPrivate: () => boolean) {
-    const result = await this.readRecovery(workspaceId, id)
+    const result = await this.readRecovery(workspaceId, id, canReadPrivate)
     const permitted = canReadPrivate()
     if (result.candidate.isPrivate && !permitted) throw new Error('Recovery is unavailable')
     const config = await persistSdkRecovery(result.workspace.rootPath, result.candidate, result.messages)

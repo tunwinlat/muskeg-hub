@@ -38,6 +38,9 @@ describe('SDK recovery header discovery', () => {
     const { root, dir } = await fixture();
     await writeFile(join(dir, 'session.jsonl.tmp'), header());
     expect((await discover(root, 'session-1', () => 'other')).outcome).toBe('unsupported-backend');
+    expect(await discover(root, 'session-1', () => 'other')).toEqual({ outcome: 'unsupported-backend', isPrivate: true });
+    await writeFile(join(dir, 'session.jsonl.tmp'), header({ isPrivate: false }));
+    expect(await discover(root, 'session-1', () => 'other')).toEqual({ outcome: 'unsupported-backend', isPrivate: false });
     expect((await discover(root, 'session-1', () => 'unknown')).outcome).toBe('unavailable');
     expect((await discover(root, '../session-1', claude)).outcome).toBe('unavailable');
     await writeFile(join(dir, 'session.jsonl.tmp'), header({ sdkSessionId: '../bad' }));

@@ -64,6 +64,7 @@ export interface ISessionManager {
   // ---------------------------------------------------------------------------
 
   listSdkRecovery(workspaceId: string, canReadPrivate: () => boolean): Promise<{ id: string }[]>
+  getSdkRecoveryStatus(workspaceId: string, id: string, canReadPrivate: () => boolean): Promise<{ outcome: 'eligible'; canAdopt: boolean } | { outcome: 'unsupported-backend' | 'unavailable' }>
   previewSdkRecovery(workspaceId: string, id: string, canReadPrivate: () => boolean): Promise<{ messageCount: number; lastActivity: number | null; incompleteTail: boolean }>
   recoverSdkSession(workspaceId: string, id: string, canReadPrivate: () => boolean): Promise<{ sessionId: string }>
   getSessions(workspaceId?: string): Session[]
@@ -345,6 +346,7 @@ export interface ISessionManager {
    * or standard-mode project, and for an unknown connection or model. The caller broadcasts `projects:changed`.
    */
   replaceProjectOrchestrator(workspaceId: string, projectSlug: string, opts?: import('@craft-agent/shared/projects').ReplaceOrchestratorOptions): Promise<import('@craft-agent/shared/projects').ReplaceOrchestratorResult>
+  adoptRecoveredProjectOrchestrator(workspaceId: string, projectSlug: string, expectedOriginalId: string, targetId: string): Promise<import('@craft-agent/shared/projects').ProjectConfig>
   /**
    * Bring the orchestrators of the workspace's orchestration projects to their fixed names
    * ("<Project> · Orchestrator"), e.g. after a project rename (`renamed` carries the previous project name).
