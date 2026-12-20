@@ -14,6 +14,10 @@ export interface ParsedSdkTranscript {
   incompleteTail: boolean;
 }
 
+// Claude also writes bookkeeping entries alongside conversation entries. Unknown entries are
+// rejected rather than silently discarded: they may represent a new conversation format.
+const METADATA_TYPES = new Set(['summary', 'file-history-snapshot', 'queue-operation', 'progress', 'system', 'custom-title', 'agent-name', 'pr-link']);
+
 /**
  * Decode only conversation records belonging to the requested session. Metadata records are
  * ignored. Reject corruption before the final line: silently skipping it could misrepresent the
@@ -42,9 +46,20 @@ export function parseSdkTranscript(bytes: Uint8Array, sessionId: string): Parsed
     }
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid transcript record');
     const record = value as Record<string, unknown>;
-    if (record.type !== 'user' && record.type !== 'assistant') continue;
+    if (record.type !== 'user' && record.type !== 'assistant') {
+      if (typeof record.type !== 'string' || !METADATA_TYPES.has(record.type)) throw new Error('Unsupported transcript record');
+      continue;
+    }
     if (record.sessionId !== sessionId || !record.message || typeof record.message !== 'object' || Array.isArray(record.message)) {
       throw new Error('Invalid conversation record');
+    }
+    const message = record.message as Record<string, unknown>;
+    if (message.role !== record.type || (typeof message.content !== 'string' && !Array.isArray(message.content))) {
+      throw new Error('Unsupported conversation schema');
+    }
+    if (Array.isArray(message.content) && !message.content.every(block =>
+      block !== null && typeof block === 'object' && !Array.isArray(block) && typeof block.type === 'string')) {
+      throw new Error('Unsupported conversation content');
     }
     records.push(record as unknown as SdkTranscriptRecord);
   }

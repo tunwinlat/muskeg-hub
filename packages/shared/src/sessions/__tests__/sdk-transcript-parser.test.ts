@@ -21,4 +21,20 @@ describe('SDK transcript parser', () => {
     expect(parsed.records).toHaveLength(1);
     expect(parsed.incompleteTail).toBe(false);
   });
+  test('rejects arbitrary JSON and unsupported conversation shapes even at the tail', () => {
+    const bad = [
+      '{}',
+      JSON.stringify({ type: 'future-conversation', sessionId: id }),
+      JSON.stringify({ type: 'user', sessionId: id, message: {} }),
+      JSON.stringify({ type: 'user', sessionId: id, message: { role: 'assistant', content: 'x' } }),
+      JSON.stringify({ type: 'user', sessionId: id, message: { role: 'user', content: [null] } }),
+    ];
+    for (const value of bad) {
+      expect(() => parseSdkTranscript(bytes(`${line('user')}\n${value}`), id)).toThrow();
+    }
+  });
+  test('recovers a malformed newline-terminated tail but rejects a malformed middle line', () => {
+    expect(parseSdkTranscript(bytes(`${line('user')}\n{\n`), id).incompleteTail).toBe(true);
+    expect(() => parseSdkTranscript(bytes(`${line('user')}\n{\n${line('assistant')}\n`), id)).toThrow();
+  });
 });
