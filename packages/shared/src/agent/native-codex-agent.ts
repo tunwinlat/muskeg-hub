@@ -55,7 +55,7 @@ import { getCraftMcpBridgePath, MUSKEG_MCP_SECRET_ENV, MUSKEG_MCP_SERVER_NAME, C
 import { unwrapShellCommand } from './backend/codex/command-unwrap.ts';
 import { NATIVE_CODEX_MODEL_PREFIX, NATIVE_CODEX_THREAD_CONFIG, startCodexSessionClient } from './backend/codex/session-client.ts';
 import { enforceCraftRules } from './backend/codex/setup.ts';
-import { nativeCodexUtilityLeaseCount, withNativeCodexUtilityClient } from './backend/codex/utility-client.ts';
+import { NATIVE_CODEX_UTILITY_THREAD_CONFIG, nativeCodexUtilityLeaseCount, withNativeCodexUtilityClient } from './backend/codex/utility-client.ts';
 import { CODEX_USAGE_TTL_MS, codexRateLimitsToUsage, sameProviderUsage, type ProviderUsage } from './provider-usage.ts';
 import { hasMediaModels } from '../media/service.ts';
 import { codexRuntimeStale, shouldRestartCodexRuntime, type CodexRuntimeShape } from './backend/codex/runtime-restart.ts';
@@ -2218,9 +2218,8 @@ export class NativeCodexAgent extends BaseAgent {
     let timedOut = false;
     try {
       const model = this.modelSlug(request.model?.startsWith(NATIVE_CODEX_MODEL_PREFIX) ? request.model : this._model);
-      // `untrusted`, never `never`: the model can still call Codex's shell tool here, and under
-      // `never` its commands (a read of the Codex profile included) would run without any check.
-      // Under `untrusted` every command needs an approval, and this client refuses them all.
+      // Keep approvals untrusted as a second layer alongside utility tool settings.
+      // This client refuses all server requests.
       const started = object(await client.request('thread/start', {
         cwd: tmpdir(), ephemeral: true, approvalPolicy: 'untrusted', permissions: CODEX_EXPLORE_PROFILE,
         ...(model && { model }),
@@ -2228,7 +2227,7 @@ export class NativeCodexAgent extends BaseAgent {
         dynamicTools: [],
         // Read-only, no network, no writable roots, Craft's secrets denied.
         config: {
-          ...NATIVE_CODEX_THREAD_CONFIG,
+          ...NATIVE_CODEX_UTILITY_THREAD_CONFIG,
           default_permissions: CODEX_EXPLORE_PROFILE,
           permissions: { [CODEX_EXPLORE_PROFILE]: codexPermissionProfiles({ protectedPaths: codexProtectedPaths() })[CODEX_EXPLORE_PROFILE] },
         },

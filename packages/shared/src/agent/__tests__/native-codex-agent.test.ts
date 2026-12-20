@@ -194,7 +194,10 @@ createInterface({ input: process.stdin }).on('line', line => {
 `;
 
 function messages(): Array<Record<string, any>> {
-  return readFileSync(join(profile, 'log.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  const lines = readFileSync(join(profile, 'log.jsonl'), 'utf8').split('\n');
+  // Polling can see an append before its line terminator is written.
+  lines.pop();
+  return lines.map(line => JSON.parse(line));
 }
 
 function clientStarts(): Array<Record<string, any>> {
@@ -1893,7 +1896,11 @@ test('#18 M3: destroy, dispose, or a workspace switch while the app-server start
     agent.setPermissionMode('allow-all');
     try {
       const run = collectEvents(agent.chat('QUICK'));
-      await waitFor(() => existsSync(join(profile, 'log.jsonl')) && clientStarts().length === 1 && messages().some(m => m.method === 'initialize'));
+      const initializeReceived = () => existsSync(join(profile, 'log.jsonl'))
+        && messages().some(message => message.method === 'initialize');
+      await waitFor(initializeReceived);
+      expect(initializeReceived()).toBe(true);
+      expect(clientStarts()).toHaveLength(1);
       const pid = clientStarts()[0]!.pid as number;
       expect(alive(pid)).toBe(true);
       if (close === 'destroy') agent.destroy();
@@ -1993,11 +2000,24 @@ test('#20: every thread hides CODEX_HOME from the commands Codex runs (start, re
     const log = messages();
     const starts = log.filter(m => m.method === 'thread/start');
     expect(starts.length).toBe(2); // the session thread and the ephemeral completion
-    expect(starts.find(m => m.params.ephemeral === false)!.params.config).toMatchObject(exclude);
+    const primary = starts.find(m => m.params.ephemeral === false)!.params.config;
+    expect(primary).toMatchObject(exclude);
+    expect(primary.features?.shell_tool).toBeUndefined();
+    expect(primary.web_search).toBe('live');
     const ephemeral = starts.find(m => m.params.ephemeral === true)!.params;
     expect(ephemeral.config).toMatchObject(exclude);
     // F2: completions never run a command unchecked (this client refuses every approval request).
-    expect(ephemeral).toMatchObject({ approvalPolicy: 'untrusted', permissions: 'muskeg-explore', config: { default_permissions: 'muskeg-explore' } });
+    expect(ephemeral).toMatchObject({
+      approvalPolicy: 'untrusted', permissions: 'muskeg-explore', dynamicTools: [],
+      config: {
+        default_permissions: 'muskeg-explore',
+        features: {
+          shell_tool: false, view_image: false, image_generation: false,
+          multi_agent: false, multi_agent_v2: false,
+        },
+        web_search: 'disabled',
+      },
+    });
     // No writable roots at all; the secrets denied.
     const fs = ephemeral.config.permissions['muskeg-explore'].filesystem as Record<string, string>;
     expect(Object.values(fs).filter(access => access === 'write')).toEqual([]);
