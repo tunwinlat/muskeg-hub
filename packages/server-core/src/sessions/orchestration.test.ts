@@ -64,7 +64,7 @@ describe('ProjectOrchestration', () => {
       getSession: id => sessions.get(id),
       createSession: async () => ({ id: 'unused' }),
       setOrchestratorName: () => {},
-      adoption: { busyReason: () => null, setReplacing: () => {}, setProjectId: async (_id, id) => { writes++; target.projectId = id } },
+      adoption: { verifyReceipt: async () => true, privacyGuard: () => () => true, busyReason: () => null, setReplacing: () => {}, setProjectId: async (_id, id) => { writes++; target.projectId = id } },
     })
     target.isPrivate = true
     await expect(controller.adoptRecoveredOrchestrator(WS, root, p.slug, 'lost', target.id)).rejects.toThrow()
@@ -77,13 +77,25 @@ describe('ProjectOrchestration', () => {
     expect(writes).toBe(0)
   })
 
+  it('refuses a forged recovery header without a receipt', async () => {
+    const p = project('Atlas', { mode: 'orchestration', orchestratorSessionId: 'lost' })
+    const target: OrchestrationSessionLike = { id: 'recovered', workspaceId: WS, recoveredFrom: { sessionId: 'lost' } }
+    sessions.set(target.id, target)
+    const controller = new ProjectOrchestration({
+      getSession: id => sessions.get(id), createSession: async () => ({ id: 'unused' }), setOrchestratorName: () => {},
+      adoption: { verifyReceipt: async () => false, privacyGuard: () => () => true, busyReason: () => null, setReplacing: () => {}, setProjectId: async () => { throw new Error('unexpected write') } },
+    })
+    await expect(controller.adoptRecoveredOrchestrator(WS, root, p.slug, 'lost', target.id)).rejects.toThrow('not eligible')
+    expect(loadProject(root, p.slug)!.config.orchestratorSessionId).toBe('lost')
+  })
+
   it('rolls back staging when the project changes during the durable write', async () => {
     const p = project('Atlas', { mode: 'orchestration', orchestratorSessionId: 'lost' })
     const target: OrchestrationSessionLike = { id: 'recovered', workspaceId: WS, recoveredFrom: { sessionId: 'lost' } }
     sessions.set(target.id, target)
     const controller = new ProjectOrchestration({
       getSession: id => sessions.get(id), createSession: async () => ({ id: 'unused' }), setOrchestratorName: () => {},
-      adoption: { busyReason: () => null, setReplacing: () => {}, setProjectId: async (_id, id) => { target.projectId = id; if (id) updateProject(root, p.slug, { mode: 'standard' }) } },
+      adoption: { verifyReceipt: async () => true, privacyGuard: () => () => true, busyReason: () => null, setReplacing: () => {}, setProjectId: async (_id, id) => { target.projectId = id; if (id) updateProject(root, p.slug, { mode: 'standard' }) } },
     })
     await expect(controller.adoptRecoveredOrchestrator(WS, root, p.slug, 'lost', target.id)).rejects.toThrow()
     expect(target.projectId).toBeUndefined()
@@ -95,7 +107,7 @@ describe('ProjectOrchestration', () => {
     sessions.set('recovered', { id: 'recovered', workspaceId: WS, recoveredFrom: { sessionId: 'lost' } })
     const controller = new ProjectOrchestration({
       getSession: id => sessions.get(id), createSession: async () => ({ id: 'unused' }), setOrchestratorName: () => {},
-      adoption: { busyReason: () => null, setReplacing: () => {}, setProjectId: async () => { throw new Error('disk failure') } },
+      adoption: { verifyReceipt: async () => true, privacyGuard: () => () => true, busyReason: () => null, setReplacing: () => {}, setProjectId: async () => { throw new Error('disk failure') } },
     })
     await expect(controller.adoptRecoveredOrchestrator(WS, root, p.slug, 'lost', 'recovered')).rejects.toThrow('disk failure')
     expect(loadProject(root, p.slug)!.config.orchestratorSessionId).toBe('lost')

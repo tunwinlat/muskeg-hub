@@ -86,6 +86,8 @@ export interface OrchestrationHost {
   skippedOrchestratorName?(sessionId: string, keptName: string, fixedName: string): void
   /** What replacing an orchestrator needs from the session store (`replaceOrchestrator`). Absent in hosts that don't support it. */
   adoption?: {
+    verifyReceipt(root: string, originalId: string, targetId: string): Promise<boolean>
+    privacyGuard(workspaceId: string, root: string, originalId: string, targetId: string): () => boolean
     busyReason(sessionId: string): string | null
     setProjectId(sessionId: string, projectId: string | undefined): Promise<void>
     setReplacing(sessionId: string, on: boolean): void
@@ -371,12 +373,15 @@ export class ProjectOrchestration {
         if (busy) throw new OrchestrationError(busy)
         return { current, target }
       }
+      const privacyGuard = host.privacyGuard(workspaceId, root, expectedOriginalId, targetId)
+      if (!await host.verifyReceipt(root, expectedOriginalId, targetId) || !privacyGuard()) throw new OrchestrationError('The recovered chat is not eligible for adoption.')
       const { current, target } = validate()
       const staged = target.projectId === current.id
       host.setReplacing(targetId, true)
       try {
         if (!staged) await host.setProjectId(targetId, current.id)
         try {
+          if (!await host.verifyReceipt(root, expectedOriginalId, targetId) || !privacyGuard()) throw new OrchestrationError('The recovered chat is not eligible for adoption.')
           const checked = validate()
           if (checked.target.projectId !== checked.current.id) throw new OrchestrationError('The recovered chat changed during adoption.')
           return updateProject(root, project.config.slug, { orchestratorSessionId: targetId })

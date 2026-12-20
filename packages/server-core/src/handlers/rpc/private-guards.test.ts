@@ -52,7 +52,7 @@ function harness(getMetadata = async () => ({ width: 8, height: 8 }), processIma
     async listSdkRecovery(workspaceId: string, allowed: () => boolean) { return allowed() ? [{ id: workspaceId }] : [] },
     async getSdkRecoveryStatus(workspaceId: string, id: string, allowed: () => boolean) { return allowed() ? { outcome: 'eligible', canAdopt: workspaceId === 'ws' && id === 'pub' } : { outcome: 'unavailable' } },
     async previewSdkRecovery(workspaceId: string, id: string, allowed: () => boolean) { if (!allowed()) throw new Error('Recovery is unavailable'); return { workspaceId, id } },
-    async recoverSdkSession(workspaceId: string, id: string, allowed: () => boolean) { if (!allowed()) throw new Error('Recovery is unavailable'); return { sessionId: workspaceId + id } },
+    async recoverSdkSession(workspaceId: string, id: string, allowed: () => boolean) { if (!allowed()) throw new Error('Recovery is unavailable'); return { sessionId: workspaceId + id, canAdopt: false } },
     async waitForSessionsLoaded() {},
     async waitForInit() {},
     getSessions: (workspaceId?: string) => [...sessions.values()].filter(s => !workspaceId || s.workspaceId === workspaceId).map(s => ({ ...s })),

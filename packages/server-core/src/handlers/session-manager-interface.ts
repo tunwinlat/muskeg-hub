@@ -66,7 +66,7 @@ export interface ISessionManager {
   listSdkRecovery(workspaceId: string, canReadPrivate: () => boolean): Promise<{ id: string }[]>
   getSdkRecoveryStatus(workspaceId: string, id: string, canReadPrivate: () => boolean): Promise<{ outcome: 'eligible'; canAdopt: boolean } | { outcome: 'unsupported-backend' | 'unavailable' }>
   previewSdkRecovery(workspaceId: string, id: string, canReadPrivate: () => boolean): Promise<{ messageCount: number; lastActivity: number | null; incompleteTail: boolean }>
-  recoverSdkSession(workspaceId: string, id: string, canReadPrivate: () => boolean): Promise<{ sessionId: string }>
+  recoverSdkSession(workspaceId: string, id: string, canReadPrivate: () => boolean): Promise<{ sessionId: string; canAdopt: boolean }>
   getSessions(workspaceId?: string): Session[]
   getSession(sessionId: string): Promise<Session | null>
   /** Creates a session and (unless `internal.emitCreatedEvent === false`) announces it to the

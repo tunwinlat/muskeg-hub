@@ -165,7 +165,7 @@ import { canInspectSession } from './session-access'
 import { loadProjectById, loadWorkspaceProjects, type LoadedProject } from '@craft-agent/shared/projects'
 import { currentProtectedReadPaths } from '@craft-agent/shared/agent/core/current-protected-paths'
 import { resolveConfigDir } from '@craft-agent/shared/config/paths'
-import { readRecoveryOwnership, readRecoveryOwnershipStrict, writeRecoveryOwnership } from './sdk-recovery-ownership.ts'
+import { readRecoveryOwnership, readRecoveryOwnershipStrict, writeRecoveryOwnership, writeRecoveryReceipt, hasRecoveryReceipt } from './sdk-recovery-ownership.ts'
 import { homedir as osHomedir } from 'node:os'
 import { runGit } from '../services/git'
 import { addTurnUsage, branchStartTotals, type BranchParent } from './turn-usage'
@@ -1524,6 +1524,15 @@ export class SessionManager implements ISessionManager {
     skippedOrchestratorName: (sessionId, keptName, fixedName) =>
       sessionLog.info(`[orchestrator] Session ${sessionId} keeps its name "${keptName}" (fixed name would be "${fixedName}"): not a name the app gave`),
     adoption: {
+      verifyReceipt: async (root, originalId, targetId) => {
+        const ownership = await readRecoveryOwnership(root, originalId)
+        return !!ownership && !ownership.isPrivate && await hasRecoveryReceipt(root, originalId, targetId)
+      },
+      privacyGuard: (workspaceId, root, originalId, targetId) => {
+        const originalRevision = this.recoveryPrivacyRevisions.get(originalId) ?? 0
+        const targetRevision = this.recoveryPrivacyRevisions.get(targetId) ?? 0
+        return () => getWorkspaceByNameOrId(workspaceId)?.rootPath === root && !this.recoveryPrivacyInFlight.has(originalId) && !this.recoveryPrivacyInFlight.has(targetId) && (this.recoveryPrivacyRevisions.get(originalId) ?? 0) === originalRevision && (this.recoveryPrivacyRevisions.get(targetId) ?? 0) === targetRevision
+      },
       busyReason: id => this.orchestratorBusyReason(id),
       setReplacing: (id, on) => { if (on) this.replacingOrchestrators.add(id); else this.replacingOrchestrators.delete(id) },
       setProjectId: async (id, projectId) => {
@@ -13495,13 +13504,23 @@ export class SessionManager implements ISessionManager {
       },
       onPublished: config => { this.sessions.set(config.id, managed!) },
     })
+    let canAdopt = false
+    if (!result.candidate.isPrivate) {
+      try {
+        result.guard()
+        await writeRecoveryReceipt(result.workspace.rootPath, id, config.id, result.guard)
+        result.guard()
+        canAdopt = await hasRecoveryReceipt(result.workspace.rootPath, id, config.id)
+        result.guard()
+      } catch { canAdopt = false }
+    }
     setPermissionMode(config.id, managed!.permissionMode ?? 'ask', { changedBy: 'restore' })
     this.automationSystems.get(result.workspace.rootPath)?.setInitialSessionMetadata(config.id, {
       permissionMode: config.permissionMode, labels: config.labels, isFlagged: config.isFlagged,
       sessionStatus: config.sessionStatus, sessionName: managed!.name,
     })
     this.notifySessionCreated(result.workspace.id, config.id)
-    return { sessionId: config.id }
+    return { sessionId: config.id, canAdopt }
   }
 
   async importSession(

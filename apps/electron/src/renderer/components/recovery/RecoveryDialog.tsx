@@ -61,7 +61,7 @@ export function RecoveryDialog({ sourceId, project, copy, onClose, onRecovered }
     try {
       const result = await window.electronAPI.recoverSdkSession(sourceId)
       if (!mountedRef.current) return
-      if (project?.canAdopt) setRecoveredId(result.sessionId)
+      if (project?.canAdopt && result.canAdopt) setRecoveredId(result.sessionId)
       else onRecovered(result.sessionId)
     } catch {
       setError(true)

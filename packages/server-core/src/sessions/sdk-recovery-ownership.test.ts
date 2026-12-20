@@ -2,7 +2,7 @@ import { describe, expect, it } from 'bun:test'
 import { mkdir, mkdtemp, writeFile, symlink, link, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { ownershipKey, readRecoveryOwnership, writeRecoveryOwnership } from './sdk-recovery-ownership.ts'
+import { ownershipKey, readRecoveryOwnership, writeRecoveryOwnership, writeRecoveryReceipt, hasRecoveryReceipt } from './sdk-recovery-ownership.ts'
 
 describe('recovery ownership', () => {
   it('writes durable bindings, preserves privacy, and refuses conflicts under concurrency', async () => {
@@ -62,4 +62,27 @@ describe('recovery ownership', () => {
       else process.env.CRAFT_CONFIG_DIR = previous
     }
   })
+})
+
+it('accepts only the exact server recovery receipt and refuses a failed guard', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'receipt-'))
+  const root = join(base, 'workspace')
+  const other = join(base, 'other')
+  await mkdir(root)
+  await mkdir(other)
+  const previous = process.env.CRAFT_CONFIG_DIR
+  process.env.CRAFT_CONFIG_DIR = join(base, 'config')
+  try {
+    expect(await hasRecoveryReceipt(root, 'old', 'new')).toBe(false)
+    await expect(writeRecoveryReceipt(root, 'old', 'new', () => { throw new Error('privacy changed') })).rejects.toThrow()
+    expect(await hasRecoveryReceipt(root, 'old', 'new')).toBe(false)
+    await writeRecoveryReceipt(root, 'old', 'new', () => {})
+    expect(await hasRecoveryReceipt(root, 'old', 'new')).toBe(true)
+    expect(await hasRecoveryReceipt(root, 'other', 'new')).toBe(false)
+    expect(await hasRecoveryReceipt(other, 'old', 'new')).toBe(false)
+    expect(await hasRecoveryReceipt(root, 'old', 'other')).toBe(false)
+  } finally {
+    if (previous === undefined) delete process.env.CRAFT_CONFIG_DIR
+    else process.env.CRAFT_CONFIG_DIR = previous
+  }
 })

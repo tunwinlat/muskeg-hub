@@ -254,7 +254,7 @@ export interface ElectronAPI {
   listSdkRecovery(): Promise<{ id: string }[]>
   getSdkRecoveryStatus(id: string): Promise<{ outcome: 'eligible'; canAdopt: boolean } | { outcome: 'unsupported-backend' | 'unavailable' }>
   previewSdkRecovery(id: string): Promise<{ messageCount: number; lastActivity: number | null; incompleteTail: boolean }>
-  recoverSdkSession(id: string): Promise<{ sessionId: string }>
+  recoverSdkSession(id: string): Promise<{ sessionId: string; canAdopt: boolean }>
   getUnreadSummary(): Promise<UnreadSummary>
   /** Plan usage of the session's provider account (Claude/Codex), or null. */
   /** `allowSpawn`: an explicit request (popover open) may start a short-lived Codex reader when no recent snapshot exists. */
