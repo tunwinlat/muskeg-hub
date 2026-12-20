@@ -1,5 +1,5 @@
-import { readFile, writeFile, stat } from 'fs/promises'
-import { join } from 'path'
+import { readFile, writeFile, stat, realpath } from 'fs/promises'
+import { join, relative, resolve, isAbsolute, sep } from 'path'
 import { RPC_CHANNELS, type FileAttachment, type SendMessageOptions, type SessionEvent, type SessionSearchOptions } from '@craft-agent/shared/protocol'
 import type { StoredAttachment } from '@craft-agent/core/types'
 import { getWorkspaceByNameOrId } from '@craft-agent/shared/config'
@@ -7,16 +7,21 @@ import { isTaskPrivate } from '@craft-agent/shared/tasks'
 import { perf } from '@craft-agent/shared/utils'
 import { isValidThinkingLevel, THINKING_LEVEL_IDS } from '@craft-agent/shared/agent/thinking-levels'
 import { isPermissionMode, PERMISSION_MODE_ORDER } from '@craft-agent/shared/agent/modes'
+import { validateSessionId } from '@craft-agent/shared/sessions'
 
 const VALID_THINKING_LEVELS_LIST = THINKING_LEVEL_IDS.map(id => `'${id}'`).join(', ')
 import { pushTyped, type RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handler-deps'
 import { claimPublicUploads } from './public-attachments'
+import { renderFilePreview } from './files'
+import { withValidatedFile } from '../file-access'
 import { setTransferableHandler } from './transfer'
 import { projectMoveDestination, projectMoveSelection, projectRestoreStates } from '../../sessions/project-move'
 import {
   assertCanSeeSession,
+  assertPathReadable,
   canSeeSession,
+  isPrivateLockedError,
   privateUnlocks as defaultPrivateUnlocks,
   sessionForViewer,
   sessionsLoaded,
@@ -85,7 +90,7 @@ export function cleanupSessionFileWatchForClient(clientId: string): void {
 // Recursive directory scanner for session files
 // Filters out internal files (session.jsonl) and hidden files (. prefix)
 // Returns only non-empty directories
-async function scanSessionDirectory(dirPath: string): Promise<import('@craft-agent/shared/protocol').SessionFile[]> {
+async function scanSessionDirectory(dirPath: string, rootPath = dirPath): Promise<import('@craft-agent/shared/protocol').SessionFile[]> {
   const { readdir, stat } = await import('fs/promises')
   const entries = await readdir(dirPath, { withFileTypes: true })
   const files: import('@craft-agent/shared/protocol').SessionFile[] = []
@@ -98,11 +103,12 @@ async function scanSessionDirectory(dirPath: string): Promise<import('@craft-age
 
     if (entry.isDirectory()) {
       // Recursively scan subdirectory
-      const children = await scanSessionDirectory(fullPath)
+      const children = await scanSessionDirectory(fullPath, rootPath)
       // Only include non-empty directories
       if (children.length > 0) {
         files.push({
           name: entry.name,
+          relativePath: relative(rootPath, fullPath).split(sep).join('/'),
           path: fullPath,
           type: 'directory',
           children,
@@ -112,6 +118,7 @@ async function scanSessionDirectory(dirPath: string): Promise<import('@craft-age
       const stats = await stat(fullPath)
       files.push({
         name: entry.name,
+        relativePath: relative(rootPath, fullPath).split(sep).join('/'),
         path: fullPath,
         type: 'file',
         size: stats.size,
@@ -150,6 +157,7 @@ export const HANDLED_CHANNELS = [
   RPC_CHANNELS.sessions.GET_PERMISSION_MODE_STATE,
   RPC_CHANNELS.sessions.SEARCH_CONTENT,
   RPC_CHANNELS.sessions.GET_FILES,
+  RPC_CHANNELS.sessions.READ_FILE_PREVIEW,
   RPC_CHANNELS.sessions.GET_NOTES,
   RPC_CHANNELS.sessions.SET_NOTES,
   RPC_CHANNELS.sessions.WATCH_FILES,
@@ -664,6 +672,48 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
     } catch (error) {
       log.error('Failed to get session files:', error)
       return []
+    }
+  })
+
+  server.handle(RPC_CHANNELS.sessions.READ_FILE_PREVIEW, async (ctx, sessionId: string, relativePath: string, maxSize = 64) => {
+    const missing = () => new Error('File not found')
+    const workspaceId = ctx.workspaceId ?? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
+    const authorizeSession = () => {
+      const session = sessionManager.getSessionSnapshot(sessionId)
+      if (!session || !workspaceId || session.workspaceId !== workspaceId) throw missing()
+      assertCanSeeSession(ctx, session, privateUnlocks)
+    }
+    authorizeSession()
+    if (typeof relativePath !== 'string' || !relativePath || isAbsolute(relativePath) || relativePath.includes('\\') || /^[a-zA-Z]:/.test(relativePath) || relativePath.split(/[\\/]/).some(part => !part || part === '.' || part === '..' || part.startsWith('.') || part === 'session.jsonl')) throw missing()
+    const sessionPath = sessionManager.getSessionPath(sessionId)
+    if (!sessionPath) throw missing()
+    try {
+      validateSessionId(sessionId)
+      const workspace = getWorkspaceByNameOrId(workspaceId!)
+      if (!workspace || workspace.id !== workspaceId) throw missing()
+      const sessionsPath = join(workspace.rootPath, 'sessions')
+      if (resolve(sessionPath) !== resolve(sessionsPath, sessionId)) throw missing()
+      const workspaceRoot = await realpath(workspace.rootPath)
+      const sessionsRoot = await realpath(sessionsPath)
+      if (sessionsRoot !== join(workspaceRoot, 'sessions')) throw missing()
+      const root = await realpath(sessionPath)
+      if (root !== join(sessionsRoot, sessionId)) throw missing()
+      const size = Number.isFinite(maxSize) ? Math.max(16, Math.min(256, Math.floor(maxSize))) : 64
+      const { preview, path } = await withValidatedFile(join(root, relativePath), [root], async file => {
+        if (file.stats.nlink > 1) throw missing()
+        const preview = await renderFilePreview(file, size, platform.imageProcessor)
+        return { preview, path: file.path }
+      }, async target => {
+        const rel = relative(root, target)
+        if (!rel || rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel) || rel.split(sep).some(part => part.startsWith('.') || part === 'session.jsonl')) throw missing()
+        await assertPathReadable(ctx, target, sessionManager, privateUnlocks)
+      })
+      await assertPathReadable(ctx, path, sessionManager, privateUnlocks)
+      authorizeSession()
+      return preview
+    } catch (error) {
+      if (isPrivateLockedError(error)) throw error
+      throw missing()
     }
   })
 

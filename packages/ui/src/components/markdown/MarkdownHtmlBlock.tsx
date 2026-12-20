@@ -25,7 +25,9 @@
  *
  * Security: iframe uses `sandbox` attribute without `allow-scripts`,
  * blocking all JavaScript execution. `allow-same-origin` is included
- * so CSS and images resolve correctly.
+ * so CSS and images resolve correctly. The document gets its own CSP
+ * (`prepareHtmlPreviewDocument`): images only from `data:` and `https:`,
+ * never `file:` or the app's own origin (#176).
  */
 
 import * as React from 'react'
@@ -33,6 +35,7 @@ import { Globe, Maximize2 } from 'lucide-react'
 import { cn } from '../../lib/utils'
 import { CodeBlock } from './CodeBlock'
 import { HTMLPreviewOverlay } from '../overlay/HTMLPreviewOverlay'
+import { prepareHtmlPreviewDocument } from './html-preview-document'
 import {
   PreviewBlockAction,
   PreviewBlockError,
@@ -72,25 +75,6 @@ class HtmlBlockErrorBoundary extends React.Component<
     if (this.state.hasError) return this.props.fallback
     return this.props.children
   }
-}
-
-// ── HTML preprocessing ───────────────────────────────────────────────────────
-
-/**
- * Inject `<base target="_top">` into HTML so link clicks navigate the top frame
- * instead of the iframe. Combined with `allow-top-navigation-by-user-activation`
- * in the sandbox, this lets Electron's `will-navigate` handler intercept the
- * navigation and open the URL in the system browser.
- */
-function injectBaseTarget(html: string): string {
-  if (/<base\s/i.test(html)) return html
-  if (/<head[^>]*>/i.test(html)) {
-    return html.replace(/(<head[^>]*>)/i, '$1<base target="_top">')
-  }
-  if (/<html[^>]*>/i.test(html)) {
-    return html.replace(/(<html[^>]*>)/i, '$1<head><base target="_top"></head>')
-  }
-  return `<head><base target="_top"></head>${html}`
 }
 
 // ── Main component ───────────────────────────────────────────────────────────
@@ -162,7 +146,7 @@ export function MarkdownHtmlBlock({ code, className }: MarkdownHtmlBlockProps) {
   const processedCache = React.useMemo(() => {
     const result: Record<string, string> = {}
     for (const [src, html] of Object.entries(contentCache)) {
-      result[src] = injectBaseTarget(html)
+      result[src] = prepareHtmlPreviewDocument(html)
     }
     return result
   }, [contentCache])

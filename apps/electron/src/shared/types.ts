@@ -571,6 +571,11 @@ export interface ElectronAPI {
 
   // Session Info Panel
   getSessionFiles(sessionId: string): Promise<SessionFile[]>
+  /**
+   * Small PNG preview (data URL) of a file inside the session's own folder, by its `relativePath` from
+   * `getSessionFiles`. The server checks the session's Private lock on this connection (#176).
+   */
+  readSessionFilePreview(sessionId: string, relativePath: string, maxSize?: number): Promise<string>
   getSessionNotes(sessionId: string): Promise<string>
   setSessionNotes(sessionId: string, content: string): Promise<void>
   watchSessionFiles(sessionId: string): Promise<void>

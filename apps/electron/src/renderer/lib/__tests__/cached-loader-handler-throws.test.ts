@@ -11,8 +11,12 @@ describe('PRIVATE_LOCKED handler robustness', () => {
       onPrivateLocked: () => { throw new Error('handler bug') },
     })
     const x = loader.load('x').catch(() => 'rejected')
-    const y = loader.load('y')
+    // y was queued before the refusal, so the refusal's clear() discards it (#176); it must still settle.
+    const y = loader.load('y').catch((e: Error) => e.message)
     await x
-    expect(await Promise.race([y, new Promise(r => setTimeout(() => r('STUCK'), 200))])).toBe('y')
+    expect(await Promise.race([y, new Promise(r => setTimeout(() => r('STUCK'), 200))])).toMatch(/^LOAD_DISCARDED/)
+    // ...and the slot is free for a load after the refusal.
+    const z = loader.load('z')
+    expect(await Promise.race([z, new Promise(r => setTimeout(() => r('STUCK'), 200))])).toBe('z')
   })
 })

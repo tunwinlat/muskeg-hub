@@ -13,7 +13,7 @@
 import type { ImagePreviewResult } from '@craft-agent/shared/protocol'
 import type { InlineImage } from '@craft-agent/ui'
 import { isPrivateLockedError } from '../atoms/private-sessions'
-import { createCachedLoader } from './cached-loader'
+import { createCachedLoader, isLoadDiscardedError } from './cached-loader'
 
 let privateLockedHandler: (() => void) | null = null
 
@@ -36,17 +36,28 @@ export const fileDataUrlLoader = createCachedLoader(
 
 const PREVIEW_KEY_SEPARATOR = ':'
 
-/** `readFilePreviewDataUrl`: small server-resized preview (session files sidebar, web UI). */
-export const filePreviewDataUrlLoader = createCachedLoader(
+/** Longest side (px) of a session-file thumbnail in the session files sidebar. */
+export const SESSION_FILE_PREVIEW_SIZE = 64
+
+/**
+ * `readSessionFilePreview`: small server-rendered PNG of a file in a session's own folder (session
+ * files sidebar, desktop and web). Addressed by session id and folder-relative path, so the server
+ * scopes the read to that session and checks its Private lock on this connection (#176).
+ */
+export const sessionFilePreviewLoader = createCachedLoader(
   (key) => {
-    const at = key.indexOf(PREVIEW_KEY_SEPARATOR)
-    return window.electronAPI.readFilePreviewDataUrl(key.slice(at + 1), Number(key.slice(0, at)))
+    const [sessionId, relativePath, maxSize] = JSON.parse(key) as [string, string, number]
+    return window.electronAPI.readSessionFilePreview(sessionId, relativePath, maxSize)
   },
   { onPrivateLocked: () => privateLockedHandler?.(), concurrency: 4 },
 )
 
-export function loadFilePreviewDataUrl(path: string, maxSize: number): Promise<string> {
-  return filePreviewDataUrlLoader.load(`${maxSize}${PREVIEW_KEY_SEPARATOR}${path}`)
+export function loadSessionFilePreview(
+  sessionId: string,
+  relativePath: string,
+  maxSize: number = SESSION_FILE_PREVIEW_SIZE,
+): Promise<string> {
+  return sessionFilePreviewLoader.load(JSON.stringify([sessionId, relativePath, maxSize]))
 }
 
 /** Default longest side (px) of an inline transcript image preview. */
@@ -92,8 +103,8 @@ export function isImageTooLargeError(error: unknown): boolean {
  * file for everything else (SVG, GIF, TIFF, ICO and other types outside the raster allowlist never
  * go through the preview channel). If the preview cannot be had (an older server without the
  * channel, an image the server cannot decode, a malformed reply) the full-size path is used
- * instead, so an image never fails to show just because the preview did. Two refusals are not
- * retried: `PRIVATE_LOCKED` (the loader already reported it, and the full-size read would be
+ * instead, so an image never fails to show just because the preview did. A preview discarded by
+ * a Private lock (`LOAD_DISCARDED`) is not retried either. Two refusals are not retried: `PRIVATE_LOCKED` (the loader already reported it, and the full-size read would be
  * refused the same way) and `IMAGE_TOO_LARGE` (the full-size read would hand the renderer the
  * very image the server declined to decode; the result is a `tooLarge` placeholder instead).
  */
@@ -110,6 +121,8 @@ export async function loadInlineImage(path: string): Promise<InlineImage> {
       return { dataUrl: preview.dataUrl, ratio, isPreview: true }
     } catch (error) {
       if (isPrivateLockedError(error)) throw error
+      // Private locked while the preview was pending: don't go and fetch the full-size image instead.
+      if (isLoadDiscardedError(error)) throw error
       if (isImageTooLargeError(error)) return { dataUrl: '', isPreview: true, tooLarge: true }
     }
   }
@@ -119,6 +132,6 @@ export async function loadInlineImage(path: string): Promise<InlineImage> {
 /** Drop every cached image (Private locked: its images must not stay in memory). */
 export function clearFileLoaderCaches(): void {
   fileDataUrlLoader.clear()
-  filePreviewDataUrlLoader.clear()
+  sessionFilePreviewLoader.clear()
   imagePreviewLoader.clear()
 }

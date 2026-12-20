@@ -3,7 +3,8 @@ import {
   clearFileLoaderCaches,
   fileDataUrlLoader,
   isPreviewableRaster,
-  loadFilePreviewDataUrl,
+  loadSessionFilePreview,
+  SESSION_FILE_PREVIEW_SIZE,
   loadImagePreview,
   isImageTooLargeError,
   loadInlineImage,
@@ -38,10 +39,10 @@ describe('file-loaders', () => {
           if (failWith) throw failWith
           return `data:full:${path}`
         },
-        readFilePreviewDataUrl: async (path: string, size: number) => {
-          calls.push(`preview:${size}:${path}`)
+        readSessionFilePreview: async (sessionId: string, relativePath: string, size: number) => {
+          calls.push(`session:${size}:${sessionId}:${relativePath}`)
           if (failWith) throw failWith
-          return `data:preview:${size}:${path}`
+          return `data:session:${size}:${sessionId}:${relativePath}`
         },
       },
     }
@@ -53,24 +54,46 @@ describe('file-loaders', () => {
     delete g.window
   })
 
-  it('caches full-size reads and keeps preview sizes apart', async () => {
+  it('caches full-size reads and session-file previews, keeping sessions and sizes apart', async () => {
     expect(await fileDataUrlLoader.load('/s/a.png')).toBe('data:full:/s/a.png')
     await fileDataUrlLoader.load('/s/a.png')
-    expect(await loadFilePreviewDataUrl('/s/a.png', 64)).toBe('data:preview:64:/s/a.png')
-    expect(await loadFilePreviewDataUrl('/s/a.png', 128)).toBe('data:preview:128:/s/a.png')
-    await loadFilePreviewDataUrl('/s/a.png', 64)
-    expect(calls).toEqual(['full:/s/a.png', 'preview:64:/s/a.png', 'preview:128:/s/a.png'])
+    expect(await loadSessionFilePreview('s1', 'a.png')).toBe('data:session:64:s1:a.png')
+    expect(await loadSessionFilePreview('s1', 'a.png', 128)).toBe('data:session:128:s1:a.png')
+    expect(await loadSessionFilePreview('s2', 'a.png')).toBe('data:session:64:s2:a.png')
+    await loadSessionFilePreview('s1', 'a.png', 64)
+    expect(calls).toEqual(['full:/s/a.png', 'session:64:s1:a.png', 'session:128:s1:a.png', 'session:64:s2:a.png'])
+    expect(SESSION_FILE_PREVIEW_SIZE).toBe(64)
   })
 
-  it('handles preview paths that contain the key separator', async () => {
-    expect(await loadFilePreviewDataUrl('C:\\s\\a:b.png', 64)).toBe('data:preview:64:C:\\s\\a:b.png')
+  it('passes session ids and relative paths with separators through unchanged', async () => {
+    expect(await loadSessionFilePreview('s:1', 'dir/a:b "c".png', 64)).toBe('data:session:64:s:1:dir/a:b "c".png')
+    expect(calls).toEqual(['session:64:s:1:dir/a:b "c".png'])
   })
 
   it('reports PRIVATE_LOCKED from either loader and keeps the error for the caller', async () => {
     failWith = locked()
     await expect(fileDataUrlLoader.load('/s/a.png')).rejects.toThrow('PRIVATE_LOCKED')
-    await expect(loadFilePreviewDataUrl('/s/b.png', 64)).rejects.toThrow('PRIVATE_LOCKED')
+    await expect(loadSessionFilePreview('s1', 'b.png', 64)).rejects.toThrow('PRIVATE_LOCKED')
     expect(reported).toBe(2)
+  })
+
+  it('clearFileLoaderCaches drops cached session-file previews and discards ones in flight (#176)', async () => {
+    await loadSessionFilePreview('s1', 'a.png')
+    let release!: () => void
+    const gate = new Promise<void>(r => { release = r })
+    const api = (g.window as { electronAPI: Record<string, unknown> }).electronAPI
+    const plain = api.readSessionFilePreview as (s: string, p: string, n: number) => Promise<string>
+    api.readSessionFilePreview = async (s: string, p: string, n: number) => { await gate; return plain(s, p, n) }
+    const pending = loadSessionFilePreview('s1', 'b.png')
+    clearFileLoaderCaches() // Private locked while b was on the wire
+    release()
+    await expect(pending).rejects.toThrow('LOAD_DISCARDED')
+    api.readSessionFilePreview = plain
+    calls.length = 0
+    await loadSessionFilePreview('s1', 'a.png')
+    await loadSessionFilePreview('s1', 'b.png')
+    expect(calls).toEqual(['session:64:s1:a.png', 'session:64:s1:b.png'])
+    expect(reported).toBe(0)
   })
 
   it('does not report other failures', async () => {
@@ -193,6 +216,19 @@ describe('file-loaders', () => {
       clearFileLoaderCaches()
       await loadInlineImage('/s/shot.png')
       expect(calls).toEqual(['inline:720:/s/shot.png', 'inline:720:/s/shot.png'])
+    })
+
+    it('a preview discarded by a Private lock is not retried as a full-size read', async () => {
+      let release!: () => void
+      const gate = new Promise<void>(r => { release = r })
+      const api = (g.window as { electronAPI: Record<string, unknown> }).electronAPI
+      const plain = api.readImagePreview as (p: string, n: number) => Promise<unknown>
+      api.readImagePreview = async (p: string, n: number) => { await gate; return plain(p, n) }
+      const pending = loadInlineImage('/s/shot.png')
+      clearFileLoaderCaches()
+      release()
+      await expect(pending).rejects.toThrow('LOAD_DISCARDED')
+      expect(calls).toEqual(['inline:720:/s/shot.png'])
     })
 
     it('a lock refusal from the preview loader clears the cached previews', async () => {

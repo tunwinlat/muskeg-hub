@@ -2,7 +2,8 @@
  * HTMLPreviewOverlay - Fullscreen overlay for viewing rendered HTML content.
  *
  * Uses PreviewOverlay as the base for consistent modal/fullscreen behavior.
- * Renders HTML in a sandboxed iframe (no script execution).
+ * Renders HTML in a sandboxed iframe (no script execution) with its own CSP
+ * (`prepareHtmlPreviewDocument`: no `file:` or app-origin images, #176).
  * Links open in the system browser via Electron's will-navigate handler.
  *
  * Supports multiple items with arrow navigation in the header.
@@ -16,21 +17,7 @@ import { Globe } from 'lucide-react'
 import { PreviewOverlay } from './PreviewOverlay'
 import { CopyButton } from './CopyButton'
 import { ItemNavigator } from './ItemNavigator'
-
-/**
- * Inject `<base target="_top">` so link clicks navigate the top frame,
- * which Electron's will-navigate handler intercepts → system browser.
- */
-function injectBaseTarget(html: string): string {
-  if (/<base\s/i.test(html)) return html
-  if (/<head[^>]*>/i.test(html)) {
-    return html.replace(/(<head[^>]*>)/i, '$1<base target="_top">')
-  }
-  if (/<html[^>]*>/i.test(html)) {
-    return html.replace(/(<html[^>]*>)/i, '$1<head><base target="_top"></head>')
-  }
-  return `<head><base target="_top"></head>${html}`
-}
+import { prepareHtmlPreviewDocument } from '../markdown/html-preview-document'
 
 interface PreviewItem {
   src: string
@@ -131,7 +118,7 @@ export function HTMLPreviewOverlay({
 
   // Preprocess active HTML
   const processedHtml = React.useMemo(
-    () => activeContent ? injectBaseTarget(activeContent) : null,
+    () => activeContent ? prepareHtmlPreviewDocument(activeContent) : null,
     [activeContent]
   )
 

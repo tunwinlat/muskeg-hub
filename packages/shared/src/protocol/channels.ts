@@ -51,6 +51,8 @@ export const RPC_CHANNELS = {
     GET_MODEL: 'session:getModel',
     SET_MODEL: 'session:setModel',
     GET_FILES: 'sessions:getFiles',
+    /** Small PNG preview of a file inside the session's own folder: (sessionId, relativePath, maxSize). Guarded per connection (#176). */
+    READ_FILE_PREVIEW: 'sessions:readFilePreview',
     GET_NOTES: 'sessions:getNotes',
     SET_NOTES: 'sessions:setNotes',
     WATCH_FILES: 'sessions:watchFiles',
