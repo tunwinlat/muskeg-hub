@@ -18,6 +18,7 @@
     "./agent/modes": "./src/agent/mode-types.ts",
     "./agent/mode-types": "./src/agent/mode-types.ts",
     "./agent/thinking-levels": "./src/agent/thinking-levels.ts",
+    "./agent/core/protected-paths": "./src/agent/core/protected-paths.ts",
     "./agent/core/verified-read": "./src/agent/core/verified-read.ts",
     "./agent/provider-usage": "./src/agent/provider-usage.ts",
     "./media": "./src/media/index.ts",

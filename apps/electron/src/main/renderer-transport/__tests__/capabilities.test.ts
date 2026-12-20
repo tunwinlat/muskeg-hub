@@ -8,12 +8,16 @@ import {
   CLIENT_SHOW_IN_FOLDER,
 } from '@craft-agent/server-core/transport'
 import { createHash } from 'node:crypto'
+import { mkdtempSync, writeFileSync, symlinkSync, realpathSync, mkdirSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { remoteBrowserScope } from '../../../shared/remote-browser'
 import {
   LINK_DECLINE_COOLDOWN_MS,
   LINK_DECLINE_WINDOW_MS,
   LINK_LOCKOUT_MS,
   registerBaseCapabilities,
+  registerLocalPathCapabilities,
   registerRemoteBrowserInvoke,
   registerRemoteBrowserAuthorization,
   type CapabilityDeps,
@@ -50,7 +54,7 @@ describe('base capabilities', () => {
   it('registers every capability a local client advertises, except the browser one', () => {
     const { client } = base()
     expect([...client.capabilities.keys()].sort()).toEqual([
-      CLIENT_CONFIRM_DIALOG, CLIENT_OPEN_EXTERNAL, CLIENT_OPEN_FILE_DIALOG, CLIENT_OPEN_PATH, CLIENT_SHOW_IN_FOLDER,
+      CLIENT_CONFIRM_DIALOG, CLIENT_OPEN_EXTERNAL, CLIENT_OPEN_FILE_DIALOG,
     ].sort())
   })
 
@@ -398,21 +402,6 @@ describe('base capabilities', () => {
     })
   })
 
-  it('openPath returns the OS error as { error }, and nothing when it opened', async () => {
-    const { d, call } = base()
-    expect(await call(CLIENT_OPEN_PATH, '/tmp/a.txt')).toEqual({ error: undefined })
-    ;(d.openPath as any).mockImplementationOnce(async () => 'Failed to open')
-    expect(await call(CLIENT_OPEN_PATH, '/tmp/missing')).toEqual({ error: 'Failed to open' })
-    await expect(call(CLIENT_OPEN_PATH, 5)).rejects.toThrow('Invalid path')
-  })
-
-  it('showItemInFolder validates its argument', async () => {
-    const { d, call } = base()
-    await call(CLIENT_SHOW_IN_FOLDER, '/tmp/a.txt')
-    expect(d.showItemInFolder).toHaveBeenCalledWith('/tmp/a.txt')
-    expect(() => call(CLIENT_SHOW_IN_FOLDER, null)).toThrow('Invalid path')
-  })
-
   it('shows dialogs against the owning window and returns their result', async () => {
     const { d, call } = base(deps(), 42)
     const spec = { title: 't', message: 'm', buttons: ['Yes', 'No'] }
@@ -482,5 +471,44 @@ describe('remote browser authorization', () => {
     const foreign = routedWith('connected')
     await foreign.handler('n', [owner('s1', 'b'.repeat(64))])
     expect(foreign.d.confirmRemoteBrowserAuthorization).not.toHaveBeenCalled()
+  })
+})
+
+
+describe('local path capabilities', () => {
+  it('validates real paths before calling the mocked shell', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'local-path-'))
+    const doc = join(root, 'document.txt')
+    const launcher = join(root, 'launcher.cmd')
+    const alias = join(root, 'alias.txt')
+    const sub = join(root, 'sub')
+    mkdirSync(sub)
+    writeFileSync(doc, 'document')
+    writeFileSync(launcher, 'inert')
+    const d = deps()
+    const client = new FakeClient()
+    registerLocalPathCapabilities(client, d)
+    const open = client.capabilities.get(CLIENT_OPEN_PATH)!
+    const show = client.capabilities.get(CLIENT_SHOW_IN_FOLDER)!
+    const canonical = realpathSync.native(doc)
+    expect(await open(join(sub, '..', 'document.txt'))).toEqual({ error: undefined })
+    expect(d.openPath).toHaveBeenCalledWith(canonical)
+    ;(d.openPath as any).mockImplementationOnce(async () => 'Failed to open')
+    expect(await open(doc)).toEqual({ error: 'Failed to open' })
+    await open(root)
+    await show(doc)
+    expect(d.showItemInFolder).toHaveBeenCalledWith(canonical)
+    await expect(open(launcher)).rejects.toThrow()
+    await expect(open(join(root, 'missing.exe'))).rejects.toThrow()
+    await expect(open('relative.txt')).rejects.toThrow()
+    await expect(show(null)).rejects.toThrow()
+    if (process.platform !== 'win32') {
+      symlinkSync(launcher, alias)
+      await expect(open(alias)).rejects.toThrow()
+    }
+    if (process.platform === 'win32') {
+      await expect(open(doc + ':stream')).rejects.toThrow()
+      await expect(open(doc + '.')).rejects.toThrow()
+    }
   })
 })

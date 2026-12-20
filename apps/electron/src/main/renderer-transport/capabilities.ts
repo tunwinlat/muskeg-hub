@@ -7,6 +7,11 @@
  * connection. Behaviour is unchanged, apart from the link guard noted on CLIENT_OPEN_EXTERNAL.
  */
 
+import { realpathSync } from 'node:fs'
+import { stat } from 'node:fs/promises'
+import { isAmbiguousWindowsReadPath, hasWindowsShortName } from '@craft-agent/shared/agent/core/protected-paths'
+import path from 'node:path'
+
 import {
   CLIENT_OPEN_EXTERNAL,
   CLIENT_OPEN_PATH,
@@ -223,21 +228,48 @@ export function registerBaseCapabilities(
     client.handleCapability(CLIENT_OPEN_EXTERNAL, (url: unknown) => openExternal(client, url))
   }
 
-  client.handleCapability(CLIENT_OPEN_PATH, async (path: unknown) => {
-    const error = await deps.openPath(requireString(path, 'path'))
-    return { error: error || undefined }
-  })
-
-  client.handleCapability(CLIENT_SHOW_IN_FOLDER, (path: unknown) => {
-    deps.showItemInFolder(requireString(path, 'path'))
-  })
-
   client.handleCapability(CLIENT_CONFIRM_DIALOG, async (spec: unknown) => {
     return await deps.showMessageBox(webContentsId, requireObject<ConfirmDialogSpec>(spec, 'dialog spec'))
   })
 
   client.handleCapability(CLIENT_OPEN_FILE_DIALOG, async (spec: unknown) => {
     return await deps.showOpenDialog(webContentsId, requireObject<FileDialogSpec>(spec, 'dialog spec'))
+  })
+}
+
+const LAUNCHER = /\.(?:exe|com|bat|cmd|ps1|psm1|psd1|vbs|vbe|js|jse|wsf|wsh|msi|msp|msc|scr|lnk|url|app|command|desktop|sh|bash|zsh|fish|run|py|pl|rb|jar|hta|cpl|reg|scf|workflow|action)(?:$|[\\/])/i
+
+async function checkedLocalPath(input: string, opening: boolean): Promise<string> {
+  if (!path.isAbsolute(input) || input.includes('\0') || /^[\\/]{2}/.test(input) ||
+      (process.platform === 'win32' && isAmbiguousWindowsReadPath(input))) {
+    throw new Error('Invalid local path')
+  }
+  if (opening && LAUNCHER.test(input)) throw new Error('Executable or launcher path is not allowed')
+  const canonical = realpathSync.native(input)
+  if (!path.isAbsolute(canonical) || /^[\\/]{2}/.test(canonical) ||
+      (process.platform === 'win32' && (isAmbiguousWindowsReadPath(canonical) || hasWindowsShortName(canonical)))) {
+    throw new Error('Invalid local path')
+  }
+  if (opening && LAUNCHER.test(canonical)) throw new Error('Executable or launcher path is not allowed')
+  if (opening) {
+    const info = await stat(canonical)
+    if (!info.isDirectory() && process.platform !== 'win32' && (info.mode & 0o111)) {
+      throw new Error('Executable or launcher path is not allowed')
+    }
+  }
+  return canonical
+}
+
+/** Only the embedded local connection may ask the desktop to operate on local paths. */
+export function registerLocalPathCapabilities(client: Pick<RpcClient, 'handleCapability'>, deps: CapabilityDeps): void {
+  client.handleCapability(CLIENT_OPEN_PATH, async (value: unknown) => {
+    const target = await checkedLocalPath(requireString(value, 'path'), true)
+    const error = await deps.openPath(target)
+    return { error: error || undefined }
+  })
+  client.handleCapability(CLIENT_SHOW_IN_FOLDER, async (value: unknown) => {
+    const target = await checkedLocalPath(requireString(value, 'path'), false)
+    deps.showItemInFolder(target)
   })
 }
 

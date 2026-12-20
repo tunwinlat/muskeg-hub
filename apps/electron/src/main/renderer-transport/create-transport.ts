@@ -9,19 +9,24 @@
  * Secrets (server tokens) are read here and stay here.
  */
 
-import { LOCAL_CLIENT_CAPABILITIES, CLIENT_BROWSER_INVOKE } from '@craft-agent/server-core/transport'
+import { LOCAL_CLIENT_CAPABILITIES, CLIENT_BROWSER_INVOKE, CLIENT_OPEN_PATH, CLIENT_SHOW_IN_FOLDER } from '@craft-agent/server-core/transport'
 import type { RemoteServerConfig } from '@craft-agent/core/types'
 import { WsRpcClient, type WsRpcClientOptions } from '../../transport/client'
 import { RoutedClient } from '../../transport/routed-client'
 import { AUTHORIZE_REMOTE_BROWSER } from '../../shared/remote-browser'
 import {
   registerBaseCapabilities,
+  registerLocalPathCapabilities,
   registerRemoteBrowserAuthorization,
   registerRemoteBrowserInvoke,
   type CapabilityDeps,
 } from './capabilities'
 import { endpointKey } from '../remote-tls/cert-trust'
 import type { TransportHandle } from './types'
+
+const REMOTE_CLIENT_CAPABILITIES = LOCAL_CLIENT_CAPABILITIES.filter(
+  capability => capability !== CLIENT_OPEN_PATH && capability !== CLIENT_SHOW_IN_FOLDER,
+)
 
 export interface CreateTransportDeps {
   /** Usually `process.env`. Read at call time, so a window opened later sees later changes. */
@@ -115,7 +120,7 @@ export function createTransport(webContentsId: number, deps: CreateTransportDeps
       webContentsId,
       autoReconnect: true,
       mode: 'remote',
-      clientCapabilities: [...LOCAL_CLIENT_CAPABILITIES],
+      clientCapabilities: [...REMOTE_CLIENT_CAPABILITIES],
       // Certificates are verified normally. A self-signed or private-CA server connects once the
       // user has confirmed its fingerprint (remote-tls/cert-trust.ts).
     })
@@ -161,7 +166,7 @@ export function createTransport(webContentsId: number, deps: CreateTransportDeps
       webContentsId,
       autoReconnect: true,
       mode: 'remote',
-      clientCapabilities: [...LOCAL_CLIENT_CAPABILITIES],
+      clientCapabilities: [...REMOTE_CLIENT_CAPABILITIES],
     })
     registerRemoteBrowserInvoke(initialWorkspaceClient, remoteConfig.url, remoteConfig.remoteWorkspaceId, deps.capabilities)
     initialWorkspaceClient.connect()
@@ -183,12 +188,13 @@ export function createTransport(webContentsId: number, deps: CreateTransportDeps
       webContentsId,
       autoReconnect: true,
       mode: 'remote',
-      clientCapabilities: [...LOCAL_CLIENT_CAPABILITIES],
+      clientCapabilities: [...REMOTE_CLIENT_CAPABILITIES],
     })
     registerRemoteBrowserInvoke(remoteClient, remoteServer.url, remoteServer.remoteWorkspaceId, deps.capabilities)
     return remoteClient
   })
 
+  registerLocalPathCapabilities(localClient, deps.capabilities)
   registerRemoteBrowserAuthorization(localClient, routedClient, webContentsId, deps.capabilities)
   // Registered on the routed client so a workspace swap carries them to the new client
   registerBaseCapabilities(routedClient, webContentsId, deps.capabilities)
