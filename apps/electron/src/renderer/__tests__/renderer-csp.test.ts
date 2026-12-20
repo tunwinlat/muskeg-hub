@@ -71,6 +71,41 @@ describe('production renderer CSP', () => {
   }
 })
 
+describe('no local-file image sources (#176)', () => {
+  // A locked window must not be able to show a private session's files: `file:` would load any image on
+  // disk at full size (the packaged renderer is itself served from file://), and `thumbnail:` was an
+  // unscoped main-process file reader. Session-file thumbnails go through the guarded server RPC instead.
+  for (const page of [...PROD_PAGES, 'playground.html']) {
+    describe(page, () => {
+      const policy = csp(read(page))
+
+      it('img-src allows neither file: nor thumbnail:', () => {
+        const img = directive(policy, 'img-src')
+        expect(img.length).toBeGreaterThan(0)
+        expect(img.filter(s => /^(file|thumbnail):/i.test(s))).toEqual([])
+      })
+
+      it('object-src (when present) does not allow file:', () => {
+        expect(directive(policy, 'object-src').filter(s => /^file:/i.test(s))).toEqual([])
+      })
+
+      it('no directive mentions the thumbnail: scheme', () => {
+        expect(policy).not.toMatch(/thumbnail:/i)
+      })
+
+      it('the dev transform does not add them back', () => {
+        const dev = csp(applyDevCsp(read(page)))
+        expect(directive(dev, 'img-src').filter(s => /^(file|thumbnail):/i.test(s))).toEqual([])
+        expect(directive(dev, 'object-src').filter(s => /^file:/i.test(s))).toEqual([])
+      })
+    })
+  }
+
+  it('index.html keeps \'self\' in img-src (bundled assets load from the packaged file:// origin)', () => {
+    expect(directive(csp(read('index.html')), 'img-src')).toContain("'self'")
+  })
+})
+
 describe('dev-only loopback CSP (rendererDevCsp)', () => {
   const page = read('index.html')
 

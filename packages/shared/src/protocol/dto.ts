@@ -737,6 +737,8 @@ export interface SessionFile {
   relativePath?: string
   name: string
   path: string
+  /** POSIX path relative to the session folder, for `sessions:readFilePreview` (#176). Absent from older servers. */
+  relativePath?: string
   type: 'file' | 'directory'
   size?: number
   children?: SessionFile[]

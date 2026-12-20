@@ -28,7 +28,7 @@ import {
 import type { SessionFile } from '../../../shared/types'
 import { cn } from '@/lib/utils'
 import * as storage from '@/lib/local-storage'
-import { loadFilePreviewDataUrl } from '@/lib/file-loaders'
+import { canThumbnailSessionFile, loadSessionFileThumbnail } from './session-file-thumbnail'
 import { useAppShellContext } from '@/context/AppShellContext'
 import { getFileManagerName } from '@/lib/platform'
 import { restoreSessionFileWatch } from './session-files-watch'
@@ -135,44 +135,15 @@ function getFileIcon(file: SessionFile, isExpanded?: boolean) {
 }
 
 /**
- * Extensions that have thumbnail previews via the thumbnail:// protocol.
- * Matches the ALL_PREVIEWABLE set in thumbnail-protocol.ts.
- */
-const PREVIEWABLE_EXTENSIONS = new Set([
-  'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'tiff', 'tif', 'ico', 'heic', 'heif',
-  'pdf', 'svg', 'psd', 'ai',
-])
-
-/**
- * Extensions that get lightweight image previews in web mode.
- * Excludes pdf/psd/ai/svg — not rendered as <img> thumbnails here.
- */
-const WEB_PREVIEWABLE_EXTENSIONS = new Set([
-  'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico',
-])
-
-/** True when running in web UI (browser) rather than Electron. */
-const isWebMode = window.electronAPI.getRuntimeEnvironment() === 'web'
-
-/**
- * Constructs a thumbnail:// protocol URL for a given file path.
- * The path is URI-encoded so it can be embedded safely in a URL.
- * Works cross-platform (macOS paths start with /, Windows with C:\).
- */
-function getThumbnailUrl(filePath: string): string {
-  return `thumbnail://thumb/${encodeURIComponent(filePath)}`
-}
-
-/**
  * FileThumbnail — Renders an image thumbnail with cross-fade from icon fallback.
  *
- * In Electron: loads via the custom thumbnail:// protocol (efficient 64x64 resize).
- * In Web mode: loads via readFilePreviewDataUrl RPC (server-side resized preview).
+ * Desktop and Web UI both load it through the guarded `sessions:readFilePreview` RPC (a small
+ * server-rendered PNG, scoped to this session and refused while it is Private and locked, #176).
  *
  * Shows the Lucide icon immediately, then cross-fades to the thumbnail on load.
  * If loading fails, the icon stays visible — no layout shift, no error state.
  */
-const FileThumbnail = memo(function FileThumbnail({ file }: { file: SessionFile }) {
+const FileThumbnail = memo(function FileThumbnail({ sessionId, file }: { sessionId?: string; file: SessionFile }) {
   const [loaded, setLoaded] = useState(false)
   const [failed, setFailed] = useState(false)
   const [dataUrl, setDataUrl] = useState<string | null>(null)
@@ -182,30 +153,28 @@ const FileThumbnail = memo(function FileThumbnail({ file }: { file: SessionFile 
     setLoaded(false)
     setFailed(false)
     setDataUrl(null)
-  }, [file.path])
+  }, [sessionId, file.path, file.relativePath])
 
-  const ext = file.name.split('.').pop()?.toLowerCase() || ''
-  const previewableSet = isWebMode ? WEB_PREVIEWABLE_EXTENSIONS : PREVIEWABLE_EXTENSIONS
-  const canPreview = previewableSet.has(ext)
+  const { name, type, relativePath } = file
+  const canPreview = canThumbnailSessionFile(sessionId, file)
 
-  // Web mode: load a small preview via RPC as a base64 data URL
   useEffect(() => {
-    if (!isWebMode || !canPreview || failed) return
+    if (!sessionId || !canPreview || failed) return
     let cancelled = false
-    loadFilePreviewDataUrl(file.path, 64).then((url) => {
+    loadSessionFileThumbnail(sessionId, { name, type, relativePath }).then((url) => {
       if (!cancelled) setDataUrl(url)
     }).catch(() => {
       if (!cancelled) setFailed(true)
     })
     return () => { cancelled = true }
-  }, [file.path, canPreview, failed])
+  }, [sessionId, name, type, relativePath, canPreview, failed])
 
   // Fall back to regular icon if not previewable or thumbnail failed
   if (!canPreview || failed) {
     return getFileIcon(file)
   }
 
-  const imgSrc = isWebMode ? dataUrl : getThumbnailUrl(file.path)
+  const imgSrc = dataUrl
 
   return (
     <>
@@ -237,6 +206,8 @@ const FileThumbnail = memo(function FileThumbnail({ file }: { file: SessionFile 
 })
 
 interface FileTreeItemProps {
+  /** Session the files belong to; thumbnails are requested by session id + relative path. */
+  sessionId?: string
   file: SessionFile
   depth: number
   expandedPaths: Set<string>
@@ -256,6 +227,7 @@ interface FileTreeItemProps {
  * - Chevron shown on hover, icon hidden
  */
 function FileTreeItem({
+  sessionId,
   file,
   depth,
   expandedPaths,
@@ -330,7 +302,7 @@ function FileTreeItem({
         ) : (
           /* Non-directory files: show thumbnail preview for previewable types,
              with cross-fade from icon. Falls back to icon for unsupported types. */
-          <FileThumbnail file={file} />
+          <FileThumbnail sessionId={sessionId} file={file} />
         )}
       </span>
 
@@ -393,6 +365,7 @@ function FileTreeItem({
                   {file.children!.map((child) => (
                     <motion.div key={child.path} variants={itemVariants} className="min-w-0">
                       <FileTreeItem
+                        sessionId={sessionId}
                         file={child}
                         depth={depth + 1}
                         expandedPaths={expandedPaths}
@@ -605,6 +578,7 @@ export function SessionFilesSection({ sessionId, className, sessionFolderPath, h
             {files.map((file) => (
               <FileTreeItem
                 key={file.path}
+                sessionId={sessionId}
                 file={file}
                 depth={0}
                 expandedPaths={expandedPaths}

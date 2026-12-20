@@ -133,7 +133,6 @@ import { initRendererTransport, type RendererTransportManager } from './renderer
 import { acceptsChromiumCertificate, electronFingerprint } from './remote-tls/cert-trust'
 import { installRemoteTls } from './remote-tls/electron'
 import { OAuthFlowStore } from '@craft-agent/shared/auth'
-import { registerThumbnailScheme, registerThumbnailHandler } from './thumbnail-protocol'
 import log, { isDebugMode, mainLog, getLogFilePath, getMessagingGatewayLogFilePath, messagingGatewayLog, autoUpdateLog } from './logger'
 import { installAppSessionPermissions } from './session-permissions'
 import { setPerfEnabled, enableDebug } from '@craft-agent/shared/utils'
@@ -314,10 +313,6 @@ if (process.env.CRAFT_SERVER_URL) {
   })
 }
 
-// Register thumbnail:// custom protocol for file preview thumbnails in the sidebar.
-// Must happen before app.whenReady() — Electron requires early scheme registration.
-registerThumbnailScheme()
-
 // Handle deeplink on macOS (when app is already running)
 app.on('open-url', (event, url) => {
   event.preventDefault()
@@ -452,9 +447,6 @@ app.whenReady().then(async () => {
 
   // Seed preset themes to ~/.craft-agent/themes/ (copies bundled theme JSONs on first run)
   ensurePresetThemes()
-
-  // Register thumbnail:// protocol handler (scheme was registered earlier, before app.whenReady)
-  registerThumbnailHandler()
 
   // Re-apply proxy settings now that Electron sessions are available
   // (first call before app.whenReady only configured Node-level proxy)

@@ -126,14 +126,14 @@ describe('createCachedLoader', () => {
     expect(locked).toBe(1)
   })
 
-  it('a read that finishes after clear() is returned but not cached', async () => {
+  it('a read that finishes after clear() is discarded, not returned or cached (#176)', async () => {
     const d = deferred<string>()
     let reads = 0
     const loader = createCachedLoader(() => { reads++; return reads === 1 ? d.promise : Promise.resolve('second') })
     const first = loader.load('a')
     loader.clear() // Private locked while the read was in flight
     d.resolve('private-bytes')
-    expect(await first).toBe('private-bytes')
+    await expect(first).rejects.toThrow('LOAD_DISCARDED')
     expect(loader.stats().cached).toBe(0)
     expect(await loader.load('a')).toBe('second')
   })
