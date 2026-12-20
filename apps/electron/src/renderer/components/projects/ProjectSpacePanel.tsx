@@ -133,7 +133,7 @@ function ProjectSpacePanelForScope({ project, sessionId }: ProjectSpacePanelProp
 
   // Hidden team/member sessions waiting on a permission prompt (not the orchestrator: its prompt is in the chat)
   const blocked = React.useMemo(
-    () => sessionsNeedingInput(metaMap.values(), project.id, id => (pendingPermissions.get(id)?.length ?? 0) > 0)
+    () => sessionsNeedingInput(Array.from(pendingPermissions.keys(), id => metaMap.get(id)).filter((s): s is NonNullable<typeof s> => !!s), project.id, id => (pendingPermissions.get(id)?.length ?? 0) > 0)
       .filter(s => s.id !== orchestratorId),
     [metaMap, project.id, pendingPermissions, orchestratorId],
   )

@@ -94,9 +94,7 @@ const MAX_DEPTH = 6
 export type DelegationIndex = ReadonlyMap<string, readonly DelegatedSession[]>
 
 /**
- * Index the delegated sessions by parent in one pass. Sessions without a `delegation` (nearly all of
- * them) cost a property check and no allocation, so the pass is cheap enough to run once per
- * session-map update for every strip instead of building a tree per strip.
+ * Index delegated sessions by parent in one pass, for full replacements or standalone callers.
  */
 export function indexDelegations(sessions: Iterable<SessionMeta>): DelegationIndex {
   const byParent = new Map<string, DelegatedSession[]>()

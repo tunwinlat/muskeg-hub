@@ -1,3 +1,4 @@
+import { indexDelegations, type DelegationIndex, type DelegatedSession } from "../components/teams/chat/team-chat-helpers"
 /**
  * Per-Session State Management with Jotai
  *
@@ -194,7 +195,39 @@ export const sessionAtomFamily = atomFamily(
  * Atom for session metadata map (for list display)
  * Only contains lightweight data needed for SessionList
  */
-export const sessionMetaMapAtom = atom<Map<string, SessionMeta>>(new Map())
+const sessionMetaStorageAtom = atom<Map<string, SessionMeta>>(new Map())
+export const delegationIndexAtom = atom<DelegationIndex>(new Map())
+
+/** Full replacements rebuild the index; individual writes use setSessionMetaAtom. */
+export const sessionMetaMapAtom = atom(
+  get => get(sessionMetaStorageAtom),
+  (get, set, update: Map<string, SessionMeta> | ((previous: Map<string, SessionMeta>) => Map<string, SessionMeta>)) => {
+    const next = typeof update === "function" ? update(get(sessionMetaStorageAtom)) : update
+    set(sessionMetaStorageAtom, next)
+    set(delegationIndexAtom, indexDelegations(next.values()))
+  },
+)
+
+export const setSessionMetaAtom = atom(null, (get, set, id: string, next: SessionMeta | undefined) => {
+  const map = get(sessionMetaStorageAtom)
+  const previous = map.get(id)
+  const updated = new Map(map)
+  if (next) updated.set(id, next)
+  else updated.delete(id)
+  set(sessionMetaStorageAtom, updated)
+  const parent = (meta: SessionMeta | undefined) => meta?.delegation && meta.parentSessionId && meta.parentSessionId !== meta.id ? meta.parentSessionId : undefined
+  const oldParent = parent(previous)
+  const newParent = parent(next)
+  if (!oldParent && !newParent) return
+  const index = new Map(get(delegationIndexAtom))
+  if (oldParent) {
+    const siblings = (index.get(oldParent) ?? []).filter(item => item.id !== id)
+    if (siblings.length) index.set(oldParent, siblings)
+    else index.delete(oldParent)
+  }
+  if (newParent && next) index.set(newParent, [...(index.get(newParent) ?? []), next as DelegatedSession])
+  set(delegationIndexAtom, index)
+})
 
 /**
  * Derived atom: ordered list of session IDs (for list ordering)
@@ -250,9 +283,7 @@ export const updateSessionAtom = atom(
       // equal meta anyway replaced the map and the session's meta object on every delta and
       // re-rendered the whole session list each time.
       if (!existingMeta || !sessionMetaEqual(existingMeta, nextMeta)) {
-        const newMetaMap = new Map(metaMap)
-        newMetaMap.set(sessionId, nextMeta)
-        set(sessionMetaMapAtom, newMetaMap)
+        set(setSessionMetaAtom, sessionId, nextMeta)
       }
     }
   }
@@ -268,9 +299,7 @@ export const updateSessionMetaAtom = atom(
     const metaMap = get(sessionMetaMapAtom)
     const existing = metaMap.get(sessionId)
     if (existing) {
-      const newMetaMap = new Map(metaMap)
-      newMetaMap.set(sessionId, { ...existing, ...updates })
-      set(sessionMetaMapAtom, newMetaMap)
+      set(setSessionMetaAtom, sessionId, { ...existing, ...updates })
     }
   }
 )
@@ -288,10 +317,7 @@ export const replaceLoadedSessionAtom = atom(
   (get, set, session: Session) => {
     set(sessionAtomFamily(session.id), session)
 
-    const metaMap = get(sessionMetaMapAtom)
-    const newMetaMap = new Map(metaMap)
-    newMetaMap.set(session.id, extractSessionMeta(session))
-    set(sessionMetaMapAtom, newMetaMap)
+    set(setSessionMetaAtom, session.id, extractSessionMeta(session))
 
     const loadedSessions = get(loadedSessionsAtom)
     if (!loadedSessions.has(session.id)) {
@@ -501,9 +527,7 @@ export const markSessionPrivateLockedAtom = atom(
     const meta = get(sessionMetaMapAtom).get(sessionId)
     if (!meta) return
     if (meta.isPrivate !== true) {
-      const next = new Map(get(sessionMetaMapAtom))
-      next.set(sessionId, { ...meta, isPrivate: true })
-      set(sessionMetaMapAtom, next)
+      set(setSessionMetaAtom, sessionId, { ...meta, isPrivate: true })
     }
     set(privateUnlockedWorkspacesAtom, prev => withoutWorkspaces(prev, [meta.workspaceId]))
   }
@@ -582,10 +606,7 @@ export const addSessionAtom = atom(
     set(sessionAtomFamily(session.id), session)
 
     // Add to metadata map
-    const metaMap = get(sessionMetaMapAtom)
-    const newMetaMap = new Map(metaMap)
-    newMetaMap.set(session.id, extractSessionMeta(session))
-    set(sessionMetaMapAtom, newMetaMap)
+    set(setSessionMetaAtom, session.id, extractSessionMeta(session))
 
     // Add to beginning of IDs list
     const ids = get(sessionIdsAtom)
@@ -611,10 +632,7 @@ export const removeSessionAtom = atom(
     sessionAtomFamily.remove(sessionId)
 
     // Remove from metadata map
-    const metaMap = get(sessionMetaMapAtom)
-    const newMetaMap = new Map(metaMap)
-    newMetaMap.delete(sessionId)
-    set(sessionMetaMapAtom, newMetaMap)
+    set(setSessionMetaAtom, sessionId, undefined)
 
     // Remove from IDs list
     const ids = get(sessionIdsAtom)
@@ -807,9 +825,7 @@ async function loadSessionMessages(
     // optimistic updates and IPC events, and may be ahead of disk state.
     const existingMetaForPrivate = get(sessionMetaMapAtom).get(sessionId)
     if (existingMetaForPrivate && isRedactedPrivateSession(existingMetaForPrivate) && !isRedactedPrivateSession(loadedSession)) {
-      const newMetaMap = new Map(get(sessionMetaMapAtom))
-      newMetaMap.set(sessionId, { ...existingMetaForPrivate, name: loadedSession.name, preview: loadedSession.preview, privateLocked: undefined })
-      set(sessionMetaMapAtom, newMetaMap)
+      set(setSessionMetaAtom, sessionId, { ...existingMetaForPrivate, name: loadedSession.name, preview: loadedSession.preview, privateLocked: undefined })
     }
 
     const lastFinalMessageId = findLastFinalMessageId(loadedSession.messages)
@@ -817,9 +833,7 @@ async function loadSessionMessages(
       const metaMap = get(sessionMetaMapAtom)
       const existingMeta = metaMap.get(sessionId)
       if (existingMeta && existingMeta.lastFinalMessageId !== lastFinalMessageId) {
-        const newMetaMap = new Map(metaMap)
-        newMetaMap.set(sessionId, { ...existingMeta, lastFinalMessageId })
-        set(sessionMetaMapAtom, newMetaMap)
+        set(setSessionMetaAtom, sessionId, { ...existingMeta, lastFinalMessageId })
       }
     }
 

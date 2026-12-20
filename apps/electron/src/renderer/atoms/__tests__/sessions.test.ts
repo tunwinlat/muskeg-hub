@@ -1,8 +1,12 @@
 import { afterEach, describe, expect, it } from 'bun:test'
 import { createStore } from 'jotai'
 import type { Message, Session } from '../../../shared/types'
+import { buildDelegationRowsFromIndex } from '../../components/teams/chat/team-chat-helpers'
 import {
   sessionAtomFamily,
+  delegationIndexAtom,
+  updateSessionMetaAtom,
+  removeSessionAtom,
   sessionMetaMapAtom,
   sessionIdsAtom,
   loadedSessionsAtom,
@@ -34,6 +38,35 @@ function makeSession(overrides: Partial<Session> = {}): Session {
     ...overrides,
   } as Session
 }
+
+describe('incremental delegation index', () => {
+  it('updates individual sessions without scanning metadata and isolates stores', () => {
+    const first = createStore()
+    const second = createStore()
+    const child = makeSession({ id: 'child', parentSessionId: 'root', delegation: {
+      kind: 'member', status: 'running', title: 'Task', task: 'Task', startedAt: 1, updatedAt: 1,
+    } } as Partial<Session>)
+    first.set(replaceLoadedSessionAtom, makeSession({ id: 'plain' }))
+    first.set(replaceLoadedSessionAtom, child)
+    const initial = first.get(delegationIndexAtom)
+    expect(initial.get('root')?.map(s => s.id)).toEqual(['child'])
+    expect(second.get(delegationIndexAtom).size).toBe(0)
+    first.get(sessionMetaMapAtom).values = () => { throw new Error('metadata scan') }
+    first.set(updateSessionMetaAtom, 'plain', { isProcessing: true })
+    expect(first.get(delegationIndexAtom)).toBe(initial)
+    first.set(updateSessionMetaAtom, 'child', { parentSessionId: 'other', isPrivate: true })
+    expect(first.get(delegationIndexAtom).has('root')).toBe(false)
+    expect(first.get(delegationIndexAtom).get('other')?.[0]?.isPrivate).toBe(true)
+    expect(buildDelegationRowsFromIndex('other', first.get(delegationIndexAtom), true)).toEqual([])
+    expect(buildDelegationRowsFromIndex('other', first.get(delegationIndexAtom), false).map(row => row.session.id)).toEqual(['child'])
+    first.set(removeSessionAtom, 'child')
+    expect(first.get(delegationIndexAtom).size).toBe(0)
+    expect(second.get(delegationIndexAtom).size).toBe(0)
+    const childMeta = { ...first.get(sessionMetaMapAtom).get('plain')!, id: 'replacement', parentSessionId: 'root', delegation: child.delegation }
+    first.set(sessionMetaMapAtom, new Map([['replacement', childMeta]]))
+    expect(first.get(delegationIndexAtom).get('root')?.[0]?.id).toBe('replacement')
+  })
+})
 
 describe('session message loading atoms', () => {
   const originalWindow = globalThis.window

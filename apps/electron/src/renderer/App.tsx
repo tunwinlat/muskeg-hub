@@ -52,6 +52,7 @@ import {
   refreshSessionsMetadataAtom,
   sessionAtomFamily,
   sessionMetaMapAtom,
+  setSessionMetaAtom,
   sessionIdsAtom,
   loadedSessionsAtom,
   forceSessionMessagesReloadAtom,
@@ -1177,10 +1178,7 @@ export default function App() {
         // NOTE: No sessionsAtom to sync - atom and metadata are the source of truth
         if (isHandoff) {
           // Update metadata map
-          const metaMap = store.get(sessionMetaMapAtom)
-          const newMetaMap = new Map(metaMap)
-          newMetaMap.set(sessionId, extractSessionMeta(updatedSession))
-          store.set(sessionMetaMapAtom, newMetaMap)
+          store.set(setSessionMetaAtom, sessionId, extractSessionMeta(updatedSession))
 
           // Show notification on complete (when window is not focused)
           // Skip hidden sessions (mini-agent sessions) - they shouldn't trigger notifications
@@ -1233,10 +1231,7 @@ export default function App() {
       updateSessionDirect(sessionId, () => updatedSession)
 
       // Update metadata map
-      const metaMap = store.get(sessionMetaMapAtom)
-      const newMetaMap = new Map(metaMap)
-      newMetaMap.set(sessionId, extractSessionMeta(updatedSession))
-      store.set(sessionMetaMapAtom, newMetaMap)
+      store.set(setSessionMetaAtom, sessionId, extractSessionMeta(updatedSession))
     }
 
     const cleanup = window.electronAPI.onSessionEvent(handleSessionEvent)
