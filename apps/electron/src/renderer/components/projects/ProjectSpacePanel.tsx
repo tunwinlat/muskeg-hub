@@ -62,7 +62,7 @@ export interface ProjectSpacePanelProps {
 }
 
 export function ProjectSpacePanel({ project, sessionId }: ProjectSpacePanelProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const {
     activeWorkspaceId, pendingPermissions, isFocusedPanel, workspaces, onSelectWorkspace, onRefreshWorkspaces,
   } = useAppShellContext()
@@ -77,18 +77,19 @@ export function ProjectSpacePanel({ project, sessionId }: ProjectSpacePanelProps
   const orchestrator = findOrchestrator(project, metaMap)
   const orchestratorId = orchestrator?.id
   const orchestratorLost = isOrchestratorMissing(project, metaMap)
-  const [recoveryStatus, setRecoveryStatus] = React.useState<{ id: string; canAdopt: boolean }>()
+  const [recoveryStatus, setRecoveryStatus] = React.useState<{ id: string; status: Awaited<ReturnType<typeof window.electronAPI.getSdkRecoveryStatus>> }>()
   const [recovery, setRecovery] = React.useState<{ id: string; slug: string; canAdopt: boolean }>()
   React.useEffect(() => {
     let active = true
     const id = orchestratorLost ? project.orchestratorSessionId : undefined
     setRecoveryStatus(undefined)
     if (id) window.electronAPI.getSdkRecoveryStatus(id).then(status => {
-      if (active && status.outcome === 'eligible') setRecoveryStatus({ id, canAdopt: status.canAdopt })
-    }).catch(() => {})
+      if (active) setRecoveryStatus({ id, status })
+    }).catch(() => { if (active) setRecoveryStatus({ id, status: { outcome: 'unavailable' } }) })
     return () => { active = false }
   }, [orchestratorLost, project.orchestratorSessionId, activeWorkspaceId])
-  const eligible = orchestratorLost && recoveryStatus?.id === project.orchestratorSessionId ? recoveryStatus : undefined
+  const status = orchestratorLost && recoveryStatus?.id === project.orchestratorSessionId ? recoveryStatus.status : undefined
+  const eligible = status?.outcome === 'eligible' ? { id: recoveryStatus!.id, canAdopt: status.canAdopt } : undefined
   const onOrchestrator = !!orchestratorId && (!sessionId || sessionId === orchestratorId)
   const shownSessionId = sessionId ?? orchestratorId
   // A team or member session is open: it brings its own chat header
@@ -191,7 +192,7 @@ export function ProjectSpacePanel({ project, sessionId }: ProjectSpacePanelProps
           onRecovered={id => { setRecovery(undefined); navigate(routes.view.projectSpace(recovery.slug, id)) }}
           copy={{
             title: t('projectSpace.recovery.title'), loading: t('projectSpace.recovery.loading'),
-            preview: (count, lastActivity) => t('projectSpace.recovery.preview', { count, date: lastActivity ? new Date(lastActivity).toLocaleString() : t('projectSpace.recovery.unknownDate') }),
+            preview: (count, lastActivity) => t('sdkRecovery.preview', { count, date: lastActivity ? new Date(lastActivity).toLocaleString(i18n.resolvedLanguage) : t('projectSpace.recovery.unknownDate') }),
             incompleteTail: t('projectSpace.recovery.incompleteTail'), explanation: t('projectSpace.recovery.explanation'),
             recover: t('projectSpace.recovery.recover'), retry: t('projectSpace.recovery.retry'), cancel: t('projectSpace.recovery.cancel'), error: t('projectSpace.recovery.error'),
             adoptionTitle: t('projectSpace.recovery.adoptionTitle'), adoptionDescription: t('projectSpace.recovery.adoptionDescription'),
@@ -202,7 +203,7 @@ export function ProjectSpacePanel({ project, sessionId }: ProjectSpacePanelProps
         <NeedsInputBanner sessions={blocked.map(s => ({ id: s.id, title: getSessionTitle(s) }))} onOpen={open} />
 
         {orchestratorLost && sessionId && (
-          <LostOrchestratorNotice compact busy={busy} onRecover={eligible ? () => setRecovery({ ...eligible, slug: project.slug }) : undefined} onReplace={() => void replaceMissingOrchestrator(project)} />
+          <LostOrchestratorNotice compact busy={busy} status={status?.outcome} onRecover={eligible ? () => setRecovery({ ...eligible, slug: project.slug }) : undefined} onReplace={() => void replaceMissingOrchestrator(project)} />
         )}
 
         {orchestratorId && onOrchestrator && isFreshOrchestrator && view === 'chat' && !compactProjectChat && (
@@ -281,7 +282,7 @@ export function ProjectSpacePanel({ project, sessionId }: ProjectSpacePanelProps
         <div className="flex min-h-0 flex-1">
           <div className={cn('min-h-0 min-w-0 flex-1')}>
             {orchestratorLost && !sessionId ? (
-              <LostOrchestratorNotice busy={busy} onRecover={eligible ? () => setRecovery({ ...eligible, slug: project.slug }) : undefined} onReplace={() => void replaceMissingOrchestrator(project)} />
+              <LostOrchestratorNotice busy={busy} status={status?.outcome} onRecover={eligible ? () => setRecovery({ ...eligible, slug: project.slug }) : undefined} onReplace={() => void replaceMissingOrchestrator(project)} />
             ) : !orchestratorId && !sessionId ? (
               <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
                 <Network aria-hidden="true" className="size-6 text-tertiary" />
@@ -323,8 +324,9 @@ export function ProjectSpacePanel({ project, sessionId }: ProjectSpacePanelProps
  * The project names an orchestrator chat that couldn't be loaded (its files may be damaged). Nothing
  * was replaced; the user decides. Announced as an alert so a screen reader hears it on arrival.
  */
-function LostOrchestratorNotice({ compact, busy, onReplace, onRecover }: { compact?: boolean; busy: boolean; onReplace: () => void; onRecover?: () => void }) {
+function LostOrchestratorNotice({ compact, busy, status, onReplace, onRecover }: { compact?: boolean; busy: boolean; status?: 'eligible' | 'unsupported-backend' | 'unavailable'; onReplace: () => void; onRecover?: () => void }) {
   const { t } = useTranslation()
+  const statusText = status === 'unsupported-backend' ? t('projectSpace.recovery.unsupportedBackend') : status === 'unavailable' ? t('projectSpace.recovery.unavailable') : undefined
   const button = (
     <Button variant={compact || onRecover ? 'secondary' : 'primary'} size={compact ? 'sm' : undefined} disabled={busy} onClick={onReplace}>
       {t('projectSpace.replaceMissing')}
@@ -334,7 +336,7 @@ function LostOrchestratorNotice({ compact, busy, onReplace, onRecover }: { compa
     return (
       <div role="alert" className="flex shrink-0 items-center gap-2 border-b border-subtle bg-warning/10 px-3 py-1.5 text-label">
         <AlertTriangle aria-hidden="true" className="size-4 shrink-0 text-warning" />
-        <span className="min-w-0 flex-1 text-secondary">{t('projectSpace.orchestratorLostDesc')}</span>
+        <span className="min-w-0 flex-1 text-secondary">{t('projectSpace.orchestratorLostDesc')} {statusText}</span>
         {onRecover && <Button variant="primary" size="sm" disabled={busy} onClick={onRecover}>{t('projectSpace.recovery.recover')}</Button>}
         {button}
       </div>
@@ -345,6 +347,7 @@ function LostOrchestratorNotice({ compact, busy, onReplace, onRecover }: { compa
       <AlertTriangle aria-hidden="true" className="size-6 text-warning" />
       <div className="text-copy font-medium text-foreground">{t('projectSpace.orchestratorLost')}</div>
       <p className="max-w-sm text-label text-secondary">{t('projectSpace.orchestratorLostDesc')}</p>
+      {statusText && <p className="max-w-sm text-label text-secondary">{statusText}</p>}
       {onRecover && <Button variant="primary" disabled={busy} onClick={onRecover}>{t('projectSpace.recovery.recover')}</Button>}
       {button}
     </div>

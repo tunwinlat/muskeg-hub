@@ -1389,6 +1389,8 @@
   "projectSpace.orchestratorMissing": "オーケストレーターがありません",
   "projectSpace.orchestratorMissingDesc": "このプロジェクトは1つのオーケストレーターチャットで進めます。続けるには開始してください。以前のセッションは「セッション」に残ります。",
   "projectSpace.projectSettings": "プロジェクト設定",
+  "projectSpace.recovery.unavailable": "復元可能な記録がないか、アクセスできません。",
+  "projectSpace.recovery.unsupportedBackend": "このバックエンドでは復元できません。",
   "projectSpace.replaceMissing": "新しいオーケストレーターを開始",
   "projectSpace.replaceMissingConfirmDesc": "このプロジェクトのオーケストレーターのチャットを読み込めなかったため、新しいオーケストレーターが代わりになります。何も削除されません。",
   "projectSpace.replaceMissingTitle": "新しいオーケストレーターを開始しますか？",

@@ -1389,6 +1389,8 @@
   "projectSpace.orchestratorMissing": "Kein Orchestrator",
   "projectSpace.orchestratorMissingDesc": "Dieses Projekt arbeitet über einen Orchestrator-Chat. Starten Sie einen, um fortzufahren. Frühere Sitzungen bleiben unter Sitzungen erhalten.",
   "projectSpace.projectSettings": "Projekteinstellungen",
+  "projectSpace.recovery.unavailable": "Es ist kein wiederherstellbares Transkript verfügbar oder der Zugriff darauf ist nicht möglich.",
+  "projectSpace.recovery.unsupportedBackend": "Die Wiederherstellung wird für dieses Backend nicht unterstützt.",
   "projectSpace.replaceMissing": "Neuen Orchestrator starten",
   "projectSpace.replaceMissingConfirmDesc": "Der Orchestrator-Chat dieses Projekts konnte nicht geladen werden, daher übernimmt ein neuer Orchestrator. Es wird nichts gelöscht.",
   "projectSpace.replaceMissingTitle": "Neuen Orchestrator starten?",

@@ -1389,6 +1389,8 @@
   "projectSpace.orchestratorMissing": "没有编排器",
   "projectSpace.orchestratorMissingDesc": "此项目通过一个编排器聊天工作。启动一个即可继续。更早的会话仍保留在“会话”中。",
   "projectSpace.projectSettings": "项目设置",
+  "projectSpace.recovery.unavailable": "没有可恢复的记录，或无法访问该记录。",
+  "projectSpace.recovery.unsupportedBackend": "此后端不支持恢复。",
   "projectSpace.replaceMissing": "启动新的编排器",
   "projectSpace.replaceMissingConfirmDesc": "无法加载此项目的编排器聊天，因此将由新的编排器取而代之。不会删除任何内容。",
   "projectSpace.replaceMissingTitle": "启动新的编排器？",

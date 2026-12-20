@@ -1389,6 +1389,8 @@
   "projectSpace.orchestratorMissing": "Sin orquestador",
   "projectSpace.orchestratorMissingDesc": "Este proyecto funciona con un único chat de orquestador. Inicia uno para continuar. Las sesiones anteriores siguen en Sesiones.",
   "projectSpace.projectSettings": "Ajustes del proyecto",
+  "projectSpace.recovery.unavailable": "No hay una transcripción recuperable disponible o no se puede acceder a ella.",
+  "projectSpace.recovery.unsupportedBackend": "La recuperación no es compatible con este proveedor.",
   "projectSpace.replaceMissing": "Iniciar un nuevo orquestador",
   "projectSpace.replaceMissingConfirmDesc": "No se pudo cargar el chat del orquestador de este proyecto, así que un nuevo orquestador ocupará su lugar. No se elimina nada.",
   "projectSpace.replaceMissingTitle": "¿Iniciar un nuevo orquestador?",

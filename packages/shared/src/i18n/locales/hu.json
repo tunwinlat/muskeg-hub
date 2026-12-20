@@ -1389,6 +1389,8 @@
   "projectSpace.orchestratorMissing": "Nincs orkesztrátor",
   "projectSpace.orchestratorMissingDesc": "Ez a projekt egyetlen orkesztrátor-csevegésen keresztül működik. Indítson egyet a folytatáshoz. A korábbi munkamenetek a Munkamenetek alatt maradnak.",
   "projectSpace.projectSettings": "Projektbeállítások",
+  "projectSpace.recovery.unavailable": "Nem érhető el helyreállítható átirat, vagy nincs hozzáférés.",
+  "projectSpace.recovery.unsupportedBackend": "Ez a háttérrendszer nem támogatja a helyreállítást.",
   "projectSpace.replaceMissing": "Új vezérlő indítása",
   "projectSpace.replaceMissingConfirmDesc": "A projekt vezérlő csevegését nem sikerült betölteni, ezért új vezérlő veszi át a helyét. Semmi sem törlődik.",
   "projectSpace.replaceMissingTitle": "Új vezérlőt indít?",
