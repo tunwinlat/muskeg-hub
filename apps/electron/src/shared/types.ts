@@ -251,6 +251,9 @@ export type WindowVibrancy = 'under-window' | 'mica'
 export interface ElectronAPI {
   // Session management
   getSessions(): Promise<Session[]>
+  listSdkRecovery(): Promise<{ id: string }[]>
+  previewSdkRecovery(id: string): Promise<{ messageCount: number; lastActivity: number | null; incompleteTail: boolean }>
+  recoverSdkSession(id: string): Promise<{ sessionId: string }>
   getUnreadSummary(): Promise<UnreadSummary>
   /** Plan usage of the session's provider account (Claude/Codex), or null. */
   /** `allowSpawn`: an explicit request (popover open) may start a short-lived Codex reader when no recent snapshot exists. */

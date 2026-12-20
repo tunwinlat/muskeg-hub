@@ -19,6 +19,9 @@ function listener(channel: string) {
 export const CHANNEL_MAP = {
   // Session management
   getSessions: invoke(RPC_CHANNELS.sessions.GET),
+  listSdkRecovery: invoke(RPC_CHANNELS.sessions.LIST_SDK_RECOVERY),
+  previewSdkRecovery: invoke(RPC_CHANNELS.sessions.PREVIEW_SDK_RECOVERY),
+  recoverSdkSession: invoke(RPC_CHANNELS.sessions.RECOVER_SDK_SESSION),
   getUnreadSummary: invoke(RPC_CHANNELS.sessions.GET_UNREAD_SUMMARY),
   // Native Codex sign-in
   startCodexOAuth: invoke(RPC_CHANNELS.codex.START_OAUTH),

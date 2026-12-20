@@ -63,6 +63,9 @@ export interface ISessionManager {
   // Session CRUD
   // ---------------------------------------------------------------------------
 
+  listSdkRecovery(workspaceId: string, canReadPrivate: () => boolean): Promise<{ id: string }[]>
+  previewSdkRecovery(workspaceId: string, id: string, canReadPrivate: () => boolean): Promise<{ messageCount: number; lastActivity: number | null; incompleteTail: boolean }>
+  recoverSdkSession(workspaceId: string, id: string, canReadPrivate: () => boolean): Promise<{ sessionId: string }>
   getSessions(workspaceId?: string): Session[]
   getSession(sessionId: string): Promise<Session | null>
   /** Creates a session and (unless `internal.emitCreatedEvent === false`) announces it to the

@@ -19,6 +19,9 @@ export const RPC_CHANNELS = {
   },
   sessions: {
     GET: 'sessions:get',
+    LIST_SDK_RECOVERY: 'sessions:listSdkRecovery',
+    PREVIEW_SDK_RECOVERY: 'sessions:previewSdkRecovery',
+    RECOVER_SDK_SESSION: 'sessions:recoverSdkSession',
     GET_UNREAD_SUMMARY: 'sessions:getUnreadSummary',
     // Plan usage of the session's provider account (composer usage chip)
     GET_PROVIDER_USAGE: 'sessions:getProviderUsage',

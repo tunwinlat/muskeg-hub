@@ -1316,6 +1316,7 @@ function managedToSession(m: ManagedSession, overrides?: Partial<Session>): Sess
   const { recoveredFrom: _recoveredFrom, ...visibleFields } = pickSessionFields(m)
   return {
     ...visibleFields,
+    isRecovered: !!m.recoveredFrom,
     // Pre-computed fields from header (not in SESSION_PERSISTENT_FIELDS)
     preview: m.preview,
     lastMessageRole: m.lastMessageRole,
