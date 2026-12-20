@@ -1,0 +1,24 @@
+"""Start separate unmodified pproxy SOCKS4/4a and SOCKS5 protocol listeners."""
+
+import asyncio
+import json
+import sys
+
+import pproxy
+
+
+async def main():
+    target_port = int(sys.argv[1])
+    # Keep all forwarding on loopback while permitting the client to delegate name resolution.
+    upstream = pproxy.Connection(f"tunnel://127.0.0.1:{target_port}")
+    options = dict(rserver=[upstream], block=lambda host: host != "server.test")
+    v4 = await pproxy.Connection("socks4://127.0.0.1:0").start_server(options)
+    v5 = await pproxy.Connection("socks5://127.0.0.1:0").start_server(options)
+    async with v4, v5:
+        print(json.dumps([v4.sockets[0].getsockname()[1], v5.sockets[0].getsockname()[1]]),
+              flush=True)
+        # Exit even if the Electron parent dies.
+        await asyncio.to_thread(sys.stdin.buffer.read)
+
+
+asyncio.run(main())
