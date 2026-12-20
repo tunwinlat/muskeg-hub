@@ -16,6 +16,7 @@ import { X509Certificate } from 'node:crypto'
 import { WebSocketServer } from 'ws'
 import { CertificateTrust, MemoryPinStore, type TrustPromptRequest } from '../../cert-trust'
 import { createRemoteWebSocket } from '../../secure-websocket'
+import { WsRpcClient } from '../../../../../../../packages/server-core/src/transport/client'
 
 interface Scenario {
   certDir: string
@@ -34,6 +35,7 @@ interface Scenario {
   proxy: 'none' | 'connect' | 'dead-first' | 'socks5' | 'socks4'
   prompt: 'none' | 'trust' | 'decline'
   attempts: number
+  rpc?: boolean
 }
 
 interface Attempt {
@@ -78,6 +80,7 @@ async function main() {
       return
     }
     const [host, port] = (req.url ?? '').split(':')
+    if (Number(port) !== serverPort) { clientSocket.destroy(); return }
     const upstream = netConnect(Number(port), host.startsWith('127.') ? host : '127.0.0.1', () => {
       clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
       upstream.write(head)
@@ -101,6 +104,7 @@ async function main() {
         const port = req.readUInt16BE(req.length - 2)
         const host = atyp === 1 ? [...req.subarray(4, 8)].join('.') : atyp === 3 ? req.subarray(5, 5 + req[4]).toString() : '::1'
         proxyConnects.push(`${host}:${port}`)
+        if (port !== serverPort) { client.destroy(); return }
         const upstream = netConnect(port, host.startsWith('127.') ? host : '127.0.0.1', () => {
           client.write(Buffer.from([5, 0, 0, 1, 0, 0, 0, 0, 0, 0]))
           upstream.pipe(client)
@@ -117,8 +121,15 @@ async function main() {
     client.once('data', (req: Buffer) => {
       if (req.length < 9 || req[0] !== 4 || req[1] !== 1) { client.destroy(); return }
       const port = req.readUInt16BE(2)
-      const host = [...req.subarray(4, 8)].join('.')
+      const address = [...req.subarray(4, 8)].join('.')
+      const userEnd = req.indexOf(0, 8)
+      if (userEnd < 0) { client.destroy(); return }
+      const nameEnd = req.indexOf(0, userEnd + 1)
+      const host = address.startsWith('0.0.0.') && address !== '0.0.0.0'
+        ? req.subarray(userEnd + 1, nameEnd < 0 ? undefined : nameEnd).toString()
+        : address
       proxyConnects.push(`${host}:${port}`)
+      if (port !== serverPort || (host !== 'server.test' && host !== '10.255.255.1')) { client.destroy(); return }
       const upstream = netConnect(port, '127.0.0.1', () => {
         client.write(Buffer.from([0, 90, 0, 0, 0, 0, 0, 0]))
         upstream.pipe(client); client.pipe(upstream)
@@ -189,9 +200,24 @@ async function main() {
   }
   await sleep(100)
 
+  let rpcError: string | null = null
+  if (scenario.rpc) {
+    const url = `wss://${scenario.host}:${serverPort}/`
+    const client = new WsRpcClient(url, {
+      token: 'TOKEN', autoReconnect: false,
+      webSocketFactory: (target) => createRemoteWebSocket(target, { trust, resolveProxy }),
+    })
+    client.connect()
+    const deadline = Date.now() + 5000
+    while (!client.getConnectionState().lastError && Date.now() < deadline) await sleep(20)
+    rpcError = client.getConnectionState().lastError?.message ?? null
+    client.destroy()
+  }
+
   const pin = store.get(endpoint)
   const result = {
     attempts,
+    rpcError,
     serverConnections,
     tokenReceived,
     proxyConnects,
