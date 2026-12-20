@@ -446,6 +446,7 @@
   ],
   "patchedDependencies": {
     "@earendil-works/pi-agent-core@1.9.0": "patches/@earendil-works%2Fpi-agent-core@1.9.0.patch",
+    "@earendil-works/pi-coding-agent@1.9.0": "patches/@earendil-works%2Fpi-coding-agent@1.9.0.patch",
   },
   "overrides": {
     "katex": "^0.18.11",

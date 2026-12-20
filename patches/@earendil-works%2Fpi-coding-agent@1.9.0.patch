@@ -1,0 +1,79 @@
+diff --git a/dist/core/tools/bash.js b/dist/core/tools/bash.js
+--- a/dist/core/tools/bash.js
++++ b/dist/core/tools/bash.js
+@@ -90,26 +90,52 @@
+                 trackDetachedChildPid(child.pid);
+             const startedAt = performance.now();
+             let shellExitedAfterMs;
++            let trackingReleased = false;
++            const releaseTracking = () => {
++                if (trackingReleased) return;
++                trackingReleased = true;
++                if (child.pid) untrackDetachedChildPid(child.pid);
++            };
+             child.once("exit", () => {
+                 shellExitedAfterMs = performance.now() - startedAt;
++                if (process.platform !== "win32" && shellName === "bash") releaseTracking();
+             });
+             let timedOut = false;
+             let exitedBeforeDeadlineAfterMs;
+             let timeoutHandle;
+-            const onAbort = () => {
+-                if (child.pid)
++            let escalationHandle;
++            let drainHandle;
++            // Only signal a group while its spawned leader is observed alive: after exit,
++            // its numeric process group ID may be reused by an unrelated process.
++            const stop = () => {
++                if (!child.pid) return;
++                if (process.platform === "win32" || shellName !== "bash") {
+                     killProcessTree(child.pid);
+-            };
++                    return;
++                }
++                // A writer that inherited the pipes may outlive the shell. Bound draining on cancellation.
++                drainHandle ??= setTimeout(() => { child.stdout?.destroy(); child.stderr?.destroy(); }, 1500);
++                if (child.exitCode !== null || child.signalCode !== null || escalationHandle) return;
++                try { process.kill(-child.pid, "SIGTERM"); } catch { return; }
++                escalationHandle ??= setTimeout(() => {
++                    if (child.exitCode === null && child.signalCode === null) {
++                        // Darwin group signalling is not atomic; freeze before forced termination.
++                        if (process.platform === "darwin") {
++                            try { process.kill(-child.pid, "SIGSTOP"); } catch { /* best effort */ }
++                        }
++                        try { process.kill(-child.pid, "SIGKILL"); } catch { /* already exited */ }
++                    }
++                }, 1000);
++            };
++            const onAbort = () => stop();
+             try {
+                 // Set timeout if provided.
+                 if (timeoutMs !== undefined) {
+                     timeoutHandle = setTimeout(() => {
+                         timedOut = true;
+                         exitedBeforeDeadlineAfterMs = shellExitedAfterMs;
+-                        // Also when the shell already exited: on Unix the group kill still reaches background
+-                        // processes holding the pipes. Windows cannot find them once the shell pid is gone.
+-                        if (child.pid)
+-                            killProcessTree(child.pid);
++                        // Bash skips a group signal after its leader is observed to exit.
++                        stop();
+                     }, timeoutMs);
+                 }
+                 // Stream stdout and stderr.
+@@ -140,10 +166,13 @@
+                 return { exitCode: resolvedExitCode };
+             }
+             finally {
+-                if (child.pid)
+-                    untrackDetachedChildPid(child.pid);
++                releaseTracking();
+                 if (timeoutHandle)
+                     clearTimeout(timeoutHandle);
++                if (escalationHandle)
++                    clearTimeout(escalationHandle);
++                if (drainHandle)
++                    clearTimeout(drainHandle);
+                 if (signal)
+                     signal.removeEventListener("abort", onAbort);
+             }

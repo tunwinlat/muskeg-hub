@@ -102,6 +102,10 @@ cards and check each source's privacy again.
 
 Bounded preview RPCs refuse formats or headers they cannot safely bound before decoding. Preserve coded refusals across transports, and do not automatically retry them as raw inline files. Explicit full-file actions and existing direct-render formats are separate.
 
+## Git probes and Pi shell cancellation
+
+App-owned read-only Git probes disable optional locks; mutating Git operations retain normal locking. Pi's pinned shell backend sends SIGTERM to its own Unix Bash process group on abort or timeout, then SIGKILL after one second only while the spawned leader is observed alive. The liveness check and signal are not atomic. A leader observed to have exited is not signalled by group ID, reducing reuse risk but potentially leaving background descendants running. Cancellation bounds output draining even if a descendant keeps writing. Processes that detach into a new group are also outside this cleanup. Windows and third-party Claude and Codex cancellation retain their own behavior. Never remove an existing Git lock automatically.
+
 ## Renderer layouts
 
 - Compact Web UI orchestrator chat (below 64rem) uses the project header as its top bar.
