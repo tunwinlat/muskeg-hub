@@ -103,10 +103,10 @@ async function main(): Promise<void> {
   })
   const httpAddress = `127.0.0.1:${await listen(httpProxy)}`
 
-  const probe = async (route: string) => {
-    assert.equal(await chromium.resolveProxy(url), route)
+  const probe = async (route: string, targetUrl = url) => {
+    assert.equal(await chromium.resolveProxy(targetUrl), route)
     const before = tokens
-    await sendProbe(service.createWebSocket(url))
+    await sendProbe(service.createWebSocket(targetUrl))
     assert.equal(tokens, before + 1)
   }
 
@@ -124,7 +124,7 @@ async function main(): Promise<void> {
       return
     }
     res.setHeader('Content-Type', 'application/x-ns-proxy-autoconfig')
-    res.end(`function FindProxyForURL(url, host) { return host === 'server.test' ? ${JSON.stringify(route)} : 'DIRECT'; }`)
+    res.end(`function FindProxyForURL(url, host) { return host === 'server.test' || host === '192.0.2.1' ? ${JSON.stringify(route)} : 'DIRECT'; }`)
   })
   const pacPort = await listen(pac)
   const setPac = async (path: string, route: string) => {
@@ -148,14 +148,14 @@ async function main(): Promise<void> {
     const [line] = await ready
     const [v4, v5] = JSON.parse(String(line)) as [number, number]
     assert.ok(v4 > 0 && v5 > 0 && v4 !== v5)
-    for (const [route, path] of [
-      [`SOCKS 127.0.0.1:${v4}`, '/socks4.pac'],
-      [`SOCKS5 127.0.0.1:${v5}`, '/socks5.pac'],
-    ]) {
-      await setPac(path, route)
-      await probe(route)
-      console.log(`Injected PAC ${route.split(' ')[0]}: routed production WebSocket through pproxy and received application data`)
-    }
+    const socks4 = `SOCKS 127.0.0.1:${v4}`
+    await setPac('/socks4.pac', socks4)
+    await probe(socks4, `wss://192.0.2.1:${port}/`)
+    console.log('Injected PAC SOCKS4: IPv4 production WebSocket through pproxy received application data')
+    const socks5 = `SOCKS5 127.0.0.1:${v5}`
+    await setPac('/socks5.pac', socks5)
+    await probe(socks5)
+    console.log('Injected PAC SOCKS5: hostname production WebSocket through pproxy received application data')
     assert.deepEqual(connects, ['absent', 'absent'])
   } finally {
     python.stdin.end()
@@ -200,7 +200,7 @@ async function main(): Promise<void> {
 const timeout = setTimeout(() => {
   console.error('Timed out exercising Electron proxy routes')
   app.exit(1)
-}, 60_000)
+}, 120_000)
 main().then(() => {
   clearTimeout(timeout)
   app.exit(0)

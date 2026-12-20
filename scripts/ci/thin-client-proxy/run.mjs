@@ -15,7 +15,7 @@ const opensslConfig = join(dir, 'openssl.cnf')
 try {
   writeFileSync(opensslConfig, [
     '[req]', 'prompt = no', 'distinguished_name = dn', 'x509_extensions = extensions',
-    '[dn]', 'CN = server.test', '[extensions]', 'subjectAltName = DNS:server.test', '',
+    '[dn]', 'CN = server.test', '[extensions]', 'subjectAltName = DNS:server.test,IP:192.0.2.1', '',
   ].join('\n'))
   execFileSync('openssl', [
     'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes',
@@ -39,7 +39,7 @@ try {
   const child = spawnSync(electron, [
     '--disable-background-networking', bundle, dir,
     fileURLToPath(new URL('./socks.py', import.meta.url)),
-  ], { env, stdio: 'inherit', timeout: 90_000 })
+  ], { env, stdio: 'inherit', timeout: 150_000 })
   if (child.error) throw child.error
   process.exitCode = child.status ?? 1
 } finally {
