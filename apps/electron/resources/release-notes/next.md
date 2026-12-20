@@ -4,6 +4,8 @@ This file accumulates release notes for the next unreleased version. PRs that ad
 
 ## Features
 
+- **Recover a Claude session** — Workspace Settings and the missing-orchestrator notice can preview an eligible transcript and recover it into a separate chat. Recovery requires a trusted ownership record and preserves the source files. The recovered chat starts a fresh Claude conversation. Using it as a project orchestrator requires a separate confirmation. (#186)
+
 - **Page groups** — Sort the Pages library into groups: drag a Page onto another to group the two, collapse a group from its header, and rename or ungroup it from its ⋯ menu. Every move is also in a Page's **Move to group** menu, and the sidebar's Pages list shows the groups as folders.
 - **Design mode for Pages** — Click **Design** in a Page's header, then click an element, select text or paint over an area and write what should change. **Send to agent** opens a new chat with your comments, and Muskeg Hub updates the Page.
 - **Automations can put their sessions in a project** — Pick a project in an automation's **Project** menu, and the sessions its prompts start join that project (its working folder, context and memory). A project's page lists its automations in a new **Automations** tab.
