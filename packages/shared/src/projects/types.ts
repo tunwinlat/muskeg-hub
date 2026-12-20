@@ -85,6 +85,16 @@ export interface ReplaceOrchestratorOptions {
   handoff?: boolean;
 }
 
+/** What `projects:replaceOrchestrator` returns: the updated project, plus messaging channels that could not follow the switch. */
+export type ReplaceOrchestratorResult = ProjectConfig & {
+  /**
+   * Platforms (e.g. 'telegram', 'whatsapp', 'lark') with a channel that was bound to the old orchestrator but
+   * could not be moved to the new one. The old chat keeps no binding either way, so the user must bind these
+   * channels again. Absent or empty when nothing needs attention.
+   */
+  unmovedMessagingPlatforms?: string[];
+};
+
 export interface ProjectOrchestrationSettings {
   /** Auto-compaction window (tokens) for the orchestrator session. Default: ORCHESTRATOR_DEFAULT_COMPACT_WINDOW. */
   compactWindow?: number;
