@@ -74,6 +74,29 @@ describe('file:readImagePreview handler', () => {
     }
   })
 
+  it('refuses an oversized PNG header before either image processor method', async () => {
+    const bytes = Buffer.alloc(33)
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82]).copy(bytes)
+    bytes.writeUInt32BE(16000, 16)
+    bytes.writeUInt32BE(16000, 20)
+    bytes[24] = 8
+    bytes[25] = 2
+    const before = [processCalls.length, metadataCalls]
+    expect(await handlers.get(RPC_CHANNELS.file.GENERATE_THUMBNAIL)!(ctx, bytes.toString('base64'), 'image/png')).toBeNull()
+    expect([processCalls.length, metadataCalls]).toEqual(before)
+  })
+
+  it('omits file paths and basenames from read failure logs', async () => {
+    const missing = join(dir, 'private-basename-missing.txt')
+    loggedErrors.length = 0
+    for (const channel of [RPC_CHANNELS.file.READ, RPC_CHANNELS.file.READ_DATA_URL, RPC_CHANNELS.file.READ_BINARY, RPC_CHANNELS.file.READ_ATTACHMENT, RPC_CHANNELS.file.READ_USER_ATTACHMENT]) {
+      try { await handlers.get(channel)!(ctx, missing) } catch {}
+    }
+    expect(loggedErrors.length).toBeGreaterThan(0)
+    expect(JSON.stringify(loggedErrors)).not.toContain(missing)
+    expect(JSON.stringify(loggedErrors)).not.toContain('private-basename-missing')
+  })
+
   it('keeps user attachment content when thumbnail decoding is refused', async () => {
     const path = join(dir, 'fallback.png')
     const bytes = Buffer.from('not an image')
