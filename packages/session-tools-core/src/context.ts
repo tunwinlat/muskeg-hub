@@ -71,10 +71,10 @@ export interface FileSystemInterface {
   exists(path: string): boolean;
 
   /** Read file as UTF-8 string */
-  readFile(path: string): string;
+  readFile(path: string): string | Promise<string>;
 
   /** Read file as Buffer (for binary/images) */
-  readFileBuffer(path: string): Buffer;
+  readFileBuffer(path: string): Buffer | Promise<Buffer>;
 
   /** Write file */
   writeFile(path: string, content: string): void;

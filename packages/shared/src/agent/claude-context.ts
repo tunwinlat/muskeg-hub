@@ -8,8 +8,9 @@
  * Claude's full feature set.
  */
 
-import { existsSync, readFileSync, writeFileSync, readdirSync, statSync, mkdirSync } from 'fs';
+import { existsSync, writeFileSync, readdirSync, statSync, mkdirSync } from 'fs';
 import { join, basename } from 'path';
+import { withVerifiedReadFile } from './core/verified-read.ts';
 import { CONFIG_DIR } from '../config/paths.ts';
 import type {
   SessionToolContext,
@@ -87,7 +88,7 @@ export interface ClaudeContextOptions {
  * Create a SessionToolContext for Claude with full capabilities.
  *
  * This provides:
- * - Full file system access
+ * - Verified file reads and session filesystem operations
  * - Full Zod validators
  * - Credential manager with keychain access
  * - MCP connection validation
@@ -99,8 +100,8 @@ export function createClaudeContext(options: ClaudeContextOptions): SessionToolC
   // File system implementation
   const fs: FileSystemInterface = {
     exists: (path: string) => existsSync(path),
-    readFile: (path: string) => readFileSync(path, 'utf-8'),
-    readFileBuffer: (path: string) => readFileSync(path),
+    readFile: (path: string) => withVerifiedReadFile(path, ({ handle }) => handle.readFile('utf-8')),
+    readFileBuffer: (path: string) => withVerifiedReadFile(path, ({ handle }) => handle.readFile()),
     writeFile: (path: string, content: string) => writeFileSync(path, content, 'utf-8'),
     isDirectory: (path: string) => existsSync(path) && statSync(path).isDirectory(),
     readdir: (path: string) => readdirSync(path),

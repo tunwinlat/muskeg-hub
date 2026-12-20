@@ -5,6 +5,8 @@ import { isPrivateSession, CodedError } from '@craft-agent/shared/protocol'
 import { CLIENT_BROWSER_INVOKE } from '@craft-agent/server-core/transport'
 import type { ISessionManager, IBrowserPaneManager, ExecutePromptAutomationInput, AdmittedMessage, MessageAdmission } from '@craft-agent/server-core/handlers'
 import { RemoteBrowserPaneManager } from './RemoteBrowserPaneManager'
+import { withVerifiedReadFile } from '@craft-agent/shared/agent/core/verified-read'
+import { privateToolDenial } from '@craft-agent/shared/agent/core/private-tool-access'
 import { withValidatedFile, getWorkspaceAllowedDirs } from '@craft-agent/server-core/handlers'
 import { createScopedLogger, CONSOLE_LOGGER, type PlatformServices, type Logger } from '@craft-agent/server-core/runtime'
 import { basename, dirname, join, resolve } from 'path'
@@ -5253,7 +5255,7 @@ export class SessionManager implements ISessionManager {
         // Image resize callback — prevents oversized images from entering conversation history
         onImageResize: async (filePath: string, maxSizeBytes: number): Promise<string | null> => {
           try {
-            const buffer = await readFile(filePath)
+            const buffer = await withVerifiedReadFile(filePath, ({ handle }) => handle.readFile())
             const result = await resizeImageForAPI(buffer, { maxSizeBytes })
             if (!result) return null
 
@@ -5830,7 +5832,18 @@ export class SessionManager implements ISessionManager {
         sessionLog.info(`Plan submitted for session ${managed.id}:`, planPath)
         try {
           // Read the plan file content
-          const planContent = await readFile(planPath, 'utf-8')
+          const planContent = await withVerifiedReadFile(planPath, ({ handle }) => handle.readFile('utf-8'), {
+            authorize: async (path) => {
+              const denial = await privateToolDenial(() => this.getPrivateToolFolders(managed.id), {
+                toolName: 'Read',
+                input: { file_path: path },
+                cwd: managed.workspace.rootPath,
+                sessionDir: sessionPath,
+                mode: 'allow-all',
+              })
+              if (denial) throw new Error(denial)
+            },
+          })
 
           // Mark the SubmitPlan tool message as completed (it won't get a tool_result due to forceAbort)
           const submitPlanMsg = managed.messages.find(

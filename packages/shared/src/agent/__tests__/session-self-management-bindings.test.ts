@@ -1,4 +1,7 @@
-import { describe, it, expect, beforeEach } from 'bun:test';
+import { describe, it, expect, beforeEach, mock } from 'bun:test';
+import { linkSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   registerSessionScopedToolCallbacks,
   mergeSessionScopedToolCallbacks,
@@ -7,7 +10,7 @@ import {
 import { createClaudeContext } from '../claude-context.ts';
 import { attachSessionSelfManagementBindings } from '../session-self-management-bindings.ts';
 import type { SessionToolContext, SessionInfo } from '@craft-agent/session-tools-core';
-import { SESSION_TOOL_REGISTRY } from '@craft-agent/session-tools-core';
+import { handleSubmitPlan, SESSION_TOOL_REGISTRY } from '@craft-agent/session-tools-core';
 
 // Minimal noop callbacks for createClaudeContext
 const noopPlan = () => {};
@@ -36,6 +39,39 @@ function createBaseContext(sessionId: string): SessionToolContext {
     onAuthRequest: noopAuth,
   });
 }
+
+it('verifies SubmitPlan before reporting it to the session', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'session-plan-'));
+  const originalConfig = process.env.CRAFT_CONFIG_DIR;
+  try {
+    const config = join(root, 'config');
+    mkdirSync(config);
+    process.env.CRAFT_CONFIG_DIR = config;
+    const protectedFile = join(config, 'credentials.enc');
+    const alias = join(root, 'linked-plan.md');
+    const plan = join(root, 'plan.md');
+    writeFileSync(protectedFile, 'synthetic protected content');
+    linkSync(protectedFile, alias);
+    writeFileSync(plan, '# Plan');
+    const onPlanSubmitted = mock(() => {});
+    const ctx = createClaudeContext({
+      sessionId: 'test-plan',
+      workspacePath: root,
+      workspaceId: 'test-ws',
+      onPlanSubmitted,
+      onAuthRequest: noopAuth,
+    });
+
+    expect((await handleSubmitPlan(ctx, { planPath: alias })).isError).toBe(true);
+    expect(onPlanSubmitted).not.toHaveBeenCalled();
+    expect((await handleSubmitPlan(ctx, { planPath: plan })).isError).toBeFalsy();
+    expect(onPlanSubmitted).toHaveBeenCalledWith(plan);
+  } finally {
+    if (originalConfig === undefined) delete process.env.CRAFT_CONFIG_DIR;
+    else process.env.CRAFT_CONFIG_DIR = originalConfig;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 // ============================================================
 // Phase 1 — Regression test: Pi path must support session tools

@@ -36,7 +36,7 @@ export async function handleSubmitPlan(
 
   // Read the plan content to verify it's valid
   try {
-    ctx.fs.readFile(planPath);
+    await ctx.fs.readFile(planPath);
   } catch (error) {
     return errorResponse(
       `Failed to read plan file: ${error instanceof Error ? error.message : 'Unknown error'}`

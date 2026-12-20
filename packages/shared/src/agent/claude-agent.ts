@@ -99,6 +99,7 @@ import type {
 } from './backend/types.ts';
 import { existsSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
+import { isAbsolute, join } from 'node:path';
 import {
   isExistingDirectory,
   extractSdkReportedBinaryPath,
@@ -1543,10 +1544,11 @@ export class ClaudeAgent extends BaseAgent {
               const input = _hookInput as Required<Pick<typeof _hookInput, 'tool_name' | 'tool_use_id'>> & typeof _hookInput;
 
               const toolInput = input.tool_input as Record<string, unknown>;
+              const toolCwd = ('cwd' in input && typeof input.cwd === 'string' && input.cwd) || resolvedCwd || this.workspaceRootPath;
               const checkPrivate = (args = toolInput) => privateToolDenial(this.config.getPrivateToolFolders, {
                 toolName: input.tool_name,
                 input: args,
-                cwd: ('cwd' in input && typeof input.cwd === 'string' && input.cwd) || resolvedCwd || this.workspaceRootPath,
+                cwd: toolCwd,
                 sessionDir: getSessionPath(this.workspaceRootPath, sessionId),
                 mode: getPermissionMode(sessionId),
               });
@@ -1558,31 +1560,29 @@ export class ClaudeAgent extends BaseAgent {
                 this.prerequisiteManager.trackReadTool(input.tool_input as Record<string, unknown>);
               }
 
-              // --- Image size guard for Read tool ---
-              // Must run before runPreToolUseChecks. Once an oversized image enters
-              // the conversation history, the session becomes permanently stuck
-              // (API rejects with 400, SDK reports success, no recovery).
-              if (input.tool_name === 'Read') {
-                const filePath = (input.tool_input as { file_path?: string }).file_path;
-                if (filePath) {
+              // Apply the size guard after the Read permission decision, before the SDK reads.
+              const guardReadImage = async (args: Record<string, unknown>) => {
+                const filePath = args.file_path;
+                if (typeof filePath === 'string' && filePath) {
+                  const absolutePath = isAbsolute(filePath) ? filePath : join(toolCwd, filePath);
                   const ext = filePath.toLowerCase().split('.').pop() || '';
                   if (IMAGE_READ_EXTENSIONS.has(ext)) {
                     try {
-                      const stats = await stat(filePath);
+                      const stats = await stat(absolutePath);
 
                       if (stats.size > IMAGE_LIMITS.MAX_RAW_SIZE) {
                         const sizeMB = (stats.size / (1024 * 1024)).toFixed(1);
                         this.onDebug?.(`Image ${filePath} is ${sizeMB}MB, attempting resize...`);
 
                         if (this.config.onImageResize) {
-                          const resizedPath = await this.config.onImageResize(filePath, IMAGE_LIMITS.MAX_RAW_SIZE);
+                          const resizedPath = await this.config.onImageResize(absolutePath, IMAGE_LIMITS.MAX_RAW_SIZE);
                           if (resizedPath) {
                             this.onDebug?.(`Image resized, redirecting Read to: ${resizedPath}`);
                             return {
                               continue: true,
                               hookSpecificOutput: {
                                 hookEventName: 'PreToolUse' as const,
-                                updatedInput: { ...input.tool_input as Record<string, unknown>, file_path: resizedPath },
+                                updatedInput: { ...args, file_path: resizedPath },
                               },
                             };
                           }
@@ -1599,7 +1599,7 @@ export class ClaudeAgent extends BaseAgent {
                     }
                   }
                 }
-              }
+              };
 
               // Get current permission mode (single source of truth)
               const permissionMode = getPermissionMode(sessionId);
@@ -1622,7 +1622,7 @@ export class ClaudeAgent extends BaseAgent {
                 workspaceId: extractWorkspaceSlug(this.workspaceRootPath, this.config.workspace.id),
                 plansFolderPath: sessionId ? getSessionPlansPath(this.workspaceRootPath, sessionId) : undefined,
                 dataFolderPath: sessionId ? getSessionDataPath(this.workspaceRootPath, sessionId) : undefined,
-                workingDirectory: this.config.session?.workingDirectory,
+                workingDirectory: input.tool_name === 'Read' ? toolCwd : this.config.session?.workingDirectory,
                 activeSourceSlugs: Array.from(this.sourceManager.getActiveSlugs()),
                 allSourceSlugs: this.sourceManager.getAllSources().map(s => s.config.slug),
                 hasSourceActivation: !!this.onSourceActivationRequest,
@@ -1646,6 +1646,11 @@ export class ClaudeAgent extends BaseAgent {
                   const privateDenial = await checkPrivate(checkResult.type === 'modify' ? checkResult.input : toolInput);
                   if (privateDenial) return blockWithReason(privateDenial);
                 }
+              }
+
+              if (input.tool_name === 'Read' && (checkResult.type === 'allow' || checkResult.type === 'modify')) {
+                const imageDecision = await guardReadImage(checkResult.type === 'modify' ? checkResult.input : toolInput);
+                if (imageDecision) return imageDecision;
               }
 
               // Agent calls that name no model get the decision model's pick or the Settings default,
@@ -1756,6 +1761,11 @@ export class ClaudeAgent extends BaseAgent {
 
                   const privateDenial = await checkPrivate(checkResult.modifiedInput ?? toolInput);
                   if (privateDenial) return blockWithReason(privateDenial);
+
+                  if (input.tool_name === 'Read') {
+                    const imageDecision = await guardReadImage(checkResult.modifiedInput ?? toolInput);
+                    if (imageDecision) return imageDecision;
+                  }
 
                   // User approved — return with modified input if transforms were applied
                   if (checkResult.modifiedInput) {
