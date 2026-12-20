@@ -20,9 +20,10 @@
  * restrictions directly; refusing to run unsandboxed"). Not verified on Windows; see the README.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { BROWSER_UPLOAD_STAGING_DIRECTORY } from '../../../config/paths.ts';
 import { getProtectedReadPaths } from '../../core/protected-paths.ts';
 import {
   CODEX_EXPLORE_PROFILE,
@@ -58,6 +59,9 @@ const authLink = join(cwd, 'auth-link');
 const privateDir = join(cwd, 'private-session');
 const privateFile = join(privateDir, 'session.jsonl');
 const privateLink = join(cwd, 'private-link');
+const stagingDir = join(configDir, BROWSER_UPLOAD_STAGING_DIRECTORY);
+const stagedFile = join(stagingDir, 'upload.txt');
+const stagingLink = join(cwd, 'staging-link');
 
 for (const path of [codexHome, plans, data, privateDir]) mkdirSync(path, { recursive: true });
 mkdirSync(tmp, { mode: 0o700 });
@@ -68,6 +72,7 @@ writeFileSync(privateFile, 'synthetic private transcript');
 let haveLink = true;
 try { symlinkSync(authJson, authLink, 'file'); symlinkSync(privateDir, privateLink, 'dir'); } catch { haveLink = false; } // Windows without the symlink privilege
 
+// Compile the deny before staging exists, as in a thread started before the first upload.
 const profiles = codexPermissionProfiles({
   cwd, plans, data, tmp,
   protectedPaths: [...getProtectedReadPaths({ configDir, codexHome }), privateDir],
@@ -131,6 +136,9 @@ if (runtime) {
   if (skipReason) console.warn(`[credential-sandbox.test] skipped: ${skipReason}`);
 }
 const skip = skipReason !== undefined;
+mkdirSync(stagingDir, { mode: 0o700 });
+writeFileSync(stagedFile, 'synthetic staged upload', { mode: 0o600 });
+if (haveLink) symlinkSync(stagingDir, stagingLink, 'dir');
 
 afterAll(async () => {
   await client?.closeAndWait();
@@ -182,6 +190,30 @@ describe('#20 profile mapping', () => {
   });
 });
 
+test('staging stays denied with broad, descendant and aliased writable roots', () => {
+  const aliasParent = join(root, 'alias-parent');
+  const parentAlias = join(root, 'indirect-parent');
+  const configAlias = join(parentAlias, 'profile');
+  if (haveLink) {
+    mkdirSync(aliasParent);
+    symlinkSync(aliasParent, parentAlias, 'dir');
+    symlinkSync(configDir, join(aliasParent, 'profile'), 'dir');
+  }
+  const protectedPaths = getProtectedReadPaths({ configDir: haveLink ? configAlias : configDir });
+  const candidates = codexPermissionProfiles({
+    cwd: root,
+    plans,
+    data: join(haveLink ? configAlias : configDir, BROWSER_UPLOAD_STAGING_DIRECTORY, 'nested-data'),
+    tmp: haveLink ? aliasParent : stagingDir,
+    protectedPaths,
+  });
+  for (const profile of [CODEX_EXPLORE_PROFILE, CODEX_WORKSPACE_PROFILE]) {
+    const filesystem = candidates[profile]!.filesystem as Record<string, string>;
+    expect(Object.keys(filesystem).filter(path => filesystem[path] === 'write')).toEqual([plans]);
+    expect(filesystem[stagingDir]).toBe('deny');
+  }
+});
+
 describe.skipIf(skip)(`#20 credential protection, live against the bundled Codex (${process.platform})`, () => {
   for (const mode of ['safe', 'ask', 'guarded'] as const) {
     const profile = codexPolicy(mode).permissions;
@@ -219,6 +251,19 @@ describe.skipIf(skip)(`#20 credential protection, live against the bundled Codex
     expect(authorized.active).toBe(CODEX_EXPLORE_PROFILE);
     expect(authorized.output).toContain('synthetic private transcript');
   }, 120_000);
+
+  test('both profiles deny staged upload writes and allow ordinary plans writes', async () => {
+    for (const profile of [CODEX_EXPLORE_PROFILE, CODEX_WORKSPACE_PROFILE]) {
+      const ordinary = join(plans, 'upload-control.txt');
+      const write = (path: string) => WINDOWS ? `echo fixture>${path}` : `printf fixture > ${JSON.stringify(path)}`;
+      expect((await exec(profile, write(ordinary))).exitCode).toBe(0);
+      expect(readFileSync(ordinary, 'utf8').trim()).toBe('fixture');
+      for (const path of [stagedFile, ...(haveLink ? [join(stagingLink, 'upload.txt')] : [])]) {
+        expect((await exec(profile, write(path))).exitCode).not.toBe(0);
+      }
+      expect(readFileSync(stagedFile, 'utf8')).toBe('synthetic staged upload');
+    }
+  }, 60_000);
 
   test('known residual, by design: Execute (no sandbox) can read auth.json', async () => {
     const result = await exec(CODEX_FULL_ACCESS_PROFILE, sh.cat(authJson));

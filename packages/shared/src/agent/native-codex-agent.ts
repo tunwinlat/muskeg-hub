@@ -27,7 +27,7 @@
  */
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { AgentEvent } from '@craft-agent/core/types';
 import {
   SESSION_TOOL_REGISTRY,
@@ -36,7 +36,7 @@ import {
   type ToolResult as SessionToolResult,
 } from '@craft-agent/session-tools-core';
 import { createToolProgressReporter } from './tool-call-options.ts';
-import { CONFIG_DIR } from '../config/paths.ts';
+import { BROWSER_UPLOAD_STAGING_DIRECTORY, CONFIG_DIR } from '../config/paths.ts';
 import type { Workspace } from '../config/storage.ts';
 import { getRtkEnabled, getRtkExcludeCommands } from '../config/storage.ts';
 import { formatPreferencesForPrompt, getCoAuthorPreference } from '../config/preferences.ts';
@@ -67,6 +67,7 @@ import { executeBrowserToolCommand } from './browser-tool-runtime.ts';
 import { createClaudeContext, type SessionToolContext } from './claude-context.ts';
 import { applyGuardedModeCheck, needsGuardedModeCheck } from './core/guarded-mode.ts';
 import { currentProtectedReadPaths } from './core/current-protected-paths.ts';
+import { resolveThroughExistingAncestor } from './core/protected-paths.ts';
 import type { PermissionRemember } from './core/permission-remember.ts';
 import { privateToolDenial } from './core/private-tool-access.ts';
 import { runPreToolUseChecks, type FileOperation, type PreToolUseInput } from './core/pre-tool-use.ts';
@@ -319,10 +320,44 @@ export function serviceSocketDenyPaths(
  * /tmp and the shared $TMPDIR are never writable: Codex's TMPDIR is a private per-runtime dir.
  */
 export function codexPermissionProfiles(roots: CodexPolicyRoots): Record<string, Json> {
-  const writable = (paths: Array<string | undefined>) => paths.filter((p): p is string => !!p && isAbsolute(p));
+  const protectedPaths = roots.protectedPaths ?? [];
+  const caseInsensitive = process.platform === 'darwin' || process.platform === 'win32';
+  const fold = (value: string) => caseInsensitive ? value.toLowerCase() : value;
+  const stagingEntries = protectedPaths.filter(path => fold(basename(path)) === BROWSER_UPLOAD_STAGING_DIRECTORY);
+  // Use the real profile parent even when staging doesn't exist. The upload writer never accepts
+  // a symlink at the staging leaf. Give bubblewrap one spelling of the directory to mount.
+  const staging = [...new Set(stagingEntries.map(path =>
+    join(resolveThroughExistingAncestor(dirname(path)), BROWSER_UPLOAD_STAGING_DIRECTORY)))];
+  const stagingForms = [...stagingEntries, ...staging];
+  // Keep the physical directory containing every component of a profile alias. Resolving only
+  // the full path loses intermediate parents when there are multiple symlink hops.
+  const stagingParents = new Set<string>();
+  for (const path of stagingForms) {
+    for (let parent = dirname(path); parent !== dirname(parent); parent = dirname(parent)) {
+      stagingParents.add(resolveThroughExistingAncestor(parent));
+    }
+  }
+  const stagingDeny = staging.filter(path => {
+    // The upload writer refuses symlinks here. Don't mount a deny over a symlink destination.
+    try { return !lstatSync(path).isSymbolicLink(); } catch { return true; }
+  });
+  const within = (child: string, parent: string) => {
+    const rel = relative(fold(parent), fold(child));
+    return rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+  };
+  const forms = (path: string) => [resolve(path), resolveThroughExistingAncestor(path)];
+  // A writable ancestor could replace a staging ancestor or a profile alias.
+  const stagingParentPaths = [...stagingParents];
+  const overlapsStaging = (path: string) => forms(path).some(form =>
+    stagingForms.some(dir => within(form, dir) || within(dir, form)) ||
+    stagingParentPaths.some(parent => within(parent, form)));
+  const writable = (paths: Array<string | undefined>) => paths.filter((p): p is string =>
+    !!p && isAbsolute(p) && (!stagingForms.length || !overlapsStaging(p)));
+
   const exploreWrites = writable([roots.plans, roots.data, roots.tmp]);
-  const common = [...roots.protectedPaths ?? [], ...roots.serviceSockets ?? [], ...roots.desktopSecrets ?? []];
-  const readOnly = writable([...roots.readOnlyPaths ?? []]);
+  const common = [...protectedPaths.filter(path => !stagingEntries.includes(path)), ...roots.serviceSockets ?? [], ...roots.desktopSecrets ?? []];
+  const readOnly = (roots.readOnlyPaths ?? []).filter(path =>
+    isAbsolute(path) && !forms(path).some(form => stagingForms.some(dir => within(form, dir))));
   // A working directory inside a read-only path (a delegated session started in `<workspace>/teams/…`)
   // is not granted write: the cwd grant would be the more specific entry and beat the read entry.
   // Literal and real paths are both checked, so a symlinked cwd can't slip through.
@@ -339,7 +374,7 @@ export function codexPermissionProfiles(roots: CodexPolicyRoots): Record<string,
     // Re-closed after the grants: a read entry is more specific than the writable root above it
     ...Object.fromEntries(readOnly.filter(path => path !== ':root').map(path => [path, 'read'])),
     // Deny last: a protected path that is also a writable root stays denied.
-    ...Object.fromEntries(sandboxDenyPaths(deny, { keepClearOf: writes }).map(path => [path, 'deny'])),
+    ...Object.fromEntries(sandboxDenyPaths(deny, { keepClearOf: writes, required: stagingDeny }).map(path => [path, 'deny'])),
   });
   return {
     [CODEX_EXPLORE_PROFILE]: {
@@ -387,12 +422,14 @@ export type CodexApprovalPolicy = 'untrusted' | 'on-request' | typeof CODEX_EXPL
  * file system"), and denying a writable root would take the session's own folders away. Such a
  * link (e.g. a config-dir entry pointing at the home dir) stays in Craft's own check list.
  *
+ * Reserved paths that the app writer checks independently are retained even if some other
+ * config entry is a symlink to them.
  * Any other nesting (plain entries too, e.g. a desktop's $XAUTHORITY inside the denied
  * /run/user/<uid>) keeps only the outermost entry: the parent already denies the child.
  */
 export function sandboxDenyPaths(
   paths: readonly string[],
-  options: { keepClearOf?: readonly string[]; warn?: (message: string) => void } = {},
+  options: { keepClearOf?: readonly string[]; required?: readonly string[]; warn?: (message: string) => void } = {},
 ): string[] {
   const out = new Set<string>();
   const targets = new Map<string, string>(); // link target → the link it came from
@@ -430,7 +467,7 @@ export function sandboxDenyPaths(
     }
     out.add(target);
   }
-  const kept = [...out];
+  const kept = [...new Set([...out, ...options.required ?? []])];
   return kept.filter(path => !kept.some(other => other !== path && within(path, other)));
 }
 
