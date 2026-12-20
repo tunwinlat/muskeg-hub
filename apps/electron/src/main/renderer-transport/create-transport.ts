@@ -23,6 +23,7 @@ import {
 } from './capabilities'
 import { endpointKey } from '../remote-tls/cert-trust'
 import type { TransportHandle } from './types'
+import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 
 const REMOTE_CLIENT_CAPABILITIES = LOCAL_CLIENT_CAPABILITIES.filter(
   capability => capability !== CLIENT_OPEN_PATH && capability !== CLIENT_SHOW_IN_FOLDER,
@@ -81,6 +82,21 @@ export function createTransport(webContentsId: number, deps: CreateTransportDeps
   // A client the user has just trusted a certificate for stops waiting out its reconnect backoff.
   const makeClient = (url: string, options: WsRpcClientOptions): WsRpcClient => {
     const client = baseMakeClient(url, options)
+    if (options.mode === 'remote') {
+      // Bind filtering to this connection, not the workspace active when the reply arrives.
+      const invoke = client.invoke.bind(client)
+      client.invoke = async (channel: string, ...args: any[]) => {
+        const result = await invoke(channel, ...args)
+        const clean = (draft: any) => draft && typeof draft === 'object' && Array.isArray(draft.attachments)
+          ? { ...draft, attachments: draft.attachments.filter((ref: any) => ref && typeof ref === 'object' && ref.content) }
+          : draft
+        if (channel === RPC_CHANNELS.drafts.GET) return clean(result)
+        if (channel === RPC_CHANNELS.drafts.GET_ALL && result && typeof result === 'object' && !Array.isArray(result)) {
+          return Object.fromEntries(Object.entries(result).map(([key, draft]) => [key, clean(draft)]))
+        }
+        return result
+      }
+    }
     if (options.mode === 'remote' && deps.onCertificateTrusted) {
       let endpoint: string | null = null
       try { endpoint = endpointKey(url) } catch { /* an unusable URL never connects anyway */ }

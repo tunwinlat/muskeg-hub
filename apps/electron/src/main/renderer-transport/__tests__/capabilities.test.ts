@@ -8,7 +8,7 @@ import {
   CLIENT_SHOW_IN_FOLDER,
 } from '@craft-agent/server-core/transport'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, writeFileSync, symlinkSync, realpathSync, mkdirSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, symlinkSync, realpathSync, mkdirSync, chmodSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { remoteBrowserScope } from '../../../shared/remote-browser'
@@ -499,7 +499,18 @@ describe('local path capabilities', () => {
     await show(doc)
     expect(d.showItemInFolder).toHaveBeenCalledWith(canonical)
     await expect(open(launcher)).rejects.toThrow()
+    const appDir = join(root, 'example.app')
+    mkdirSync(appDir)
+    await expect(open(appDir)).rejects.toThrow()
+    const disguised = join(root, 'disguised.txt')
+    writeFileSync(disguised, 'inert')
+    if (process.platform !== 'win32') {
+      chmodSync(disguised, 0o755)
+      await expect(open(disguised)).rejects.toThrow()
+    }
     await expect(open(join(root, 'missing.exe'))).rejects.toThrow()
+    expect(await open(join(root, 'missing.txt'))).toEqual({ error: 'Path does not exist' })
+    expect(await show(join(root, 'missing.txt'))).toBeUndefined()
     await expect(open('relative.txt')).rejects.toThrow()
     await expect(show(null)).rejects.toThrow()
     if (process.platform !== 'win32') {

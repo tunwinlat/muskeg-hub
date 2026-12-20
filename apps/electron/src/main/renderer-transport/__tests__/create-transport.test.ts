@@ -1,3 +1,4 @@
+import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import { describe, expect, it } from 'bun:test'
 import { CLIENT_BROWSER_INVOKE, CLIENT_OPEN_EXTERNAL, CLIENT_OPEN_PATH, CLIENT_SHOW_IN_FOLDER, LOCAL_CLIENT_CAPABILITIES } from '@craft-agent/server-core/transport'
 import type { WsRpcClient, WsRpcClientOptions } from '../../../transport/client'
@@ -12,6 +13,7 @@ class FakeWs extends FakeClient {
   connected = 0
   destroyed = 0
   constructor(readonly url: string, readonly options: WsRpcClientOptions) { super() }
+  emitReconnected(_value: boolean) {}
   connect() { this.connected++ }
   destroy() { this.destroyed++ }
 }
@@ -208,4 +210,28 @@ describe('createTransport: certificate trust', () => {
     handle.destroy()
     expect(listeners.size).toBe(0)
   })
+})
+
+
+it('filters remote draft paths even after a workspace switch, while retaining local drafts', async () => {
+  const { deps, made } = build({ getRemoteServer: () => ({ url: 'wss://remote.example.com', token: 't', remoteWorkspaceId: 'rw' }) })
+  const handle = createTransport(5, deps)
+  const draft = { text: 'hello', attachments: [{ path: '/secret', name: 'secret' }, { path: 'paste', name: 'paste', content: { text: 'inline' } }] }
+  let resolve!: (value: unknown) => void
+  made[1].invokeImpl = () => new Promise(r => { resolve = r })
+  const pending = handle.client.invoke(RPC_CHANNELS.drafts.GET, 'session')
+  ;(handle.client as any).handleWorkspaceSwitch({ workspaceId: 'local', remoteServer: null })
+  resolve(draft)
+  expect(await pending).toEqual({ ...draft, attachments: [draft.attachments[1]] })
+  made[0].invokeImpl = () => draft
+  expect(await handle.client.invoke(RPC_CHANNELS.drafts.GET, 'session')).toEqual(draft)
+  handle.destroy()
+})
+
+it('filters all thin client drafts', async () => {
+  const { deps, made } = build({ env: { CRAFT_SERVER_URL: 'wss://server.example.com' } })
+  const handle = createTransport(5, deps)
+  made[0].invokeImpl = () => ({ s: { text: 'draft', attachments: [{ path: '/secret', name: 'secret' }] } })
+  expect(await handle.client.invoke(RPC_CHANNELS.drafts.GET_ALL)).toEqual({ s: { text: 'draft', attachments: [] } })
+  handle.destroy()
 })

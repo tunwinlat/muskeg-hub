@@ -1,11 +1,13 @@
 /** Fakes for the renderer-transport tests: webContents, IPC events, ipcMain and a client. */
 
+import { pathToFileURL } from 'node:url'
+import path from 'node:path'
 import { isRendererAppUrl, type RendererUrlConfig } from '../../renderer-url'
 import type { TransportConnectionState } from '@craft-agent/server-core/transport'
 import type { FrameLike, IpcEventLike, IpcMainLike, TransportClient, TransportHandle, TransportLogger, WebContentsLike } from '../types'
 
-export const TEST_RENDERER_CONFIG: RendererUrlConfig = { rendererRoot: '/path/to/dist/renderer' }
-export const APP_URL = 'file:///path/to/dist/renderer/index.html?workspaceId=my-workspace'
+export const TEST_RENDERER_CONFIG: RendererUrlConfig = { rendererRoot: path.resolve('/path/to/dist/renderer') }
+export const APP_URL = pathToFileURL(path.join(TEST_RENDERER_CONFIG.rendererRoot, 'index.html')).href + '?workspaceId=my-workspace'
 /** The same check main uses, pointed at a fake packaged app. */
 export const isTestAppUrl = (url: string) => isRendererAppUrl(url, TEST_RENDERER_CONFIG)
 
