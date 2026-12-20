@@ -113,21 +113,22 @@ export async function readRecoveryOwnershipStrict(workspaceRoot: string, session
 }
 
 /** App-produced proof of a recovery; workspace headers are not authority for adoption. */
-export async function writeRecoveryReceipt(workspaceRoot: string, originalId: string, targetId: string, guard: () => void): Promise<void> {
+export async function writeRecoveryReceipt(workspaceRoot: string, originalId: string, targetId: string, nonce: string, guard: () => void): Promise<void> {
   const root = await realpath(workspaceRoot)
   const dir = join(resolveConfigDir(), 'sdk-recovery-receipts')
   await mkdir(dir, { recursive: true, mode: 0o700 })
   const stat = await lstat(dir)
   if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('Invalid recovery receipt directory')
   await chmod(dir, 0o700)
-  const data = JSON.stringify({ version: 1, root, originalId, targetId })
+  const data = JSON.stringify({ version: 2, root, originalId, targetId, nonce })
   if (Buffer.byteLength(data) > maxBytes) throw new Error('Recovery receipt too large')
   guard()
   atomicWriteFileSyncDurable(join(dir, `${ownershipKey(root, targetId)}.json`), data, { uniqueTmp: true, mode: 0o600 })
 }
 
-export async function hasRecoveryReceipt(workspaceRoot: string, originalId: string, targetId: string): Promise<boolean> {
+export async function hasRecoveryReceipt(workspaceRoot: string, originalId: string, targetId: string, nonce: string | undefined): Promise<boolean> {
   try {
+    if (!nonce) return false
     const root = await realpath(workspaceRoot)
     const dir = join(resolveConfigDir(), 'sdk-recovery-receipts')
     const stat = await lstat(dir)
@@ -141,7 +142,7 @@ export async function hasRecoveryReceipt(workspaceRoot: string, originalId: stri
       const after = await file.stat({ bigint: true })
       if (BigInt(bytesRead) !== before.size || after.nlink !== 1n || before.size !== after.size || before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs) return false
       const receipt = JSON.parse(data.toString('utf8', 0, bytesRead))
-      return receipt?.version === 1 && receipt.root === root && receipt.originalId === originalId && receipt.targetId === targetId
+      return receipt?.version === 2 && receipt.root === root && receipt.originalId === originalId && receipt.targetId === targetId && receipt.nonce === nonce
     } finally { await file.close() }
   } catch { return false }
 }

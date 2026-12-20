@@ -73,14 +73,15 @@ it('accepts only the exact server recovery receipt and refuses a failed guard', 
   const previous = process.env.CRAFT_CONFIG_DIR
   process.env.CRAFT_CONFIG_DIR = join(base, 'config')
   try {
-    expect(await hasRecoveryReceipt(root, 'old', 'new')).toBe(false)
-    await expect(writeRecoveryReceipt(root, 'old', 'new', () => { throw new Error('privacy changed') })).rejects.toThrow()
-    expect(await hasRecoveryReceipt(root, 'old', 'new')).toBe(false)
-    await writeRecoveryReceipt(root, 'old', 'new', () => {})
-    expect(await hasRecoveryReceipt(root, 'old', 'new')).toBe(true)
-    expect(await hasRecoveryReceipt(root, 'other', 'new')).toBe(false)
-    expect(await hasRecoveryReceipt(other, 'old', 'new')).toBe(false)
-    expect(await hasRecoveryReceipt(root, 'old', 'other')).toBe(false)
+    expect(await hasRecoveryReceipt(root, 'old', 'new', 'nonce')).toBe(false)
+    await expect(writeRecoveryReceipt(root, 'old', 'new', 'nonce', () => { throw new Error('privacy changed') })).rejects.toThrow()
+    expect(await hasRecoveryReceipt(root, 'old', 'new', 'nonce')).toBe(false)
+    await writeRecoveryReceipt(root, 'old', 'new', 'nonce', () => {})
+    expect(await hasRecoveryReceipt(root, 'old', 'new', 'nonce')).toBe(true)
+    expect(await hasRecoveryReceipt(root, 'old', 'new', 'different-instance')).toBe(false)
+    expect(await hasRecoveryReceipt(root, 'other', 'new', 'nonce')).toBe(false)
+    expect(await hasRecoveryReceipt(other, 'old', 'new', 'nonce')).toBe(false)
+    expect(await hasRecoveryReceipt(root, 'old', 'other', 'nonce')).toBe(false)
   } finally {
     if (previous === undefined) delete process.env.CRAFT_CONFIG_DIR
     else process.env.CRAFT_CONFIG_DIR = previous

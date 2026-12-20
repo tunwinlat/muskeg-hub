@@ -45,7 +45,7 @@ export async function persistSdkRecovery(workspaceRoot: string, candidate: Candi
     id, workspaceRootPath: root, sdkCwd: dir, createdAt: candidate.createdAt ?? now, lastUsedAt: candidate.lastUsedAt ?? previewSdkRecovery(messages, false).lastActivity ?? now,
     name: candidate.name,
     isPrivate: candidate.isPrivate !== false,
-    recoveredFrom: { sessionId: candidate.sessionId, sdkSessionId: candidate.sdkSessionId, sdkCwd: candidate.sdkCwd },
+    recoveredFrom: { sessionId: candidate.sessionId, sdkSessionId: candidate.sdkSessionId, sdkCwd: candidate.sdkCwd, recoveryNonce: randomUUID() },
     messages, tokenUsage: { inputTokens: 0, outputTokens: 0, totalTokens: 0, contextTokens: 0, costUsd: 0 },
   };
   const lines = [createSessionHeader(session), ...messages].map(value => makeSessionPathPortable(JSON.stringify(value), dir)).join('\n') + '\n';

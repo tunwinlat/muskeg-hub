@@ -24,7 +24,7 @@ describe('SDK recovery persistence', () => {
     expect([result.name, result.createdAt, result.lastUsedAt]).toEqual(['secret', 100, 200]);
     const loaded = loadSession(root, result.id)!;
     expect(serializeSession(root, result.id)?.session.header.recoveredFrom).toBeUndefined();
-    expect(loaded.recoveredFrom).toEqual({ sessionId: 'existing', sdkSessionId: 'sdk-id', sdkCwd: '/old/cwd' });
+    expect(loaded.recoveredFrom).toEqual({ sessionId: 'existing', sdkSessionId: 'sdk-id', sdkCwd: '/old/cwd', recoveryNonce: expect.any(String) });
     expect(loaded.messages[0]?.content).toBe('secret');
     expect(previewSdkRecovery(messages, true)).toEqual({ messageCount: 1, lastActivity: 123, incompleteTail: true });
   });

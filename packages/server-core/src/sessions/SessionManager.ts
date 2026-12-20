@@ -1526,7 +1526,10 @@ export class SessionManager implements ISessionManager {
     adoption: {
       verifyReceipt: async (root, originalId, targetId) => {
         const ownership = await readRecoveryOwnership(root, originalId)
-        return !!ownership && !ownership.isPrivate && await hasRecoveryReceipt(root, originalId, targetId)
+        const target = this.sessions.get(targetId)
+        const nonce = target?.recoveredFrom?.recoveryNonce
+        const valid = !!ownership && !ownership.isPrivate && await hasRecoveryReceipt(root, originalId, targetId, nonce)
+        return valid && this.sessions.get(targetId) === target && target?.recoveredFrom?.recoveryNonce === nonce
       },
       privacyGuard: (workspaceId, root, originalId, targetId) => {
         const originalRevision = this.recoveryPrivacyRevisions.get(originalId) ?? 0
@@ -13508,9 +13511,9 @@ export class SessionManager implements ISessionManager {
     if (!result.candidate.isPrivate) {
       try {
         result.guard()
-        await writeRecoveryReceipt(result.workspace.rootPath, id, config.id, result.guard)
+        await writeRecoveryReceipt(result.workspace.rootPath, id, config.id, config.recoveredFrom!.recoveryNonce!, result.guard)
         result.guard()
-        canAdopt = await hasRecoveryReceipt(result.workspace.rootPath, id, config.id)
+        canAdopt = await hasRecoveryReceipt(result.workspace.rootPath, id, config.id, this.sessions.get(config.id)?.recoveredFrom?.recoveryNonce)
         result.guard()
       } catch { canAdopt = false }
     }
