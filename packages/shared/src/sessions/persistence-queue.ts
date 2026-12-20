@@ -279,7 +279,9 @@ class SessionPersistenceQueue {
   async flushAll(): Promise<void> {
     // Pending snapshots, plus writes already running (a header patch has no pending snapshot)
     const sessionIds = new Set([...this.pending.keys(), ...this.writeChains.keys()])
-    await Promise.all([...sessionIds].map(id => this.flush(id)))
+    const outcomes = await Promise.allSettled([...sessionIds].map(id => this.flush(id)))
+    const failed = outcomes.find(outcome => outcome.status === 'rejected')
+    if (failed?.status === 'rejected') throw failed.reason
   }
 
   /**

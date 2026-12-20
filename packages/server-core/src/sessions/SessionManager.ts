@@ -11137,7 +11137,7 @@ export class SessionManager implements ISessionManager {
     child.delegation = { ...child.delegation, reportPending: undefined }
     if (this.isDeletedOrDeleting(child)) return  // never write a deleted session back
     this.persistSession(child)
-    void this.flushSession(child.id)
+    void this.flushSession(child.id).catch(() => { /* queue logged the failure */ })
   }
 
   private isDeletedOrDeleting(managed: ManagedSession): boolean {

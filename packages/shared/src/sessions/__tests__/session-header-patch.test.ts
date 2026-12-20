@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
 import { mkdirSync, mkdtempSync, existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'fs'
+import { rename } from 'node:fs/promises'
 import { tmpdir } from 'os'
 import { dirname, join } from 'path'
 import type { StoredMessage } from '@craft-agent/core/types'
@@ -8,6 +9,7 @@ import { SessionPersistenceQueue, getHeaderMetadataSignature } from '../persiste
 import { getSessionFilePath } from '../storage'
 import { isSessionTempName } from '../recovery'
 import { publishSessionFile, sessionPublicationTestHooks } from '../session-publication'
+import { setAtomicReplaceOpsForTests } from '../../utils/atomic-replace'
 import type { SessionHeader, StoredSession } from '../types'
 
 // Header-only saves for sessions whose messages aren't loaded (project moves): the message lines stay
@@ -159,6 +161,49 @@ describe('session header patches', () => {
   })
 
   describe('SessionPersistenceQueue.patchHeader', () => {
+    it('waits for independent flushes before reporting a contended session during shutdown', async () => {
+      const queue = new SessionPersistenceQueue(10_000)
+      const blocked = seedFile(stored('blocked-flush', {}, 1))
+      const independent = seedFile(stored('independent-flush', {}, 1))
+      const reportFailure = Promise.withResolvers<void>()
+      const secondEntered = Promise.withResolvers<void>()
+      const releaseSecond = Promise.withResolvers<void>()
+      const restore = setAtomicReplaceOpsForTests({
+        rename: async (from, to) => {
+          if (to === independent) {
+            secondEntered.resolve()
+            await releaseSecond.promise
+          }
+          await rename(from, to)
+        },
+      })
+      const error = console.error
+      console.error = () => reportFailure.resolve()
+      try {
+        await publishSessionFile(blocked, async () => {
+          queue.enqueue(stored('blocked-flush', {}, 2))
+          queue.enqueue(stored('independent-flush', {}, 3))
+          let settled = false
+          const result = queue.flushAll().catch((failure: unknown) => failure).finally(() => { settled = true })
+          try {
+            await Promise.all([reportFailure.promise, secondEntered.promise])
+            await new Promise(resolve => setImmediate(resolve))
+            expect(settled).toBe(false)
+            expect(headerOf(independent).messageCount).toBe(1)
+          } finally {
+            releaseSecond.resolve()
+          }
+          expect(await result).toMatchObject({ code: 'EBUSY' })
+          expect(headerOf(independent).messageCount).toBe(3)
+        })
+      } finally {
+        restore()
+        console.error = error
+      }
+      await queue.flushAll()
+      expect(headerOf(blocked).messageCount).toBe(2)
+    })
+
     it('keeps a concurrent Private commit when a stale full snapshot is flushed', async () => {
       const queue = new SessionPersistenceQueue(10_000)
       const file = seedFile(stored('privacy-race', {}, 1))
