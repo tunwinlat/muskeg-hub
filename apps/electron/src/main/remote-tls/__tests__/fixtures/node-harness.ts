@@ -26,12 +26,12 @@ interface Scenario {
   /** Host name the proxy is reached by (the resolver's answer). */
   proxyHost: string
   /** What the proxy does with CONNECT: tunnel, refuse with 403, or answer 101 instead of tunnelling. */
-  proxyMode: 'tunnel' | 'deny' | 'fake101'
+  proxyMode: 'tunnel' | 'deny' | 'fake101' | 'auth'
   /** Trust the test CA in Node's own verification. */
   trustCa: boolean
   /** Pin to preload for the endpoint: a cert stem, or none. */
   pin: 'leaf' | 'selfA' | 'selfB' | null
-  proxy: 'none' | 'connect' | 'dead-first' | 'socks5'
+  proxy: 'none' | 'connect' | 'dead-first' | 'socks5' | 'socks4'
   prompt: 'none' | 'trust' | 'decline'
   attempts: number
 }
@@ -65,6 +65,10 @@ async function main() {
   const proxyServer = createHttpServer()
   proxyServer.on('connect', (req: IncomingMessage, clientSocket: Socket, head: Buffer) => {
     proxyConnects.push(req.url ?? '')
+    if (scenario.proxyMode === 'auth') {
+      clientSocket.end('HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=fixture\r\nContent-Length: 0\r\n\r\n')
+      return
+    }
     if (scenario.proxyMode === 'deny') {
       clientSocket.end('HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n')
       return
@@ -108,6 +112,22 @@ async function main() {
   })
   await new Promise<void>((resolve) => socksServer.listen(0, '127.0.0.1', resolve))
   const socksPort = (socksServer.address() as AddressInfo).port
+  const socks4Server = createNetServer((client) => {
+    client.on('error', () => client.destroy())
+    client.once('data', (req: Buffer) => {
+      if (req.length < 9 || req[0] !== 4 || req[1] !== 1) { client.destroy(); return }
+      const port = req.readUInt16BE(2)
+      const host = [...req.subarray(4, 8)].join('.')
+      proxyConnects.push(`${host}:${port}`)
+      const upstream = netConnect(port, '127.0.0.1', () => {
+        client.write(Buffer.from([0, 90, 0, 0, 0, 0, 0, 0]))
+        upstream.pipe(client); client.pipe(upstream)
+      })
+      upstream.on('error', () => client.destroy())
+    })
+  })
+  await new Promise<void>((resolve) => socks4Server.listen(0, '127.0.0.1', resolve))
+  const socks4Port = (socks4Server.address() as AddressInfo).port
   // A port nothing listens on.
   const deadServer = createHttpServer()
   await new Promise<void>((resolve) => deadServer.listen(0, '127.0.0.1', resolve))
@@ -116,6 +136,7 @@ async function main() {
 
   const resolveProxy = async (): Promise<string> =>
     scenario.proxy === 'connect' ? `PROXY ${scenario.proxyHost}:${proxyPort}`
+      : scenario.proxy === 'socks4' ? `SOCKS4 ${scenario.proxyHost}:${socks4Port}`
       : scenario.proxy === 'socks5' ? `SOCKS5 ${scenario.proxyHost}:${socksPort}`
       : scenario.proxy === 'dead-first' ? `PROXY ${scenario.proxyHost}:${deadPort}; PROXY ${scenario.proxyHost}:${proxyPort}`
         : 'DIRECT'
@@ -186,6 +207,7 @@ async function main() {
   httpsServer.close()
   proxyServer.close()
   socksServer.close()
+  socks4Server.close()
   process.exit(0)
 }
 

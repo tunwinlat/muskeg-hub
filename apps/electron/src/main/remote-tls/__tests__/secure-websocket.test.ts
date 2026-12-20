@@ -81,10 +81,10 @@ interface Scenario {
   serverCert: 'leaf' | 'selfA' | 'selfB' | 'nameOnly'
   host?: '127.0.0.1' | 'server.test' | '10.255.255.1'
   proxyHost?: string
-  proxyMode?: 'tunnel' | 'deny' | 'fake101'
+  proxyMode?: 'tunnel' | 'deny' | 'fake101' | 'auth'
   trustCa?: boolean
   pin?: 'leaf' | 'selfA' | 'selfB' | null
-  proxy?: 'none' | 'connect' | 'dead-first' | 'socks5'
+  proxy?: 'none' | 'connect' | 'dead-first' | 'socks5' | 'socks4'
   prompt?: 'none' | 'trust' | 'decline'
   attempts?: number
 }
@@ -287,4 +287,18 @@ describe('remote socket: proxy', () => {
     expect(r.attempts[0].opened).toBe(true)
     expect(r.proxyConnects).toHaveLength(0)
   })
+})
+
+t('tunnels through a SOCKS4 proxy', async () => {
+  const r = await run({ serverCert: 'selfA', pin: 'selfA', host: '10.255.255.1', proxy: 'socks4' })
+  expect(r.attempts[0].opened).toBe(true)
+  expect(r.proxyConnects).toEqual([expect.stringMatching(/^10\.255\.255\.1:\d+$/)])
+  expect(r.tokenReceived).toBe(true)
+})
+
+t('refuses a proxy authentication challenge without sending the token', async () => {
+  const r = await run({ serverCert: 'selfA', pin: 'selfA', host: 'server.test', proxy: 'connect', proxyMode: 'auth' })
+  expect(r.attempts[0].opened).toBe(false)
+  expect(r.serverConnections).toBe(0)
+  expect(r.tokenReceived).toBe(false)
 })
