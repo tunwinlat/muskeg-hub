@@ -459,7 +459,7 @@ describe('public-only attachment storage', () => {
       id: 'ws', name: 'W', slug: 'w', rootPath: root, createdAt: 0,
     })
     try {
-      const attachment = { type: 'image', mimeType: 'image/png', name: 'test.png', size: 6, base64: Buffer.from('PIXELS').toString('base64') }
+      const attachment = { type: 'image', mimeType: 'image/png', name: 'test.png', size: tinyPng.length, base64: tinyPng.toString('base64') }
       const options = { publicSessionOnly: true }
       sessions.set('upload', { id: 'upload', workspaceId: 'ws', sessionFolderPath: folder('upload') })
       const stored = await call(UNLOCKED, RPC_CHANNELS.file.STORE_ATTACHMENT, 'upload', attachment, options) as StoredAttachment
@@ -507,7 +507,7 @@ describe('public-only attachment storage', () => {
       id: 'ws', name: 'W', slug: 'w', rootPath: root, createdAt: 0,
     })
     try {
-      const attachment = { type: 'image', mimeType: 'image/png', name: 'test.png', size: 6, base64: Buffer.from('PIXELS').toString('base64') }
+      const attachment = { type: 'image', mimeType: 'image/png', name: 'test.png', size: tinyPng.length, base64: tinyPng.toString('base64') }
       const options = { publicSessionOnly: true }
       const save = call(UNLOCKED, RPC_CHANNELS.file.STORE_ATTACHMENT, 'pub', attachment, options)
       await inspecting.promise
@@ -519,7 +519,7 @@ describe('public-only attachment storage', () => {
 
       sessions.get('pub')!.isPrivate = false
       expect(await call(LOCKED, RPC_CHANNELS.file.STORE_ATTACHMENT, 'pub', attachment, options))
-        .toMatchObject({ name: 'test.png', size: 6 })
+        .toMatchObject({ name: 'test.png', size: tinyPng.length })
       expect(readdirSync(attachmentsDir)).toHaveLength(2)
     } finally {
       workspace.mockRestore()
