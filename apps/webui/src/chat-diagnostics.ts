@@ -60,7 +60,13 @@ export function installChatDiagnostics() {
   button.addEventListener('click', () => {
     const chat = document.querySelector('[data-focus-zone="chat"]')
     const composer = document.querySelector('[data-tutorial="chat-input"]')
-    const editable = composer?.matches('textarea, input, [contenteditable="true"]') ? composer : composer?.querySelector('textarea, input, [contenteditable="true"]')
+    const selector = 'textarea, input, [contenteditable]'
+    const editable = composer?.matches(selector) ? composer : composer?.querySelector(selector)
+    const canEdit = editable instanceof HTMLElement && !editable.closest('[inert]') && editable.getAttribute('aria-disabled') !== 'true' && editable.getAttribute('aria-readonly') !== 'true' && (
+      editable instanceof HTMLInputElement || editable instanceof HTMLTextAreaElement
+        ? !editable.matches(':disabled') && !editable.readOnly
+        : editable.isContentEditable
+    )
     const state = (element: Element | null) => element ? {
       pointerEvents: getComputedStyle(element).pointerEvents,
       inert: !!element.closest('[inert]'),
@@ -72,7 +78,7 @@ export function installChatDiagnostics() {
       body: state(document.body), root: state(document.getElementById('root')), chat: state(chat),
       modalCount: Math.min(document.querySelectorAll('dialog[open], [aria-modal="true"]').length, 9999),
       viewport: { width: Math.round(window.innerWidth), height: Math.round(window.innerHeight), visualWidth: Math.round(window.visualViewport?.width ?? window.innerWidth), visualHeight: Math.round(window.visualViewport?.height ?? window.innerHeight) },
-      composer: { present: !!editable, focusedBeforePanel: !!editable && (editable === focusBeforePanel || editable.contains(focusBeforePanel)), editable: !!editable && !editable.hasAttribute('disabled') && !editable.hasAttribute('readonly') && !editable.closest('[inert]') },
+      composer: { present: !!editable, focusedBeforePanel: !!editable && (editable === focusBeforePanel || editable.contains(focusBeforePanel)), editable: canEdit },
     }, null, 2)
     output.focus()
     output.select()
