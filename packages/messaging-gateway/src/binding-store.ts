@@ -15,6 +15,8 @@ import {
   mkdirSync,
   existsSync,
   copyFileSync,
+  renameSync,
+  unlinkSync,
 } from 'node:fs'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -81,6 +83,20 @@ export class BindingStore {
 
   getAll(): ChannelBinding[] {
     return [...this.bindings]
+  }
+
+  /** Replace a session's bindings in one persisted write, keeping disabled bindings disabled. */
+  moveSession(oldId: string, newId: string | null): { platforms: PlatformType[]; saved: boolean } {
+    const old = this.bindings.filter(b => b.sessionId === oldId)
+    if (!old.length) return { platforms: [], saved: true }
+    this.bindings = this.bindings.filter(b => b.sessionId !== oldId)
+    if (newId) {
+      for (const binding of old) {
+        this.bindings = this.bindings.filter(b => !(b.platform === binding.platform && b.channelId === binding.channelId && (b.threadId ?? undefined) === (binding.threadId ?? undefined)))
+        this.bindings.push({ ...binding, id: randomUUID(), sessionId: newId, createdAt: Date.now() })
+      }
+    }
+    return { platforms: [...new Set(old.map(b => b.platform))], saved: this.save() }
   }
 
   // -------------------------------------------------------------------------
@@ -261,23 +277,29 @@ export class BindingStore {
     }
   }
 
-  private save(): void {
+  private save(): boolean {
+    const tempPath = join(this.dirPath, `.bindings-${randomUUID()}.tmp`)
     try {
       if (!existsSync(this.dirPath)) {
         mkdirSync(this.dirPath, { recursive: true })
       }
-      writeFileSync(this.filePath, JSON.stringify(this.bindings, null, 2), 'utf-8')
-      // Fire the listener only after the write succeeds — otherwise the UI
-      // shows a "binding added" event for state that will disappear on
-      // restart.
-      this.changeListener?.()
+      writeFileSync(tempPath, JSON.stringify(this.bindings, null, 2), { encoding: 'utf-8', mode: 0o600, flag: 'wx' })
+      renameSync(tempPath, this.filePath)
     } catch (err) {
+      try { unlinkSync(tempPath) } catch {}
       this.log.error('failed to save bindings store', {
         event: 'bindings_save_failed',
         filePath: this.filePath,
         error: err,
       })
+      return false
     }
+    try {
+      this.changeListener?.()
+    } catch (err) {
+      this.log.warn('binding change listener failed', { event: 'bindings_listener_failed', error: err })
+    }
+    return true
   }
 }
 

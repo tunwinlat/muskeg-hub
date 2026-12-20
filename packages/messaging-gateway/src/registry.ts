@@ -100,6 +100,11 @@ export class MessagingGatewayRegistry implements IMessagingGatewayRegistry {
   constructor(private readonly opts: MessagingGatewayRegistryOptions) {
     this.log = (opts.logger ?? consoleLogger).child({ component: 'registry' })
 
+    opts.sessionManager.setOrchestratorMessagingHooks?.({
+      platforms: (workspaceId, sessionId) => [...new Set((this.workspaces.get(workspaceId) ?? this.bootstrapWorkspace(workspaceId)).gateway.getBindingStore().getAll().filter(b => b.sessionId === sessionId).map(b => b.platform))],
+      move: (workspaceId, oldId, newId) => (this.workspaces.get(workspaceId) ?? this.bootstrapWorkspace(workspaceId)).gateway.moveSessionBindings(oldId, newId),
+    })
+
     // Install the automation→topic binder hook on the SessionManager so
     // executePromptAutomation can route topic-bound sessions without the
     // SessionManager needing to import this package (avoids a package-level
@@ -124,9 +129,9 @@ export class MessagingGatewayRegistry implements IMessagingGatewayRegistry {
   // -------------------------------------------------------------------------
 
   async initializeWorkspace(workspaceId: string): Promise<void> {
-    if (this.workspaces.has(workspaceId)) return
+    if (this.workspaces.get(workspaceId)?.gateway.isStarted()) return
 
-    const state = this.bootstrapWorkspace(workspaceId)
+    const state = this.workspaces.get(workspaceId) ?? this.bootstrapWorkspace(workspaceId)
     const config = state.configStore.get()
     if (!config.enabled) return
 

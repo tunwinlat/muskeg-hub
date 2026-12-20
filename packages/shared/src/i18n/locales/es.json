@@ -1375,6 +1375,7 @@
   "projectSpace.earlierSessions": "Sesiones anteriores",
   "projectSpace.idleHint": "El orquestador está inactivo hasta que envíes el primer mensaje.",
   "projectSpace.menu": "Acciones del proyecto",
+  "projectSpace.messagingDisconnected": "Los canales de {{platforms}} se desconectaron del orquestador anterior. Vuelve a vincularlos al nuevo orquestador.",
   "projectSpace.needsInputBanner_one": "{{count}} sesión del equipo necesita tu respuesta",
   "projectSpace.needsInputBanner_other": "{{count}} sesiones del equipo necesitan tu respuesta",
   "projectSpace.needsInputDot": "Una sesión del equipo necesita tu respuesta",

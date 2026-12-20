@@ -39,6 +39,52 @@ afterEach(() => {
 })
 
 describe('BindingStore.save() failure semantics', () => {
+  it('reports a successful move when the change listener throws', () => {
+    const root = join(tmpdir(), `bindstore-listener-${Date.now()}-${Math.random()}`)
+    testRoots.push(root)
+    const store = new BindingStore(root)
+    store.bind('ws', 'old', 'telegram', 'channel')
+    store.onChange(() => { throw new Error('listener failed') })
+    expect(store.moveSession('old', 'new')).toEqual({ platforms: ['telegram'], saved: true })
+    expect(new BindingStore(root).findBySession('new')).toHaveLength(1)
+  })
+  it('moves topic and disabled bindings with fresh ids and preserved settings', () => {
+    const root = join(tmpdir(), `bindstore-move-${Date.now()}-${Math.random()}`)
+    testRoots.push(root)
+    const store = new BindingStore(root)
+    const topic = store.bind('ws', 'old', 'telegram', 'channel', 'topic', { accessMode: 'allow-list', allowedSenderIds: ['user'] }, 42)
+    const disabled = store.bind('ws', 'old', 'lark', 'channel2')
+    disabled.enabled = false
+    const result = store.moveSession('old', 'new')
+    expect(result.saved).toBe(true)
+    expect(store.getAll().filter(b => b.sessionId === 'old')).toEqual([])
+    const next = store.findByChannel('telegram', 'channel', 42)!
+    expect(next).toMatchObject({ workspaceId: 'ws', sessionId: 'new', channelName: 'topic', threadId: 42, config: topic.config })
+    expect(next.id).not.toBe(topic.id)
+    expect(store.getAll().find(b => b.platform === 'lark')).toMatchObject({ sessionId: 'new', enabled: false })
+    expect(new BindingStore(root).getAll()).toEqual(store.getAll())
+  })
+
+  it('reports write failures while removing the old in-memory route', () => {
+    const store = new BindingStore(makeStorageDirWhereWritesFail())
+    store.bind('ws', 'old', 'telegram', 'channel')
+    expect(store.moveSession('old', 'new')).toEqual({ platforms: ['telegram'], saved: false })
+    expect(store.findBySession('old')).toEqual([])
+  })
+
+  it('evicts only the matching tuple when moving legacy duplicate bindings', () => {
+    const root = join(tmpdir(), `bindstore-duplicates-${Date.now()}-${Math.random()}`)
+    testRoots.push(root)
+    const store = new BindingStore(root)
+    store.bind('ws', 'other', 'telegram', 'group', undefined, undefined, 1)
+    store.bind('ws', 'other', 'telegram', 'group', undefined, undefined, 2)
+    const old = store.bind('ws', 'old', 'telegram', 'different', undefined, undefined, 1)
+    old.channelId = 'group' // Legacy data can contain duplicate tuples.
+    expect(store.moveSession('old', 'new').saved).toBe(true)
+    expect(store.findByChannel('telegram', 'group', 1)?.sessionId).toBe('new')
+    expect(store.findByChannel('telegram', 'group', 2)?.sessionId).toBe('other')
+    expect(store.getAll()).toHaveLength(2)
+  })
   it('does not fire changeListener when the write fails', () => {
     const storageDir = makeStorageDirWhereWritesFail()
     const store = new BindingStore(storageDir)

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, renameSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createProject, loadProject, updateProject } from '@craft-agent/shared/projects'
@@ -98,6 +98,70 @@ describe('ProjectOrchestration.replaceOrchestrator', () => {
     expect(calls).toEqual([])
     expect(moved).toEqual([])
   }
+
+  it('moves messaging after the project update while replacement is locked', async () => {
+    const p = orchestrating()
+    let binding = 'orch_old'
+    const host = (orch as any).host.replacement
+    host.messagingPlatforms = () => ['telegram']
+    host.moveMessagingBindings = (_ws: string, oldId: string, newId: string) => {
+      expect(loadProject(root, p.slug)!.config.orchestratorSessionId).toBe(newId)
+      expect(replacing).toEqual(['on:orch_old'])
+      expect(binding).toBe(oldId)
+      binding = newId
+      return { unmovedPlatforms: [] }
+    }
+    const result = await replace(p.slug)
+    expect(binding).toBe('orch_new_1')
+    expect(result.unmovedMessagingPlatforms).toBeUndefined()
+  })
+
+  it('reports failed moves, and cleans up when the hook throws', async () => {
+    const p = orchestrating()
+    let binding: string | null = 'orch_old'
+    const host = (orch as any).host.replacement
+    host.messagingPlatforms = () => ['telegram', 'telegram']
+    host.moveMessagingBindings = (_ws: string, _oldId: string, newId: string | null) => {
+      if (newId) throw new Error('move failed')
+      binding = null
+      return { unmovedPlatforms: ['telegram'] }
+    }
+    const result = await replace(p.slug)
+    expect(result.orchestratorSessionId).toBe('orch_new_1')
+    expect(result.unmovedMessagingPlatforms).toEqual(['telegram'])
+    expect(binding).toBeNull()
+    expect((loadProject(root, p.slug)!.config as any).unmovedMessagingPlatforms).toBeUndefined()
+  })
+
+  it('does not touch messaging if session creation fails', async () => {
+    const p = orchestrating()
+    let called = false
+    ;(orch as any).host.replacement.moveMessagingBindings = () => { called = true; return { unmovedPlatforms: [] } }
+    failCreate = new Error('create failed')
+    await expect(replace(p.slug)).rejects.toThrow('create failed')
+    expect(called).toBe(false)
+  })
+
+  it('does not touch messaging if updating the project fails', async () => {
+    const p = orchestrating()
+    const host = (orch as any).host
+    const create = host.createSession
+    let called = false
+    host.replacement.moveMessagingBindings = () => { called = true; return { unmovedPlatforms: [] } }
+    const configPath = join(root, 'projects', p.slug, 'config.json')
+    host.createSession = async (...args: any[]) => {
+      const created = await create(...args)
+      renameSync(configPath, `${configPath}.saved`)
+      return created
+    }
+    try {
+      await expect(replace(p.slug)).rejects.toThrow()
+      expect(called).toBe(false)
+      expect(sessions.get('orch_old')!.isArchived).toBe(false)
+    } finally {
+      renameSync(`${configPath}.saved`, configPath)
+    }
+  })
 
   it('switch provider: archives the old chat, creates the new one with the chosen settings and points the project at it', async () => {
     const p = orchestrating()

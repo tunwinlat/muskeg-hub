@@ -1403,6 +1403,7 @@
   "projectSpace.earlierSessions": "Wcześniejsze sesje",
   "projectSpace.idleHint": "Orkiestrator czeka, dopóki nie wyślesz pierwszej wiadomości.",
   "projectSpace.menu": "Działania projektu",
+  "projectSpace.messagingDisconnected": "Kanały {{platforms}} zostały odłączone od poprzedniego orchestratora. Powiąż je ponownie z nowym orchestratorem.",
   "projectSpace.needsInputBanner_few": "{{count}} sesje zespołu czekają na Twoją odpowiedź",
   "projectSpace.needsInputBanner_many": "{{count}} sesji zespołu czeka na Twoją odpowiedź",
   "projectSpace.needsInputBanner_one": "{{count}} sesja zespołu czeka na Twoją odpowiedź",

@@ -1375,6 +1375,7 @@
   "projectSpace.earlierSessions": "Korábbi munkamenetek",
   "projectSpace.idleHint": "Az orkesztrátor nem csinál semmit, amíg el nem küldi az első üzenetet.",
   "projectSpace.menu": "Projektműveletek",
+  "projectSpace.messagingDisconnected": "A(z) {{platforms}} csatornákat leválasztottuk a korábbi orchestratorról. Kösd őket újra az új orchestratorhoz.",
   "projectSpace.needsInputBanner_one": "{{count}} csapatmunkamenet bemenetet vár",
   "projectSpace.needsInputBanner_other": "{{count}} csapatmunkamenet bemenetet vár",
   "projectSpace.needsInputDot": "Egy csapatmunkamenet bemenetet vár",

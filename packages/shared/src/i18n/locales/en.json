@@ -1375,6 +1375,7 @@
   "projectSpace.earlierSessions": "Earlier sessions",
   "projectSpace.idleHint": "The orchestrator is idle until you send the first message.",
   "projectSpace.menu": "Project actions",
+  "projectSpace.messagingDisconnected": "{{platforms}} channels were disconnected from the old orchestrator. Bind them again to the new orchestrator.",
   "projectSpace.needsInputBanner_one": "{{count}} team session needs your input",
   "projectSpace.needsInputBanner_other": "{{count}} team sessions need your input",
   "projectSpace.needsInputDot": "A team session needs your input",

@@ -17,7 +17,7 @@ import {
   executeRejection,
   type AccessRejectReason,
 } from './access-control'
-import { getMessagingSession } from './session-visibility'
+import { isCurrentMessagingBinding } from './session-visibility'
 import type { BindingStore } from './binding-store'
 import type { Commands } from './commands'
 import type { PendingSendersStore } from './pending-senders'
@@ -79,7 +79,7 @@ export class Router {
       }
 
       const authorize = () => {
-        if (!getMessagingSession(this.sessionManager, binding.workspaceId, binding.sessionId)) {
+        if (!isCurrentMessagingBinding(this.sessionManager, this.bindingStore, binding)) {
           throw new Error('Session not available.')
         }
       }

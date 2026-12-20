@@ -1520,6 +1520,8 @@ export class SessionManager implements ISessionManager {
       unarchiveSession: (sessionId) => this.unarchiveSession(sessionId),
       adoptChildren: (workspaceId, oldId, newId, projectId) => this.adoptOrchestratorChildren(workspaceId, oldId, newId, projectId),
       recordHandoff: (oldId, newId, projectName) => this.recordOrchestratorHandoff(oldId, newId, projectName),
+      messagingPlatforms: (workspaceId, oldId) => this.orchestratorMessagingHooks?.platforms(workspaceId, oldId) ?? [],
+      moveMessagingBindings: (workspaceId, oldId, newId) => this.orchestratorMessagingHooks?.move(workspaceId, oldId, newId) ?? { unmovedPlatforms: [] },
       setReplacing: (sessionId, on) => { if (on) this.replacingOrchestrators.add(sessionId); else this.replacingOrchestrators.delete(sessionId) },
     },
   })
@@ -2343,6 +2345,15 @@ export class SessionManager implements ISessionManager {
     fn: (input: { workspaceId: string; sessionId: string; topicName: string }) => Promise<void>,
   ): void {
     this.automationBinder = fn
+  }
+
+  private orchestratorMessagingHooks?: {
+    platforms(workspaceId: string, sessionId: string): string[]
+    move(workspaceId: string, oldId: string, newId: string | null): { unmovedPlatforms: string[] }
+  }
+
+  setOrchestratorMessagingHooks(hooks: NonNullable<SessionManager['orchestratorMessagingHooks']>): void {
+    this.orchestratorMessagingHooks = hooks
   }
 
   private browserPaneManager: IBrowserPaneManager | null = null
@@ -3636,7 +3647,7 @@ export class SessionManager implements ISessionManager {
    * model and thinking level carry over). User action only. See `ProjectOrchestration.replaceOrchestrator`
    * for the refusals. The caller broadcasts `projects:changed`.
    */
-  async replaceProjectOrchestrator(workspaceId: string, projectSlug: string, opts?: import('@craft-agent/shared/projects').ReplaceOrchestratorOptions): Promise<import('@craft-agent/shared/projects').ProjectConfig> {
+  async replaceProjectOrchestrator(workspaceId: string, projectSlug: string, opts?: import('@craft-agent/shared/projects').ReplaceOrchestratorOptions): Promise<import('@craft-agent/shared/projects').ReplaceOrchestratorResult> {
     const workspace = getWorkspaceByNameOrId(workspaceId)
     if (!workspace) throw new Error(`Workspace not found: ${workspaceId}`)
     return this.orchestration.replaceOrchestrator(workspace.id, workspace.rootPath, projectSlug, opts)

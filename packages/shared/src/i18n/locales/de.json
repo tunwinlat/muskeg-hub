@@ -1375,6 +1375,7 @@
   "projectSpace.earlierSessions": "Frühere Sitzungen",
   "projectSpace.idleHint": "Der Orchestrator ruht, bis Sie die erste Nachricht senden.",
   "projectSpace.menu": "Projektaktionen",
+  "projectSpace.messagingDisconnected": "{{platforms}}-Kanäle wurden vom bisherigen Orchestrator getrennt. Verbinde sie erneut mit dem neuen Orchestrator.",
   "projectSpace.needsInputBanner_one": "{{count}} Team-Sitzung braucht Ihre Eingabe",
   "projectSpace.needsInputBanner_other": "{{count}} Team-Sitzungen brauchen Ihre Eingabe",
   "projectSpace.needsInputDot": "Eine Team-Sitzung braucht Ihre Eingabe",

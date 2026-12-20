@@ -9,7 +9,7 @@ import { useCallback, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useAtomValue } from 'jotai'
 import { toast } from 'sonner'
-import type { ProjectConfig, ProjectMode, ReplaceOrchestratorOptions } from '@craft-agent/shared/projects/types'
+import type { ProjectConfig, ProjectMode, ReplaceOrchestratorOptions, ReplaceOrchestratorResult } from '@craft-agent/shared/projects/types'
 import { useAppShellContext } from '@/context/AppShellContext'
 import { sessionMetaMapAtom } from '@/atoms/sessions'
 import { isOrchestratorMissing } from '@/utils/project-space'
@@ -23,25 +23,30 @@ type ProjectApi = Pick<ElectronAPI, 'setProjectMode' | 'replaceProjectOrchestrat
  * clean start). An orchestrator that can't be loaded has nothing to archive or inherit from: the
  * server is told to replace it.
  */
-export async function runStartFresh(api: ProjectApi, workspaceId: string, slug: string, orchestratorMissing: boolean): Promise<void> {
+export async function runStartFresh(api: ProjectApi, workspaceId: string, slug: string, orchestratorMissing: boolean): Promise<ReplaceOrchestratorResult | undefined> {
   if (orchestratorMissing) {
     await api.setProjectMode(workspaceId, slug, 'orchestration', { replaceMissingOrchestrator: true })
     return
   }
-  await api.replaceProjectOrchestrator(workspaceId, slug, { handoff: false })
+  return api.replaceProjectOrchestrator(workspaceId, slug, { handoff: false })
 }
 
 /** The connection, model and thinking level a "Switch provider…" moves the orchestrator to. */
 export type SwitchProviderChoice = Required<Pick<ReplaceOrchestratorOptions, 'llmConnection' | 'model' | 'thinkingLevel'>>
 
 /** "Switch provider…" call: archive + recreate on the chosen values, with a handoff note. */
-export async function runSwitchProvider(api: ProjectApi, workspaceId: string, slug: string, choice: SwitchProviderChoice): Promise<void> {
-  await api.replaceProjectOrchestrator(workspaceId, slug, {
+export async function runSwitchProvider(api: ProjectApi, workspaceId: string, slug: string, choice: SwitchProviderChoice): Promise<ReplaceOrchestratorResult> {
+  return api.replaceProjectOrchestrator(workspaceId, slug, {
     llmConnection: choice.llmConnection,
     model: choice.model,
     thinkingLevel: choice.thinkingLevel,
     handoff: true,
   })
+}
+
+export function unmovedPlatformNames(platforms?: string[]): string[] {
+  const names = new Map([['telegram', 'Telegram'], ['whatsapp', 'WhatsApp'], ['lark', 'Lark']])
+  return [...new Set((platforms ?? []).map(id => names.get(id) ?? id))]
 }
 
 export interface UseProjectModeResult {
@@ -112,19 +117,25 @@ export function useProjectMode(): UseProjectModeResult {
     [],
   )
 
+  const warnUnmoved = useCallback((result?: ReplaceOrchestratorResult) => {
+    const platforms = unmovedPlatformNames(result?.unmovedMessagingPlatforms)
+    if (platforms.length) toast.warning(t('projectSpace.messagingDisconnected', { platforms: platforms.join(', ') }), { duration: Infinity })
+  }, [t])
+
   const startFresh = useCallback(
     async (project: Pick<ProjectConfig, 'slug' | 'orchestratorSessionId'>) => {
       if (!window.confirm(`${t('projectSpace.startFreshTitle')}\n\n${t('projectSpace.startFreshDesc')}`)) return false
-      return guarded('projectSpace.startFailed', ws =>
-        runStartFresh(window.electronAPI, ws, project.slug, isOrchestratorMissing(project, metaMap)))
+      return guarded('projectSpace.startFailed', async ws => {
+        warnUnmoved(await runStartFresh(window.electronAPI, ws, project.slug, isOrchestratorMissing(project, metaMap)))
+      })
     },
-    [guarded, t, metaMap],
+    [guarded, t, metaMap, warnUnmoved],
   )
 
   const switchProvider = useCallback(
     (project: Pick<ProjectConfig, 'slug'>, choice: SwitchProviderChoice) =>
-      guarded('projectSpace.switchProvider.failed', ws => runSwitchProvider(window.electronAPI, ws, project.slug, choice)),
-    [guarded],
+      guarded('projectSpace.switchProvider.failed', async ws => { warnUnmoved(await runSwitchProvider(window.electronAPI, ws, project.slug, choice)) }),
+    [guarded, warnUnmoved],
   )
 
   const replaceMissingOrchestrator = useCallback(
