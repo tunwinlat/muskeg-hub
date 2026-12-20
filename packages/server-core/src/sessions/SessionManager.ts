@@ -164,6 +164,7 @@ import { canInspectSession } from './session-access'
 import { loadProjectById, loadWorkspaceProjects, type LoadedProject } from '@craft-agent/shared/projects'
 import { currentProtectedReadPaths } from '@craft-agent/shared/agent/core/current-protected-paths'
 import { resolveConfigDir } from '@craft-agent/shared/config/paths'
+import { readRecoveryOwnership } from './sdk-recovery-ownership.ts'
 import { homedir as osHomedir } from 'node:os'
 import { runGit } from '../services/git'
 import { addTurnUsage, branchStartTotals, type BranchParent } from './turn-usage'
@@ -13354,7 +13355,9 @@ export class SessionManager implements ISessionManager {
    * 6. Return new session ID and compatibility warnings
    */
   private async discoverRecovery(workspaceRoot: string, id: string) {
-    return discoverSdkRecoveryHeader(workspaceRoot, id, header => {
+    const ownership = await readRecoveryOwnership(workspaceRoot, id)
+    if (!ownership) return { outcome: 'unavailable' } as const
+    const candidate = await discoverSdkRecoveryHeader(workspaceRoot, id, header => {
       if (typeof header.llmConnection !== 'string') return 'unknown'
       const connection = getLlmConnection(header.llmConnection)
       if (!connection) return 'unknown'
@@ -13362,6 +13365,12 @@ export class SessionManager implements ISessionManager {
       if (connection.providerType === 'pi' || connection.providerType === 'pi_compat' || connection.providerType === 'codex') return 'other'
       return 'unknown'
     })
+    if (candidate.outcome !== 'candidate') return { outcome: 'unavailable' } as const
+    try {
+      const { realpath } = await import('node:fs/promises')
+      if (candidate.sdkSessionId !== ownership.sdkSessionId || await realpath(candidate.sdkCwd) !== ownership.sdkCwd) return { outcome: 'unavailable' } as const
+      return { ...candidate, sdkCwd: ownership.sdkCwd, isPrivate: candidate.isPrivate || ownership.isPrivate }
+    } catch { return { outcome: 'unavailable' } as const }
   }
 
   async listSdkRecovery(workspaceId: string, canReadPrivate: () => boolean) {
