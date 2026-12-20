@@ -164,7 +164,7 @@ import { canInspectSession } from './session-access'
 import { loadProjectById, loadWorkspaceProjects, type LoadedProject } from '@craft-agent/shared/projects'
 import { currentProtectedReadPaths } from '@craft-agent/shared/agent/core/current-protected-paths'
 import { resolveConfigDir } from '@craft-agent/shared/config/paths'
-import { readRecoveryOwnership, writeRecoveryOwnership } from './sdk-recovery-ownership.ts'
+import { readRecoveryOwnership, readRecoveryOwnershipStrict, writeRecoveryOwnership } from './sdk-recovery-ownership.ts'
 import { homedir as osHomedir } from 'node:os'
 import { runGit } from '../services/git'
 import { addTurnUsage, branchStartTotals, type BranchParent } from './turn-usage'
@@ -10166,6 +10166,13 @@ export class SessionManager implements ISessionManager {
     const changed = [...family].filter(session =>
       !!session.isPrivate !== isPrivate || this.pendingPrivateWrites.has(session),
     )
+    if (isPrivate) {
+      for (const session of changed) {
+        await this.recoveryOwnershipWrites.get(session.id)
+        const binding = await readRecoveryOwnershipStrict(session.workspace.rootPath, session.id)
+        if (binding) await writeRecoveryOwnership({ workspaceRoot: session.workspace.rootPath, sessionId: session.id, ...binding, isPrivate: true })
+      }
+    }
     if (!isPrivate) {
       // A public root may contain an independently private descendant. Check the entire
       // transition before changing anything, including when the root itself is already public.

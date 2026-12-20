@@ -87,3 +87,27 @@ export async function readRecoveryOwnership(workspaceRoot: string, sessionId: st
     } finally { await file.close() }
   } catch { return null }
 }
+
+/** Absence is normal; an unreadable or invalid binding must block a privacy transition. */
+export async function readRecoveryOwnershipStrict(workspaceRoot: string, sessionId: string) {
+  const root = await realpath(workspaceRoot)
+  const dir = join(resolveConfigDir(), 'sdk-recovery-ownership')
+  try {
+    await lstat(dir)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw error
+  }
+  // Validate the directory even if the record is absent.
+  const directory = await lstat(dir)
+  if (!directory.isDirectory() || directory.isSymbolicLink()) throw new Error('Invalid recovery ownership directory')
+  try {
+    await lstat(join(dir, `${ownershipKey(root, sessionId)}.json`))
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw error
+  }
+  const record = await readRecoveryOwnership(root, sessionId)
+  if (!record) throw new Error('Invalid recovery ownership')
+  return record
+}

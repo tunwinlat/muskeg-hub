@@ -8,6 +8,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { getSessionFilePath, readSessionHeader } from '@craft-agent/shared/sessions'
 import { SessionManager, createManagedSession } from './SessionManager'
+import { ownershipKey, readRecoveryOwnership, writeRecoveryOwnership } from './sdk-recovery-ownership'
+import { mkdirSync } from 'node:fs'
 
 type Managed = ReturnType<typeof createManagedSession>
 type Internals = {
@@ -142,5 +144,30 @@ describe('Private: clearPrivateSessions and setSessionPrivate', () => {
     rmSync(join(root, 'config.json'))
     await addSession('a', false)
     await expect(manager.setSessionPrivate('a', true)).rejects.toThrow('not enabled')
+  })
+
+  it('raises existing recovery privacy, permits absence, and refuses corrupt ownership', async () => {
+    const previous = process.env.CRAFT_CONFIG_DIR
+    process.env.CRAFT_CONFIG_DIR = join(root, 'isolated-config')
+    try {
+      const bound = await addSession('bound', false)
+      await addSession('missing', false)
+      const corrupt = await addSession('corrupt', false)
+      await writeRecoveryOwnership({ workspaceRoot: root, sessionId: bound.id, sdkCwd: root, sdkSessionId: '12345678-1234-1234-1234-123456789abc', isPrivate: false })
+      await manager.setSessionPrivate(bound.id, true)
+      await manager.setSessionPrivate(bound.id, false)
+      expect((await readRecoveryOwnership(root, bound.id))?.isPrivate).toBe(true)
+      await manager.setSessionPrivate('missing', true)
+      expect(runtime.sessions.get('missing')?.isPrivate).toBe(true)
+      const dir = join(root, 'isolated-config', 'sdk-recovery-ownership')
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(join(dir, `${ownershipKey(root, corrupt.id)}.json`), '{')
+      await expect(manager.setSessionPrivate(corrupt.id, true)).rejects.toThrow('Invalid recovery ownership')
+      expect(corrupt.isPrivate).toBeUndefined()
+      expect(readSessionHeader(getSessionFilePath(root, corrupt.id))?.isPrivate).toBeFalsy()
+    } finally {
+      if (previous === undefined) delete process.env.CRAFT_CONFIG_DIR
+      else process.env.CRAFT_CONFIG_DIR = previous
+    }
   })
 })
