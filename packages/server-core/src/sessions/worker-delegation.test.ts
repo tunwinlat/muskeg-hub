@@ -142,6 +142,21 @@ describe('team workers: server runtime', () => {
     expect(message).toMatch(typeof text === 'string' ? new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')) : text)
   }
 
+  it('recomposes guidance across real tier and mode changes', () => {
+    const member = memberSession();
+    const context = () => (sm as any).takeTeamContext(member) as string | null;
+    expect(context()).toContain('create_worker');
+    member.model = 'claude-haiku-5-5';
+    expect(context()).toContain('not eligible');
+    setPermissionMode(member.id, 'safe');
+    const explore = context();
+    expect(explore).toContain('not eligible');
+    expect(explore).toContain('Explore mode');
+    setPermissionMode(member.id, 'allow-all');
+    member.model = 'claude-opus-5-5';
+    expect(context()).toContain('create_worker');
+  });
+
   describe('a worker task starts', () => {
     it('on the model the team setting resolves, with no team binding, fixed low thinking and the clamped mode', async () => {
       const member = memberSession('member', 'ecologist', { mode: 'allow-all' })

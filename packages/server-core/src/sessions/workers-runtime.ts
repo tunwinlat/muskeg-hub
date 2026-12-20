@@ -331,11 +331,11 @@ export class WorkersRuntime {
   }
 
   /** Read-only guidance derived from the same identity and tier checks as worker calls. */
-  guidance(managed: ManagedSession): 'available' | 'explore' | 'diagnostics' | 'unavailable' {
+  guidance(managed: ManagedSession): 'available' | 'explore' | 'diagnostics' | 'explore-diagnostics' | 'unavailable' {
     if (managed.codingMode) return 'unavailable'
     try {
       const caller = this.callerOf(managed)
-      if (!this.tierCheck(managed, caller.config, caller.root).ok) return 'diagnostics'
+      if (!this.tierCheck(managed, caller.config, caller.root).ok) return this.host.getPermissionMode(managed.id) === 'safe' ? 'explore-diagnostics' : 'diagnostics'
       return this.host.getPermissionMode(managed.id) === 'safe' ? 'explore' : 'available'
     } catch {
       return 'unavailable'
