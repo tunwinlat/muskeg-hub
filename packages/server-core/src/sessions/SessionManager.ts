@@ -9338,7 +9338,10 @@ export class SessionManager implements ISessionManager {
           next.storedAttachments,
           next.options,
           next.messageId,
-          ...(next.reportMessageIds ? [undefined, undefined, undefined, next.reportMessageIds] as const : [] as const),
+          undefined,
+          undefined,
+          undefined,
+          next.reportMessageIds,
         )
       }).catch(err => {
         sessionLog.error('replay failed', {
@@ -12913,7 +12916,7 @@ export class SessionManager implements ISessionManager {
           type: 'source_activated',
           sessionId,
           sourceSlug: event.sourceSlug,
-          originalMessage: reportIds ? undefined : event.originalMessage,
+          originalMessage: reportIds ? '' : event.originalMessage,
         }, workspaceId)
 
         if (!managed) break
