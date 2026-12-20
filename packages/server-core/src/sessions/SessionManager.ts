@@ -45,7 +45,7 @@ import {
 import type { ActiveSessionInfo, ContextUsageSnapshot, PermissionRisk, SessionProcessingStatus } from '@craft-agent/core/types'
 import { loadWorkspaceConfig, getWorkspaceSessionsPath } from '@craft-agent/shared/workspaces'
 import {
-  discoverSdkRecoveryHeader, hasClaudeSdkTranscript, readClaudeSdkTranscript, convertClaudeSdkTranscript,
+  discoverSdkRecoveryHeader, hasClaudeSdkTranscript, readClaudeSdkTranscript, convertClaudeSdkTranscript, UnsupportedSdkLineageError,
   previewSdkRecovery as summarizeSdkRecovery, persistSdkRecovery,
   // Session persistence functions
   listSessionsAsync as listStoredSessionsAsync,
@@ -13466,8 +13466,9 @@ export class SessionManager implements ISessionManager {
       transcript = await readClaudeSdkTranscript(candidate.sdkSessionId, candidate.sdkCwd)
       messages = convertClaudeSdkTranscript(transcript)
       if (!messages.length) throw new Error('Empty transcript')
-    } catch {
+    } catch (error) {
       if (this.recoveryPrivacyInFlight.has(id) || (this.recoveryPrivacyRevisions.get(id) ?? 0) !== revision || (candidate.isPrivate && !canReadPrivate())) throw new Error('Recovery is unavailable')
+      if (error instanceof UnsupportedSdkLineageError) throw new CodedError('SDK_RECOVERY_UNSUPPORTED_LINEAGE', 'This transcript has a branched or compacted history that cannot be recovered safely. Nothing was changed.')
       throw new CodedError('SDK_RECOVERY_UNREADABLE', 'The agent transcript could not be read. Nothing was changed.')
     }
     const binding = await readRecoveryOwnership(workspace.rootPath, id)

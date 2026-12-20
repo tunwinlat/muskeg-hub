@@ -47,6 +47,24 @@ if (!process.env.SDK_RECOVERY_TEST_CHILD) {
     const sdkId = '12345678-1234-4123-8123-123456789abc'
     const transcriptDir = join(home, '.claude', 'projects', encodeClaudeProjectCwd(root)); mkdirSync(transcriptDir, { recursive: true })
     const transcript = join(transcriptDir, `${sdkId}.jsonl`)
+    // Exercise the pinned SDK's actual fork implementation against synthetic data.
+    const { forkSession } = await import('@anthropic-ai/claude-agent-sdk')
+    const { parseSdkTranscript } = await import('@craft-agent/shared/sessions/sdk-transcript-parser')
+    const forkSourceId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    const firstUuid = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    const secondUuid = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+    const forkSource = join(transcriptDir, `${forkSourceId}.jsonl`)
+    const sourceBody = [
+      { type: 'user', sessionId: forkSourceId, uuid: firstUuid, parentUuid: null, isSidechain: false, cwd: root, message: { role: 'user', content: 'synthetic question' } },
+      { type: 'assistant', sessionId: forkSourceId, uuid: secondUuid, parentUuid: firstUuid, isSidechain: false, cwd: root, message: { role: 'assistant', content: 'synthetic answer' } },
+    ].map(value => JSON.stringify(value)).join('\n') + '\n'
+    writeFileSync(forkSource, sourceBody)
+    const fork = await forkSession(forkSourceId, { dir: root })
+    const forkBytes = readFileSync(join(transcriptDir, `${fork.sessionId}.jsonl`))
+    const parsedFork = parseSdkTranscript(forkBytes, fork.sessionId)
+    expect(parsedFork.records.map(record => record.message.content)).toEqual(['synthetic question', 'synthetic answer'])
+    expect((parsedFork.records[0] as unknown as { uuid: string }).uuid).not.toBe(firstUuid)
+    expect(readFileSync(forkSource, 'utf8')).toBe(sourceBody)
     const body = JSON.stringify({ type: 'user', sessionId: sdkId, timestamp: '2026-01-01T00:00:00Z', message: { role: 'user', content: 'synthetic recovery message' } }) + '\n'
     writeFileSync(transcript, body)
     const seed = async (id: string, isPrivate = false, binding = true) => {
@@ -76,8 +94,11 @@ if (!process.env.SDK_RECOVERY_TEST_CHILD) {
     const branchNode = (uuid: string, parentUuid: string | null) => JSON.stringify({ type: 'user', sessionId: sdkId, uuid, parentUuid, message: { role: 'user', content: uuid } })
     writeFileSync(transcript, [branchNode('a', null), branchNode('b', 'a'), branchNode('c', 'a')].join('\n'))
     const beforeBranch = readdirSync(join(root, 'sessions')).sort()
-    await expect(call(rpc.PREVIEW_SDK_RECOVERY, 'original')).rejects.toThrow()
-    await expect(call(rpc.RECOVER_SDK_SESSION, 'original')).rejects.toThrow()
+    await expect(call(rpc.PREVIEW_SDK_RECOVERY, 'original')).rejects.toMatchObject({ code: 'SDK_RECOVERY_UNSUPPORTED_LINEAGE' })
+    await expect(call(rpc.RECOVER_SDK_SESSION, 'original')).rejects.toMatchObject({ code: 'SDK_RECOVERY_UNSUPPORTED_LINEAGE' })
+    writeFileSync(transcript, [branchNode('a', null), JSON.stringify({ type: 'system', subtype: 'compact_boundary' }), branchNode('b', null)].join('\n'))
+    await expect(call(rpc.PREVIEW_SDK_RECOVERY, 'original')).rejects.toMatchObject({ code: 'SDK_RECOVERY_UNSUPPORTED_LINEAGE' })
+    await expect(call(rpc.RECOVER_SDK_SESSION, 'original')).rejects.toMatchObject({ code: 'SDK_RECOVERY_UNSUPPORTED_LINEAGE' })
     expect(readdirSync(join(root, 'sessions')).sort()).toEqual(beforeBranch)
     expect(readFileSync(header)).toEqual(original)
     writeFileSync(transcript, body)

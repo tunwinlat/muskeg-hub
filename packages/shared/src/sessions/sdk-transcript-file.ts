@@ -2,7 +2,7 @@ import { realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { withVerifiedReadFile } from '../agent/core/verified-read.ts';
-import { MAX_SDK_TRANSCRIPT_BYTES, parseSdkTranscript } from './sdk-transcript-parser.ts';
+import { MAX_SDK_TRANSCRIPT_BYTES, parseSdkTranscript, UnsupportedSdkLineageError } from './sdk-transcript-parser.ts';
 
 const CLAUDE_SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PROJECT_SLUG_PREFIX_LENGTH = 200;
@@ -72,7 +72,8 @@ export async function readClaudeSdkTranscript(id: string, sdkCwd: string, home =
         if (canonical !== expected) throw new Error('Invalid Claude transcript location');
       },
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof UnsupportedSdkLineageError) throw error;
     throw new Error('The agent transcript could not be read. Nothing was changed.');
   }
 }

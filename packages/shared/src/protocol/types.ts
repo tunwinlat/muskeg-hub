@@ -96,6 +96,7 @@ export type ErrorCode =
   /** The session is private and this connection has not unlocked Private for its workspace. */
   | 'PRIVATE_LOCKED'
   | 'SDK_RECOVERY_UNREADABLE'
+  | 'SDK_RECOVERY_UNSUPPORTED_LINEAGE'
   /** `file:readImagePreview` / `file:readPreviewDataUrl`: the image has more pixels than the server will decode. */
   | 'IMAGE_TOO_LARGE'
 
@@ -120,6 +121,7 @@ const KNOWN_ERROR_CODES: ReadonlySet<string> = new Set<ErrorCode>([
   'BROWSER_REMOTE_EVALUATE_BLOCKED',
   'PRIVATE_LOCKED',
   'SDK_RECOVERY_UNREADABLE',
+  'SDK_RECOVERY_UNSUPPORTED_LINEAGE',
   'IMAGE_TOO_LARGE',
 ])
 

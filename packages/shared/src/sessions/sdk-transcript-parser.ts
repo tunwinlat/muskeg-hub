@@ -2,6 +2,10 @@
 export const MAX_SDK_TRANSCRIPT_BYTES = 32 * 1024 * 1024;
 export const MAX_SDK_TRANSCRIPT_LINE_BYTES = 1024 * 1024;
 
+export class UnsupportedSdkLineageError extends Error {
+  constructor() { super('Unsupported transcript lineage'); }
+}
+
 export interface SdkTranscriptRecord {
   type: 'user' | 'assistant';
   sessionId: string;
@@ -53,19 +57,19 @@ export function parseSdkTranscript(bytes: Uint8Array, sessionId: string): Parsed
     // silently mix abandoned history into the recovered chat. Refuse it until
     // we can establish the active lineage from a supported SDK contract.
     if (record.isSidechain === true || record.subtype === 'compact_boundary' || record.isCompactSummary === true || record.logicalParentUuid != null) {
-      throw new Error('Unsupported transcript lineage');
+      throw new UnsupportedSdkLineageError();
     }
     if (record.type !== 'user' && record.type !== 'assistant') {
       if (typeof record.type !== 'string' || !METADATA_TYPES.has(record.type)) throw new Error('Unsupported transcript record');
       continue;
     }
     const hasLineage = 'uuid' in record || 'parentUuid' in record;
-    if (lineageMode !== undefined && lineageMode !== hasLineage) throw new Error('Unsupported transcript lineage');
+    if (lineageMode !== undefined && lineageMode !== hasLineage) throw new UnsupportedSdkLineageError();
     lineageMode = hasLineage;
     if (hasLineage) {
       if (typeof record.uuid !== 'string' || !record.uuid || seenUuids.has(record.uuid) || (record.parentUuid !== null && typeof record.parentUuid !== 'string') ||
           (previousUuid === undefined ? record.parentUuid !== null : record.parentUuid !== previousUuid)) {
-        throw new Error('Unsupported transcript lineage');
+        throw new UnsupportedSdkLineageError();
       }
       previousUuid = record.uuid;
       seenUuids.add(record.uuid);
