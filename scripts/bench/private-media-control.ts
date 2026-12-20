@@ -1,8 +1,12 @@
 #!/usr/bin/env bun
 /** Create a second connection to the synthetic fixture, without opening a UI panel. */
-const [port, operation] = Bun.argv.slice(2)
+import { readRun, verifyServer } from "./private-media-isolation"
+const [run, operation] = Bun.argv.slice(2)
+if (!["enable", "create", "branch"].includes(operation)) throw new Error("Unknown operation")
+const state = readRun(run)
+verifyServer(state)
 const workspaceId = 'bench-ws-0001'
-const ws = new WebSocket('ws://127.0.0.1:' + Number(port))
+const ws = new WebSocket('ws://127.0.0.1:' + state.serverPort)
 function call(type: string, fields: object) {
   return new Promise<any>((resolve, reject) => {
     const id = crypto.randomUUID()
@@ -12,7 +16,7 @@ function call(type: string, fields: object) {
       if (reply.id !== id) return
       ws.removeEventListener('message', receive)
       clearTimeout(timer)
-      if (reply.error) reject(new Error(reply.error.code))
+      if (reply.error) reject(new Error(reply.error.message, { cause: reply.error.code }))
       else resolve(reply.result ?? reply)
     }
     ws.addEventListener('message', receive)
@@ -37,14 +41,15 @@ try {
     console.log(JSON.stringify({ created: result.id }))
   } else if (operation === 'branch') {
     const id = '261201-bench-images'
-    await rpc('workspacePrivate:unlock', workspaceId, '123456')
+    const unlocked = await rpc("workspacePrivate:unlock", workspaceId, "123456")
+    if (!unlocked.ok) throw new Error("Second fixture connection did not unlock")
     const source = await rpc('sessions:getMessages', id)
     try {
       const result = await rpc('sessions:create', workspaceId,
         { branchFromSessionId: id, branchFromMessageId: source.messages.at(-1).id })
       console.log(JSON.stringify({ branched: result.id }))
     } catch (error) {
-      console.log(JSON.stringify({ branchRefused: String(error) }))
+      console.log(JSON.stringify({ branchRefused: String(error), code: error instanceof Error ? error.cause : undefined }))
     }
   } else throw new Error('Unknown operation')
 } finally {

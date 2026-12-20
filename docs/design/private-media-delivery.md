@@ -66,15 +66,20 @@ If the transport is revisited, document who can observe and use each credential 
 server trusts. A Private web design would need an explicit per-request binding to the unlocked
 connection in addition to Web UI authentication. One design to evaluate would authorize each
 request through the live WebSocket and require proof of possession scoped to that request, with
-a per-client, memory-only browser key. Evaluate same-origin script access, replay, browser
-lifecycle and cost before accepting that design. Same-origin checks, Fetch Metadata and narrow
+a per-client, memory-only browser key. A live WebSocket check alone still authenticates
+the grant issuer. Any prototype must demonstrate that a locked peer sharing the login cannot
+use copied grant material, replay a captured proof or invoke the issuing client to sign its
+request. Evaluate key access, same-origin script access, replay, browser lifecycle and cost
+before accepting that design. Same-origin checks, Fetch Metadata and narrow
 CSP are defense in depth, and the existing-origin compromise remains a separate trust assumption.
 If isolation cannot be demonstrated, keep Private delivery on the connection-scoped RPC.
 [Fetch Metadata](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Fetch_metadata).
 
 Desktop should derive identity from the calling window and frame in main, plus that window's
-current authenticated RPC binding. Main owns any transport credentials. Prefer a narrow IPC
-request over a globally registered protocol. Consider a protocol only with enforceable window
+current authenticated RPC binding. Reuse the renderer transport sender validation for the
+app-owned top-level frame and supported shell URL. Recheck the same host, frame and workspace
+binding before returning an asynchronous result. Main owns any transport credentials. Prefer
+a narrow IPC request over a globally registered protocol. Consider a protocol only with enforceable window
 isolation and a separate review against #176, including packaged renderer origins and agent
 HTML preview iframes.
 [Electron IPC sender validation](https://www.electronjs.org/docs/latest/tutorial/security#17-validate-the-sender-of-all-ipc-messages),
@@ -83,18 +88,22 @@ HTML preview iframes.
 For either platform, any HTTP prototype must satisfy these conditions before it is eligible to ship.
 
 - Check the current client, workspace and session permission before path lookup, stat or cache
-  access. Reuse the session-scoped verified-file boundary. Restrict the input to a session ID,
+  access. Reuse the session-scoped verified-file boundary and read from the checked handle.
+  Tie cache entries and in-flight work to the authorized workspace, session, verified source
+  identity and rendition. A cache key never grants access. Restrict the input to a session ID,
   a canonical relative path and an allowlisted rendition. Reject hidden and persistence files,
   invalid paths, redirects out of the session tree, and hardlinked media. Return the same denial
   for existing and missing media when Private is locked.
 - Check authorization again before releasing any bytes, including on a cache hit and after an
   asynchronous read, decode or close. Bind asynchronous work to the authorization generation
   so a request started before lock fails even if the client unlocks again before it completes.
-  Cancel pending and streaming work on lock, expiry, connection disposal and workspace or
-  privacy changes. Bytes already delivered cannot be recalled. Clear pending loads, mounted
-  images and any object URLs and client caches on revocation.
+  Check the generation at response commit and before each streamed write. Cancel pending and
+  streaming work on lock, expiry, connection disposal and workspace or privacy changes.
+  Revocation stops further delivery. Clear pending loads, mounted images, object URLs and
+  client caches when it occurs.
 - Require bounded absolute grant lifetime and bounded outstanding work. No issue or renewal
-  touches the sliding unlock. Revalidate against the current unlock and the absolute lifetime
+  touches the sliding unlock. Use non-sliding checks for grant validation and stream
+  revalidation. Revalidate against the current unlock and the absolute lifetime
   from [#170](https://github.com/tunwinlat/muskeg-hub/pull/170). Follow the server's
   connection lifecycle during reconnect. Lock, expiry, PIN changes or a new connection invalidate
   previous authorization. Refresh only in response to demand.
@@ -110,6 +119,26 @@ For either platform, any HTTP prototype must satisfy these conditions before it 
   change, stale and replayed reconnects, a warm cache, public-to-Private changes, clipboard or
   URL credential exposure, and caps on reads, requests and cached bytes. Include HTTPS through
   a reverse proxy and direct loopback use. Obtain an independent review of the implementation.
+
+## Independent security review of #239
+
+Proceed with bounded, connection-scoped RPC and remeasurement. Keep the earlier #104 HTTP and
+Electron protocol sketches deferred. This was a source and evidence review at `d252e8fe9`.
+The loopback samples establish timing and request paths. The stale reconnect captured
+`PRIVATE_LOCKED` on a new connection for the selected session. The transport isolation and
+revocation cases below still require implementation tests. Applicable ASVS control areas are
+session management, access control, file handling, data protection and security logging.
+
+| Priority and component | Evidence and impact | Condition and owner | Retest |
+| --- | --- | --- | --- |
+| High · Web requester binding | A cookie and copied bearer grant can travel together from a locked peer in the same browser profile. A live unlock lookup for the issuer still permits that reuse. | Web and server owners must demonstrate independent request binding and replay rejection before any Private HTTP route ships. | Pending two-tab test with copied grant and proof. |
+| High · Electron requester binding | `renderer-transport/sender-validation.ts` and `manager.ts` derive the host from the actual sender. #220 removed local image schemes and tightened iframe CSP after #176. A shared protocol handler with a supplied window ID would lose that boundary. | Desktop owner should preserve the same per-window transport and iframe restrictions, with main-owned credentials and stale sender rejection. | Pending two-window, subframe, navigation and stale-host tests for any new route. |
+| High · In-flight revocation | `sessions:readFilePreview` rechecks current access after rendering and closing the verified file. The renderer loaders discard old epochs. `PrivateUnlockStore` tracks deadlines, so a live-state check alone cannot detect lock followed by re-unlock during a pending read. | Server and client owners should carry an authorization generation through I/O, cache hits and final delivery, including a session's transition to Private. Never let a completion or cache fill advance the unlock. | Pending controlled lock/re-unlock during read, decode, close and delivery, and expiry during streaming. |
+| High · File and cache scope | #220 provides the session-relative boundary. #228 and #229 bound formats, decoding and byte reads. A path-based cache or generic file endpoint would lose the narrower session authority. | Server owner should preserve verified-handle reads, size and format refusals, and locked existing/missing parity. Apply `no-store` from first delivery for any session media that can become Private. A later relock cannot retract browser, proxy or disk copies already cached. Keep persistent renditions deferred until transition and crash recovery are validated. | Pending warm-cache tests across clients and workspaces, replacement, and public-to-Private tests with browser, service worker and proxy caching. |
+| Medium · Logging and benchmark isolation | Production `file-read-log.ts` records bounded metadata and a per-process path ID. The benchmark traces raw targets and can inspect renderer DOM, so the trace is sensitive if misdirected. The marker and loopback address leave fixture and CDP target identity unverified. | Benchmark owner should enforce canonical scratch containment and validate the generated workspace, require distinct free ports and verify launched server/profile identity before probing, and gate bundle instrumentation to the isolated build. Use protected run outputs, suppress token printing, and keep raw trace fields out of production logs. Product owners should test redaction at the app, proxy and error-reporting boundaries. | Shell and CommonJS syntax checks passed. Guard behavior and log redaction require targeted tests. |
+
+Benchmark reproduction also needs the probe scripts from #239 alongside the measured source
+revision. The measured revision predates these scripts.
 
 ## Attachment storage and migration
 

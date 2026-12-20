@@ -1,15 +1,41 @@
 #!/usr/bin/env bun
 /** Drive a built Web UI or desktop renderer via loopback CDP. Synthetic fixtures only. */
-import { appendFileSync } from 'node:fs'
+import { appendFileSync, constants, existsSync, lstatSync } from "node:fs"
+import { dirname, join, resolve } from "node:path"
+import { pathToFileURL } from "node:url"
+import { insideScratch, readRun, verifyProfile, verifyServer } from "./private-media-isolation"
 
-const [base, mode, output] = Bun.argv.slice(2)
-if (!base?.startsWith('http://127.0.0.1:') || !mode || !output) {
-  throw new Error('Usage: bun scripts/bench/bench-private-media-client.ts http://127.0.0.1:CDP_PORT inspect|measure OUTPUT')
+const [run, mode, filename, extra] = Bun.argv.slice(2)
+if (!run || !mode || !filename || !/^[a-z0-9-]+\.ndjson$/.test(filename)) {
+  throw new Error("Usage: bun scripts/bench/bench-private-media-client.ts RUN MODE OUTPUT.ndjson")
 }
-const targets = mode === 'close' ? [await fetch(base + '/json/version').then(r => r.json())]
-  : await fetch(base + '/json/list').then(r => r.json())
-const page = targets.find((target: { type: string }) => mode === 'close' || target.type === 'page')
-if (!page?.webSocketDebuggerUrl.startsWith('ws://127.0.0.1:')) throw new Error('No loopback CDP page')
+const state = readRun(run)
+verifyServer(state)
+verifyProfile(state)
+const output = join(state.run, filename)
+insideScratch(output, existsSync(output))
+if (dirname(output) !== state.run || (existsSync(output) &&
+    (!lstatSync(output).isFile() || lstatSync(output).nlink !== 1 || lstatSync(output).mode & 0o077))) {
+  throw new Error("Expected a private run output file")
+}
+const base = "http://127.0.0.1:" + state.cdpPort
+const origin = "http://127.0.0.1:" + state.serverPort
+const electronPage = pathToFileURL(resolve("apps/electron/dist/renderer/index.html")).href
+function expectedPage(value: string) {
+  const url = new URL(value)
+  return state.client === "web" ? url.origin === origin && ["/", "/login"].includes(url.pathname)
+    : url.href.split(/[?#]/)[0] === electronPage
+}
+const pages = await fetch(base + "/json/list", { redirect: "error" }).then(r => r.json())
+const appPages = pages.filter((target: { type: string; url: string }) => target.type === "page" && expectedPage(target.url))
+if (appPages.length !== 1) throw new Error("Expected one page for the fixture")
+const page = mode === "close" ? await fetch(base + "/json/version", { redirect: "error" }).then(r => r.json()) : appPages[0]
+const debugUrl = new URL(page.webSocketDebuggerUrl)
+if (debugUrl.origin !== "ws://127.0.0.1:" + state.cdpPort ||
+    !debugUrl.pathname.startsWith(mode === "close" ? "/devtools/browser/" : "/devtools/page/")) {
+  throw new Error("Unexpected CDP debugger endpoint")
+}
+verifyProfile(state)
 const socket = new WebSocket(page.webSocketDebuggerUrl)
 await new Promise<void>((resolve, reject) => {
   socket.onopen = () => resolve()
@@ -17,7 +43,7 @@ await new Promise<void>((resolve, reject) => {
 })
 let nextId = 0
 function record(value: unknown) {
-  appendFileSync(output, JSON.stringify(value) + '\n')
+  appendFileSync(output, JSON.stringify(value) + '\n', { mode: 0o600, flag: constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW })
 }
 async function send(method: string, params = {}) {
   const id = ++nextId
@@ -112,7 +138,8 @@ try {
     await send('Browser.close').catch(() => {})
     process.exit(0)
   }
-  await send('Page.enable')
+  if (!expectedPage(await evaluate("location.href"))) throw new Error("Fixture page changed")
+  await send("Page.enable")
   await send('Runtime.enable')
   if (mode === 'arm') await send('Page.addScriptToEvaluateOnNewDocument', { source })
   await evaluate(source)
@@ -121,7 +148,7 @@ try {
       controls: [...document.querySelectorAll('button, input, a')].slice(0, 110).map(e => [e.tagName, e.getAttribute('aria-label'), e.title, e.textContent.trim().slice(0,100), e.getAttribute('type')]), images: [...document.images].map(e => [e.alt, e.naturalWidth]) })`))
   } else if (mode === 'login') {
     const url = await evaluate('location.origin')
-    if (!url.startsWith('http://127.0.0.1:')) throw new Error('Expected a synthetic loopback origin')
+    if (state.client !== "web" || url !== origin) throw new Error('Expected a synthetic loopback origin')
     const login = await fetch(url + '/api/auth', {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ password: 'synthetic-private-media-benchmark-token' }),
@@ -135,9 +162,9 @@ try {
   } else if (mode === 'capture') {
     for (const row of await evaluate('window.bench.rows')) record(row)
   } else if (mode === 'eval') {
-    console.log(await evaluate(Bun.argv[5]!))
+    console.log(await evaluate(extra!))
   } else if (mode === 'watch') {
-    await Bun.sleep(Number(Bun.argv[5] ?? 30) * 1000)
+    await Bun.sleep(Number(extra ?? 30) * 1000)
   } else if (mode === 'reconnect') {
     record({ stage: 'reconnect-requested', at: Date.now() })
     await evaluate('window.electronAPI.reconnectTransport()')
@@ -158,7 +185,7 @@ try {
       throw new Error('Generated image did not present')
     }
   } else if (mode === 'measure') {
-    const title = Bun.argv[5] ?? 'Bench images'
+    const title = extra ?? 'Bench images'
     await evaluate(`(() => {
       const row = [...document.querySelectorAll('span, div, button, a')].find(e => e.children.length === 0 && e.textContent.trim() === ${JSON.stringify(title)})
       if (!row) throw Error('Session row unavailable')
