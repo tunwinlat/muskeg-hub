@@ -385,7 +385,6 @@ export function registerSystemCoreHandlers(server: RpcServer, deps: HandlerDeps)
   })
 
   const preflightClientPath = async (ctx: RequestContext, path: string) => {
-    assertLocalReadPath(path)
     const expanded = path.startsWith('~') ? path.replace(/^~/, homedir()) : path
     const allowedDirs = getWorkspaceAllowedDirs(ctx.workspaceId)
     const safePath = await validateFilePath(resolve(expanded), allowedDirs)
@@ -405,6 +404,7 @@ export function registerSystemCoreHandlers(server: RpcServer, deps: HandlerDeps)
   }
 
   server.handle(RPC_CHANNELS.shell.OPEN_FILE, async (ctx, path: string) => {
+    assertLocalReadPath(path)
     assertLocalWorkspace(ctx, 'Open file')
     try {
       const safePath = await preflightClientPath(ctx, path)
@@ -419,6 +419,7 @@ export function registerSystemCoreHandlers(server: RpcServer, deps: HandlerDeps)
   })
 
   server.handle(RPC_CHANNELS.shell.SHOW_IN_FOLDER, async (ctx, path: string) => {
+    assertLocalReadPath(path)
     assertLocalWorkspace(ctx, 'Show in folder')
     try {
       const safePath = await preflightClientPath(ctx, path)

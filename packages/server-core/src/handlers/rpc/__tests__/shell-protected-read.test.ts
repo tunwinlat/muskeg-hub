@@ -1,4 +1,7 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test'
+import * as config from '@craft-agent/shared/config'
+import * as fileHandlers from '@craft-agent/server-core/handlers'
+import * as fsPromises from 'node:fs/promises'
 import { linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -46,6 +49,36 @@ describe('shell path preflight', () => {
     rmSync(root, { recursive: true, force: true })
   })
   for (const channel of [RPC_CHANNELS.shell.OPEN_FILE, RPC_CHANNELS.shell.SHOW_IN_FOLDER]) {
+    test(`${channel} preserves the remote workspace error for local paths`, async () => {
+      const workspace = spyOn(config, 'getWorkspaceByNameOrId').mockReturnValue({ remoteServer: 'remote' } as never)
+      try {
+        const action = channel === RPC_CHANNELS.shell.OPEN_FILE ? 'Open file' : 'Show in folder'
+        await expect(handlers.get(channel)!({ workspaceId: 'test', clientId: 'test' }, join(root, 'public.txt')))
+          .rejects.toThrow(`${action} is not available for remote workspaces`)
+        expect(calls).toEqual([])
+      } finally {
+        workspace.mockRestore()
+      }
+    })
+    test(`${channel} rejects network paths before workspace or filesystem access`, async () => {
+      const workspace = spyOn(config, 'getWorkspaceByNameOrId').mockImplementation(() => { throw new Error('unexpected workspace lookup') })
+      const allowedDirs = spyOn(fileHandlers, 'getWorkspaceAllowedDirs').mockImplementation(() => { throw new Error('unexpected allowed directory lookup') })
+      const validate = spyOn(fileHandlers, 'validateFilePath').mockImplementation(async () => { throw new Error('unexpected path validation') })
+      const stat = spyOn(fsPromises, 'stat').mockImplementation(async () => { throw new Error('unexpected stat') })
+      try {
+        await expect(handlers.get(channel)!({ workspaceId: 'test', clientId: 'test' }, '//example.invalid/share/file')).rejects.toThrow(PROTECTED_READ_DENIED)
+        expect(workspace).not.toHaveBeenCalled()
+        expect(allowedDirs).not.toHaveBeenCalled()
+        expect(validate).not.toHaveBeenCalled()
+        expect(stat).not.toHaveBeenCalled()
+        expect(calls).toEqual([])
+      } finally {
+        workspace.mockRestore()
+        allowedDirs.mockRestore()
+        validate.mockRestore()
+        stat.mockRestore()
+      }
+    })
     test(`${channel} rejects protected aliases and permits ordinary files and directories`, async () => {
       const handler = handlers.get(channel)!
       const ctx = { workspaceId: null, clientId: 'test' }
