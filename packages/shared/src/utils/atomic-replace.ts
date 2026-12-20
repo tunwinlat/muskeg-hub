@@ -172,6 +172,7 @@ export async function replaceFile(tmpFile: string, target: string, options: Atom
       await new Promise<void>(resolveDelay => setTimeout(resolveDelay, delay));
     }
   }
+  recordReplacedProtectedFile(target, { afterReplace: true });
   if (!options.skipDirectorySync) {
     try { await ops.syncDirectory(dirname(target)); } catch (error) { warnDirectorySync(dirname(target), error); }
   }
@@ -195,6 +196,7 @@ export function replaceFileSync(tmpFile: string, target: string, options: Atomic
       sleepSync(delay);
     }
   }
+  recordReplacedProtectedFile(target, { afterReplace: true });
   if (!options.skipDirectorySync) {
     try { ops.syncDirectorySync(dirname(target)); } catch (error) { warnDirectorySync(dirname(target), error); }
   }

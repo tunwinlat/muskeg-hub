@@ -10,8 +10,9 @@
  * without a code change. Well-known secret names are listed even before they exist. Each path is
  * returned in its literal and its real (symlink-resolved) form.
  */
-import { readdirSync } from 'node:fs';
+import { lstatSync, opendirSync, readdirSync } from 'node:fs';
 import pathModule, { isAbsolute, join, resolve, win32 } from 'node:path';
+import { PROTECTED_IDENTITY_DIRECTORY } from '../../utils/protected-identities.ts';
 import { resolvePhysical, resolvePhysicalPath, type PathCache } from './physical-path.ts';
 
 /** Top-level config-dir entries agents may read: workspaces (sessions, skills, sources), docs, UI config. */
@@ -21,7 +22,7 @@ export const CONFIG_DIR_READABLE_ENTRIES: readonly string[] = Object.freeze([
 
 /** Secret (or private) config-dir entries, protected even when they don't exist yet. */
 export const CONFIG_DIR_KNOWN_PROTECTED_ENTRIES: readonly string[] = Object.freeze([
-  'codex', 'credentials.enc', 'sdk-recovery-ownership', 'sdk-recovery-receipts',
+  PROTECTED_IDENTITY_DIRECTORY, 'codex', 'credentials.enc', 'sdk-recovery-ownership', 'sdk-recovery-receipts',
   // Migration backups of the old credentials format (they still hold the old secrets). Other
   // siblings (`credentials.enc.legacy-craft-vN.<hash>.bak`, `credentials.enc.corrupt-*`,
   // `credentials.enc.*.tmp`) are covered by the default-deny listing of the config dir.
@@ -69,7 +70,28 @@ export function resolveThroughExistingAncestor(path: string): string {
  * literal and real form, sorted and de-duplicated. Reads the config dir's top-level listing (call
  * it again to pick up new entries).
  */
-export function getProtectedReadPaths(input: ProtectedReadPathsInput): string[] {
+export function getProtectedReadPaths(
+  input: ProtectedReadPathsInput,
+  identityScan?: { takeEntry?: () => boolean },
+): string[] {
+  // Path authorization needs the full list, including resolved targets of config symlinks.
+  // Identity collection separately visits known paths and streams ordinary entries under its budget.
+  function* namesAt(path: string): Iterable<string> {
+    try {
+      if (!identityScan) {
+        yield* readdirSync(path);
+      } else if (identityScan.takeEntry) {
+        const dir = opendirSync(path);
+        try {
+          for (let item = dir.readSync(); item && identityScan.takeEntry(); item = dir.readSync()) yield item.name;
+        } finally {
+          dir.closeSync();
+        }
+      }
+    } catch {
+      // Missing or unreadable.
+    }
+  }
   const out = new Set<string>();
   const add = (path: string | undefined) => {
     if (!path || !isAbsolute(path)) return;
@@ -97,7 +119,8 @@ export function getProtectedReadPaths(input: ProtectedReadPathsInput): string[] 
     if (!holdsActive(path)) return add(path);
     if (isActive(path)) return; // the active dir itself: its own rules apply
     try {
-      for (const name of readdirSync(path)) addUnlessHoldingActive(join(path, name));
+      if (identityScan && !lstatSync(path).isDirectory()) return;
+      for (const name of namesAt(path)) addUnlessHoldingActive(join(path, name));
     } catch {
       // Unreadable: nothing to add below it.
     }
@@ -108,19 +131,20 @@ export function getProtectedReadPaths(input: ProtectedReadPathsInput): string[] 
     if (!configDir || !isAbsolute(configDir)) continue;
     const addEntry = index === 0 ? add : addUnlessHoldingActive;
     const readable = new Set(CONFIG_DIR_READABLE_ENTRIES);
-    const names = new Set(CONFIG_DIR_KNOWN_PROTECTED_ENTRIES);
-    try {
-      for (const name of readdirSync(configDir)) names.add(name);
-    } catch {
-      // Missing or unreadable: the known names still apply.
+    if (!identityScan?.takeEntry) {
+      for (const name of CONFIG_DIR_KNOWN_PROTECTED_ENTRIES) addEntry(join(configDir, name));
     }
-    for (const name of names) {
-      if (!readable.has(name)) addEntry(join(configDir, name));
+    for (const name of namesAt(configDir)) {
+      if (readable.has(name)) continue;
+      const path = join(configDir, name);
+      if (!CONFIG_DIR_KNOWN_PROTECTED_ENTRIES.includes(name) || (identityScan?.takeEntry && index !== 0 && holdsActive(path))) {
+        addEntry(path);
+      }
     }
     // WhatsApp auth state: one per workspace dir under the config dir (enumerated like the top
     // level, so a workspace created later is covered at the next call).
     try {
-      for (const id of readdirSync(join(configDir, 'workspaces'))) {
+      for (const id of namesAt(join(configDir, 'workspaces'))) {
         add(join(configDir, 'workspaces', id, ...MESSAGING_PROTECTED_SUBPATH));
       }
     } catch {
