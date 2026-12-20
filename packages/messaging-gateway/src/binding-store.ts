@@ -285,11 +285,6 @@ export class BindingStore {
       }
       writeFileSync(tempPath, JSON.stringify(this.bindings, null, 2), { encoding: 'utf-8', mode: 0o600, flag: 'wx' })
       renameSync(tempPath, this.filePath)
-      // Fire the listener only after the write succeeds — otherwise the UI
-      // shows a "binding added" event for state that will disappear on
-      // restart.
-      this.changeListener?.()
-      return true
     } catch (err) {
       try { unlinkSync(tempPath) } catch {}
       this.log.error('failed to save bindings store', {
@@ -299,6 +294,12 @@ export class BindingStore {
       })
       return false
     }
+    try {
+      this.changeListener?.()
+    } catch (err) {
+      this.log.warn('binding change listener failed', { event: 'bindings_listener_failed', error: err })
+    }
+    return true
   }
 }
 

@@ -198,6 +198,31 @@ describe('orchestrator messaging handoff', () => {
     })
   }
 
+  it('clears pending intent when binding is revoked during post-compaction acceptance', async () => {
+    const { registry, hooks, manager, admitted } = harness()
+    hooks.platforms('ws', 'old')
+    const gateway = (registry as any).workspaces.get('ws').gateway
+    const binding = gateway.getBindingStore().bind('ws', 'old', 'telegram', 'channel')
+    let pending: any = { planPath: '/plan' }
+    ;(manager as any).getPendingPlanExecution = () => pending
+    ;(manager as any).clearPendingPlanExecution = async () => { pending = null }
+    let release!: () => void
+    let started!: () => void
+    const waiting = new Promise<void>(resolve => { release = resolve })
+    const entered = new Promise<void>(resolve => { started = resolve })
+    manager.acceptPlan = async (_id: string, _path: string, authorize: () => void) => {
+      started(); await waiting; authorize(); admitted.push('old')
+    }
+    gateway.pendingCompactAccepts.set('old', { planPath: '/plan', bindingId: binding.id, platform: 'telegram', channelId: 'channel', createdAt: Date.now() })
+    const finish = gateway.finishPendingCompactAccept('old')
+    await entered
+    hooks.move('ws', 'old', 'new')
+    release()
+    await finish
+    expect(pending).toBeNull()
+    expect(admitted).toEqual([])
+  })
+
   it('clears messaging pending intent while preserving desktop intent', () => {
     const { registry, hooks, manager } = harness()
     hooks.platforms('ws', 'old')

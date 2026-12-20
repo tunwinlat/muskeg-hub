@@ -896,7 +896,10 @@ export class MessagingGateway {
     if (!entry) return
     this.pendingCompactAccepts.delete(sessionId)
     const binding = this.bindingStore.findByChannel(entry.platform, entry.channelId, entry.threadId)
-    if (!binding || binding.id !== entry.bindingId || binding.sessionId !== sessionId || !this.canDeliverToBinding(binding)) return
+    if (!binding || binding.id !== entry.bindingId || binding.sessionId !== sessionId || !this.canDeliverToBinding(binding)) {
+      this.clearMessagingPendingPlan(sessionId, entry.planPath)
+      return
+    }
 
     if (Date.now() - entry.createdAt > COMPACT_ACCEPT_TTL_MS) {
       this.log.warn('dropping stale compact-accept entry', {
@@ -910,14 +913,14 @@ export class MessagingGateway {
     const opts = entry.threadId !== undefined ? { threadId: entry.threadId } : {}
     try {
       await this.sessionManager.acceptPlan(sessionId, entry.planPath, () => { if (!this.canDeliverToBinding(binding)) throw new BindingDeliveryRevoked() })
-      if (!this.canDeliverToBinding(binding)) return
+      if (!this.canDeliverToBinding(binding)) { this.clearMessagingPendingPlan(sessionId, entry.planPath); return }
       await this.sessionManager.clearPendingPlanExecution(sessionId)
-      if (!this.canDeliverToBinding(binding)) return
+      if (!this.canDeliverToBinding(binding)) { this.clearMessagingPendingPlan(sessionId, entry.planPath); return }
       if (adapter?.isConnected()) {
         await adapter.sendText(entry.channelId, '✅ Plan executing after compaction.', opts)
       }
     } catch (err) {
-      if (!this.canDeliverToBinding(binding)) return
+      if (!this.canDeliverToBinding(binding)) { this.clearMessagingPendingPlan(sessionId, entry.planPath); return }
       this.log.error('post-compaction acceptPlan failed', {
         event: 'plan_post_compact_accept_failed',
         sessionId,

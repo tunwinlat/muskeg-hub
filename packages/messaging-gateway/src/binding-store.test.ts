@@ -39,6 +39,15 @@ afterEach(() => {
 })
 
 describe('BindingStore.save() failure semantics', () => {
+  it('reports a successful move when the change listener throws', () => {
+    const root = join(tmpdir(), `bindstore-listener-${Date.now()}-${Math.random()}`)
+    testRoots.push(root)
+    const store = new BindingStore(root)
+    store.bind('ws', 'old', 'telegram', 'channel')
+    store.onChange(() => { throw new Error('listener failed') })
+    expect(store.moveSession('old', 'new')).toEqual({ platforms: ['telegram'], saved: true })
+    expect(new BindingStore(root).findBySession('new')).toHaveLength(1)
+  })
   it('moves topic and disabled bindings with fresh ids and preserved settings', () => {
     const root = join(tmpdir(), `bindstore-move-${Date.now()}-${Math.random()}`)
     testRoots.push(root)
