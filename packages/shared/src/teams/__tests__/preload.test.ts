@@ -81,6 +81,7 @@ describe('preloadedTeamTools', () => {
       expect(preloadedTeamTools(root, member)).toEqual([]);
       workersOn('finance');
       expect(preloadedTeamTools(root, member)).toEqual(['list_workers', 'delegate_to_worker', 'check_delegations']);
+      expect(preloadedTeamTools(root, { id: 'member-session', team: { teamSlug: 'finance', profileId: 'missing' } })).toEqual([]);
       expect(preloadedTeamTools(root, { id: 'lead-session', team: { teamSlug: 'finance', profileId: 'lead' } })).toEqual(['delegate_to_member', 'check_delegations']);
       // a user-driven chat is not a delegated member
       expect(preloadedTeamTools(root, { id: 'chat', team: { teamSlug: 'finance', profileId: 'specialist' } })).toEqual([]);

@@ -10321,8 +10321,12 @@ export class SessionManager implements ISessionManager {
           skills: this.profileSkills(root, profile),
           assignedBy: parent ? { sessionId: parent.id, name: parent.name ?? parent.id } : undefined,
           delegationKind: managed.delegation?.kind,
+          workerGuidance: managed.delegation?.kind === 'member'
+            ? (profile.id !== team.lead && !managed.codingMode && team.workers?.enabled ? (managed.permissionMode === 'explore' ? 'explore' : 'available') : 'unavailable')
+            : undefined,
         })
       }
+      if (!context && managed.delegation) context = '<team_profile>Team or profile is no longer available. Worker tools are unavailable; do not rely on earlier worker guidance.</team_profile>'
     } else if (teams.length > 0 && !managed.triggeredBy) {
       context = buildChiefContext(teams)
     }

@@ -62,6 +62,25 @@ describe('team binding restores the session settings (#39)', () => {
 
   afterEach(() => rmSync(tmpRoot, { recursive: true, force: true }))
 
+  it('refreshes member worker guidance when settings, mode or membership change', () => {
+    const member = profile('member')
+    const current = team('team-a', leadA)
+    current.profiles.push(member)
+    current.workers = { enabled: true } as AgentTeam['workers']
+    teams = [current]
+    managed.team = { teamSlug: current.slug, profileId: member.id }
+    managed.delegation = { kind: 'member' } as ManagedSession['delegation']
+    const context = () => (sm as any).takeTeamContext(managed) as string | null
+    expect(context()).toContain('Worker delegation is optional')
+    expect(context()).toBeNull()
+    managed.permissionMode = 'explore'
+    expect(context()).toContain('blocks worker creation and delegation')
+    current.workers = undefined
+    expect(context()).toContain('Worker tools are currently unavailable')
+    current.profiles = [leadA]
+    expect(context()).toContain('Team or profile is no longer available')
+  })
+
   const mine: Record<string, unknown> = { llmConnection: 'conn-mine', model: 'my-model', thinkingLevel: 'medium', enabledSourceSlugs: ['mine'] }
   const settings = (): Record<string, unknown> => ({
     llmConnection: managed.llmConnection, model: managed.model, thinkingLevel: managed.thinkingLevel, enabledSourceSlugs: managed.enabledSourceSlugs,

@@ -140,6 +140,7 @@ export interface ProfileContextInput {
   assignedBy?: { sessionId: string; name: string }
   /** `delegation.kind` of a delegated session; absent for a user-driven one. Decides lead or member (see actsAsLead). */
   delegationKind?: SessionDelegation['kind']
+  workerGuidance?: 'available' | 'explore' | 'unavailable'
 }
 
 /**
@@ -157,7 +158,7 @@ export function actsAsLead(team: AgentTeam, profile: TeamProfile, delegationKind
 }
 
 /** The context a session acting as a team profile receives (re-sent when it changes). */
-export function buildProfileContext({ team, profile, skills, assignedBy, delegationKind }: ProfileContextInput): string {
+export function buildProfileContext({ team, profile, skills, assignedBy, delegationKind, workerGuidance }: ProfileContextInput): string {
   const isLead = actsAsLead(team, profile, delegationKind)
   // Its members: not itself, and not the team's current lead (delegate_to_member refuses that one)
   const members = membersOf(team).filter(m => m.id !== profile.id)
@@ -172,6 +173,16 @@ export function buildProfileContext({ team, profile, skills, assignedBy, delegat
     lines.push(`Your work was assigned by session "${assignedBy.name}" (id ${assignedBy.sessionId}). Each time you finish a turn, your final message is delivered to it automatically — make that message the deliverable (or a precise question if you are blocked). Don't send it with send_agent_message as well.`)
   }
   lines.push(TEAM_REPORT_TRUST_LINE)
+  if (workerGuidance === 'available' || workerGuidance === 'explore') {
+    lines.push('', '## Your workers',
+      'Worker delegation is optional. Call list_workers to see your active workers, limits and whether a worker model is eligible. If the roster is empty, you may create_worker when useful and permitted, or do the work yourself.',
+      workerGuidance === 'explore'
+        ? 'Explore mode allows discovery, but blocks worker creation and delegation. Follow the current permission mode.'
+        : 'Use delegate_to_worker for a suitable task, then check_delegations for progress; the result returns to this session. Worker model, permission and capacity checks apply when you create or delegate.',
+    )
+  } else if (workerGuidance === 'unavailable') {
+    lines.push('', '## Your workers', 'Worker tools are currently unavailable to this session. Do not rely on earlier worker guidance; continue your assignment yourself.')
+  }
   if (team.charter.trim()) lines.push('', '## Team charter', team.charter.trim())
   if (profile.instructions.trim()) lines.push('', '## Your instructions', profile.instructions.trim())
   if (skills.length) {

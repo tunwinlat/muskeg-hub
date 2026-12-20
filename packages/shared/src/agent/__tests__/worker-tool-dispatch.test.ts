@@ -176,7 +176,7 @@ createInterface({ input: process.stdin }).on('line', line => {
     try {
       const workerPrompt = (worker as any).buildDeveloperInstructions() as string;
       const memberPrompt = (member as any).buildDeveloperInstructions() as string;
-      expect(memberPrompt).toContain('use your built-in sub-agents');
+      expect(memberPrompt).toContain('Built-in sub-agents run inside');
       expect(workerPrompt).not.toContain('built-in sub-agents');
       expect(workerPrompt).toContain('You are a team worker');
     } finally {
