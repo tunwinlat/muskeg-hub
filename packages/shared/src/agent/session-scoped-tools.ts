@@ -198,7 +198,7 @@ export function preloadedTeamTools(
     const team = loadTeam(workspaceRootPath, session.team.teamSlug);
     if (team?.lead === session.team.profileId) return ['delegate_to_member', 'check_delegations'];
     // Only a delegated member can own workers (a user-driven team chat acts as the lead)
-    if (team?.workers?.enabled && role === 'delegated') return ['list_workers', 'delegate_to_worker', 'check_delegations'];
+    if (team?.workers?.enabled && role === 'delegated' && team.profiles.some(p => p.id === session.team!.profileId)) return ['list_workers', 'delegate_to_worker', 'check_delegations'];
     return [];
   }
   // Automation-triggered sessions get no team context (SessionManager.takeTeamContext), so no preload either.

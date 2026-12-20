@@ -173,15 +173,19 @@ createInterface({ input: process.stdin }).on('line', line => {
   test('the worker runtime prompt drops the sub-agent line', () => {
     const worker = agentFor(WORKER);
     const member = agentFor(MEMBER);
+    const ordinary = agentFor('ordinary');
     try {
       const workerPrompt = (worker as any).buildDeveloperInstructions() as string;
       const memberPrompt = (member as any).buildDeveloperInstructions() as string;
-      expect(memberPrompt).toContain('use your built-in sub-agents');
+      expect(memberPrompt).toContain('team delegation guidance');
+      expect(memberPrompt).not.toContain('To delegate or parallelize work');
+      expect((ordinary as any).buildDeveloperInstructions()).toContain('To delegate or parallelize work');
       expect(workerPrompt).not.toContain('built-in sub-agents');
       expect(workerPrompt).toContain('You are a team worker');
     } finally {
       worker.destroy();
       member.destroy();
+      ordinary.destroy();
     }
   });
 

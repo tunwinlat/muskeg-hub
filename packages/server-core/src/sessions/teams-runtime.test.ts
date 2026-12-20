@@ -117,6 +117,18 @@ describe('resolving teams and profiles', () => {
 })
 
 describe('contexts', () => {
+  it('describes optional workers and changes guidance for Explore and revoked access', () => {
+    const context = (workerGuidance: 'available' | 'explore' | 'unavailable') => buildProfileContext({ team, profile: team.profiles[1]!, skills: [], workerGuidance })
+    expect(context('available')).toContain('If you choose to use a lower-tier helper')
+    expect(context('available')).toContain('call list_workers')
+    expect(context('available')).toContain('create_worker')
+    expect(context('available')).toContain('if none fits')
+    expect(context('available')).toContain('delegate_to_worker')
+    expect(context('explore')).toContain('blocks worker creation and delegation')
+    expect(context('explore')).not.toContain('Use delegate_to_worker')
+    expect(context('unavailable')).toContain('Do not rely on earlier worker guidance')
+    expect(buildProfileContext({ team, profile: team.profiles[1]!, skills: [] })).not.toContain('Your workers')
+  })
   it('a lead learns its members and how delegation works', () => {
     const text = buildProfileContext({ team, profile: team.profiles[0]!, skills: [{ slug: 'tm', name: 'Threat model', description: 'STRIDE', path: '/s/tm/SKILL.md' }] })
     expect(text).toContain('**LEAD** — Security Lead — on the "Cyber Security" team')

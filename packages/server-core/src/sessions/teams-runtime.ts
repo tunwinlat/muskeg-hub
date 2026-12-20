@@ -140,6 +140,7 @@ export interface ProfileContextInput {
   assignedBy?: { sessionId: string; name: string }
   /** `delegation.kind` of a delegated session; absent for a user-driven one. Decides lead or member (see actsAsLead). */
   delegationKind?: SessionDelegation['kind']
+  workerGuidance?: 'available' | 'explore' | 'diagnostics' | 'explore-diagnostics' | 'unavailable'
 }
 
 /**
@@ -157,7 +158,7 @@ export function actsAsLead(team: AgentTeam, profile: TeamProfile, delegationKind
 }
 
 /** The context a session acting as a team profile receives (re-sent when it changes). */
-export function buildProfileContext({ team, profile, skills, assignedBy, delegationKind }: ProfileContextInput): string {
+export function buildProfileContext({ team, profile, skills, assignedBy, delegationKind, workerGuidance }: ProfileContextInput): string {
   const isLead = actsAsLead(team, profile, delegationKind)
   // Its members: not itself, and not the team's current lead (delegate_to_member refuses that one)
   const members = membersOf(team).filter(m => m.id !== profile.id)
@@ -172,6 +173,19 @@ export function buildProfileContext({ team, profile, skills, assignedBy, delegat
     lines.push(`Your work was assigned by session "${assignedBy.name}" (id ${assignedBy.sessionId}). Each time you finish a turn, your final message is delivered to it automatically — make that message the deliverable (or a precise question if you are blocked). Don't send it with send_agent_message as well.`)
   }
   lines.push(TEAM_REPORT_TRUST_LINE)
+  if (workerGuidance === 'available' || workerGuidance === 'explore' || workerGuidance === 'diagnostics' || workerGuidance === 'explore-diagnostics') {
+    lines.push('', '## Your workers')
+    if (workerGuidance === 'available') {
+      lines.push('If you choose to use a lower-tier helper for bounded independent or repetitive work, call list_workers to inspect your workers, limits and model eligibility. Reuse a suitable worker; if none fits, use create_worker to create a narrowly scoped persistent worker definition when useful and permitted. Give clear task inputs to delegate_to_worker. Each delegation starts a fresh run. Use check_delegations for progress and verify the results.')
+    } else if (workerGuidance === 'explore') {
+      lines.push('Explore mode blocks worker creation and delegation. Continue the work yourself.')
+    } else {
+      lines.push('The current model is not eligible for worker delegation. Call list_workers for diagnostics. Continue the work yourself.')
+      if (workerGuidance === 'explore-diagnostics') lines.push('Explore mode also blocks worker creation and delegation.')
+    }
+  } else if (workerGuidance === 'unavailable') {
+    lines.push('', '## Your workers', 'Worker tools are currently unavailable to this session. Do not rely on earlier worker guidance; continue your assignment yourself.')
+  }
   if (team.charter.trim()) lines.push('', '## Team charter', team.charter.trim())
   if (profile.instructions.trim()) lines.push('', '## Your instructions', profile.instructions.trim())
   if (skills.length) {
