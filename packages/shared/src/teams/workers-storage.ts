@@ -50,6 +50,7 @@ import {
 } from './storage.ts';
 import type {
   TeamWorker,
+  TeamMessageInfo,
   TeamWorkersConfig,
   WorkerChange,
   WorkerReturnKind,
@@ -91,17 +92,20 @@ function parseCap(
   raw: unknown,
   key: keyof typeof WORKERS_CEILINGS,
   issues: string[],
+  issueCodes: TeamMessageInfo[],
 ): number {
   const def = WORKERS_DEFAULTS[key];
   if (raw === undefined || raw === null) return def;
   const n = typeof raw === 'number' ? raw : typeof raw === 'string' && /^\s*\d+\s*$/.test(raw) ? Number(raw) : NaN;
   if (!Number.isInteger(n) || n < 1) {
     issues.push(`TEAM.md workers.${key}: must be a whole number of at least 1, using the default ${def}`);
+    issueCodes.push({ code: 'workerCapInvalid', params: { field: key, defaultValue: def } });
     return def;
   }
   const ceiling = WORKERS_CEILINGS[key];
   if (n > ceiling) {
     issues.push(`TEAM.md workers.${key}: ${n} is above the ceiling, using ${ceiling}${WORKERS_CLAMPED_SUFFIX}`);
+    issueCodes.push({ code: 'workerCapClamped', params: { field: key, value: n, ceiling } });
     return ceiling;
   }
   return n;
@@ -112,19 +116,21 @@ function parseCap(
  * A block that can't be understood (not a mapping, bad `enabled`, bad `model`) loads as the
  * defaults with `enabled: false`.
  */
-export function parseWorkersConfig(raw: unknown): { config: TeamWorkersConfig; issues: string[] } {
+export function parseWorkersConfig(raw: unknown): { config: TeamWorkersConfig; issues: string[]; issueCodes: TeamMessageInfo[] } {
   const issues: string[] = [];
-  const off = (reason: string): { config: TeamWorkersConfig; issues: string[] } => ({
+  const issueCodes: TeamMessageInfo[] = [];
+  const off = (reason: string, info: TeamMessageInfo) => ({
     config: { ...WORKERS_DEFAULTS, model: { mode: 'auto' }, enabled: false },
     issues: [...issues, `TEAM.md workers: ${reason}; workers are disabled`],
+    issueCodes: [...issueCodes, info],
   });
 
-  if (raw === undefined || raw === null) return { config: { ...WORKERS_DEFAULTS, model: { mode: 'auto' } }, issues };
-  if (!isRecord(raw)) return off('the block must be a mapping');
+  if (raw === undefined || raw === null) return { config: { ...WORKERS_DEFAULTS, model: { mode: 'auto' } }, issues, issueCodes };
+  if (!isRecord(raw)) return off('the block must be a mapping', { code: 'workerBlockInvalid' });
 
   let enabled = false;
   if (raw.enabled !== undefined && raw.enabled !== null) {
-    if (typeof raw.enabled !== 'boolean') return off(`"enabled" must be true or false, got ${JSON.stringify(raw.enabled)}`);
+    if (typeof raw.enabled !== 'boolean') return off(`"enabled" must be true or false, got ${JSON.stringify(raw.enabled)}`, { code: 'workerEnabledInvalid', params: { value: JSON.stringify(raw.enabled) } });
     enabled = raw.enabled;
   }
 
@@ -133,7 +139,7 @@ export function parseWorkersConfig(raw: unknown): { config: TeamWorkersConfig; i
   if (rawModel !== undefined && rawModel !== null && !(typeof rawModel === 'string' && rawModel.trim().toLowerCase() === 'auto')) {
     const connection = isRecord(rawModel) ? asString(rawModel.connection) : undefined;
     const modelId = isRecord(rawModel) ? asString(rawModel.model) : undefined;
-    if (!connection || !modelId) return off('"model" must be "auto" or { connection, model }');
+    if (!connection || !modelId) return off('"model" must be "auto" or { connection, model }', { code: 'workerModelInvalid' });
     model = { mode: 'assigned', connection, model: modelId };
   }
 
@@ -143,6 +149,7 @@ export function parseWorkersConfig(raw: unknown): { config: TeamWorkersConfig; i
     if (parsed) maxPermissionMode = parsed;
     else {
       issues.push(`TEAM.md workers.maxPermissionMode: "${String(raw.maxPermissionMode)}" is not a permission mode (explore, ask, guarded, execute), using ${toCanonicalPermissionMode(maxPermissionMode)}${WORKERS_CLAMPED_SUFFIX}`);
+      issueCodes.push({ code: 'workerPermissionInvalid', params: { value: String(raw.maxPermissionMode), defaultValue: toCanonicalPermissionMode(maxPermissionMode) } });
     }
   }
 
@@ -150,11 +157,11 @@ export function parseWorkersConfig(raw: unknown): { config: TeamWorkersConfig; i
     enabled,
     model,
     maxPermissionMode,
-    maxPerMember: parseCap(raw.maxPerMember, 'maxPerMember', issues),
-    maxConcurrentPerMember: parseCap(raw.maxConcurrentPerMember, 'maxConcurrentPerMember', issues),
-    maxConcurrentPerTeam: parseCap(raw.maxConcurrentPerTeam, 'maxConcurrentPerTeam', issues),
+    maxPerMember: parseCap(raw.maxPerMember, 'maxPerMember', issues, issueCodes),
+    maxConcurrentPerMember: parseCap(raw.maxConcurrentPerMember, 'maxConcurrentPerMember', issues, issueCodes),
+    maxConcurrentPerTeam: parseCap(raw.maxConcurrentPerTeam, 'maxConcurrentPerTeam', issues, issueCodes),
   };
-  return { config, issues };
+  return { config, issues, issueCodes };
 }
 
 /** Frontmatter value written by saveTeam (model auto → 'auto'). Values are clamped like parse does. */

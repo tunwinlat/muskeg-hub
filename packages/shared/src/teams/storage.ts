@@ -282,7 +282,7 @@ export function loadTeam(workspaceRoot: string, slug: string): AgentTeam | null 
   if (data.workers !== undefined && data.workers !== null) {
     const parsedWorkers = parseWorkersConfig(data.workers);
     team.workers = parsedWorkers.config;
-    for (const issue of parsedWorkers.issues) issues.add(issue);
+    parsedWorkers.issues.forEach((issue, i) => issues.add(issue, parsedWorkers.issueCodes[i]));
   }
   if (issues.messages.length > 0) {
     team.issues = issues.messages;
