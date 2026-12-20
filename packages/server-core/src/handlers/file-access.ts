@@ -12,8 +12,8 @@ export function assertLocalReadPath(filePath: string): void {
   }
 }
 
-function absoluteReadPath(filePath: string, allowSelectedNetworkPath = false): string {
-  if (!allowSelectedNetworkPath) assertLocalReadPath(filePath)
+function absoluteReadPath(filePath: string): string {
+  assertLocalReadPath(filePath)
   const expanded = filePath.replace(/^~(?=[\\/]|$)/, () => homedir())
   if (process.platform === 'win32' && isAmbiguousWindowsReadPath(expanded)) {
     throw new Error(PROTECTED_READ_DENIED)
@@ -76,7 +76,7 @@ export async function withValidatedFile<T>(
   consume: (file: VerifiedReadFile) => T | Promise<T>,
   authorize?: (path: string) => Promise<void>,
 ): Promise<T> {
-  return withVerifiedReadFile(absoluteReadPath(filePath, additionalAllowedDirs === null), consume, {
+  return withVerifiedReadFile(absoluteReadPath(filePath), consume, {
     checkPath: additionalAllowedDirs === null ? undefined : path => checkAllowedFilePath(path, additionalAllowedDirs),
     authorize,
   })

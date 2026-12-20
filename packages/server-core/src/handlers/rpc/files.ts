@@ -2,6 +2,7 @@ import { writeFileSync } from 'node:fs'
 import { writeFile, unlink, mkdir, readdir, stat } from 'fs/promises'
 import { isAbsolute, join, resolve, dirname, extname, parse as parsePath } from 'path'
 import { homedir } from 'os'
+import { assertLocalReadPath } from '../file-access'
 import { validatePathFormat } from '../../utils/path-validation'
 import { randomUUID } from 'crypto'
 import { RPC_CHANNELS, isPrivateSession, type FileAttachment, type ImagePreviewResult, type DirectoryListingResult, type SendMessageOptions } from '@craft-agent/shared/protocol'
@@ -103,6 +104,7 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
   // Read a file (with path validation to prevent traversal attacks)
   server.handle(RPC_CHANNELS.file.READ, async (ctx, path: string) => {
     try {
+      assertLocalReadPath(path)
       const workspaceId = ctx.workspaceId ?? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
       return await withValidatedFile(path, getWorkspaceAllowedDirs(workspaceId),
         async ({ handle, stats }) => (await readBoundedFile(handle, FILE_READ_MAX_BYTES, Number(stats.size))).toString('utf-8'), target => guardPath(ctx, target))
@@ -123,6 +125,7 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
   // Returns data:{mime};base64,{content} — used by ImagePreviewOverlay and markdown image blocks.
   server.handle(RPC_CHANNELS.file.READ_DATA_URL, async (ctx, path: string) => {
     try {
+      assertLocalReadPath(path)
       const startedAt = performance.now()
       const workspaceId = ctx.workspaceId ?? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
       const { buffer, safePath, checkMs } = await withValidatedFile(path, getWorkspaceAllowedDirs(workspaceId),
@@ -162,6 +165,7 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
   // Returns a PNG data URL resized to fit within maxSize×maxSize.
   server.handle(RPC_CHANNELS.file.READ_PREVIEW_DATA_URL, async (ctx, path: string, maxSize = 64) => {
     try {
+      assertLocalReadPath(path)
       const startedAt = performance.now()
       const workspaceId = ctx.workspaceId ?? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
       const size = Number.isFinite(maxSize) ? Math.max(16, Math.min(256, Math.floor(maxSize))) : 64
@@ -186,6 +190,7 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
   // so the renderer can reserve the aspect ratio; the encoding rule is in services/image-preview.ts.
   server.handle(RPC_CHANNELS.file.READ_IMAGE_PREVIEW, async (ctx, path: string, maxSize?: number): Promise<ImagePreviewResult> => {
     try {
+      assertLocalReadPath(path)
       const workspaceId = ctx.workspaceId ?? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
       const size = clampImagePreviewSize(maxSize)
       // Guarded; the cache only skips re-decoding an unchanged file. It holds the result as JSON.
@@ -212,6 +217,7 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
   // The WS transport codec preserves Uint8Array payloads over JSON envelopes.
   server.handle(RPC_CHANNELS.file.READ_BINARY, async (ctx, path: string) => {
     try {
+      assertLocalReadPath(path)
       const workspaceId = ctx.workspaceId ?? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
       return await withValidatedFile(path, getWorkspaceAllowedDirs(workspaceId),
         async ({ handle, stats }) => new Uint8Array(await readBoundedFile(handle, FILE_READ_MAX_BYTES, Number(stats.size))), target => guardPath(ctx, target))
@@ -241,6 +247,7 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
   // Read file and return as FileAttachment with Quick Look thumbnail
   server.handle(RPC_CHANNELS.file.READ_ATTACHMENT, async (ctx, path: string) => {
     try {
+      assertLocalReadPath(path)
       const workspaceId = ctx.workspaceId ?? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
       return await withValidatedFile(path, getWorkspaceAllowedDirs(workspaceId), async file => {
         const contents = await readBoundedFile(file.handle, MAX_FILE_SIZE, Number(file.stats.size))
@@ -274,6 +281,7 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
   server.handle(RPC_CHANNELS.file.READ_USER_ATTACHMENT, async (ctx, path: string) => {
     try {
       if (!path || typeof path !== 'string' || !isAbsolute(path)) return null
+      assertLocalReadPath(path)
       await guardPath(ctx, path)
       // Drafts may sit anywhere, but their contents still come from a verified handle.
       return await withValidatedFile(path, null, async file => {
