@@ -693,18 +693,25 @@ because GitHub's Windows runners are Windows Server images without SmartScreen.
 | AppImage launched through a real FUSE mount and updated in place. Host: runner with **libfuse2** installed (`libfuse2t64` on 24.04), because `from_tag` is the previous release, whose AppImage may have the legacy runtime (#90). Never `--appimage-extract-and-run` | Automated | `Linux AppImage (ubuntu-24.04)`, `Linux AppImage (ubuntu-22.04)` |
 | AppImage of `to_version` launched directly on a **stock host** (#129): ubuntu-24.04 with `fuse3` and `/dev/fuse`, `libfuse2`/`libfuse2t64` purged and `libfuse.so.2` asserted unresolvable, no `APPIMAGE_EXTRACT_AND_RUN`. Fails on the `dlopen(): error loading libfuse.so.2` error, on a runtime that references `libfuse.so.2`, on a missing `/tmp/.mount_*` FUSE mount or if the app doesn't stay up | Automated | `Linux AppImage on a stock host (ubuntu-24.04, no libfuse2)`; also the `Stock-host launch` step of `Linux sandbox` for the AppImage built from the branch |
 | AppImage built from the branch run with the AppArmor user-namespace restriction on (#89) | Automated | `AppImage sandbox on ubuntu-24.04` (`linux-sandbox.yml`): **fuse3, no libfuse2**, see "Linux sandbox check" |
-| What's New shows the installed version's note after an update | Automated: the note is keyed to the new version, its text matches the GitHub release body, the unseen dot is back after the old note was seen, and the dialog renders it (screenshot in the evidence) | every job |
-| Settings, workspaces and sessions survive the update | Automated: seeded on the old version through the app's own API (three non-default settings, a second workspace, a named session with notes, a renderer `localStorage` value), then read back on the new version | every job |
-| Direct multi-version jump (for example 1.0.1 → 1.0.3) | Automated: run with `from_tag` two or more releases behind Latest | every job |
-| "Up to date" on the new version, kill switch (`MUSKEG_DISABLE_UPDATES=1`) | Automated | every job |
+| What's New shows the installed version's note after an update | Automated: the note is keyed to the new version, its text matches the GitHub release body, the unseen dot is back after the old note was seen, and the dialog renders it (screenshot in the evidence) | Four update jobs |
+| Settings, workspaces and sessions survive the update | Automated: seeded on the old version through the app's own API (three non-default settings, a second workspace, a named session with notes, a renderer `localStorage` value), then read back on the new version | Four update jobs |
+| Direct multi-version jump (for example 1.0.1 → 1.0.3) | Automated: set `require_jump=true` with an older `from_tag` and at least one stable published version in between | Four update jobs |
+| "Up to date" on the new version, kill switch (`MUSKEG_DISABLE_UPDATES=1`) | Automated | Four update jobs |
 
 ### What a run does
 
-`release-verify.yml` is `workflow_dispatch` only. It has `contents: read`, the token reaches only
-the download step (`scripts/release/verify/fetch-assets.sh`), and it creates or edits nothing.
-Inputs: `from_tag` (installed release, `vX.Y.Z`), `to_version` (`X.Y.Z`, must be the repository's
-Latest release: the run fails otherwise, because Latest is what the app updates to) and `platforms`.
-Each job runs on a fresh runner:
+`release-verify.yml` is `workflow_dispatch` only. It has `contents: read` and uses the token
+for release metadata and downloads. The installed app runs without the token.
+
+The update preflight checks that `from_tag` (`vX.Y.Z`) and `to_version` (`X.Y.Z`) are stable
+published releases, the base version is older, and the target is GitHub Latest. Set
+`require_jump=true` to require another stable published version between the two. Drafts,
+prereleases and missing releases cannot satisfy that check. Set `preflight_only=true` to run
+just the metadata check, without downloading installers or launching apps. Both flags apply to
+`platforms=all`, `linux` and `windows`. The `linux-stock-host` selection only tests a fresh launch
+of `to_version` and does not use the base tag or Latest.
+
+Each update job runs on a fresh runner:
 
 1. Downloads the `from_tag` installer and `SHA256SUMS`, plus the new release's manifest and body,
    and checks the installer hash.
@@ -814,12 +821,24 @@ Once `vX.Y.Z` is published and Latest, run it against the previous release:
 
 ```bash
 gh workflow run release-verify.yml -R tunwinlat/muskeg-hub -f from_tag=v1.0.1 -f to_version=1.0.2
-# Also a multi-version jump once there are older releases, e.g. -f from_tag=v1.0.1 -f to_version=1.0.3.
 gh run watch -R tunwinlat/muskeg-hub "$(gh run list -R tunwinlat/muskeg-hub -w release-verify.yml -L 1 --json databaseId --jq '.[0].databaseId')"
 ```
 
-Expected: all four jobs green. Any FAIL row in a job summary is a release problem: follow section 10
-if it affects users.
+With `platforms=all`, expect a green preflight and four green update jobs. Review the fifth
+platform job, stock-host AppImage launch, separately. Follow section 10 for failures that affect
+users.
+
+Once a later release is published and Latest, check that a direct jump is available. For example,
+if 1.0.3 is Latest and 1.0.2 remains a stable published release:
+
+```bash
+gh workflow run release-verify.yml -R tunwinlat/muskeg-hub \
+  -f from_tag=v1.0.1 -f to_version=1.0.3 -f require_jump=true -f preflight_only=true
+```
+
+A green preflight confirms the release pair. For the actual updater check, dispatch the same
+request with `preflight_only=false` and review the four update jobs. The Windows Server GUI job
+covers the installer UI. Use the manual Windows 10 and 11 procedure below for SmartScreen.
 
 ### Before a release: rehearsal in a throwaway repository
 

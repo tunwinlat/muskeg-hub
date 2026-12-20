@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Release path verification: download what the platform scripts need (docs/releasing.md,
-# "Release path verification"). The only step that uses a token (GH_TOKEN, read-only).
+# "Release path verification"). Uses GH_TOKEN (contents: read).
 #
 #   REPO=owner/repo FROM_TAG=vX.Y.Z TO_VERSION=X.Y.Z fetch-assets.sh <linux|windows> <dir>
 #

@@ -12,8 +12,7 @@
 # Run it after publishing a release (from_tag = the previous release), or in a throwaway rehearsal
 # repository whose candidates point their update feed at that repository.
 #
-# It creates, edits and publishes nothing: contents: read, and the token reaches only the download
-# step. The app under test runs with no token in its environment.
+# Release metadata and download steps use a contents: read token. The app runs without it.
 name: Release path verification
 
 on:
@@ -24,8 +23,16 @@ on:
         required: true
         default: v1.0.1
       to_version:
-        description: Version the app must update itself to (no v); must be this repository's Latest release
+        description: Target version without v (must be Latest for update verification)
         required: true
+      require_jump:
+        description: Require a stable published release between from_tag and Latest
+        type: boolean
+        default: false
+      preflight_only:
+        description: Check update release metadata only (skip every install and launch)
+        type: boolean
+        default: false
       platforms:
         description: Which platforms to run
         type: choice
@@ -41,7 +48,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-verify-${{ inputs.from_tag }}-${{ inputs.to_version }}
+  group: release-verify-${{ inputs.from_tag }}-${{ inputs.to_version }}-${{ inputs.preflight_only }}
   cancel-in-progress: false
 
 env:
@@ -51,9 +58,40 @@ env:
   REPO: ${{ github.repository }}
 
 jobs:
+  update-preflight:
+    name: Check published update path
+    if: inputs.platforms != 'linux-stock-host' || inputs.preflight_only || inputs.require_jump
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout verification scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/release/verify
+
+      - name: Check published release metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLATFORMS: ${{ inputs.platforms }}
+          REQUIRE_JUMP: ${{ inputs.require_jump }}
+        run: |
+          set -euo pipefail
+          if [[ "$PLATFORMS" == linux-stock-host ]]; then
+            echo "::error::Stock-host mode only launches to_version. Select linux, windows, or all for update preflight or jump verification."
+            exit 2
+          fi
+          latest=$(gh api "repos/$REPO/releases/latest" --jq .tag_name) || {
+            echo "::error::Cannot resolve Latest for $REPO. Check that the repository has a stable published Latest release and that the API is accessible."
+            exit 1
+          }
+          gh api --paginate --slurp "repos/$REPO/releases?per_page=100" |
+            node scripts/release/verify/check-update-path.mjs "$FROM_TAG" "$TO_VERSION" "$latest" "$REQUIRE_JUMP"
+
   linux:
     name: Linux AppImage (${{ matrix.os }})
-    if: inputs.platforms == 'all' || inputs.platforms == 'linux'
+    needs: update-preflight
+    if: ${{ !inputs.preflight_only && (inputs.platforms == 'all' || inputs.platforms == 'linux') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     strategy:
@@ -111,7 +149,12 @@ jobs:
 
   linux-stock-host:
     name: Linux AppImage on a stock host (ubuntu-24.04, no libfuse2)
-    if: inputs.platforms == 'all' || inputs.platforms == 'linux' || inputs.platforms == 'linux-stock-host'
+    needs: update-preflight
+    if: >-
+      ${{ !cancelled() && !inputs.preflight_only &&
+        (inputs.platforms == 'all' || inputs.platforms == 'linux' || inputs.platforms == 'linux-stock-host') &&
+        (needs.update-preflight.result == 'success' ||
+         (inputs.platforms == 'linux-stock-host' && needs.update-preflight.result == 'skipped')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -153,7 +196,8 @@ jobs:
 
   windows:
     name: Windows NSIS (${{ matrix.install }} install, ${{ matrix.os }})
-    if: inputs.platforms == 'all' || inputs.platforms == 'windows'
+    needs: update-preflight
+    if: ${{ !inputs.preflight_only && (inputs.platforms == 'all' || inputs.platforms == 'windows') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     strategy:
