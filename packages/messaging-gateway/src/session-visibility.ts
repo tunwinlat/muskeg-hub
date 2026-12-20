@@ -10,3 +10,10 @@ export function getMessagingSession(
   const session = manager.getSessionSnapshot(sessionId)
   return session && session.workspaceId === workspaceId && !isPrivateSession(session) && !session.isArchived ? session : null
 }
+
+/** Check the current binding as well as session visibility before delivering. */
+export function isCurrentMessagingBinding(manager: ISessionManager, store: import("./binding-store").BindingStore, binding: import("./types").ChannelBinding): boolean {
+  const current = store.findByChannel(binding.platform, binding.channelId, binding.threadId)
+  return current?.id === binding.id && current.sessionId === binding.sessionId
+    && !!getMessagingSession(manager, binding.workspaceId, binding.sessionId)
+}

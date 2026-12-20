@@ -176,6 +176,44 @@ describe('orchestrator messaging handoff', () => {
     expect(sent).toEqual([])
   })
 
+  for (const operation of ['move', 'unbind'] as const) {
+    it(`refuses delayed admission after ${operation}`, async () => {
+      const { registry, hooks, manager, admitted } = harness()
+      hooks.platforms('ws', 'old')
+      const gateway = (registry as any).workspaces.get('ws').gateway
+      const store = gateway.getBindingStore()
+      store.bind('ws', 'old', 'telegram', 'channel')
+      let release!: () => void
+      let started!: () => void
+      const waiting = new Promise<void>(resolve => { release = resolve })
+      const entered = new Promise<void>(resolve => { started = resolve })
+      ;(manager as any).admitMessage = async (id: string, ...args: any[]) => { started(); await waiting; args[4](); admitted.push(id) }
+      const route = gateway.router.route({ sendText: async () => {} }, { platform: 'telegram', channelId: 'channel', messageId: '1', senderId: 'user', text: 'hello', timestamp: Date.now(), raw: {} })
+      await entered
+      if (operation === 'move') hooks.move('ws', 'old', 'new')
+      else store.unbind('telegram', 'channel')
+      release()
+      await route
+      expect(admitted).toEqual([])
+    })
+  }
+
+  it('clears messaging pending intent while preserving desktop intent', () => {
+    const { registry, hooks, manager } = harness()
+    hooks.platforms('ws', 'old')
+    const gateway = (registry as any).workspaces.get('ws').gateway
+    const binding = gateway.getBindingStore().bind('ws', 'old', 'telegram', 'channel')
+    let pending: any = { planPath: '/plan' }
+    ;(manager as any).getPendingPlanExecution = () => pending
+    ;(manager as any).clearPendingPlanExecution = async () => { pending = null }
+    gateway.pendingCompactAccepts.set('old', { planPath: '/plan', bindingId: binding.id, platform: 'telegram', channelId: 'channel' })
+    hooks.move('ws', 'old', 'new')
+    expect(pending).toBeNull()
+    pending = { planPath: '/desktop' }
+    hooks.move('ws', 'new', 'old')
+    expect(pending.planPath).toBe('/desktop')
+  })
+
   it('reports a write failure and stops routing to the old session in memory', () => {
     const { registry, hooks } = harness()
     hooks.platforms('ws', 'old')
