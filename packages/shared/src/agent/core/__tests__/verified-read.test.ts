@@ -86,7 +86,8 @@ describe('withVerifiedReadFile', () => {
         if (priorCredentialDir === undefined) delete process.env.CREDENTIALS_DIRECTORY;
         else process.env.CREDENTIALS_DIRECTORY = priorCredentialDir;
       }
-    });
+    // Creating and scanning thousands of files is slower on hosted Windows runners.
+    }, process.platform === 'win32' ? 90_000 : undefined);
     it('retains a singly linked identity across fresh processes', async () => {
       const alias = join(project, 'old-fixture');
       const original = join(config, 'config.json');
@@ -242,6 +243,10 @@ describe('withVerifiedReadFile', () => {
       enableProtectedIdentityHistory();
       noteProtectedIdentity(stats({ nlink: 1n }));
       noteProtectedIdentity(stats({ nlink: 1n, birthtimeNs: 400n }));
+      const identityDir = join(config, PROTECTED_IDENTITY_DIRECTORY, '1_7');
+      expect(lstatSync(identityDir).isDirectory()).toBe(true);
+      expect(lstatSync(join(identityDir, '100')).size).toBe(0);
+      expect(lstatSync(join(identityDir, '400')).size).toBe(0);
       resetProtectedIdentitiesForTests();
       enableProtectedIdentityHistory();
       expect(isKnownProtectedIdentity(stats({ birthtimeNs: 100n }))).toBe(true);

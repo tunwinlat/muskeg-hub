@@ -153,6 +153,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          status=0
           for file in \
             packages/shared/src/agent/core/__tests__/verified-read.test.ts \
             packages/shared/src/agent/core/__tests__/protected-paths.test.ts \
@@ -161,5 +162,6 @@ jobs:
             packages/server-core/src/handlers/rpc/__tests__/shell-protected-read.test.ts
           do
             test -f "$file"
-            bun test "./$file"
+            bun test "./$file" || status=1
           done
+          exit "$status"
