@@ -2,7 +2,7 @@ import { normalize, isAbsolute, relative, sep } from 'path'
 import { homedir, tmpdir } from 'os'
 import { realpathSync } from 'node:fs'
 import { isAgentReadOfProtectedPath } from '@craft-agent/shared/agent/core/current-protected-paths'
-import { isAmbiguousWindowsReadPath } from '@craft-agent/shared/agent/core/protected-paths'
+import { isAmbiguousWindowsReadPath, resolveThroughExistingAncestor } from '@craft-agent/shared/agent/core/protected-paths'
 import { PROTECTED_READ_DENIED, withVerifiedReadFile, type VerifiedReadFile } from '@craft-agent/shared/agent/core/verified-read'
 
 function absoluteReadPath(filePath: string): string {
@@ -17,7 +17,13 @@ function absoluteReadPath(filePath: string): string {
 function nativePathOrLiteral(path: string): string {
   try {
     return realpathSync.native(path)
-  } catch {
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    // Windows can return an 8.3 path from tmpdir(). Expand its existing ancestor
+    // even when the leaf is missing, so containment uses the same spelling as the roots.
+    if (process.platform === 'win32' && (code === 'ENOENT' || code === 'ENOTDIR')) {
+      return resolveThroughExistingAncestor(path)
+    }
     return normalize(path)
   }
 }

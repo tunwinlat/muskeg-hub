@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import {
   CONFIG_DIR_KNOWN_PROTECTED_ENTRIES, getProtectedReadPaths, hasWindowsShortName, isAmbiguousWindowsReadPath,
   isProtectedReadPath, resolveThroughExistingAncestor,
@@ -12,7 +12,7 @@ let dir: string;
 let config: string;
 
 beforeEach(() => {
-  dir = realpathSync(mkdtempSync(join(tmpdir(), 'craft-protected-')));
+  dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'craft-protected-')));
   config = join(dir, 'config');
   for (const d of ['codex', 'workspaces/ws/sessions/s1/plans', 'workspaces/ws/skills/a', 'docs', 'permissions', 'themes', 'tool-icons', 'logs', 'run']) {
     mkdirSync(join(config, d), { recursive: true });
@@ -183,7 +183,7 @@ describe('an active config dir nested inside an extra (default) config dir', () 
     expect(paths).toContain(join(extra, 'profiles', 'other')); // a sibling instance stays protected
     // neither the active dir nor any ancestor of it (below or at the default dir) is a deny entry
     for (const held of [extra, join(extra, 'profiles'), active]) expect(paths).not.toContain(held);
-    expect(paths.filter(p => active === p || active.startsWith(p + '/'))).toEqual([]);
+    expect(paths.filter(p => active === p || active.startsWith(p + sep))).toEqual([]);
     // the active dir keeps its own rules
     for (const name of ['config.json', 'logs']) expect(paths).toContain(join(active, name));
     expect(paths).not.toContain(join(active, 'workspaces'));
