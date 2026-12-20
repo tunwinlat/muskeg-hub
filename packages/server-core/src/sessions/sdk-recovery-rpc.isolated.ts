@@ -2,7 +2,8 @@ import { expect, it } from 'bun:test'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, unlinkSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir, homedir } from 'node:os'
-import type { HandlerFn, RpcServer } from '../transport/types'
+import { WsRpcServer } from '../transport/server'
+import { WsRpcClient } from '../transport/client'
 
 // Bun caches homedir at startup; run the real handler in a child with a synthetic HOME.
 if (!process.env.SDK_RECOVERY_TEST_CHILD) {
@@ -34,15 +35,30 @@ if (!process.env.SDK_RECOVERY_TEST_CHILD) {
     const logger = { info() {}, warn() {}, error() {}, debug() {} }
     const platform = { logger, appRootPath: home, resourcesPath: home, isPackaged: false }
     setSessionPlatform(platform as Parameters<typeof setSessionPlatform>[0])
-    const manager = new SessionManager(); manager.waitForSessionsLoaded = async () => {}
-    const handlers = new Map<string, HandlerFn>()
-    const server = { handle(channel: string, fn: HandlerFn) { handlers.set(channel, fn) }, push() {} } as unknown as RpcServer
     let unlocked = false
-    registerSessionsHandlers(server, { sessionManager: manager, platform, privateUnlocks: { isUnlocked: () => unlocked } } as never)
-    registerProjectsHandlers(server, { sessionManager: manager, platform } as never)
+    const start = async () => {
+      const manager = new SessionManager()
+      await manager.initialize()
+      await manager.waitForSessionsLoaded()
+      const token = 'synthetic-test-token-with-sufficient-entropy'
+      const server = new WsRpcServer({ host: '127.0.0.1', port: 0, requireAuth: true, validateToken: async t => t === token, serverId: 'test' })
+      registerSessionsHandlers(server, { sessionManager: manager, platform, privateUnlocks: { isUnlocked: () => unlocked } } as never)
+      registerProjectsHandlers(server, { sessionManager: manager, platform } as never)
+      await server.listen()
+      const client = new WsRpcClient(`ws://127.0.0.1:${server.port}`, { token, workspaceId: workspace.id, autoReconnect: false })
+      client.connect()
+      const deadline = Date.now() + 2000
+      while (!client.isConnected) {
+        if (Date.now() > deadline) throw new Error('client never connected')
+        await new Promise(resolve => setTimeout(resolve, 10))
+      }
+      return { manager, server, client }
+    }
+    let pair = await start()
+    const stop = async () => { await pair.manager.flushAllSessions(); pair.client.destroy(); await pair.server.close() }
     const project = createProject(root, { name: 'Recovery', workingDirectory: root })
     updateProject(root, project.slug, { mode: 'orchestration', orchestratorSessionId: 'original' })
-    const call = (channel: string, ...args: unknown[]) => handlers.get(channel)!({ clientId: 'test', workspaceId: workspace.id, webContentsId: null }, ...args)
+    const call = (channel: string, ...args: unknown[]): Promise<any> => pair.client.invoke(channel, ...args)
     const rpc = RPC_CHANNELS.sessions
     const sdkId = '12345678-1234-4123-8123-123456789abc'
     const transcriptDir = join(home, '.claude', 'projects', encodeClaudeProjectCwd(root)); mkdirSync(transcriptDir, { recursive: true })
@@ -76,6 +92,9 @@ if (!process.env.SDK_RECOVERY_TEST_CHILD) {
     }
     const header = await seed('original')
     const original = readFileSync(header)
+    const temporary = join(root, 'sessions', 'original', 'session.jsonl.tmp')
+    writeFileSync(temporary, 'synthetic incomplete temporary file')
+    const temporaryBytes = readFileSync(temporary)
     expect(await call(rpc.GET_SDK_RECOVERY_STATUS, 'original')).toMatchObject({ outcome: 'eligible', canAdopt: true })
     expect(await call(rpc.PREVIEW_SDK_RECOVERY, 'original')).toMatchObject({ messageCount: 1, incompleteTail: false })
     const result = await call(rpc.RECOVER_SDK_SESSION, 'original')
@@ -84,12 +103,22 @@ if (!process.env.SDK_RECOVERY_TEST_CHILD) {
     const recovered = await call(rpc.GET_MESSAGES, result.sessionId)
     expect(recovered.messages.map((m: { content: string }) => m.content)).toContain('synthetic recovery message')
     expect(loadProject(root, project.slug)?.config.orchestratorSessionId).toBe('original')
+    expect(readFileSync(temporary)).toEqual(temporaryBytes)
+    await stop()
+    pair = await start()
+    expect(loadProject(root, project.slug)?.config.orchestratorSessionId).toBe('original')
     await call(RPC_CHANNELS.projects.ADOPT_RECOVERED_ORCHESTRATOR, project.slug, 'original', result.sessionId)
     expect(loadProject(root, project.slug)?.config.orchestratorSessionId).toBe(result.sessionId)
+    await stop()
+    pair = await start()
+    expect(loadProject(root, project.slug)?.config.orchestratorSessionId).toBe(result.sessionId)
+    const reloaded = await call(rpc.GET_MESSAGES, result.sessionId)
+    expect(reloaded.messages.map((m: { content: string }) => m.content)).toContain('synthetic recovery message')
     const loaded = loadSession(root, result.sessionId)!
     expect(loaded.sdkSessionId).toBeUndefined()
     expect(loaded.messages.map(m => m.content)).toContain('synthetic recovery message')
     expect(readFileSync(header)).toEqual(original)
+    expect(readdirSync(join(root, 'sessions', 'original')).some(name => name.startsWith('session.jsonl.corrupt-') && readFileSync(join(root, 'sessions', 'original', name)).equals(temporaryBytes))).toBe(true)
     expect(readFileSync(transcript, 'utf8')).toBe(body)
     const branchNode = (uuid: string, parentUuid: string | null) => JSON.stringify({ type: 'user', sessionId: sdkId, uuid, parentUuid, message: { role: 'user', content: uuid } })
     writeFileSync(transcript, JSON.stringify({ type: 'user', sessionId: sdkId, message: { role: 'user', content: 'unlinked' } }))
@@ -123,6 +152,6 @@ if (!process.env.SDK_RECOVERY_TEST_CHILD) {
     await expect(call(rpc.RECOVER_SDK_SESSION, 'original')).rejects.toThrow()
     expect(readdirSync(join(root, 'sessions')).sort()).toEqual(before)
     expect(readFileSync(header)).toEqual(original)
-    await manager.flushAllSessions()
+    await stop()
   }, 30000)
 }
