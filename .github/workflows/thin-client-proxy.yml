@@ -32,7 +32,9 @@ jobs:
         with:
           python-version: '3.12'
       - run: bun install --frozen-lockfile
-      - run: python -m pip install --require-hashes --only-binary=:all: --no-deps -r scripts/ci/thin-client-proxy/requirements.txt
+      - run: >-
+          python -m pip install --require-hashes --only-binary=:all: --no-deps
+          -r scripts/ci/thin-client-proxy/requirements.txt
       - name: Exercise production Electron WebSocket proxy wiring
         shell: bash
         run: node scripts/ci/thin-client-proxy/run.mjs
