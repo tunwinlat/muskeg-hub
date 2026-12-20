@@ -9,7 +9,7 @@ import { ensureSessionsDir, generateSessionId } from './storage.ts';
 import { createSessionHeader, makeSessionPathPortable } from './jsonl.ts';
 import { isValidSessionId } from './validation.ts';
 
-type Candidate = Extract<SdkRecoveryDiscovery, { outcome: 'candidate' }>;
+type Candidate = Omit<Extract<SdkRecoveryDiscovery, { outcome: 'candidate' }>, 'privacyEvidence'>;
 
 /** Safe to send to the client: contains no transcript content or source identifiers. */
 export function previewSdkRecovery(messages: readonly StoredMessage[], incompleteTail: boolean): { messageCount: number; lastActivity: number | null; incompleteTail: boolean } {

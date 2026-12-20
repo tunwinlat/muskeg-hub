@@ -18,7 +18,7 @@ describe('SDK recovery header discovery', () => {
   test('finds quarantine with safe privacy and legacy cwd', async () => {
     const { root, dir } = await fixture();
     await writeFile(join(dir, 'session.jsonl.corrupt-1'), header({ workingDirectory: '/legacy', name: 'test' }));
-    expect(await discover(root, 'session-1', claude)).toEqual({ outcome: 'candidate', sessionId: 'session-1', sdkSessionId, sdkCwd: '/legacy', isPrivate: true, name: 'test' });
+    expect(await discover(root, 'session-1', claude)).toEqual({ outcome: 'candidate', sessionId: 'session-1', sdkSessionId, sdkCwd: '/legacy', isPrivate: true, privacyEvidence: 'no-private-evidence', name: 'test' });
   });
   test('valid main requires quarantine and has priority', async () => {
     const { root, dir } = await fixture();

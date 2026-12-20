@@ -16,7 +16,7 @@ export interface ParsedSdkTranscript {
 
 // Claude also writes bookkeeping entries alongside conversation entries. Unknown entries are
 // rejected rather than silently discarded: they may represent a new conversation format.
-const METADATA_TYPES = new Set(['summary', 'file-history-snapshot', 'queue-operation', 'progress', 'system', 'custom-title', 'agent-name', 'pr-link']);
+const METADATA_TYPES = new Set(['summary', 'file-history-snapshot', 'queue-operation', 'progress', 'system', 'custom-title', 'agent-name', 'pr-link', 'attachment', 'attribution-snapshot', 'tag']);
 
 /**
  * Decode only conversation records belonging to the requested session. Metadata records are

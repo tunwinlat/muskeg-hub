@@ -11,7 +11,7 @@ const MAX_HEADER_BYTES = 256 * 1024;
 type Header = Record<string, unknown>;
 type HeaderRead = { state: 'valid'; header: Header } | { state: 'missing' | 'empty' | 'malformed' | 'unreadable' };
 export type SdkRecoveryDiscovery =
-  | { outcome: 'candidate'; sessionId: string; sdkSessionId: string; sdkCwd: string; isPrivate: boolean; name?: string; createdAt?: number; lastUsedAt?: number }
+  | { outcome: 'candidate'; sessionId: string; sdkSessionId: string; sdkCwd: string; isPrivate: boolean; privacyEvidence: 'private-or-conflicting' | 'no-private-evidence'; name?: string; createdAt?: number; lastUsedAt?: number }
   | { outcome: 'unsupported-backend'; isPrivate: boolean }
   | { outcome: 'unavailable' };
 
@@ -67,8 +67,10 @@ export async function discoverSdkRecoveryHeader(
     const validHeaders = headers.filter((entry): entry is { state: "valid"; header: Header } => entry.state === "valid").map(entry => entry.header);
     const bindings = new Set(validHeaders.map(header => header.sdkSessionId).filter((id): id is string => typeof id === "string" && id.length > 0));
     const connections = new Set(validHeaders.map(header => header.llmConnection).filter((value): value is string => typeof value === 'string' && value.length > 0));
-    const cwds = new Set(validHeaders.map(header => header.sdkCwd ?? header.workingDirectory).filter((value): value is string => typeof value === 'string' && value.length > 0));
-    const isPrivate = bindings.size > 1 || connections.size > 1 || cwds.size > 1 || validHeaders.length === 0 || validHeaders.some(header => header.isPrivate !== false);
+    const cwds = new Set(validHeaders.flatMap(header => [header.sdkCwd, header.workingDirectory]).filter((value): value is string => typeof value === 'string' && value.length > 0));
+    // Keep explicit evidence separate from the conservative fallback for missing flags.
+    const privateOrConflicting = bindings.size > 1 || connections.size > 1 || cwds.size > 1 || validHeaders.length === 0 || validHeaders.some(header => header.isPrivate !== undefined && header.isPrivate !== false);
+    const isPrivate = privateOrConflicting || validHeaders.some(header => header.isPrivate !== false);
     for (const entry of headers) {
       if (entry.state === 'unreadable') return unavailable;
       if (entry.state !== 'valid') continue;
@@ -83,7 +85,7 @@ export async function discoverSdkRecoveryHeader(
       const sdkCwd = expandPath(cwd);
       if (!isAbsolute(sdkCwd) || sdkCwd.includes('\0')) return unavailable;
       return { outcome: 'candidate', sessionId, sdkSessionId: header.sdkSessionId, sdkCwd,
-        isPrivate,
+        isPrivate, privacyEvidence: privateOrConflicting ? 'private-or-conflicting' : 'no-private-evidence',
         ...(typeof header.name === 'string' ? { name: header.name } : {}),
         ...(typeof header.createdAt === 'number' && Number.isFinite(header.createdAt) ? { createdAt: header.createdAt } : {}),
         ...(typeof header.lastUsedAt === 'number' && Number.isFinite(header.lastUsedAt) ? { lastUsedAt: header.lastUsedAt } : {}) };

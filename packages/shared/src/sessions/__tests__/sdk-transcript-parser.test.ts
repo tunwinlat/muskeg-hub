@@ -21,6 +21,10 @@ describe('SDK transcript parser', () => {
     expect(parsed.records).toHaveLength(1);
     expect(parsed.incompleteTail).toBe(false);
   });
+  test('accepts known SDK bookkeeping records', () => {
+    const entries = ['attachment', 'attribution-snapshot', 'tag'].map(type => JSON.stringify({ type }));
+    expect(parseSdkTranscript(bytes([line('user'), ...entries].join('\n')), id).records).toHaveLength(1);
+  });
   test('rejects arbitrary JSON and unsupported conversation shapes even at the tail', () => {
     const bad = [
       '{}',

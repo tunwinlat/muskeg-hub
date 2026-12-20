@@ -1,3 +1,4 @@
+import { bindRecoveryCandidate } from './sdk-recovery-binding'
 import type { EventSink, RpcServer } from '@craft-agent/server-core/transport'
 import type { PrivateSessionRef } from './private-access'
 import { isPrivateSession, CodedError } from '@craft-agent/shared/protocol'
@@ -13397,11 +13398,7 @@ export class SessionManager implements ISessionManager {
     })
     if (candidate.outcome === 'unsupported-backend') return { ...candidate, isPrivate: candidate.isPrivate || ownership?.isPrivate === true }
     if (!ownership || candidate.outcome !== 'candidate') return { outcome: 'unavailable' } as const
-    try {
-      const { realpath } = await import('node:fs/promises')
-      if (candidate.sdkSessionId !== ownership.sdkSessionId || await realpath(candidate.sdkCwd) !== ownership.sdkCwd) return { outcome: 'unavailable' } as const
-      return { ...candidate, sdkCwd: ownership.sdkCwd, isPrivate: candidate.isPrivate || ownership.isPrivate }
-    } catch { return { outcome: 'unavailable' } as const }
+    return await bindRecoveryCandidate(candidate, ownership) ?? { outcome: 'unavailable' } as const
   }
 
   async listSdkRecovery(workspaceId: string, canReadPrivate: () => boolean) {
