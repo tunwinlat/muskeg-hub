@@ -49,7 +49,8 @@ createInterface({ input: process.stdin }).on('line', line => {
   const msg = JSON.parse(line);
   log(msg);
   const { id, method } = msg;
-  if (method === 'initialize') return flag('slow-init') ? setTimeout(() => send({ id, result: {} }), 5000) : send({ id, result: {} });
+  if (method === 'initialize' && flag('hold-init')) return;
+  if (method === 'initialize') return send({ id, result: {} });
   if (method === 'model/list' && flag('slow-model-list')) return setTimeout(() => send({ id, result: { data: [] } }), 400);
   // 'efforts-up-to-high': the session's model offers low, medium and high only.
   if (method === 'model/list' && flag('efforts-up-to-high')) {
@@ -1885,20 +1886,20 @@ test('#18 follow-up: a Craft MCP bridge call runs only for the live turn that ma
 }, 15_000);
 
 test('#18 M3: destroy, dispose, or a workspace switch while the app-server starts kills the process', async () => {
-  writeFileSync(join(profile, 'slow-init'), '');
+  writeFileSync(join(profile, 'hold-init'), '');
   for (const close of ['destroy', 'disposeForRestart', 'setWorkspace'] as const) {
     rmSync(join(profile, 'log.jsonl'), { force: true });
     const agent = agentFor();
     agent.setPermissionMode('allow-all');
     try {
       const run = collectEvents(agent.chat('QUICK'));
-      await waitFor(() => existsSync(join(profile, 'log.jsonl')) && clientStarts().length === 1);
+      await waitFor(() => existsSync(join(profile, 'log.jsonl')) && clientStarts().length === 1 && messages().some(m => m.method === 'initialize'));
       const pid = clientStarts()[0]!.pid as number;
       expect(alive(pid)).toBe(true);
       if (close === 'destroy') agent.destroy();
       else if (close === 'disposeForRestart') await agent.disposeForRestart();
       else agent.setWorkspace(createMockWorkspace({ rootPath: join(dir, 'workspace') }));
-      // initialize answers only after 5 s: the start is aborted, not waited out.
+      // The fake has received initialize but will never answer it.
       await waitFor(() => !alive(pid));
       expect(alive(pid)).toBe(false);
       const events = await run;
