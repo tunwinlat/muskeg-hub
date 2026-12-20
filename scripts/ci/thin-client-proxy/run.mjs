@@ -10,6 +10,8 @@ const dir = mkdtempSync(join(tmpdir(), 'thin-client-proxy-'))
 const cert = join(dir, 'server.pem')
 const key = join(dir, 'server.key')
 const bundle = join(dir, 'probe.cjs')
+const nativeHelper = join(dir, 'native-proxy')
+const nativeMac = process.env.THIN_CLIENT_NATIVE_MAC_PROBE === '1'
 const opensslConfig = join(dir, 'openssl.cnf')
 
 try {
@@ -25,8 +27,19 @@ try {
     entryPoints: [fileURLToPath(new URL('./probe.ts', import.meta.url))],
     outfile: bundle, bundle: true, platform: 'node', format: 'cjs', external: ['electron'],
   })
+  if (nativeMac) {
+    if (process.platform !== 'darwin' || process.env.GITHUB_ACTIONS !== 'true' ||
+        process.env.RUNNER_ENVIRONMENT !== 'github-hosted') {
+      throw new Error('Native dynamic store probe requires a GitHub-hosted macOS runner')
+    }
+    execFileSync('clang', [
+      '-Wall', '-Wextra', '-Werror', '-framework', 'CoreFoundation', '-framework', 'SystemConfiguration',
+      fileURLToPath(new URL('./native-macos.c', import.meta.url)), '-o', nativeHelper,
+    ], { stdio: 'inherit', timeout: 30_000 })
+  }
   const env = {
     ...process.env,
+    THIN_CLIENT_NATIVE_HELPER: nativeMac ? nativeHelper : '',
     CRAFT_CONFIG_DIR: join(dir, 'config'),
     CRAFT_IS_PACKAGED: 'true',
     NODE_EXTRA_CA_CERTS: cert,

@@ -70,10 +70,6 @@ async function main(): Promise<void> {
   }
 
   console.log(`Electron ${process.versions.electron} / ${process.platform} / ${process.arch}`)
-  console.log(`Unmodified default session route: ${summarizeSystemRoute(await chromium.resolveProxy(url))}`)
-  await setProxy({ mode: 'system' })
-  console.log(`Explicit system mode route: ${summarizeSystemRoute(await chromium.resolveProxy(url))}`)
-
   // Restrict CONNECT to the one synthetic destination and never log header values.
   const credentials = 'fixture-user:fixture-password'
   const expectedAuth = `Basic ${Buffer.from(credentials).toString('base64')}`
@@ -109,6 +105,52 @@ async function main(): Promise<void> {
     await sendProbe(service.createWebSocket(targetUrl))
     assert.equal(tokens, before + 1)
   }
+
+  const nativeHelper = process.env.THIN_CLIENT_NATIVE_HELPER
+  if (nativeHelper) {
+    // Route only the synthetic host so the runner's unrelated requests stay direct.
+    const pac = createServer((_req, res) => {
+      res.setHeader('Content-Type', 'application/x-ns-proxy-autoconfig')
+      res.end(`function FindProxyForURL(url, host) { return host === 'server.test' ? "PROXY ${httpAddress}" : 'DIRECT'; }`)
+    })
+    const pacUrl = `http://127.0.0.1:${await listen(pac)}/native.pac`
+    const writer = spawn('sudo', ['-n', nativeHelper, pacUrl], {
+      stdio: ['pipe', 'pipe', 'inherit'],
+    })
+    const exited = once(writer, 'exit')
+    const lines = createInterface({ input: writer.stdout })
+    try {
+      const ready = await Promise.race([
+        once(lines, 'line').then(([line]) => line),
+        exited.then(() => null),
+      ])
+      assert.equal(ready, 'ready', 'Native SCDynamicStoreCopyProxies did not verify fixture')
+      console.log('Native SCDynamicStoreCopyProxies saw the loopback PAC fixture')
+      await chromium.forceReloadProxyConfig()
+      const expected = `PROXY ${httpAddress}`
+      // Classify the result without printing any runner proxy addresses.
+      const route = await chromium.resolveProxy(url)
+      console.log(`Default Chromium resolution: ${route === expected ? 'expected loopback HTTP proxy' : summarizeSystemRoute(route)}`)
+      if (route !== expected) {
+        await setProxy({ mode: 'system' })
+        assert.ok(await chromium.resolveProxy(url) === expected, 'Explicit system mode did not find loopback proxy')
+        console.log('Explicit Chromium system mode resolved expected loopback HTTP proxy')
+      }
+      await sendProbe(service.createWebSocket(url))
+      assert.deepEqual(connects, ['absent'])
+      assert.equal(tokens, 1)
+      console.log('Production WSS through OS-discovered proxy: one CONNECT, one application token, acknowledgement received')
+    } finally {
+      writer.stdin.end()
+      const [code] = await exited
+      assert.equal(code, 0, 'Native helper failed or did not verify restoration')
+    }
+    return
+  }
+
+  console.log(`Unmodified default session route: ${summarizeSystemRoute(await chromium.resolveProxy(url))}`)
+  await setProxy({ mode: 'system' })
+  console.log(`Explicit system mode route: ${summarizeSystemRoute(await chromium.resolveProxy(url))}`)
 
   await setProxy({ mode: 'fixed_servers', proxyRules: `https=${httpAddress}` })
   await probe(`PROXY ${httpAddress}`)
