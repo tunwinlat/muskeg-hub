@@ -79,6 +79,16 @@ describe('orchestrator messaging handoff', () => {
     await registry.stopAll()
   })
 
+  it('does not restore the old binding after a failed save and restart', () => {
+    const { registry, hooks } = harness()
+    hooks.platforms('ws', 'old')
+    const store = (registry as any).workspaces.get('ws').gateway.getBindingStore() as BindingStore
+    store.bind('ws', 'old', 'telegram', 'channel')
+    ;(store as any).save = () => false // Simulate a write rejected before changing the file.
+    expect(hooks.move('ws', 'old', 'new')).toEqual({ unmovedPlatforms: ['telegram'] })
+    expect(new BindingStore(root).getAll().some(b => b.sessionId === 'old')).toBe(false)
+  })
+
   it('reports a write failure and stops routing to the old session in memory', () => {
     const { registry, hooks } = harness()
     hooks.platforms('ws', 'old')
