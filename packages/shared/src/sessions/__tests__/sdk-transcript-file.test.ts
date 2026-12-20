@@ -2,7 +2,7 @@ import { afterAll, expect, test } from 'bun:test';
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { encodeClaudeProjectCwd, readClaudeSdkTranscript } from '../sdk-transcript-file.ts';
+import { encodeClaudeProjectCwd, hasClaudeSdkTranscript, readClaudeSdkTranscript } from '../sdk-transcript-file.ts';
 
 const id = '12345678-1234-4123-8123-123456789abc';
 const line = JSON.stringify({ type: 'user', sessionId: id, message: { role: 'user', content: 'Synthetic message' } });
@@ -31,6 +31,15 @@ test('reads the exact synthetic transcript and preserves its valid records befor
   expect(result.incompleteTail).toBeTrue();
 });
 
+test('checks exact file existence without parsing even an empty transcript', async () => {
+  const { home, cwd, project, transcript } = await fixture();
+  await mkdir(project);
+  expect(await hasClaudeSdkTranscript(id, cwd, home)).toBeFalse();
+  await writeFile(transcript, '');
+  expect(await hasClaudeSdkTranscript(id, cwd, home)).toBeTrue();
+  expect(await hasClaudeSdkTranscript('../bad', cwd, home)).toBeFalse();
+});
+
 test('refuses malformed IDs and reports missing files without disclosing their paths', async () => {
   const { home, cwd } = await fixture();
   for (const candidate of ['../../x', '/absolute', 'x\\relative', 'x\0', id + '\n', id]) {
@@ -46,10 +55,12 @@ test.skipIf(process.platform === 'win32')('refuses symlinked project directories
   await mkdir(outside);
   await writeFile(join(outside, `${id}.jsonl`), line);
   await symlink(outside, project);
+  expect(await hasClaudeSdkTranscript(id, cwd, home)).toBeFalse();
   await expect(readClaudeSdkTranscript(id, cwd, home)).rejects.toThrow('Nothing was changed');
 
   const second = await fixture();
   await mkdir(second.project);
   await symlink(join(outside, `${id}.jsonl`), second.transcript);
+  expect(await hasClaudeSdkTranscript(id, second.cwd, second.home)).toBeFalse();
   await expect(readClaudeSdkTranscript(id, second.cwd, second.home)).rejects.toThrow('Nothing was changed');
 });

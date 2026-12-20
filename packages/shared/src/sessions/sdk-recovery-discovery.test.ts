@@ -42,6 +42,7 @@ describe('SDK recovery header discovery', () => {
     expect((await discover(root, '../session-1', claude)).outcome).toBe('unavailable');
     await writeFile(join(dir, 'session.jsonl.tmp'), header({ sdkSessionId: '../bad' }));
     expect((await discover(root, 'session-1', claude)).outcome).toBe('unavailable');
+    expect((await discover(root, 'session-1', () => 'other')).outcome).toBe('unsupported-backend');
   });
   test('refuses symlinked headers and session directories', async () => {
     const { root, dir } = await fixture();

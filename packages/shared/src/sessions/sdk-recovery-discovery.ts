@@ -68,10 +68,11 @@ export async function discoverSdkRecoveryHeader(
       if (entry.state === 'unreadable') return unavailable;
       if (entry.state !== 'valid') continue;
       const header = entry.header;
-      if (!isClaudeSdkSessionId(header.sdkSessionId)) continue;
+      if (typeof header.sdkSessionId !== 'string' || !header.sdkSessionId) continue;
       const backend = await resolveBackend(header);
       if (backend === 'other') return { outcome: 'unsupported-backend' };
       if (backend !== 'claude') return unavailable;
+      if (!isClaudeSdkSessionId(header.sdkSessionId)) continue;
       const cwd = header.sdkCwd ?? header.workingDirectory ?? dir;
       if (typeof cwd !== 'string') return unavailable;
       const sdkCwd = expandPath(cwd);

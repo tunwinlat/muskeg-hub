@@ -31,6 +31,20 @@ async function expectedTranscriptPath(id: string, sdkCwd: string, home: string) 
   return join(root, encodeClaudeProjectCwd(cwd), `${id}.jsonl`);
 }
 
+/** Check the exact canonical transcript without reading its contents. */
+export async function hasClaudeSdkTranscript(id: string, sdkCwd: string, home = homedir()): Promise<boolean> {
+  try {
+    const expected = await expectedTranscriptPath(id, sdkCwd, home);
+    return await withVerifiedReadFile(expected, async ({ stats }) => stats.nlink === 1n, {
+      checkPath(canonical) {
+        if (canonical !== expected) throw new Error('Invalid Claude transcript location');
+      },
+    });
+  } catch {
+    return false;
+  }
+}
+
 /** The home override is for synthetic fixtures. No path or contents escape on failure. */
 export async function readClaudeSdkTranscript(id: string, sdkCwd: string, home = homedir()) {
   try {
