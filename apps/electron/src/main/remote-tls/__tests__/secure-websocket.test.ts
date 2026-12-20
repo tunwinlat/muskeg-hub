@@ -81,12 +81,13 @@ interface Scenario {
   serverCert: 'leaf' | 'selfA' | 'selfB' | 'nameOnly'
   host?: '127.0.0.1' | 'server.test' | '10.255.255.1'
   proxyHost?: string
-  proxyMode?: 'tunnel' | 'deny' | 'fake101'
+  proxyMode?: 'tunnel' | 'deny' | 'fake101' | 'auth'
   trustCa?: boolean
   pin?: 'leaf' | 'selfA' | 'selfB' | null
-  proxy?: 'none' | 'connect' | 'dead-first' | 'socks5'
+  proxy?: 'none' | 'connect' | 'dead-first' | 'socks5' | 'socks4'
   prompt?: 'none' | 'trust' | 'decline'
   attempts?: number
+  rpc?: boolean
 }
 
 interface Result {
@@ -98,6 +99,7 @@ interface Result {
   pin: string | null
   expected: { leaf: string; selfA: string; selfB: string }
   harnessError?: string
+  rpcError: string | null
 }
 
 function run(scenario: Scenario): Promise<Result> {
@@ -155,7 +157,7 @@ describe('remote socket: certificate verification is never disabled', () => {
   })
 
   t('refuses a different self-signed certificate than the pinned one, with a clear message', async () => {
-    const r = await run({ serverCert: 'selfB', pin: 'selfA', prompt: 'decline' })
+    const r = await run({ serverCert: 'selfB', pin: 'selfA', prompt: 'decline', rpc: true })
     expect(r.attempts[0].opened).toBe(false)
     expect(r.attempts[0].error).toContain('has changed since you trusted it')
     expect(r.attempts[0].error).toContain(r.expected.selfA)
@@ -165,6 +167,9 @@ describe('remote socket: certificate verification is never disabled', () => {
     expect(r.prompts).toHaveLength(1)
     expect(r.prompts[0]).toMatchObject({ changed: true, fingerprint256: r.expected.selfB, previousFingerprint256: r.expected.selfA })
     expect(r.pin).toBe(r.expected.selfA)
+    expect(r.rpcError).toContain('has changed since you trusted it')
+    expect(r.rpcError).toContain(r.expected.selfA)
+    expect(r.rpcError).toContain(r.expected.selfB)
   })
 
   t('re-trusts a changed certificate only after the user confirms it', async () => {
@@ -287,4 +292,27 @@ describe('remote socket: proxy', () => {
     expect(r.attempts[0].opened).toBe(true)
     expect(r.proxyConnects).toHaveLength(0)
   })
+})
+
+t('tunnels through a SOCKS4 proxy', async () => {
+  const r = await run({ serverCert: 'selfA', pin: 'selfA', host: '10.255.255.1', proxy: 'socks4' })
+  expect(r.attempts[0].opened).toBe(true)
+  expect(r.proxyConnects).toEqual([expect.stringMatching(/^10\.255\.255\.1:\d+$/)])
+  expect(r.tokenReceived).toBe(true)
+})
+
+t('hands the target name to a SOCKS4a proxy', async () => {
+  const r = await run({ serverCert: 'selfA', pin: 'selfA', host: 'server.test', proxy: 'socks4' })
+  expect(r.attempts[0].opened).toBe(true)
+  expect(r.proxyConnects).toEqual([expect.stringMatching(/^server\.test:\d+$/)])
+  expect(r.tokenReceived).toBe(true)
+})
+
+t('refuses a proxy authentication challenge without sending the token', async () => {
+  const r = await run({ serverCert: 'selfA', pin: 'selfA', host: 'server.test', proxy: 'connect', proxyMode: 'auth' })
+  expect(r.attempts[0].opened).toBe(false)
+  expect(r.proxyConnects).toEqual([expect.stringMatching(/^server\.test:\d+$/)])
+  expect(r.attempts[0].error).toContain('407')
+  expect(r.serverConnections).toBe(0)
+  expect(r.tokenReceived).toBe(false)
 })

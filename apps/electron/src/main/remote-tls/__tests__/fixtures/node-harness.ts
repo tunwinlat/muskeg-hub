@@ -16,6 +16,7 @@ import { X509Certificate } from 'node:crypto'
 import { WebSocketServer } from 'ws'
 import { CertificateTrust, MemoryPinStore, type TrustPromptRequest } from '../../cert-trust'
 import { createRemoteWebSocket } from '../../secure-websocket'
+import { WsRpcClient } from '../../../../../../../packages/server-core/src/transport/client'
 
 interface Scenario {
   certDir: string
@@ -25,15 +26,16 @@ interface Scenario {
   host: '127.0.0.1' | 'server.test' | '10.255.255.1'
   /** Host name the proxy is reached by (the resolver's answer). */
   proxyHost: string
-  /** What the proxy does with CONNECT: tunnel, refuse with 403, or answer 101 instead of tunnelling. */
-  proxyMode: 'tunnel' | 'deny' | 'fake101'
+  /** What the proxy does with CONNECT: tunnel, refuse with 403/407, or answer 101 instead of tunnelling. */
+  proxyMode: 'tunnel' | 'deny' | 'fake101' | 'auth'
   /** Trust the test CA in Node's own verification. */
   trustCa: boolean
   /** Pin to preload for the endpoint: a cert stem, or none. */
   pin: 'leaf' | 'selfA' | 'selfB' | null
-  proxy: 'none' | 'connect' | 'dead-first' | 'socks5'
+  proxy: 'none' | 'connect' | 'dead-first' | 'socks5' | 'socks4'
   prompt: 'none' | 'trust' | 'decline'
   attempts: number
+  rpc?: boolean
 }
 
 interface Attempt {
@@ -65,6 +67,10 @@ async function main() {
   const proxyServer = createHttpServer()
   proxyServer.on('connect', (req: IncomingMessage, clientSocket: Socket, head: Buffer) => {
     proxyConnects.push(req.url ?? '')
+    if (scenario.proxyMode === 'auth') {
+      clientSocket.end('HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=fixture\r\nContent-Length: 0\r\n\r\n')
+      return
+    }
     if (scenario.proxyMode === 'deny') {
       clientSocket.end('HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n')
       return
@@ -74,6 +80,7 @@ async function main() {
       return
     }
     const [host, port] = (req.url ?? '').split(':')
+    if (Number(port) !== serverPort) { clientSocket.destroy(); return }
     const upstream = netConnect(Number(port), host.startsWith('127.') ? host : '127.0.0.1', () => {
       clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
       upstream.write(head)
@@ -97,6 +104,7 @@ async function main() {
         const port = req.readUInt16BE(req.length - 2)
         const host = atyp === 1 ? [...req.subarray(4, 8)].join('.') : atyp === 3 ? req.subarray(5, 5 + req[4]).toString() : '::1'
         proxyConnects.push(`${host}:${port}`)
+        if (port !== serverPort) { client.destroy(); return }
         const upstream = netConnect(port, host.startsWith('127.') ? host : '127.0.0.1', () => {
           client.write(Buffer.from([5, 0, 0, 1, 0, 0, 0, 0, 0, 0]))
           upstream.pipe(client)
@@ -108,6 +116,39 @@ async function main() {
   })
   await new Promise<void>((resolve) => socksServer.listen(0, '127.0.0.1', resolve))
   const socksPort = (socksServer.address() as AddressInfo).port
+  const socks4Server = createNetServer((client) => {
+    client.on('error', () => client.destroy())
+    let req = Buffer.alloc(0)
+    const onHandshake = (chunk: Buffer) => {
+      req = Buffer.concat([req, chunk])
+      if (req.length > 4096) { client.destroy(); return }
+      if (req.length < 8) return
+      if (req[0] !== 4 || req[1] !== 1) { client.destroy(); return }
+      const port = req.readUInt16BE(2)
+      const address = [...req.subarray(4, 8)].join('.')
+      const userEnd = req.indexOf(0, 8)
+      if (userEnd < 0) return
+      const isSocks4a = address.startsWith('0.0.0.') && address !== '0.0.0.0'
+      const nameEnd = isSocks4a ? req.indexOf(0, userEnd + 1) : userEnd
+      if (nameEnd < 0) return
+      const host = isSocks4a ? req.subarray(userEnd + 1, nameEnd).toString() : address
+      proxyConnects.push(`${host}:${port}`)
+      if (port !== serverPort || (host !== 'server.test' && host !== '10.255.255.1')) { client.destroy(); return }
+      client.pause()
+      client.off('data', onHandshake)
+      const remaining = req.subarray(nameEnd + 1)
+      const upstream = netConnect(port, '127.0.0.1', () => {
+        client.write(Buffer.from([0, 90, 0, 0, 0, 0, 0, 0]))
+        upstream.write(remaining)
+        upstream.pipe(client); client.pipe(upstream)
+        client.resume()
+      })
+      upstream.on('error', () => client.destroy())
+    }
+    client.on('data', onHandshake)
+  })
+  await new Promise<void>((resolve) => socks4Server.listen(0, '127.0.0.1', resolve))
+  const socks4Port = (socks4Server.address() as AddressInfo).port
   // A port nothing listens on.
   const deadServer = createHttpServer()
   await new Promise<void>((resolve) => deadServer.listen(0, '127.0.0.1', resolve))
@@ -116,6 +157,7 @@ async function main() {
 
   const resolveProxy = async (): Promise<string> =>
     scenario.proxy === 'connect' ? `PROXY ${scenario.proxyHost}:${proxyPort}`
+      : scenario.proxy === 'socks4' ? `SOCKS4 ${scenario.proxyHost}:${socks4Port}`
       : scenario.proxy === 'socks5' ? `SOCKS5 ${scenario.proxyHost}:${socksPort}`
       : scenario.proxy === 'dead-first' ? `PROXY ${scenario.proxyHost}:${deadPort}; PROXY ${scenario.proxyHost}:${proxyPort}`
         : 'DIRECT'
@@ -168,9 +210,24 @@ async function main() {
   }
   await sleep(100)
 
+  let rpcError: string | null = null
+  if (scenario.rpc) {
+    const url = `wss://${scenario.host}:${serverPort}/`
+    const client = new WsRpcClient(url, {
+      token: 'TOKEN', autoReconnect: false,
+      webSocketFactory: (target) => createRemoteWebSocket(target, { trust, resolveProxy }),
+    })
+    client.connect()
+    const deadline = Date.now() + 5000
+    while (!client.getConnectionState().lastError && Date.now() < deadline) await sleep(20)
+    rpcError = client.getConnectionState().lastError?.message ?? null
+    client.destroy()
+  }
+
   const pin = store.get(endpoint)
   const result = {
     attempts,
+    rpcError,
     serverConnections,
     tokenReceived,
     proxyConnects,
@@ -186,6 +243,7 @@ async function main() {
   httpsServer.close()
   proxyServer.close()
   socksServer.close()
+  socks4Server.close()
   process.exit(0)
 }
 
