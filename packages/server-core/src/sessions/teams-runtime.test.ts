@@ -119,7 +119,7 @@ describe('resolving teams and profiles', () => {
 describe('contexts', () => {
   it('describes optional workers and changes guidance for Explore and revoked access', () => {
     const context = (workerGuidance: 'available' | 'explore' | 'unavailable') => buildProfileContext({ team, profile: team.profiles[1]!, skills: [], workerGuidance })
-    expect(context('available')).toContain('If the roster is empty')
+    expect(context('available')).toContain('if none fits')
     expect(context('available')).toContain('delegate_to_worker')
     expect(context('explore')).toContain('blocks worker creation and delegation')
     expect(context('explore')).not.toContain('Use delegate_to_worker')

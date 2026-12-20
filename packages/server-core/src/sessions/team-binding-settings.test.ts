@@ -70,10 +70,19 @@ describe('team binding restores the session settings (#39)', () => {
     teams = [current]
     managed.team = { teamSlug: current.slug, profileId: member.id }
     managed.delegation = { kind: 'member' } as ManagedSession['delegation']
+    let tierEligible = true
+    const runtime = (sm as any).workers
+    runtime.tierCheck = () => ({ ok: tierEligible })
+    runtime.host.getPermissionMode = () => managed.permissionMode
+    managed.permissionMode = 'allow-all'
     const context = () => (sm as any).takeTeamContext(managed) as string | null
     expect(context()).toContain('Worker delegation is optional')
     expect(context()).toBeNull()
-    managed.permissionMode = 'explore'
+    tierEligible = false
+    expect(context()).toContain('current model is not eligible')
+    tierEligible = true
+    expect(context()).toContain('Worker delegation is optional')
+    managed.permissionMode = 'safe'
     expect(context()).toContain('blocks worker creation and delegation')
     current.workers = undefined
     expect(context()).toContain('Worker tools are currently unavailable')

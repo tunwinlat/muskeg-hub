@@ -140,7 +140,7 @@ export interface ProfileContextInput {
   assignedBy?: { sessionId: string; name: string }
   /** `delegation.kind` of a delegated session; absent for a user-driven one. Decides lead or member (see actsAsLead). */
   delegationKind?: SessionDelegation['kind']
-  workerGuidance?: 'available' | 'explore' | 'unavailable'
+  workerGuidance?: 'available' | 'explore' | 'diagnostics' | 'unavailable'
 }
 
 /**
@@ -173,13 +173,15 @@ export function buildProfileContext({ team, profile, skills, assignedBy, delegat
     lines.push(`Your work was assigned by session "${assignedBy.name}" (id ${assignedBy.sessionId}). Each time you finish a turn, your final message is delivered to it automatically — make that message the deliverable (or a precise question if you are blocked). Don't send it with send_agent_message as well.`)
   }
   lines.push(TEAM_REPORT_TRUST_LINE)
-  if (workerGuidance === 'available' || workerGuidance === 'explore') {
-    lines.push('', '## Your workers',
-      'Worker delegation is optional. Call list_workers to see your active workers, limits and whether a worker model is eligible. If the roster is empty, you may create_worker when useful and permitted, or do the work yourself.',
-      workerGuidance === 'explore'
-        ? 'Explore mode allows discovery, but blocks worker creation and delegation. Follow the current permission mode.'
-        : 'Use delegate_to_worker for a suitable task, then check_delegations for progress; the result returns to this session. Worker model, permission and capacity checks apply when you create or delegate.',
-    )
+  if (workerGuidance === 'available' || workerGuidance === 'explore' || workerGuidance === 'diagnostics') {
+    lines.push('', '## Your workers', 'Call list_workers to inspect your workers, limits and model eligibility.')
+    if (workerGuidance === 'available') {
+      lines.push('Worker delegation is optional and useful for bounded independent or repetitive work. Reuse a suitable worker; if none fits, create a narrowly scoped persistent worker definition when useful and permitted. Give clear task inputs to delegate_to_worker. Each delegation starts a fresh run. Use check_delegations for progress and verify the results.')
+    } else if (workerGuidance === 'explore') {
+      lines.push('Explore mode blocks worker creation and delegation. Continue the work yourself.')
+    } else {
+      lines.push('The current model is not eligible for worker delegation. Continue the work yourself.')
+    }
   } else if (workerGuidance === 'unavailable') {
     lines.push('', '## Your workers', 'Worker tools are currently unavailable to this session. Do not rely on earlier worker guidance; continue your assignment yourself.')
   }

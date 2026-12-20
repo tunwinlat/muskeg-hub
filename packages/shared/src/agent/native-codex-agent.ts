@@ -1037,7 +1037,7 @@ export class NativeCodexAgent extends BaseAgent {
       'Muskeg Hub tools accept optional `_displayName` (2-4 words) and `_intent` (one sentence) fields for the UI; include them.',
       // A team worker is a leaf: its sub-agents are off, so the prompt must not point at them
       ...(this.isWorkerSession() ? ['You are a team worker: do the task yourself with your own tools. You cannot delegate or start other agents.']
-        : ['Built-in sub-agents run inside this Muskeg Hub session and their work appears nested in it. Follow any team or worker delegation guidance provided for this session.']),
+        : [resolveSessionRole(this._sessionId) === 'delegated' ? 'Follow the team delegation guidance provided for this session.' : 'To delegate or parallelize work, use your built-in sub-agents: they run inside this Muskeg Hub session and the user sees their work nested in it.']),
       'Use session__spawn_session only when the user explicitly asks for a separate Muskeg Hub session.',
       'For images and videos use the Muskeg Hub media tools (session__generate_image, session__edit_image, session__generate_video, session__list_media_models): they use the user\'s chosen provider and show results in the chat.',
       '</codex_runtime>',

@@ -10322,7 +10322,7 @@ export class SessionManager implements ISessionManager {
           assignedBy: parent ? { sessionId: parent.id, name: parent.name ?? parent.id } : undefined,
           delegationKind: managed.delegation?.kind,
           workerGuidance: managed.delegation?.kind === 'member'
-            ? (profile.id !== team.lead && !managed.codingMode && team.workers?.enabled ? (managed.permissionMode === 'explore' ? 'explore' : 'available') : 'unavailable')
+            ? this.workers.guidance(managed)
             : undefined,
         })
       }

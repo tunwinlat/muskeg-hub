@@ -330,6 +330,18 @@ export class WorkersRuntime {
     return { team, config: team.workers, memberId, profile, root, workspaceId: managed.workspace.id }
   }
 
+  /** Read-only guidance derived from the same identity and tier checks as worker calls. */
+  guidance(managed: ManagedSession): 'available' | 'explore' | 'diagnostics' | 'unavailable' {
+    if (managed.codingMode) return 'unavailable'
+    try {
+      const caller = this.callerOf(managed)
+      if (!this.tierCheck(managed, caller.config, caller.root).ok) return 'diagnostics'
+      return this.host.getPermissionMode(managed.id) === 'safe' ? 'explore' : 'available'
+    } catch {
+      return 'unavailable'
+    }
+  }
+
   private memberModel(managed: ManagedSession): { connection?: string; model?: string } {
     return { connection: managed.llmConnection, model: managed.model }
   }
