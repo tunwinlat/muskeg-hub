@@ -5205,11 +5205,7 @@ export class SessionManager implements ISessionManager {
         getPrivateToolFolders: () => this.getPrivateToolFolders(managed.id),
         onSdkSessionIdUpdate,
         onFreshClaudeSession: async ({ sdkSessionId, sdkCwd }) => {
-          if (managed.sdkSessionId || managed.branchFromSdkSessionId) return
-          const write = writeRecoveryOwnership({ workspaceRoot: managed.workspace.rootPath, sessionId: managed.id, sdkCwd, sdkSessionId, isPrivate: managed.isPrivate === true })
-          this.recoveryOwnershipWrites.set(managed.id, write)
-          // Capture is best effort; retain the rejected promise for the privacy transition.
-          try { await write } catch { /* recovery remains unavailable */ }
+          await this.captureFreshRecoveryOwnership(managed, sdkSessionId, sdkCwd)
         },
         onSdkSessionIdCleared,
         onBranchForkInvalidated,
@@ -13386,6 +13382,15 @@ export class SessionManager implements ISessionManager {
    * 5. Emit session_created event
    * 6. Return new session ID and compatibility warnings
    */
+  private async captureFreshRecoveryOwnership(managed: ManagedSession, sdkSessionId: string, sdkCwd: string) {
+    if (managed.sdkSessionId || managed.branchFromSdkSessionId) return
+    // A move marks its revision before yielding. A capture started earlier is awaited by
+    // the move; one started during it must conservatively persist a private floor itself.
+    const write = writeRecoveryOwnership({ workspaceRoot: managed.workspace.rootPath, sessionId: managed.id, sdkCwd, sdkSessionId, isPrivate: managed.isPrivate === true || this.recoveryPrivacyInFlight.has(managed.id) })
+    this.recoveryOwnershipWrites.set(managed.id, write)
+    try { await write } catch { /* retain failure so a privacy transition fails closed */ }
+  }
+
   private async discoverRecovery(workspaceRoot: string, id: string) {
     const ownership = await readRecoveryOwnership(workspaceRoot, id)
     const candidate = await discoverSdkRecoveryHeader(workspaceRoot, id, header => {
@@ -13406,26 +13411,32 @@ export class SessionManager implements ISessionManager {
     if (!workspace) throw new Error('Workspace not found')
     let ids: string[]
     try { ids = await readdir(getWorkspaceSessionsPath(workspace.rootPath)) } catch { return [] }
-    const candidates: { id: string; isPrivate: boolean }[] = []
+    const candidates: { id: string; isPrivate: boolean; revision: number }[] = []
     for (const id of ids) {
+      const revision = this.recoveryPrivacyRevisions.get(id) ?? 0
+      if (this.recoveryPrivacyInFlight.has(id)) continue
       const candidate = await this.discoverRecovery(workspace.rootPath, id)
       if (candidate.outcome === 'candidate' && (!candidate.isPrivate || canReadPrivate()) && await hasClaudeSdkTranscript(candidate.sdkSessionId, candidate.sdkCwd)) {
-        candidates.push({ id, isPrivate: candidate.isPrivate })
+        candidates.push({ id, isPrivate: candidate.isPrivate, revision })
       }
     }
     const permitted = canReadPrivate()
-    return candidates.filter(candidate => !candidate.isPrivate || permitted).map(({ id }) => ({ id }))
+    return candidates.filter(candidate => !this.recoveryPrivacyInFlight.has(candidate.id) && (this.recoveryPrivacyRevisions.get(candidate.id) ?? 0) === candidate.revision && (!candidate.isPrivate || permitted)).map(({ id }) => ({ id }))
   }
 
   async getSdkRecoveryStatus(workspaceId: string, id: string, canReadPrivate: () => boolean): Promise<{ outcome: 'eligible'; canAdopt: boolean } | { outcome: 'unsupported-backend' | 'unavailable' }> {
     const workspace = getWorkspaceByNameOrId(workspaceId)
     if (!workspace) throw new Error('Workspace not found')
+    const revision = this.recoveryPrivacyRevisions.get(id) ?? 0
+    const changed = () => this.recoveryPrivacyInFlight.has(id) || (this.recoveryPrivacyRevisions.get(id) ?? 0) !== revision
+    if (changed()) return { outcome: 'unavailable' }
     const candidate = await this.discoverRecovery(workspace.rootPath, id)
+    if (changed()) return { outcome: 'unavailable' }
     if (candidate.outcome === 'unavailable') return { outcome: 'unavailable' }
     if (candidate.isPrivate && !canReadPrivate()) return { outcome: 'unavailable' }
     if (candidate.outcome === 'unsupported-backend') return { outcome: 'unsupported-backend' }
     const exists = await hasClaudeSdkTranscript(candidate.sdkSessionId, candidate.sdkCwd)
-    if (!exists || (candidate.isPrivate && !canReadPrivate())) return { outcome: 'unavailable' }
+    if (!exists || changed() || (candidate.isPrivate && !canReadPrivate())) return { outcome: 'unavailable' }
     return { outcome: 'eligible', canAdopt: !candidate.isPrivate }
   }
 
