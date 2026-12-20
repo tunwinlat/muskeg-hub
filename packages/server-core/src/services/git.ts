@@ -10,7 +10,7 @@ const GIT_TIMEOUT_MS = 5_000
 /** stdout of `git -C dir …`, trimmed; null when git fails, times out or prints nothing. */
 export function runGit(dir: string, args: string[], timeoutMs = GIT_TIMEOUT_MS): Promise<string | null> {
   return new Promise((done) => {
-    execFile('git', ['-C', dir, ...args], { timeout: timeoutMs, maxBuffer: 1024 * 1024, windowsHide: true }, (error, stdout) => {
+    execFile('git', ['--no-optional-locks', '-C', dir, ...args], { timeout: timeoutMs, maxBuffer: 1024 * 1024, windowsHide: true }, (error, stdout) => {
       if (error) return done(null)
       const out = stdout.trim()
       done(out.length > 0 ? out : null)
