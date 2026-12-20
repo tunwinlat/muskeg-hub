@@ -10,10 +10,22 @@ export function createCounters() {
   }
 }
 
+const statuses = ['idle', 'connecting', 'connected', 'reconnecting', 'disconnected', 'failed'] as const
+export function projectTransportStatus(value: unknown): typeof statuses[number] | 'unknown' {
+  return statuses.find(status => status === value) ?? 'unknown'
+}
+let transportStatus: ReturnType<typeof projectTransportStatus> = 'unknown'
+let unsubscribe: (() => void) | undefined
+export function bindDiagnosticTransport(client: { getConnectionState(): { status: unknown }, onConnectionStateChanged(cb: (state: { status: unknown }) => void): () => void }) {
+  unsubscribe?.()
+  transportStatus = projectTransportStatus(client.getConnectionState().status)
+  unsubscribe = client.onConnectionStateChanged(state => { transportStatus = projectTransportStatus(state.status) })
+}
+
 export function installChatDiagnostics() {
   const counters = createCounters()
   const panel = document.createElement('details')
-  panel.style.cssText = 'position:fixed;bottom:env(safe-area-inset-bottom, 0px);right:0;z-index:2147483647;background:#fff;color:#111;border:1px solid #777;border-radius:6px;font:14px sans-serif;max-width:90vw;max-height:60vh;overflow:auto'
+  panel.style.cssText = 'position:fixed;top:calc(env(safe-area-inset-top, 0px) + 72px);right:0;pointer-events:auto;z-index:2147483647;background:#fff;color:#111;border:1px solid #777;border-radius:6px;font:14px sans-serif;max-width:90vw;max-height:60vh;overflow:auto'
   const summary = document.createElement('summary')
   summary.textContent = 'Chat diagnostics'
   summary.style.cssText = 'cursor:pointer;padding:6px'
@@ -27,13 +39,23 @@ export function installChatDiagnostics() {
   output.style.cssText = 'display:block;width: min(80vw, 360px);margin:6px;color:#111;background:#fff'
   panel.append(summary, button, output)
   document.body.append(panel)
-  let lastExternalFocus: Element | null = document.activeElement
-  document.addEventListener('focusin', event => {
-    if (event.target instanceof Element && !panel.contains(event.target)) lastExternalFocus = event.target
+  let focusBeforePanel: Element | null = null
+  panel.addEventListener('pointerdown', () => {
+    const active = document.activeElement
+    if (active instanceof Element && !panel.contains(active)) focusBeforePanel = active
+  }, true)
+  panel.addEventListener('focusin', event => {
+    const previous = event.relatedTarget
+    if (previous instanceof Element && !panel.contains(previous)) focusBeforePanel = previous
+    else if (!panel.contains(previous as Node | null)) focusBeforePanel = null
   }, true)
   for (const name of eventNames) {
     const target = name === 'online' || name === 'offline' ? window : document
-    target.addEventListener(name, () => counters.increment(name), { capture: true, passive: true })
+    target.addEventListener(name, event => {
+      if (name === 'online' || name === 'offline') { counters.increment(name); return }
+      const chat = document.querySelector('[data-focus-zone="chat"]')
+      if (event.target instanceof Node && chat?.contains(event.target) && !panel.contains(event.target)) counters.increment(name)
+    }, { capture: true, passive: true })
   }
   button.addEventListener('click', () => {
     const chat = document.querySelector('[data-focus-zone="chat"]')
@@ -45,12 +67,12 @@ export function installChatDiagnostics() {
     } : null
     output.value = JSON.stringify({
       version: 1,
-      online: navigator.onLine,
+      online: navigator.onLine, transportStatus,
       events: counters.snapshot(),
       body: state(document.body), root: state(document.getElementById('root')), chat: state(chat),
       modalCount: Math.min(document.querySelectorAll('dialog[open], [aria-modal="true"]').length, 9999),
       viewport: { width: Math.round(window.innerWidth), height: Math.round(window.innerHeight), visualWidth: Math.round(window.visualViewport?.width ?? window.innerWidth), visualHeight: Math.round(window.visualViewport?.height ?? window.innerHeight) },
-      composer: { present: !!editable, focusedBeforePanel: !!editable && (editable === lastExternalFocus || editable.contains(lastExternalFocus)), editable: !!editable && !editable.hasAttribute('disabled') && !editable.hasAttribute('readonly') && !editable.closest('[inert]') },
+      composer: { present: !!editable, focusedBeforePanel: !!editable && (editable === focusBeforePanel || editable.contains(focusBeforePanel)), editable: !!editable && !editable.hasAttribute('disabled') && !editable.hasAttribute('readonly') && !editable.closest('[inert]') },
     }, null, 2)
     output.focus()
     output.select()

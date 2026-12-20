@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { createCounters, eventNames } from '../chat-diagnostics'
+import { createCounters, eventNames, projectTransportStatus } from '../chat-diagnostics'
 
 describe('chat diagnostics counters', () => {
   test('records only predefined event counts, with a bounded maximum and independent snapshots', () => {
@@ -12,4 +12,9 @@ describe('chat diagnostics counters', () => {
     expect(counts.snapshot().input).toBe(9999)
     expect(counts.snapshot().pointerdown).toBe(0)
   })
+})
+
+test('transport status is a strict allowlist', () => {
+  for (const status of ['idle', 'connecting', 'connected', 'reconnecting', 'disconnected', 'failed']) expect(projectTransportStatus(status)).toBe(status)
+  for (const value of ['https://secret.example', 'error details', undefined, { status: 'connected' }]) expect(projectTransportStatus(value)).toBe('unknown')
 })

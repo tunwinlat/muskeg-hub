@@ -13,6 +13,8 @@ import { useTranslation } from 'react-i18next'
 import { createWebApi } from './adapter/web-api'
 import type { WsRpcClient } from '../../electron/src/transport/client'
 
+const diagnosticsEnabled = new URLSearchParams(window.location.search).get('chatDiagnostics') === '1'
+
 // Lazy-load the Electron App after window.electronAPI is set up.
 // This prevents any Electron component from accessing window.electronAPI
 // before the web adapter is ready.
@@ -120,6 +122,11 @@ export default function App() {
 
       const { api, client } = createWebApi({ serverUrl: wsUrl, workspaceId })
       clientRef.current = client
+      if (diagnosticsEnabled) {
+        void import('./chat-diagnostics').then(({ bindDiagnosticTransport }) => {
+          if (clientRef.current === client) bindDiagnosticTransport(client)
+        })
+      }
 
       // 4. Set window.electronAPI — must happen before any Electron component mounts
       ;(window as any).electronAPI = api
