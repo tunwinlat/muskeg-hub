@@ -641,6 +641,18 @@ html.dark[data-scenic] .fullscreen-overlay-background {
 :root {
   --topbar-height: 44px;
 }
+.app-shell-frame {
+  padding-top: var(--topbar-height);
+}
+
+.app-shell-frame:has([data-compact-project-chat]) {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.app-shell-frame:has([data-compact-project-chat]) [data-app-topbar] {
+  display: none;
+}
+
 @media (max-width: 768px) {
   :root {
     --topbar-height: 56px;

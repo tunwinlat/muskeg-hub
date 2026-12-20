@@ -12,11 +12,13 @@
  */
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
-import { ArrowLeft, ListTree, MoreHorizontal, Network, ArrowLeftRight, RotateCcw, Settings2, Shuffle } from 'lucide-react'
+import { ArrowLeft, ListTree, MoreHorizontal, Network, ArrowLeftRight, RotateCcw, Settings2, Shuffle, ChevronDown, ChevronLeft } from 'lucide-react'
 import type { ProjectConfig } from '@craft-agent/shared/projects/types'
 import { orchestratorSessionName } from '@craft-agent/shared/projects/orchestrator-name'
 import { useAppShellContext } from '@/context/AppShellContext'
 import { cn } from '@/lib/utils'
+import { navigate, routes } from '@/lib/navigate'
+import { DialogTrigger } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu, DropdownMenuTrigger, StyledDropdownMenuContent, StyledDropdownMenuItem,
@@ -52,6 +54,7 @@ export interface OrchestratorCommandBarProps {
    * team session's own chat header sits right below it and already carries those controls.
    */
   windowControls?: boolean
+  compactProjectChat?: boolean
 }
 
 const lastSegment = (path: string) => path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path
@@ -59,12 +62,41 @@ const lastSegment = (path: string) => path.replace(/[\\/]+$/, '').split(/[\\/]/)
 export function OrchestratorCommandBar({
   project, onOrchestrator, view, hasOrchestrator, onViewChange, onBackToOrchestrator,
   drawerOpen, drawerId, onToggleDrawer, sessionsButtonRef, chatToggleRef,
-  busy, onOpenSettings, onSwitchToStandard, onStartFresh, onSwitchProvider, windowControls = true,
+  busy, onOpenSettings, onSwitchToStandard, onStartFresh, onSwitchProvider, windowControls = true, compactProjectChat,
 }: OrchestratorCommandBarProps) {
   const { t } = useTranslation()
   const { rightSidebarButton, leadingAction, isCompactMode } = useAppShellContext()
   const title = orchestratorSessionName(project.name)
   const folder = project.workingDirectory?.trim()
+
+  if (compactProjectChat) {
+    return (
+      <header data-testid="orchestrator-command-bar" className="flex min-h-13 shrink-0 items-center gap-1 border-b border-subtle px-2">
+        {leadingAction ?? (
+          <Button
+            variant="ghost"
+            className="size-11 shrink-0 p-0"
+            aria-label={t('sidebar.allSessions')}
+            onClick={() => navigate(routes.view.allSessions())}
+          >
+            <ChevronLeft aria-hidden="true" className="size-5" />
+          </Button>
+        )}
+        <h1 aria-label={title} title={title} className="min-w-0 flex-1 truncate text-label-lg font-semibold">
+          {project.name}
+        </h1>
+        <Button variant="ghost" className="size-11 shrink-0 p-0" aria-label={t('projectSpace.viewMap')} onClick={() => onViewChange('map')}>
+          <Network aria-hidden="true" className="size-5" />
+        </Button>
+        <DialogTrigger asChild>
+          <Button variant="ghost" className="min-h-11 min-w-11 max-w-[45%] shrink-0 px-2" aria-label={t('projectSpace.details')}>
+            <span className="truncate">{t('projectSpace.details')}</span>
+            <ChevronDown aria-hidden="true" className="size-4 shrink-0" />
+          </Button>
+        </DialogTrigger>
+      </header>
+    )
+  }
 
   const titleRow = (
     <div className="flex min-w-0 flex-1 items-center gap-2">

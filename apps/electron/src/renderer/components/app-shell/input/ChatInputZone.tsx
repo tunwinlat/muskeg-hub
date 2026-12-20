@@ -45,6 +45,7 @@ function PastedCommandChip({ command, onRun, onDismiss }: { command: string; onR
 }
 
 interface ChatInputZoneProps {
+  compactProjectComposer?: boolean
   compactMode?: boolean
   /** Show the row above the composer (background tasks, the mode chip during decision prompts) */
   showOptionBadges?: boolean
@@ -70,6 +71,7 @@ interface ChatInputZoneProps {
 }
 
 export function ChatInputZone({
+  compactProjectComposer = false,
   compactMode = false,
   showOptionBadges,
   permissionMode = 'ask',
@@ -141,7 +143,9 @@ export function ChatInputZone({
       'mx-auto w-full mt-1',
       // The card lines up with the transcript's text edge: the 16px gutter in compact, the column's
       // 24px gutters on desktop (the hint line below the card reserves its own 24px)
-      compactMode ? 'px-gutter pb-gutter' : 'px-3 @xs/panel:px-6 pb-3.5',
+      compactProjectComposer
+        ? 'px-2 pb-[max(0.5rem,env(safe-area-inset-bottom,0px))] @sm/panel:px-4'
+        : compactMode ? 'px-gutter pb-gutter' : 'px-3 @xs/panel:px-6 pb-3.5',
       className,
     )}>
       {shouldShowOptionBadges && (
@@ -170,6 +174,7 @@ export function ChatInputZone({
       >
         <InputContainer
           {...inputProps}
+          compactProjectComposer={compactProjectComposer}
           onConsoleSnippetPaste={onRunCommand ? handleSnippetPaste : undefined}
           compactMode={compactMode}
           showPermissionModeChip={shouldShowOptionBadges}
@@ -185,7 +190,7 @@ export function ChatInputZone({
       </InputErrorBoundary>
 
       {/* Desktop shortcut hints: reserved height, shown while the composer has focus */}
-      {!compactMode && <ComposerHintLine empty={!!inputProps.structuredInput} />}
+      {!compactMode && !compactProjectComposer && <ComposerHintLine empty={!!inputProps.structuredInput} />}
     </div>
   )
 }

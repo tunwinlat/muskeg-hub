@@ -30,11 +30,13 @@ const MODE_LABEL_KEYS: Record<PermissionMode, { name: string; short: string; des
 
 interface CompactPermissionModeSelectorProps {
   permissionMode: PermissionMode
+  showLabel?: boolean
   onPermissionModeChange?: (mode: PermissionMode) => void
 }
 
 export function CompactPermissionModeSelector({
   permissionMode,
+  showLabel = false,
   onPermissionModeChange,
 }: CompactPermissionModeSelectorProps) {
   const { t } = useTranslation()
@@ -66,7 +68,7 @@ export function CompactPermissionModeSelector({
           data-mode={shownMode}
           className={cn(
             "input-toolbar-btn motion-press state-overlay flex h-control shrink-0 items-center justify-center gap-1.5 rounded-full px-2.5 text-label font-medium select-none",
-            "@min-[24rem]/panel:pr-3",
+            showLabel ? "min-h-11 min-w-11 gap-1 px-2" : "@min-[24rem]/panel:pr-3",
             MODE_CHIP_TONE[shownMode],
           )}
         >
@@ -75,7 +77,7 @@ export function CompactPermissionModeSelector({
               screen gives it 388px; 24rem is the narrowest card the named chip fits) so
               attach · sources · folder · mode · model · Send fit on one row; the mode name stays
               in the aria-label and the drawer. */}
-          <span className="sr-only @min-[24rem]/panel:not-sr-only">{t(MODE_LABEL_KEYS[shownMode].short)}</span>
+          <span className={showLabel ? "max-w-[13ch] truncate" : "sr-only @min-[24rem]/panel:not-sr-only"}>{t(MODE_LABEL_KEYS[shownMode].short)}</span>
         </button>
       </DrawerTrigger>
 

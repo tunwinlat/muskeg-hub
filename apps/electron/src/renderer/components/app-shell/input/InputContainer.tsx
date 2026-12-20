@@ -114,7 +114,7 @@ export function InputContainer({
     setExpandedDuringProcessing(true)
   }, [])
 
-  const isCollapsedInCompact = compactMode && isProcessing && !expandedDuringProcessing
+  const isCollapsedInCompact = compactMode && !freeFormProps.compactProjectComposer && isProcessing && !expandedDuringProcessing
 
   // Animate height when either isProcessing flips OR the user manually expands
   // / re-collapses the input during a thinking cycle.
@@ -179,7 +179,10 @@ export function InputContainer({
   const rawTargetHeight = mode === 'freeform'
     ? freeformHeight
     : (structuredHeight ?? FALLBACK_HEIGHTS[structuredInput?.type ?? 'freeform'] ?? FALLBACK_HEIGHTS.freeform)
-  const maxHeight = getComposerMaxHeight(availableHeight, mode)
+  const maxHeight = getComposerMaxHeight(
+    availableHeight,
+    mode === 'freeform' && freeFormProps.compactProjectComposer ? 'project-freeform' : mode,
+  )
   const targetHeight = Math.min(rawTargetHeight, maxHeight)
 
   // Motion value for frame-synchronized height animation
