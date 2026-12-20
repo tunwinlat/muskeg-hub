@@ -6,6 +6,7 @@ import { lockHolderMatchesLock, parseTasklistImageName, type LockIdentity } from
 import { OAuthFlowStore } from '@craft-agent/shared/auth'
 import { ensureConfigDir, loadStoredConfig, saveConfig } from '@craft-agent/shared/config'
 import { CONFIG_DIR } from '@craft-agent/shared/config/paths'
+import { initializeProtectedIdentityHistory } from '@craft-agent/shared/agent/core/verified-read'
 import { configureNativeCodex } from '@craft-agent/shared/agent/codex'
 import { setBundledAssetsRoot } from '@craft-agent/shared/utils'
 import { WsRpcServer, type WsRpcTlsOptions } from '../transport/server'
@@ -380,6 +381,8 @@ export async function bootstrapServer<TSessionManager, THandlerDeps>(
   } catch (error) {
     platform.logger.warn(`[bootstrap] Native Codex setup failed: ${error instanceof Error ? error.message : String(error)}`)
   }
+
+  initializeProtectedIdentityHistory()
 
   const modelRefreshService = options.initModelRefreshService()
   const sessionManager = options.createSessionManager()

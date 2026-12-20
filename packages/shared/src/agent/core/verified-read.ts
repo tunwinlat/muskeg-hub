@@ -1,7 +1,8 @@
-import { constants, lstatSync, readdirSync, readlinkSync, realpathSync, type BigIntStats } from 'node:fs';
+import { closeSync, constants, lstatSync, openSync, opendirSync, readlinkSync, realpathSync, type BigIntStats } from 'node:fs';
 import { open, type FileHandle } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
-import { isKnownProtectedIdentity, noteProtectedIdentity } from '../../utils/protected-identities.ts';
+import { basename, dirname, join } from 'node:path';
+import { enableProtectedIdentityHistory, isKnownProtectedIdentity, noteProtectedIdentity, PROTECTED_IDENTITY_DIRECTORY } from '../../utils/protected-identities.ts';
+import { CRAFT_SERVER_SECRET_ENV_KEYS } from '../../config/server-secrets.ts';
 import { currentProtectedReadPaths } from './current-protected-paths.ts';
 import { isProtectedReadPath } from './protected-paths.ts';
 
@@ -19,58 +20,91 @@ function entry(path: string): BigIntStats {
 
 /** Most entries listed when looking for protected files, so a huge protected folder cannot stall a read. */
 const MAX_PROTECTED_FILES = 4096;
+let warnedScanLimit = false;
 
 /**
- * The regular files that are protected right now: each protected entry that is a file, and the files
- * directly inside each protected folder (the config dir's own files, the Codex profile's
- * `auth.json`, the WhatsApp auth state). Deeper files are covered by the path rules only.
+ * Scan protected roots without following directory symlinks. Check all explicitly protected files
+ * before spending the walk budget, so a large tree cannot hide a known config entry.
  */
-function protectedFileIdentities(protectedPaths: readonly string[]): BigIntStats[] {
-  const found: BigIntStats[] = [];
+function visitProtectedIdentities(visit: (info: BigIntStats) => void): void {
   const seen = new Set<string>();
-  const add = (info: BigIntStats) => {
-    const key = `${info.dev}:${info.ino}`;
-    if (info.ino === 0n || seen.has(key)) return;
-    seen.add(key);
-    found.push(info);
+  const directories = new Set<string>();
+  let remaining = MAX_PROTECTED_FILES;
+  const takeEntry = () => {
+    if (remaining > 0) {
+      remaining--;
+      return true;
+    }
+    if (!warnedScanLimit) {
+      warnedScanLimit = true;
+      console.warn('Protected file identity scan reached its entry limit; some files were not checked.');
+    }
+    return false;
   };
-  for (const path of protectedPaths) {
-    if (found.length >= MAX_PROTECTED_FILES) break;
+  const inspect = (path: string, enqueue = true, statPath = path) => {
+    if (basename(path) === PROTECTED_IDENTITY_DIRECTORY) return;
     try {
-      const info = entry(path);
-      if (info.isFile()) {
-        add(info);
-      } else if (info.isDirectory()) {
-        for (const name of readdirSync(path)) {
-          if (found.length >= MAX_PROTECTED_FILES) break;
-          try {
-            const child = entry(join(path, name));
-            if (child.isFile()) add(child);
-          } catch {
-            // Gone between the listing and the stat
-          }
-        }
-      }
+      const info = entry(statPath);
+      if (info.isDirectory() && enqueue) directories.add(path);
+      if (!info.isFile() || info.ino === 0n) return;
+      const key = `${info.dev}:${info.ino}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      visit(info);
     } catch {
-      // Not there (yet): the path rules still apply
+      // The entry is absent or unreadable.
+    }
+  };
+
+  for (const path of currentProtectedReadPaths(undefined, undefined, undefined, {})) inspect(path);
+  for (const dir of directories) {
+    for (const name of ['auth.json', 'config.json', 'config-defaults.json', 'credentials.enc',
+      'token', 'token.json', ...CRAFT_SERVER_SECRET_ENV_KEYS]) {
+      inspect(join(dir, name), false);
     }
   }
-  return found;
+  for (const path of currentProtectedReadPaths(undefined, undefined, undefined, { takeEntry })) inspect(path);
+  for (const path of directories) {
+    let fd: number | undefined;
+    try {
+      if (!entry(path).isDirectory() || realpathSync.native(path) !== path) continue;
+      let dirPath = path;
+      if (process.platform === 'linux') {
+        fd = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+        dirPath = `/proc/self/fd/${fd}`;
+        if (readlinkSync(dirPath) !== path) continue;
+      }
+      const dir = opendirSync(dirPath);
+      try {
+        for (let child = dir.readSync(); child; child = dir.readSync()) {
+          if (!takeEntry()) return;
+          inspect(join(path, child.name), true, join(dirPath, child.name));
+        }
+      } finally {
+        dir.closeSync();
+      }
+    } catch {
+      // Directory disappeared or is unreadable.
+    } finally {
+      if (fd !== undefined) closeSync(fd);
+    }
+  }
 }
 
-/**
- * Whether the opened file is a protected file under another name. Compares the opened inode with
- * the protected files as they are now, and with protected files this process saw with more than one
- * link (`utils/protected-identities.ts`): a link survives a rename over its original, so the
- * current files alone would miss it. Every protected file with a second link is added to that set.
- */
-function isHardlinkToProtectedFile(opened: BigIntStats, protectedPaths: readonly string[]): boolean {
+/** Prime history before accepting untrusted reads, including files with only one name. */
+export function initializeProtectedIdentityHistory(): void {
+  enableProtectedIdentityHistory();
+  visitProtectedIdentities(noteProtectedIdentity);
+}
+
+/** Compare the opened inode with current protected files and retained generations. */
+function isHardlinkToProtectedFile(opened: BigIntStats): boolean {
   if (opened.ino === 0n) return false;
   let hit = isKnownProtectedIdentity(opened);
-  for (const info of protectedFileIdentities(protectedPaths)) {
+  visitProtectedIdentities(info => {
     if (sameIdentity(info, opened)) hit = true;
     noteProtectedIdentity(info);
-  }
+  });
   return hit;
 }
 
@@ -163,7 +197,7 @@ export async function withVerifiedReadFile<T>(
     if (isProtectedReadPath(path, liveProtectedPaths) || isProtectedReadPath(requestedPath, liveProtectedPaths)) {
       throw new Error(PROTECTED_READ_DENIED);
     }
-    if (isHardlinkToProtectedFile(stats, liveProtectedPaths)) throw new Error(PROTECTED_HARDLINK_DENIED);
+    if (isHardlinkToProtectedFile(stats)) throw new Error(PROTECTED_HARDLINK_DENIED);
     return await consume({ path, handle, stats });
   } finally {
     await handle.close();

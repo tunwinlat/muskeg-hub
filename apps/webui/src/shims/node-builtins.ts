@@ -26,6 +26,10 @@ export const copyFileSync = () => {}
 const syncUnavailable = (name: string) => (): never => { throw new Error(`${name} not available in browser`) }
 export const chmodSync = syncUnavailable('chmodSync')
 export const closeSync = syncUnavailable('closeSync')
+export const fstatSync = syncUnavailable('fstatSync')
+export const opendirSync = syncUnavailable('opendirSync')
+export const realpathSync = Object.assign(syncUnavailable('realpathSync'), { native: syncUnavailable('realpathSync.native') })
+export const constants = new Proxy({}, { get: syncUnavailable('fs.constants') })
 export const fsyncSync = syncUnavailable('fsyncSync')
 export const lstatSync = syncUnavailable('lstatSync')
 export const openSync = syncUnavailable('openSync')
