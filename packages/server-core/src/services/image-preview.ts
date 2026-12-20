@@ -24,7 +24,7 @@
 import { readFile, stat, type FileHandle } from 'node:fs/promises'
 import { CodedError, type ImagePreviewResult } from '@craft-agent/shared/protocol'
 import type { ImageProcessor } from '../runtime/platform'
-import { readImageHeader } from './image-header'
+import { detectImageHeaderKind, readImageHeader } from './image-header'
 
 export const IMAGE_PREVIEW_DEFAULT_SIZE = 720
 export const IMAGE_PREVIEW_MIN_SIZE = 64
@@ -73,15 +73,19 @@ export function clampImagePreviewSize(maxSize: unknown): number {
  * (fail closed: dimensions we can't read cheaply can't be bounded).
  *
  * `allowUnknown` lets a file through (returns `null`) ONLY when its first bytes carry no known image
- * signature at all, for callers that also preview SVG/ICO/TIFF through the processor. A file that
+ * signature at all. Public preview handlers do not enable it. A file that
  * claims PNG/JPEG/GIF/WebP/BMP/AVIF/HEIC but whose size can't be read is still refused: decoders are
  * more forgiving than our parsers (libjpeg skips junk between markers), so "can't parse" must not
- * mean "can't be a bomb".
+ * mean "can't be a bomb". ISO-BMFF previews, including AVIF and HEIC, are refused because their
+ * container dimensions alone do not bound the coded image.
  */
 export async function assertImagePixelsWithinLimit(source: string | FileHandle | Buffer, opts: { allowUnknown: true }): Promise<{ width: number; height: number } | null>
 export async function assertImagePixelsWithinLimit(source: string | FileHandle | Buffer, opts?: { allowUnknown?: boolean }): Promise<{ width: number; height: number }>
 export async function assertImagePixelsWithinLimit(source: string | FileHandle | Buffer, opts?: { allowUnknown?: boolean }): Promise<{ width: number; height: number } | null> {
+  // Container properties do not bound the coded image. Refuse before scanning or decoding.
+  if (Buffer.isBuffer(source) && detectImageHeaderKind(source) === 'isobmff') throw new Error('Unsupported image format for preview')
   const { kind, size } = await readImageHeader(source)
+  if (kind === 'isobmff') throw new Error('Unsupported image format for preview')
   if (!size) {
     if (opts?.allowUnknown && kind === null) return null
     throw new Error('Not a valid image')

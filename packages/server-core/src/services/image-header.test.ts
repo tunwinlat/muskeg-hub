@@ -82,6 +82,13 @@ function insertBeforeSof(jpeg: Buffer, extra: Buffer): Buffer {
 const appSegment = (len: number) => { const s = Buffer.alloc(2 + len); s[0] = 0xff; s[1] = 0xe1; s.writeUInt16BE(len, 2); return s }
 
 describe('GIF: the frame can outgrow the logical screen', () => {
+  it('refuses incomplete traversal and excessive frame counts', () => {
+    const gif = gifWithFrame(1, 1)
+    expect(parseImageHeaderSize(gif.subarray(0, -1))).toBeNull()
+    expect(parseImageHeaderSize(Buffer.concat([gif.subarray(0, 13), ...Array(4097).fill(gif.subarray(13, -1)), Buffer.from([0x3b])]))).toBeNull()
+    const blocks = Buffer.alloc(200002, 1); blocks[blocks.length - 1] = 0
+    expect(parseImageHeaderSize(Buffer.concat([gif.subarray(0, 13), Buffer.from([0x21, 0xfe]), blocks, Buffer.from([0x3b])]))).toBeNull()
+  })
   it('reports the 16000x16000 frame of a GIF whose screen says 1x1 (a 29-byte file)', () => {
     const gif = gifWithFrame(16000, 16000)
     expect(gif.length).toBeLessThan(40)
@@ -103,16 +110,18 @@ describe('GIF: the frame can outgrow the logical screen', () => {
     expect(parseImageHeaderSize(frames)).toEqual({ width: 20, height: 60 })
   })
 
-  it('sharp agrees the crafted GIF is huge (the premise), and the cap refuses it before sharp is asked', async () => {
+  it('refuses an oversized GIF frame before decoding', async () => {
     const path = join(dir, 'frame-bomb.gif')
     writeFileSync(path, gifWithFrame(16000, 16000))
-    expect((await sharp(path).metadata()).width).toBe(16000)
     const error = await assertImagePixelsWithinLimit(path).then(() => null, (e) => e)
     expect(error?.code).toBe('IMAGE_TOO_LARGE')
   })
 })
 
 describe('AVIF/HEIC: the largest ispe wins', () => {
+  it('refuses an ISO scan that exceeds the hit budget', () => {
+    expect(parseImageHeaderSize(Buffer.concat([ftyp('avif'), ispe(1, 1), Buffer.from('ispe'.repeat(4096))]))).toBeNull()
+  })
   it('reads a small ispe placed before a huge one as the huge one', () => {
     for (const brand of ['avif', 'heic']) {
       const file = Buffer.concat([ftyp(brand), box('meta', Buffer.concat([Buffer.alloc(4), ispe(512, 512), ispe(20000, 20000)]))])
@@ -228,7 +237,6 @@ describe('assertImagePixelsWithinLimit', () => {
     for (const [name, bytes] of [
       ['trunc.png', Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0])],
       ['trunc.jpg', Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00])],
-      ['noispe.avif', ftyp('avif')],
       ['zero.gif', Buffer.from('GIF89a\0\0\0\0\0\0\0')],
     ] as const) {
       const path = join(dir, name)

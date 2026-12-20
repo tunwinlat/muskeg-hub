@@ -31,10 +31,10 @@ import {
 export async function renderFilePreview(file: import('@craft-agent/shared/agent/core/verified-read').VerifiedReadFile, size: number, imageProcessor: HandlerDeps['platform']['imageProcessor']): Promise<string> {
   return await thumbnailCache.get(file.path, `preview:${size}`, async () => {
     // Header only: refuse an over-cap image before decoding it. A file with a known image signature
-    // whose size can't be read is refused too; only unrecognised files (SVG/ICO/...) pass on.
+    // whose size can't be read is refused too; unrecognised formats are refused.
     // Read once from the verified handle, never from the path again, and check those same bytes
     const source = await readImageBytesWithinLimit(file.handle)
-    await assertImagePixelsWithinLimit(source, { allowUnknown: true })
+    await assertImagePixelsWithinLimit(source)
     const processor = imageProcessor
     if (processor.metadataIsHeaderOnly && !isHeicBuffer(source)) {
       // The header can understate (GIF frame past its screen, AVIF decoy `ispe`): ask the decoder's own

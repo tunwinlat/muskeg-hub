@@ -73,43 +73,52 @@ function jpegSize(b: Buffer): ImageHeaderSize | null {
  * GIF: the larger of the logical screen and every image rectangle (`left + width`, `top + height`).
  * Decoders (libvips/libnsgif, others) grow the canvas to fit a frame that overflows the screen, so a
  * 1x1 screen with a 16000x16000 frame is a 256 MP image. Walks the block structure (skipping data
- * sub-blocks) as far as `b` reaches; a truncated buffer yields what was seen so far.
+ * sub-blocks) with bounded work; incomplete traversal is refused.
  */
 function gifSize(b: Buffer): ImageHeaderSize | null {
   if (b.length < 13) return null
+  let work = 0
+  let frames = 0
   let width = b.readUInt16LE(6)
   let height = b.readUInt16LE(8)
+  if (width * height > 40_000_000) return { width, height }
   const packed = b[10]!
   let offset = 13 + (packed & 0x80 ? 3 * (1 << ((packed & 7) + 1)) : 0)
   const skipSubBlocks = (from: number): number => {
     let o = from
     while (o < b.length) {
+      if (++work > 100_000) return -1
       const len = b[o]!
       o += 1
       if (len === 0) return o
       o += len
+      if (o > b.length) return -1
     }
-    return b.length
+    return -1
   }
   while (offset < b.length) {
+    if (++work > 100_000) return null
     const block = b[offset]!
-    if (block === 0x3b) break // trailer
+    if (block === 0x3b) return { width, height }
     if (block === 0x21) { // extension: label, then sub-blocks
+      if (offset + 2 > b.length) return null
       offset = skipSubBlocks(offset + 2)
     } else if (block === 0x2c) { // image descriptor: left, top, width, height, packed
-      if (offset + 10 > b.length) break
+      if (++frames > 4096 || offset + 10 > b.length) return null
       const w = b.readUInt16LE(offset + 5)
       const h = b.readUInt16LE(offset + 7)
       width = Math.max(width, w, b.readUInt16LE(offset + 1) + w)
       height = Math.max(height, h, b.readUInt16LE(offset + 3) + h)
+      if (width * height > 40_000_000) return { width, height }
       const local = b[offset + 9]!
       offset += 10 + (local & 0x80 ? 3 * (1 << ((local & 7) + 1)) : 0)
       offset = skipSubBlocks(offset + 1) // LZW minimum code size, then the data
     } else {
-      break // not a valid block: stop with what we have
+      return null
     }
+    if (offset < 0) return null
   }
-  return { width, height }
+  return null
 }
 
 function webpSize(b: Buffer): ImageHeaderSize | null {
@@ -141,14 +150,16 @@ function bmpSize(b: Buffer): ImageHeaderSize | null {
 
 /**
  * AVIF/HEIC: the largest `ispe` (image spatial extents) box wins. A file can carry several (tiles of
- * a grid, thumbnails, a decoy before the real one) and the decoder may use any of them, so the
- * biggest is the bound. Returns `null` when there is none in `b`.
+ * a grid, thumbnails, a decoy before the real one). This is not a reliable bound on coded image
+ * dimensions and must not authorize a preview decode. Returns `null` when traversal exceeds its budget.
  */
 function isoBmffSize(b: Buffer): ImageHeaderSize | null {
   // box: size(4) 'ispe'(4) version+flags(4) width(4) height(4)
   let best: ImageHeaderSize | null = null
+  let hits = 0
   let at = b.indexOf('ispe', 0, 'latin1')
   while (at >= 0) {
+    if (++hits > 4096) return null
     if (at >= 4 && at + 16 <= b.length && b.readUInt32BE(at - 4) >= 20) {
       const width = b.readUInt32BE(at + 8)
       const height = b.readUInt32BE(at + 12)

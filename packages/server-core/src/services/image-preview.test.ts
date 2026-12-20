@@ -124,7 +124,7 @@ describe('pixel cap on the bytes that are decoded', () => {
     await expect(readImageBytesWithinLimit(rewritingHandle(2048, () => grown), 1024)).rejects.toThrow('too large')
   })
 
-  it('finds an oversized AVIF/HEIC ispe past the first 512 KB behind a small decoy', async () => {
+  it('refuses HEIC even when an oversized ispe follows a small decoy', async () => {
     const box = (type: string, body: Buffer) => {
       const head = Buffer.alloc(8)
       head.writeUInt32BE(8 + body.length)
@@ -147,7 +147,7 @@ describe('pixel cap on the bytes that are decoded', () => {
     const handle = await open(path, 'r')
     try {
       const error = await buildImagePreview(handle, 256, processor).then(() => null, (e) => e)
-      expect(isImageTooLargeError(error)).toBe(true)
+      expect(error?.message).toContain('Unsupported image format')
     } finally {
       await handle.close()
     }

@@ -198,6 +198,18 @@ describe('crafted files whose header understates their size', () => {
   })
 
   for (const [channel, invoke] of channels) {
+    it(`${channel}: refuses ICO and TIFF before reaching the processor`, async () => {
+      const before = [metadataCalls, processCalls.length]
+      for (const [name, bytes] of [
+        ['icon.ico', Buffer.from([0, 0, 1, 0, 1, 0, 1, 1, 0, 0, 1, 0, 32, 0, 4, 0, 0, 0, 22, 0, 0, 0, 0, 0, 0, 0])],
+        ['image.tiff', Buffer.from([0x49, 0x49, 0x2a, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0])],
+      ] as const) {
+        const path = join(dir, `${channel.replace(':', '-')}-${name}`)
+        writeFileSync(path, bytes)
+        expect(await failure(invoke(path))).not.toBeNull()
+      }
+      expect([metadataCalls, processCalls.length]).toEqual(before)
+    })
     it(`${channel}: refuses the GIF with a 1x1 screen and a 16000x16000 frame, and the AVIF/HEIC with a small ispe before a huge one, before any decode`, async () => {
       const processBefore = processCalls.length
       const metaBefore = metadataCalls
@@ -207,7 +219,8 @@ describe('crafted files whose header understates their size', () => {
         const started = performance.now()
         const error = await failure(invoke(path))
         expect(performance.now() - started).toBeLessThan(1000)
-        expect(error?.code).toBe('IMAGE_TOO_LARGE')
+        if (name.endsWith('.gif')) expect(error?.code).toBe('IMAGE_TOO_LARGE')
+        else expect(error?.message).toContain('Unsupported image format')
       }
       expect(processCalls.length).toBe(processBefore)
       expect(metadataCalls).toBe(metaBefore)
@@ -251,9 +264,9 @@ describe('crafted files whose header understates their size', () => {
       expect(processCalls.length).toBe(processBefore)
     })
 
-    it(`${channel}: a normal PNG, JPEG, GIF, WebP and AVIF still preview`, async () => {
+    it(`${channel}: a normal PNG, JPEG, GIF and WebP still preview`, async () => {
       const make = (fmt: 'png' | 'jpeg' | 'gif' | 'webp' | 'avif') => sharp({ create: { width: 300, height: 200, channels: 3, background: '#2a7fff' } })[fmt]().toBuffer()
-      for (const fmt of ['png', 'jpeg', 'gif', 'webp', 'avif'] as const) {
+      for (const fmt of ['png', 'jpeg', 'gif', 'webp'] as const) {
         const path = join(dir, `${channel.replace(':', '-')}-ok.${fmt}`)
         writeFileSync(path, await make(fmt))
         const result = await invoke(path)
@@ -275,10 +288,10 @@ describe('crafted files whose header understates their size', () => {
     })
   }
 
-  it('readPreviewDataUrl still passes on a file with no known image signature (SVG) to the processor', async () => {
+  it('readPreviewDataUrl refuses SVG at the processor boundary', async () => {
     const path = join(dir, 'vector.svg')
     writeFileSync(path, '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="#f00"/></svg>')
-    expect(await callSmall(path)).toMatch(/^data:image\/png;base64,/)
+    await expect(callSmall(path)).rejects.toThrow('Not a valid image')
   })
 })
 
