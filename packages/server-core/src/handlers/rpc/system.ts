@@ -2,13 +2,14 @@ import { resolve } from 'path'
 import { join } from 'path'
 import { homedir } from 'os'
 import { execSync } from 'child_process'
+import { stat } from 'node:fs/promises'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import { getWorkspaceByNameOrId, getGitBashPath, setGitBashPath, clearGitBashPath } from '@craft-agent/shared/config'
 import { classifyExternalUrl, formatBlockedUrlError } from '@craft-agent/shared/utils/url-safety'
 import { LEGACY_DEEPLINK_SCHEMES, getPrimaryDeepLinkScheme, isAppDeepLinkProtocol } from '@craft-agent/shared/branding'
 import { isUsableGitBashPath, validateGitBashPath } from '@craft-agent/server-core/services'
-import { validateFilePath, getWorkspaceAllowedDirs } from '@craft-agent/server-core/handlers'
-import type { RpcServer } from '@craft-agent/server-core/transport'
+import { validateFilePath, withValidatedFile, getWorkspaceAllowedDirs } from '@craft-agent/server-core/handlers'
+import type { RequestContext, RpcServer } from '@craft-agent/server-core/transport'
 import type { UpdateInfo } from '@craft-agent/shared/protocol'
 import { getAppVersion } from '@craft-agent/shared/version'
 import type { HandlerDeps } from '../handler-deps'
@@ -382,14 +383,29 @@ export function registerSystemCoreHandlers(server: RpcServer, deps: HandlerDeps)
     }
   })
 
+  const preflightClientPath = async (ctx: RequestContext, path: string) => {
+    const expanded = path.startsWith('~') ? path.replace(/^~/, homedir()) : path
+    const allowedDirs = getWorkspaceAllowedDirs(ctx.workspaceId)
+    const safePath = await validateFilePath(resolve(expanded), allowedDirs)
+    const authorize = (target: string) =>
+      assertPathReadable(ctx, target, deps.sessionManager, deps.privateUnlocks ?? defaultPrivateUnlocks)
+    await authorize(safePath)
+
+    // Directories are navigation targets. The client opens regular files after preflight.
+    const info = await stat(safePath).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return undefined
+      throw error
+    })
+    if (info && !info.isDirectory()) {
+      return withValidatedFile(safePath, allowedDirs, ({ path: verifiedPath }) => verifiedPath, authorize)
+    }
+    return safePath
+  }
+
   server.handle(RPC_CHANNELS.shell.OPEN_FILE, async (ctx, path: string) => {
     assertLocalWorkspace(ctx, 'Open file')
     try {
-      // Expand ~ before resolve() — resolve() treats ~ as a literal path component
-      const expanded = path.startsWith('~') ? path.replace(/^~/, homedir()) : path
-      const absolutePath = resolve(expanded)
-      const safePath = await validateFilePath(absolutePath, getWorkspaceAllowedDirs(ctx.workspaceId))
-      await assertPathReadable(ctx, safePath, deps.sessionManager, deps.privateUnlocks ?? defaultPrivateUnlocks)
+      const safePath = await preflightClientPath(ctx, path)
       const result = await requestClientOpenPath(server, ctx.clientId, safePath)
       if (result.error) throw new Error(result.error)
     } catch (error) {
@@ -403,10 +419,7 @@ export function registerSystemCoreHandlers(server: RpcServer, deps: HandlerDeps)
   server.handle(RPC_CHANNELS.shell.SHOW_IN_FOLDER, async (ctx, path: string) => {
     assertLocalWorkspace(ctx, 'Show in folder')
     try {
-      const expanded = path.startsWith('~') ? path.replace(/^~/, homedir()) : path
-      const absolutePath = resolve(expanded)
-      const safePath = await validateFilePath(absolutePath, getWorkspaceAllowedDirs(ctx.workspaceId))
-      await assertPathReadable(ctx, safePath, deps.sessionManager, deps.privateUnlocks ?? defaultPrivateUnlocks)
+      const safePath = await preflightClientPath(ctx, path)
       await requestClientShowInFolder(server, ctx.clientId, safePath)
     } catch (error) {
       if (isPrivateLockedError(error)) throw error

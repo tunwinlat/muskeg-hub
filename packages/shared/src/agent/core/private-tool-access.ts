@@ -39,7 +39,7 @@ interface PrivateToolCall {
 }
 
 /** Mirror the local path forms accepted by Pi's file tools, including Read's filename fallbacks. */
-function toolPaths(raw: string, pi: boolean, read: boolean): string[] {
+export function toolPaths(raw: string, pi: boolean, read: boolean): string[] {
   let path = raw;
   if (pi) {
     path = path.replace(/^@/, '').replace(/[\u00a0\u2000-\u200a\u202f\u205f\u3000]/g, ' ');
