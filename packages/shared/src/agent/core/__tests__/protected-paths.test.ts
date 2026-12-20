@@ -66,6 +66,8 @@ describe('getProtectedReadPaths', () => {
     const paths = getProtectedReadPaths({ configDir: missing });
     expect(paths).toContain(join(missing, 'credentials.enc'));
     expect(paths).toContain(join(missing, 'codex'));
+    expect(paths).toContain(join(missing, 'sdk-recovery-receipts'));
+    expect(isProtectedReadPath(join(missing, 'sdk-recovery-receipts', 'receipt.json'), paths)).toBe(true);
   });
 
   it('ignores relative inputs', () => {

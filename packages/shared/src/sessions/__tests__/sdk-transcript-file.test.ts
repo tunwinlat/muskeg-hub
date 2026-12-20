@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { encodeClaudeProjectCwd, hasClaudeSdkTranscript, readClaudeSdkTranscript } from '../sdk-transcript-file.ts';
 
 const id = '12345678-1234-4123-8123-123456789abc';
-const line = JSON.stringify({ type: 'user', sessionId: id, message: { role: 'user', content: 'Synthetic message' } });
+const line = JSON.stringify({ type: 'user', sessionId: id, uuid: 'a', parentUuid: null, message: { role: 'user', content: 'Synthetic message' } });
 const fixtures: string[] = [];
 
 async function fixture() {

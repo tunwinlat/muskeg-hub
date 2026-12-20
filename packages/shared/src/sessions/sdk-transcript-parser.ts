@@ -32,7 +32,6 @@ export function parseSdkTranscript(bytes: Uint8Array, sessionId: string): Parsed
   const records: SdkTranscriptRecord[] = [];
   let incompleteTail = false;
   let previousUuid: string | null | undefined;
-  let lineageMode: boolean | undefined;
   const seenUuids = new Set<string>();
   let start = 0;
   while (start < bytes.length) {
@@ -63,17 +62,12 @@ export function parseSdkTranscript(bytes: Uint8Array, sessionId: string): Parsed
       if (typeof record.type !== 'string' || !METADATA_TYPES.has(record.type)) throw new Error('Unsupported transcript record');
       continue;
     }
-    const hasLineage = 'uuid' in record || 'parentUuid' in record;
-    if (lineageMode !== undefined && lineageMode !== hasLineage) throw new UnsupportedSdkLineageError();
-    lineageMode = hasLineage;
-    if (hasLineage) {
-      if (typeof record.uuid !== 'string' || !record.uuid || seenUuids.has(record.uuid) || (record.parentUuid !== null && typeof record.parentUuid !== 'string') ||
-          (previousUuid === undefined ? record.parentUuid !== null : record.parentUuid !== previousUuid)) {
-        throw new UnsupportedSdkLineageError();
-      }
-      previousUuid = record.uuid;
-      seenUuids.add(record.uuid);
+    if (typeof record.uuid !== 'string' || !record.uuid || seenUuids.has(record.uuid) ||
+        (previousUuid === undefined ? record.parentUuid !== null : record.parentUuid !== previousUuid)) {
+      throw new UnsupportedSdkLineageError();
     }
+    previousUuid = record.uuid;
+    seenUuids.add(record.uuid);
     if (record.sessionId !== sessionId || !record.message || typeof record.message !== 'object' || Array.isArray(record.message)) {
       throw new Error('Invalid conversation record');
     }

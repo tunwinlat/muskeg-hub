@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { MAX_SDK_TRANSCRIPT_LINE_BYTES, parseSdkTranscript } from '../sdk-transcript-parser.ts';
 
 const id = '12345678-1234-4123-8123-123456789abc';
-const line = (type: string, sessionId = id) => JSON.stringify({ type, sessionId, message: { role: type, content: 'synthetic' } });
+const line = (type: string, sessionId = id) => JSON.stringify({ type, sessionId, uuid: type, parentUuid: type === 'assistant' ? 'user' : null, message: { role: type, content: 'synthetic' } });
 const bytes = (value: string) => new TextEncoder().encode(value);
 
 describe('SDK transcript parser', () => {
@@ -13,7 +13,10 @@ describe('SDK transcript parser', () => {
       [node('a', null), node('b', 'a'), node('c', 'a')],
       [node('a', null), node('b', 'a', { isSidechain: true })],
       [node('a', null), JSON.stringify({ type: 'system', subtype: 'compact_boundary' }), node('b', null)],
-      [node('a', null), line('user')],
+      [node('a', null), JSON.stringify({ type: 'user', sessionId: id, message: { role: 'user', content: 'x' } })],
+      [JSON.stringify({ type: 'user', sessionId: id, message: { role: 'user', content: 'x' } })],
+      [node('a', null), node('a', 'a')],
+      [node('a', 'missing')],
     ]) expect(() => parseSdkTranscript(bytes(lines.join('\n')), id)).toThrow('lineage');
   });
   test('keeps conversation records in order and reports a damaged tail', () => {

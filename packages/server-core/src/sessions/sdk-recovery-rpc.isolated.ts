@@ -65,7 +65,7 @@ if (!process.env.SDK_RECOVERY_TEST_CHILD) {
     expect(parsedFork.records.map(record => record.message.content)).toEqual(['synthetic question', 'synthetic answer'])
     expect((parsedFork.records[0] as unknown as { uuid: string }).uuid).not.toBe(firstUuid)
     expect(readFileSync(forkSource, 'utf8')).toBe(sourceBody)
-    const body = JSON.stringify({ type: 'user', sessionId: sdkId, timestamp: '2026-01-01T00:00:00Z', message: { role: 'user', content: 'synthetic recovery message' } }) + '\n'
+    const body = JSON.stringify({ type: 'user', sessionId: sdkId, uuid: 'root', parentUuid: null, timestamp: '2026-01-01T00:00:00Z', message: { role: 'user', content: 'synthetic recovery message' } }) + '\n'
     writeFileSync(transcript, body)
     const seed = async (id: string, isPrivate = false, binding = true) => {
       const dir = join(root, 'sessions', id); mkdirSync(dir, { recursive: true })
@@ -92,6 +92,11 @@ if (!process.env.SDK_RECOVERY_TEST_CHILD) {
     expect(readFileSync(header)).toEqual(original)
     expect(readFileSync(transcript, 'utf8')).toBe(body)
     const branchNode = (uuid: string, parentUuid: string | null) => JSON.stringify({ type: 'user', sessionId: sdkId, uuid, parentUuid, message: { role: 'user', content: uuid } })
+    writeFileSync(transcript, JSON.stringify({ type: 'user', sessionId: sdkId, message: { role: 'user', content: 'unlinked' } }))
+    const beforeUnlinked = readdirSync(join(root, 'sessions')).sort()
+    await expect(call(rpc.PREVIEW_SDK_RECOVERY, 'original')).rejects.toMatchObject({ code: 'SDK_RECOVERY_UNSUPPORTED_LINEAGE' })
+    await expect(call(rpc.RECOVER_SDK_SESSION, 'original')).rejects.toMatchObject({ code: 'SDK_RECOVERY_UNSUPPORTED_LINEAGE' })
+    expect(readdirSync(join(root, 'sessions')).sort()).toEqual(beforeUnlinked)
     writeFileSync(transcript, [branchNode('a', null), branchNode('b', 'a'), branchNode('c', 'a')].join('\n'))
     const beforeBranch = readdirSync(join(root, 'sessions')).sort()
     await expect(call(rpc.PREVIEW_SDK_RECOVERY, 'original')).rejects.toMatchObject({ code: 'SDK_RECOVERY_UNSUPPORTED_LINEAGE' })

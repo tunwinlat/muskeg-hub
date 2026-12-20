@@ -4,7 +4,7 @@ import { convertClaudeSdkTranscript } from '../sdk-recovery-conversion.ts';
 
 const id = '12345678-1234-4123-8123-123456789abc';
 function transcript(records: object[]) {
-  return parseSdkTranscript(new TextEncoder().encode(records.map(record => JSON.stringify(record)).join('\n')), id);
+  return parseSdkTranscript(new TextEncoder().encode(records.map((record, index) => JSON.stringify({ ...record, uuid: String(index), parentUuid: index ? String(index - 1) : null })).join('\n')), id);
 }
 const record = (type: string, content: unknown, extra = {}) => ({ type, sessionId: id, timestamp: '2026-01-01T00:00:00Z', message: { role: type, content }, ...extra });
 

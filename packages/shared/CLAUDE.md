@@ -36,6 +36,7 @@ cd packages/shared && bun run tsc --noEmit
   - Callers that still use `validateFilePath` only pass a path to the client's OS (`shell.OPEN_FILE`, `SHOW_IN_FOLDER` in `rpc/system.ts`); they read no content on the server.
 
 ## Notes
+- SDK recovery requires every conversation record to have a unique ID and a proven linear parent chain from a null-parent root; unknown lineage is refused. Recovery receipt directories are protected even before creation.
 - SDK recovery RPCs derive the workspace from the calling transport and expose only candidate IDs, preview counts/times, a new session ID, and an `isRecovered` session flag. Private access is checked per connection, including after transcript reads.
 - Recovery status exposes only eligible (with adoption allowed solely for known non-private sessions), unsupported backend, or unavailable; locked private and unknown-privacy sessions report unavailable. Adoption derives its workspace from the transport and broadcasts project changes.
 - SDK recovery treats missing header privacy flags as unknown until an exact trusted ownership binding supplies a classification; explicit private or conflicting header evidence always wins.
