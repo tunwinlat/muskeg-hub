@@ -34,6 +34,7 @@ export { stripResizedBase64, stripResizedBase64InPlace } from './strip-resized-b
 
 // Field constants
 export { SESSION_PERSISTENT_FIELDS } from './types.ts';
+export { previewSdkRecovery, persistSdkRecovery } from './sdk-recovery-persistence.ts';
 
 // Storage functions
 export {

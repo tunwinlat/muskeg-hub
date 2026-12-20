@@ -29,7 +29,7 @@ import type { StoredAttachment, MessageRole, ToolStatus, AuthRequestType, AuthSt
  */
 export const SESSION_PERSISTENT_FIELDS = [
   // Identity
-  'id', 'workspaceRootPath', 'sdkSessionId', 'sdkCwd',
+  'id', 'workspaceRootPath', 'sdkSessionId', 'sdkCwd', 'recoveredFrom',
   // Timestamps
   'createdAt', 'lastUsedAt', 'lastMessageAt',
   // Display
@@ -137,6 +137,8 @@ export type { StoredMessage } from '@craft-agent/core/types';
  */
 export interface SessionConfig {
   id: string;
+  /** Provenance only; never used to resume the original SDK session. */
+  recoveredFrom?: { sessionId: string; sdkSessionId: string; sdkCwd: string };
   /** SDK session ID (captured after first message) */
   sdkSessionId?: string;
   /** Workspace root path this session belongs to */
@@ -311,6 +313,8 @@ export interface StoredSession extends SessionConfig {
  */
 export interface SessionHeader {
   id: string;
+  /** Provenance only; never used to resume the original SDK session. */
+  recoveredFrom?: { sessionId: string; sdkSessionId: string; sdkCwd: string };
   /** SDK session ID (captured after first message) */
   sdkSessionId?: string;
   /** Workspace root path (stored as portable path, e.g., ~/.craft-agent/...) */
