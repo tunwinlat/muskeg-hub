@@ -76,12 +76,12 @@ describe('team binding restores the session settings (#39)', () => {
     runtime.host.getPermissionMode = () => managed.permissionMode
     managed.permissionMode = 'allow-all'
     const context = () => (sm as any).takeTeamContext(managed) as string | null
-    expect(context()).toContain('Worker delegation is optional')
+    expect(context()).toMatch(/If you choose to use a lower-tier helper[\s\S]*delegate_to_worker/)
     expect(context()).toBeNull()
     tierEligible = false
     expect(context()).toContain('current model is not eligible')
     tierEligible = true
-    expect(context()).toContain('Worker delegation is optional')
+    expect(context()).toMatch(/If you choose to use a lower-tier helper[\s\S]*delegate_to_worker/)
     managed.permissionMode = 'safe'
     expect(context()).toContain('blocks worker creation and delegation')
     current.workers = undefined
