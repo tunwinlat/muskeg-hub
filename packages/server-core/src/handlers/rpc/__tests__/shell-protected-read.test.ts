@@ -18,7 +18,7 @@ describe('shell path preflight', () => {
     writeFileSync(join(config, 'config.json'), 'private fixture')
     writeFileSync(join(root, 'public.txt'), 'public fixture')
     linkSync(join(config, 'config.json'), join(root, 'linked.txt'))
-    symlinkSync(join(config, 'config.json'), join(root, 'symbolic.txt'))
+    symlinkSync(join(config, 'config.json'), join(root, 'symbolic.txt'), 'file')
     oldConfig = process.env.CRAFT_CONFIG_DIR
     process.env.CRAFT_CONFIG_DIR = config
     handlers = new Map()

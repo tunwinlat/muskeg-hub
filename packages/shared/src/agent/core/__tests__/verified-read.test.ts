@@ -56,7 +56,7 @@ describe('withVerifiedReadFile', () => {
     });
 
     it('does not walk a nested symlink into a readable directory', async () => {
-      symlinkSync(project, join(config, 'codex', 'external'));
+      symlinkSync(project, join(config, 'codex', 'external'), 'junction');
       const alias = join(project, 'ordinary-alias');
       linkSync(ordinary, alias);
       await expect(withVerifiedReadFile(alias, text)).resolves.toBe('public notes');
@@ -121,7 +121,7 @@ describe('withVerifiedReadFile', () => {
     });
 
     it('rejects a symlink in place of the history directory', () => {
-      symlinkSync(project, join(config, PROTECTED_IDENTITY_DIRECTORY), 'dir');
+      symlinkSync(project, join(config, PROTECTED_IDENTITY_DIRECTORY), 'junction');
       expect(enableProtectedIdentityHistory).toThrow();
     });
 
@@ -256,8 +256,12 @@ describe('withVerifiedReadFile', () => {
     });
   });
 
+  const verificationPlatforms = process.platform === 'linux'
+    ? [process.platform, 'darwin'] as const
+    : [process.platform];
+
   describe('a path swapped after the check (#153)', () => {
-    it.each(['linux', 'darwin'] as const)('refuses a leaf replaced by a symlink to a protected file (%s verification)', async platform => {
+    it.each(verificationPlatforms)('refuses a leaf replaced by a symlink to a protected file (%s verification)', async platform => {
       let consumed = false;
       await expect(withVerifiedReadFile(ordinary, () => { consumed = true; }, {
         platform,
@@ -266,19 +270,26 @@ describe('withVerifiedReadFile', () => {
           symlinkSync(join(config, 'config.json'), ordinary, 'file');
         },
       })).rejects.toThrow('Access denied');
+      expect(lstatSync(ordinary).isSymbolicLink()).toBe(true);
       expect(consumed).toBe(false);
     });
 
-    it.each(['linux', 'darwin'] as const)('refuses a parent folder replaced by a symlink to the config dir (%s verification)', async platform => {
+    it.each(verificationPlatforms)('refuses a parent folder replaced by a symlink to the config dir (%s verification)', async platform => {
       let consumed = false;
       await expect(withVerifiedReadFile(join(project, 'config.json'), () => { consumed = true; }, {
         platform,
         authorize: async () => {
           renameSync(project, join(root, 'original-project'));
-          symlinkSync(config, project, 'dir');
+          symlinkSync(config, project, 'junction');
         },
       })).rejects.toThrow('Access denied');
+      expect(lstatSync(project).isSymbolicLink()).toBe(true);
       expect(consumed).toBe(false);
+    });
+
+    it('reads an ordinary native path with a dot segment and refuses a protected one', async () => {
+      await expect(withVerifiedReadFile(`${project}/./notes.txt`, text)).resolves.toBe('public notes');
+      await expect(withVerifiedReadFile(`${config}/./config.json`, text)).rejects.toThrow('Access denied');
     });
 
     it('refuses a file replaced by another file between the check and the open', async () => {
