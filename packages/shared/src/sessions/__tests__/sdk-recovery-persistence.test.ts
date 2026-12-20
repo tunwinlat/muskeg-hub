@@ -7,6 +7,15 @@ import { serializeSession } from '../bundle.ts';
 import { loadSession } from '../storage.ts';
 
 describe('SDK recovery persistence', () => {
+  test('derives missing name and creation time from recovered messages', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'recovery-'));
+    const result = await persistSdkRecovery(root, { outcome: 'candidate', sessionId: 'old', sdkSessionId: 'sdk', sdkCwd: '/old', isPrivate: false }, [
+      { id: 'a', type: 'assistant', content: 'reply', timestamp: 200 },
+      { id: 'b', type: 'user', content: '  hello\nworld  ', timestamp: 100 },
+    ], { generateId: () => 'recovered' });
+    expect(result).toMatchObject({ name: 'hello world', createdAt: 100, lastUsedAt: 200 });
+    expect(loadSession(root, result.id)).toMatchObject({ name: 'hello world', createdAt: 100 });
+  });
   test('retries collisions and preserves source bytes, privacy and provenance', async () => {
     const root = mkdtempSync(join(tmpdir(), 'recovery-'));
     mkdirSync(join(root, 'sessions', 'existing'), { recursive: true });

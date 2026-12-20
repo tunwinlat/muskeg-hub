@@ -6,6 +6,16 @@ const line = (type: string, sessionId = id) => JSON.stringify({ type, sessionId,
 const bytes = (value: string) => new TextEncoder().encode(value);
 
 describe('SDK transcript parser', () => {
+  test('accepts a linear lineage but refuses branches, sidechains and compaction', () => {
+    const node = (uuid: string, parentUuid: string | null, extra = {}) => JSON.stringify({ type: 'user', sessionId: id, uuid, parentUuid, message: { role: 'user', content: uuid }, ...extra });
+    expect(parseSdkTranscript(bytes([node('a', null), node('b', 'a')].join('\n')), id).records).toHaveLength(2);
+    for (const lines of [
+      [node('a', null), node('b', 'a'), node('c', 'a')],
+      [node('a', null), node('b', 'a', { isSidechain: true })],
+      [node('a', null), JSON.stringify({ type: 'system', subtype: 'compact_boundary' }), node('b', null)],
+      [node('a', null), line('user')],
+    ]) expect(() => parseSdkTranscript(bytes(lines.join('\n')), id)).toThrow('lineage');
+  });
   test('keeps conversation records in order and reports a damaged tail', () => {
     const parsed = parseSdkTranscript(bytes(`${line('user')}\n${line('assistant')}\n{"type":`), id);
     expect(parsed.records.map(record => record.type)).toEqual(['user', 'assistant']);

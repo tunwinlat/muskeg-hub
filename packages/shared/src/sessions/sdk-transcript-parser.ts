@@ -27,6 +27,9 @@ export function parseSdkTranscript(bytes: Uint8Array, sessionId: string): Parsed
   if (bytes.byteLength > MAX_SDK_TRANSCRIPT_BYTES) throw new Error('Transcript too large');
   const records: SdkTranscriptRecord[] = [];
   let incompleteTail = false;
+  let previousUuid: string | null | undefined;
+  let lineageMode: boolean | undefined;
+  const seenUuids = new Set<string>();
   let start = 0;
   while (start < bytes.length) {
     let end = bytes.indexOf(10, start);
@@ -46,9 +49,26 @@ export function parseSdkTranscript(bytes: Uint8Array, sessionId: string): Parsed
     }
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid transcript record');
     const record = value as Record<string, unknown>;
+    // Compaction can sever the parent chain; choosing a branch by file order can
+    // silently mix abandoned history into the recovered chat. Refuse it until
+    // we can establish the active lineage from a supported SDK contract.
+    if (record.isSidechain === true || record.subtype === 'compact_boundary' || record.isCompactSummary === true || record.logicalParentUuid != null) {
+      throw new Error('Unsupported transcript lineage');
+    }
     if (record.type !== 'user' && record.type !== 'assistant') {
       if (typeof record.type !== 'string' || !METADATA_TYPES.has(record.type)) throw new Error('Unsupported transcript record');
       continue;
+    }
+    const hasLineage = 'uuid' in record || 'parentUuid' in record;
+    if (lineageMode !== undefined && lineageMode !== hasLineage) throw new Error('Unsupported transcript lineage');
+    lineageMode = hasLineage;
+    if (hasLineage) {
+      if (typeof record.uuid !== 'string' || !record.uuid || seenUuids.has(record.uuid) || (record.parentUuid !== null && typeof record.parentUuid !== 'string') ||
+          (previousUuid === undefined ? record.parentUuid !== null : record.parentUuid !== previousUuid)) {
+        throw new Error('Unsupported transcript lineage');
+      }
+      previousUuid = record.uuid;
+      seenUuids.add(record.uuid);
     }
     if (record.sessionId !== sessionId || !record.message || typeof record.message !== 'object' || Array.isArray(record.message)) {
       throw new Error('Invalid conversation record');

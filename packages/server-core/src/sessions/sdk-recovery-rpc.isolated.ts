@@ -22,6 +22,9 @@ if (!process.env.SDK_RECOVERY_TEST_CHILD) {
     const { RPC_CHANNELS } = await import('@craft-agent/shared/protocol')
     const { encodeClaudeProjectCwd } = await import('@craft-agent/shared/sessions/sdk-transcript-file')
     const { SessionManager, setSessionPlatform } = await import('./SessionManager')
+    const { createProject, updateProject, loadProject } = await import('@craft-agent/shared/projects')
+    const { registerProjectsHandlers } = await import('../handlers/rpc/projects')
+    const { loadSession } = await import('@craft-agent/shared/sessions')
     const { registerSessionsHandlers } = await import('../handlers/rpc/sessions')
     const { writeRecoveryOwnership } = await import('./sdk-recovery-ownership')
     const root = join(home, 'workspace'); mkdirSync(root, { recursive: true })
@@ -36,6 +39,9 @@ if (!process.env.SDK_RECOVERY_TEST_CHILD) {
     const server = { handle(channel: string, fn: HandlerFn) { handlers.set(channel, fn) }, push() {} } as unknown as RpcServer
     let unlocked = false
     registerSessionsHandlers(server, { sessionManager: manager, platform, privateUnlocks: { isUnlocked: () => unlocked } } as never)
+    registerProjectsHandlers(server, { sessionManager: manager, platform } as never)
+    const project = createProject(root, { name: 'Recovery', workingDirectory: root })
+    updateProject(root, project.slug, { mode: 'orchestration', orchestratorSessionId: 'original' })
     const call = (channel: string, ...args: unknown[]) => handlers.get(channel)!({ clientId: 'test', workspaceId: workspace.id, webContentsId: null }, ...args)
     const rpc = RPC_CHANNELS.sessions
     const sdkId = '12345678-1234-4123-8123-123456789abc'
@@ -59,8 +65,22 @@ if (!process.env.SDK_RECOVERY_TEST_CHILD) {
     expect(result.canAdopt).toBe(true)
     const recovered = await call(rpc.GET_MESSAGES, result.sessionId)
     expect(recovered.messages.map((m: { content: string }) => m.content)).toContain('synthetic recovery message')
+    expect(loadProject(root, project.slug)?.config.orchestratorSessionId).toBe('original')
+    await call(RPC_CHANNELS.projects.ADOPT_RECOVERED_ORCHESTRATOR, project.slug, 'original', result.sessionId)
+    expect(loadProject(root, project.slug)?.config.orchestratorSessionId).toBe(result.sessionId)
+    const loaded = loadSession(root, result.sessionId)!
+    expect(loaded.sdkSessionId).toBeUndefined()
+    expect(loaded.messages.map(m => m.content)).toContain('synthetic recovery message')
     expect(readFileSync(header)).toEqual(original)
     expect(readFileSync(transcript, 'utf8')).toBe(body)
+    const branchNode = (uuid: string, parentUuid: string | null) => JSON.stringify({ type: 'user', sessionId: sdkId, uuid, parentUuid, message: { role: 'user', content: uuid } })
+    writeFileSync(transcript, [branchNode('a', null), branchNode('b', 'a'), branchNode('c', 'a')].join('\n'))
+    const beforeBranch = readdirSync(join(root, 'sessions')).sort()
+    await expect(call(rpc.PREVIEW_SDK_RECOVERY, 'original')).rejects.toThrow()
+    await expect(call(rpc.RECOVER_SDK_SESSION, 'original')).rejects.toThrow()
+    expect(readdirSync(join(root, 'sessions')).sort()).toEqual(beforeBranch)
+    expect(readFileSync(header)).toEqual(original)
+    writeFileSync(transcript, body)
     await seed('untrusted', false, false)
     expect(await call(rpc.GET_SDK_RECOVERY_STATUS, 'untrusted')).toEqual({ outcome: 'unavailable' })
     await expect(call(rpc.PREVIEW_SDK_RECOVERY, 'untrusted')).rejects.toThrow('unavailable')
