@@ -469,6 +469,11 @@ export class MessagingGateway {
   }
 
   private removePrivateBindings(sessionId: string): void {
+    this.clearBindingState(sessionId)
+    this.bindingStore.unbindSession(sessionId)
+  }
+
+  private clearBindingState(sessionId: string): void {
     for (const binding of this.bindingStore.getAll()) {
       if (binding.sessionId !== sessionId) continue
       this.renderer.removeBinding(binding.id)
@@ -479,7 +484,23 @@ export class MessagingGateway {
     }
     this.pendingCompactAccepts.delete(sessionId)
     this.clearSettledPermissions({ type: 'session_deleted', sessionId })
-    this.bindingStore.unbindSession(sessionId)
+  }
+
+  /** Called after the project has committed its replacement orchestrator. */
+  moveSessionBindings(oldId: string, newId: string | null): { unmovedPlatforms: string[] } {
+    const old = this.bindingStore.getAll().filter(b => b.sessionId === oldId)
+    if (!old.length) return { unmovedPlatforms: [] }
+    let cleanupFailed = false
+    try {
+      this.clearBindingState(oldId)
+    } catch {
+      cleanupFailed = true
+      this.log.warn('failed to clear old messaging binding state', { event: 'binding_move_cleanup_failed', sessionId: oldId })
+    }
+    const target = !cleanupFailed && newId && getMessagingSession(this.sessionManager, this.workspaceId, newId) ? newId : null
+    const result = this.bindingStore.moveSession(oldId, target)
+    if (!result.saved) this.log.warn('failed to persist messaging binding move', { event: 'binding_move_save_failed', sessionId: oldId })
+    return { unmovedPlatforms: target && result.saved ? [] : result.platforms }
   }
 
   /**

@@ -116,6 +116,8 @@ export interface OrchestratorReplacementHost {
   adoptChildren(workspaceId: string, oldId: string, newId: string, projectId: string): Promise<string[]>
   /** Put the handoff note into the new chat without starting a turn (see `orchestrator-handoff.ts`). */
   recordHandoff(oldId: string, newId: string, projectName: string): Promise<boolean>
+  messagingPlatforms?(workspaceId: string, oldId: string): string[]
+  moveMessagingBindings?(workspaceId: string, oldId: string, newId: string | null): { unmovedPlatforms: string[] } | Promise<{ unmovedPlatforms: string[] }>
   /**
    * While `on`, the old orchestrator takes no new turn (a message from the app or a messaging channel is
    * refused) and reports to it are held instead of waking it, so nothing can start work the switch would miss.
@@ -333,7 +335,7 @@ export class ProjectOrchestration {
     workspaceRootPath: string,
     projectIdOrSlug: string,
     choice: ReplaceOrchestratorChoice = {},
-  ): Promise<ProjectConfig> {
+  ): Promise<import('@craft-agent/shared/projects').ReplaceOrchestratorResult> {
     const project = findProject(workspaceRootPath, projectIdOrSlug)
     if (!project) throw new OrchestrationError(`Project not found: ${projectIdOrSlug}`)
     const key = `${workspaceRootPath}\n${project.config.id}`
@@ -456,6 +458,21 @@ export class ProjectOrchestration {
     this.host.orchestratorRoleChanged?.(oldId)
 
     // Past this point the switch is done: what follows is best effort and never undoes it
+    let unmovedMessagingPlatforms: string[] = []
+    let previousPlatforms: string[] = []
+    try {
+      previousPlatforms = replacement.messagingPlatforms?.(workspaceId, oldId) ?? []
+      unmovedMessagingPlatforms = (await replacement.moveMessagingBindings?.(workspaceId, oldId, created.id))?.unmovedPlatforms ?? []
+    } catch {
+      console.warn('[orchestration] Could not move messaging bindings')
+      unmovedMessagingPlatforms = previousPlatforms
+      try {
+        const cleanup = await replacement.moveMessagingBindings?.(workspaceId, oldId, null)
+        unmovedMessagingPlatforms.push(...(cleanup?.unmovedPlatforms ?? []))
+      } catch {
+        console.warn('[orchestration] Could not remove old messaging bindings')
+      }
+    }
     try {
       await replacement.adoptChildren(workspaceId, oldId, created.id, config.id)
     } catch (error) {
@@ -468,7 +485,11 @@ export class ProjectOrchestration {
         console.warn(`[orchestration] Project "${config.slug}": could not write the handoff note:`, error)
       }
     }
-    return updated
+    const platforms = [...new Set(unmovedMessagingPlatforms)]
+    const result: import('@craft-agent/shared/projects').ReplaceOrchestratorResult = platforms.length
+      ? { ...updated, unmovedMessagingPlatforms: platforms }
+      : updated
+    return result
   }
 
   /**

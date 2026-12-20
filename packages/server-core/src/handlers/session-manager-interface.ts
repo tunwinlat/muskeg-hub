@@ -341,7 +341,7 @@ export interface ISessionManager {
    * archived, not deleted. Refused while delegations run or the orchestrator is mid-turn, for an archived
    * or standard-mode project, and for an unknown connection or model. The caller broadcasts `projects:changed`.
    */
-  replaceProjectOrchestrator(workspaceId: string, projectSlug: string, opts?: import('@craft-agent/shared/projects').ReplaceOrchestratorOptions): Promise<import('@craft-agent/shared/projects').ProjectConfig>
+  replaceProjectOrchestrator(workspaceId: string, projectSlug: string, opts?: import('@craft-agent/shared/projects').ReplaceOrchestratorOptions): Promise<import('@craft-agent/shared/projects').ReplaceOrchestratorResult>
   /**
    * Bring the orchestrators of the workspace's orchestration projects to their fixed names
    * ("<Project> · Orchestrator"), e.g. after a project rename (`renamed` carries the previous project name).
@@ -425,6 +425,10 @@ export interface ISessionManager {
   setAutomationBinder?(
     fn: (input: { workspaceId: string; sessionId: string; topicName: string }) => Promise<void>,
   ): void
+  setOrchestratorMessagingHooks?(hooks: {
+    platforms(workspaceId: string, sessionId: string): string[]
+    move(workspaceId: string, oldId: string, newId: string | null): { unmovedPlatforms: string[] }
+  }): void
 }
 
 /**

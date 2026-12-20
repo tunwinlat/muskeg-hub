@@ -83,6 +83,20 @@ export class BindingStore {
     return [...this.bindings]
   }
 
+  /** Replace a session's bindings in one persisted write, keeping disabled bindings disabled. */
+  moveSession(oldId: string, newId: string | null): { platforms: PlatformType[]; saved: boolean } {
+    const old = this.bindings.filter(b => b.sessionId === oldId)
+    if (!old.length) return { platforms: [], saved: true }
+    this.bindings = this.bindings.filter(b => b.sessionId !== oldId)
+    if (newId) {
+      for (const binding of old) {
+        this.bindings = this.bindings.filter(b => !(b.platform === binding.platform && b.channelId === binding.channelId && (b.threadId ?? undefined) === (binding.threadId ?? undefined)))
+        this.bindings.push({ ...binding, id: randomUUID(), sessionId: newId, createdAt: Date.now() })
+      }
+    }
+    return { platforms: [...new Set(old.map(b => b.platform))], saved: this.save() }
+  }
+
   // -------------------------------------------------------------------------
   // Mutation
   // -------------------------------------------------------------------------
@@ -261,7 +275,7 @@ export class BindingStore {
     }
   }
 
-  private save(): void {
+  private save(): boolean {
     try {
       if (!existsSync(this.dirPath)) {
         mkdirSync(this.dirPath, { recursive: true })
@@ -271,12 +285,14 @@ export class BindingStore {
       // shows a "binding added" event for state that will disappear on
       // restart.
       this.changeListener?.()
+      return true
     } catch (err) {
       this.log.error('failed to save bindings store', {
         event: 'bindings_save_failed',
         filePath: this.filePath,
         error: err,
       })
+      return false
     }
   }
 }

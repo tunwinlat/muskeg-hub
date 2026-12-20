@@ -1,0 +1,93 @@
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { BindingStore } from '../binding-store'
+import { MessagingGatewayRegistry } from '../registry'
+import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
+
+describe('orchestrator messaging handoff', () => {
+  let root: string
+  beforeEach(() => { root = mkdtempSync(join(tmpdir(), 'messaging-handoff-')) })
+  afterEach(() => { rmSync(root, { recursive: true, force: true }) })
+
+  function harness(privateTarget = false) {
+    let hooks: any
+    const manager = {
+      setAutomationBinder: () => {},
+      setOrchestratorMessagingHooks: (value: any) => { hooks = value },
+      getSessionSnapshot: (id: string) => ({ id, workspaceId: 'ws', isPrivate: privateTarget && id === 'new' }),
+      waitForSessionsLoaded: async () => {},
+    }
+    const registry = new MessagingGatewayRegistry({ sessionManager: manager as any, credentialManager: {} as any, getMessagingDir: () => root })
+    return { registry, hooks }
+  }
+
+  it('loads an uninitialized workspace, moves bindings and cleans old renderer state', () => {
+    const store = new BindingStore(root)
+    const original = store.bind('ws', 'old', 'telegram', 'channel', 'name', { accessMode: 'allow-list', allowedSenderIds: ['user'] }, 17)
+    const { registry, hooks } = harness()
+    expect(hooks.platforms('ws', 'old')).toEqual(['telegram'])
+    const gateway = (registry as any).workspaces.get('ws').gateway
+    const removed: string[] = []
+    const revoked: string[] = []
+    gateway.renderer.removeBinding = (id: string) => removed.push(id)
+    gateway.planTokens.revokeForBinding = (id: string) => revoked.push(id)
+    gateway.planMessages.set('plan', { bindingId: original.id })
+    gateway.pendingCompactAccepts.set('old', {})
+    gateway.permissionMessages.set('permission', { sessionId: 'old', platform: 'telegram' })
+    expect(hooks.move('ws', 'old', 'new')).toEqual({ unmovedPlatforms: [] })
+    expect(removed).toEqual([original.id])
+    expect(revoked).toEqual([original.id])
+    expect(gateway.planMessages.size).toBe(0)
+    expect(gateway.permissionMessages.size).toBe(0)
+    expect(gateway.pendingCompactAccepts.size).toBe(0)
+    const bindings = new BindingStore(root).getAll()
+    expect(bindings).toHaveLength(1)
+    expect(bindings[0]).toMatchObject({ sessionId: 'new', channelId: 'channel', threadId: 17, channelName: 'name', config: original.config })
+    expect(bindings[0]!.id).not.toBe(original.id)
+    const delivered: string[] = []
+    gateway.adapters.set('telegram', { isConnected: () => true })
+    gateway.renderer.handle = async (_event: unknown, binding: { sessionId: string }) => { delivered.push(binding.sessionId) }
+    registry.onSessionEvent(RPC_CHANNELS.sessions.EVENT, { to: 'workspace', workspaceId: 'ws' }, { sessionId: 'new', type: 'complete' })
+    expect(delivered).toEqual(['new'])
+  })
+
+  it('removes and reports bindings when the target is private', () => {
+    new BindingStore(root).bind('ws', 'old', 'lark', 'channel')
+    const { hooks } = harness(true)
+    expect(hooks.move('ws', 'old', 'new')).toEqual({ unmovedPlatforms: ['lark'] })
+    expect(new BindingStore(root).getAll()).toEqual([])
+  })
+
+  it('removes and reports bindings if gateway cleanup throws', () => {
+    new BindingStore(root).bind('ws', 'old', 'telegram', 'channel')
+    const { registry, hooks } = harness()
+    hooks.platforms('ws', 'old')
+    const gateway = (registry as any).workspaces.get('ws').gateway
+    gateway.renderer.removeBinding = () => { throw new Error('cleanup failed') }
+    expect(hooks.move('ws', 'old', 'new')).toEqual({ unmovedPlatforms: ['telegram'] })
+    expect(new BindingStore(root).getAll()).toEqual([])
+  })
+
+  it('still initializes a workspace bootstrapped by the handoff', async () => {
+    const { registry, hooks } = harness()
+    expect(hooks.platforms('ws', 'old')).toEqual([])
+    await registry.updateConfig('ws', { enabled: true })
+    await registry.initializeWorkspace('ws')
+    expect((registry as any).workspaces.get('ws').gateway.isStarted()).toBe(true)
+    await registry.stopAll()
+  })
+
+  it('reports a write failure and stops routing to the old session in memory', () => {
+    const { registry, hooks } = harness()
+    hooks.platforms('ws', 'old')
+    const store = (registry as any).workspaces.get('ws').gateway.getBindingStore() as BindingStore
+    store.bind('ws', 'old', 'whatsapp', 'channel')
+    rmSync(join(root, 'bindings.json'))
+    // A directory at the file path makes writes fail even when tests run as root.
+    mkdirSync(join(root, 'bindings.json'))
+    expect(hooks.move('ws', 'old', 'new')).toEqual({ unmovedPlatforms: ['whatsapp'] })
+    expect(store.getAll().some(b => b.sessionId === 'old')).toBe(false)
+  })
+})

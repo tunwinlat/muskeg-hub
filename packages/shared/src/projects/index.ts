@@ -13,6 +13,7 @@ export type {
   ProjectMode,
   ProjectOrchestrationSettings,
   ReplaceOrchestratorOptions,
+  ReplaceOrchestratorResult,
 } from './types.ts';
 
 export {
