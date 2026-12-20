@@ -256,8 +256,8 @@ describe('withVerifiedReadFile', () => {
     });
   });
 
-  const verificationPlatforms = process.platform === 'linux'
-    ? [process.platform, 'darwin'] as const
+  const verificationPlatforms: NodeJS.Platform[] = process.platform === 'linux'
+    ? [process.platform, 'darwin']
     : [process.platform];
 
   describe('a path swapped after the check (#153)', () => {
