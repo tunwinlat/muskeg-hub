@@ -1,4 +1,4 @@
-"""Start separate unmodified pproxy SOCKS4/4a and SOCKS5 protocol listeners."""
+"""Start separate pproxy listeners for IPv4 SOCKS4 and hostname-based SOCKS5."""
 
 import asyncio
 import json
