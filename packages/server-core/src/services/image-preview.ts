@@ -76,9 +76,13 @@ export async function assertImagePixelsWithinLimit(source: string | FileHandle |
  * Read a verified handle's whole file, refusing more than `maxBytes` even when it grows after a stat.
  * Check the pixel cap on these bytes and decode the same bytes: a second read could see a rewritten file.
  */
-export async function readImageBytesWithinLimit(handle: FileHandle, maxBytes = IMAGE_PREVIEW_MAX_SOURCE_BYTES): Promise<Buffer> {
-  const { size } = await handle.stat()
-  if (size > maxBytes) throw new Error('Image is too large to preview')
+export async function readImageBytesWithinLimit(handle: FileHandle, maxBytes = IMAGE_PREVIEW_MAX_SOURCE_BYTES, openedSize?: number): Promise<Buffer> {
+  return readBoundedFile(handle, maxBytes, openedSize, 'Image is too large to preview')
+}
+
+export async function readBoundedFile(handle: FileHandle, maxBytes: number, openedSize?: number, limitMessage = 'File exceeds the read limit'): Promise<Buffer> {
+  const size = openedSize ?? (await handle.stat()).size
+  if (size > maxBytes) throw new Error(limitMessage)
   const buf = Buffer.alloc(size + 1) // one spare byte detects a file that grew
   let total = 0
   for (let n = 1; n > 0 && total < buf.length; total += n) {

@@ -57,6 +57,33 @@ async function png(name: string, width: number, height: number): Promise<string>
 }
 
 describe('file:readImagePreview handler', () => {
+  it('generates thumbnails only for safely bounded image bytes', async () => {
+    const callThumbnail = handlers.get(RPC_CHANNELS.file.GENERATE_THUMBNAIL)!
+    const before = processCalls.length
+    expect(await callThumbnail(ctx, Buffer.from('not an image').toString('base64'), 'image/png')).toBeNull()
+    expect(processCalls.length).toBe(before)
+    const source = await sharp({ create: { width: 8, height: 8, channels: 3, background: 'red' } }).png().toBuffer()
+    expect(typeof await callThumbnail(ctx, source.toString('base64'), 'image/png')).toBe('string')
+    expect(processCalls.length).toBe(before + 1)
+    metadataOverride = { width: 100000, height: 100000 }
+    try {
+      expect(await callThumbnail(ctx, source.toString('base64'), 'image/png')).toBeNull()
+      expect(processCalls.length).toBe(before + 1)
+    } finally {
+      metadataOverride = null
+    }
+  })
+
+  it('keeps user attachment content when thumbnail decoding is refused', async () => {
+    const path = join(dir, 'fallback.png')
+    const bytes = Buffer.from('not an image')
+    writeFileSync(path, bytes)
+    const before = processCalls.length
+    const attachment = await handlers.get(RPC_CHANNELS.file.READ_USER_ATTACHMENT)!(ctx, path) as { base64: string; thumbnailBase64?: string }
+    expect(attachment.base64).toBe(bytes.toString('base64'))
+    expect(attachment.thumbnailBase64).toBeUndefined()
+    expect(processCalls.length).toBe(before)
+  })
   it('is registered as a handled channel', () => {
     expect(HANDLED_CHANNELS).toContain(RPC_CHANNELS.file.READ_IMAGE_PREVIEW)
     expect(handlers.has(RPC_CHANNELS.file.READ_IMAGE_PREVIEW)).toBe(true)
