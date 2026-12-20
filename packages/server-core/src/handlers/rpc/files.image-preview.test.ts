@@ -148,7 +148,7 @@ describe('file:readImagePreview handler', () => {
   it('fails cleanly for a file that is not an image, a directory and a missing file', async () => {
     const text = join(dir, 'notes.txt')
     writeFileSync(text, 'hello')
-    await expect(call(text)).rejects.toThrow('Failed to read image preview: Not a valid image')
+    await expect(call(text)).rejects.toThrow('IMAGE_PREVIEW_UNSUPPORTED: Not a valid image')
     await expect(call(dir)).rejects.toThrow('Failed to read image preview')
     await expect(call(join(dir, 'nope.png'))).rejects.toThrow('Failed to read image preview')
   })
@@ -198,6 +198,28 @@ describe('crafted files whose header understates their size', () => {
   })
 
   for (const [channel, invoke] of channels) {
+    it(`${channel}: refuses a normal AVIF before processing`, async () => {
+      const before = [metadataCalls, processCalls.length]
+      const path = join(dir, `${channel.replace(':', '-')}-normal.avif`)
+      writeFileSync(path, await sharp({ create: { width: 2, height: 2, channels: 3, background: 'white' } }).avif({ effort: 0 }).toBuffer())
+      const error = await failure(invoke(path))
+      expect(error).not.toBeNull()
+      if (channel === 'file:readImagePreview') expect(error?.code).toBe('IMAGE_PREVIEW_UNSUPPORTED')
+      expect([metadataCalls, processCalls.length]).toEqual(before)
+    })
+    it(`${channel}: refuses ICO and TIFF before reaching the processor`, async () => {
+      const before = [metadataCalls, processCalls.length]
+      for (const [name, bytes] of [
+        ['icon.ico', Buffer.from([0, 0, 1, 0, 1, 0, 1, 1, 0, 0, 1, 0, 32, 0, 4, 0, 0, 0, 22, 0, 0, 0, 0, 0, 0, 0])],
+        ['header-only.ico', Buffer.concat([Buffer.from([0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 1, 0, 32, 0, 24, 0, 0, 0, 22, 0, 0, 0]), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0x40, 0, 0, 0, 0x40, 0])])],
+        ['image.tiff', Buffer.from([0x49, 0x49, 0x2a, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0])],
+      ] as const) {
+        const path = join(dir, `${channel.replace(':', '-')}-${name}`)
+        writeFileSync(path, bytes)
+        expect(await failure(invoke(path))).not.toBeNull()
+      }
+      expect([metadataCalls, processCalls.length]).toEqual(before)
+    })
     it(`${channel}: refuses the GIF with a 1x1 screen and a 16000x16000 frame, and the AVIF/HEIC with a small ispe before a huge one, before any decode`, async () => {
       const processBefore = processCalls.length
       const metaBefore = metadataCalls
@@ -207,7 +229,8 @@ describe('crafted files whose header understates their size', () => {
         const started = performance.now()
         const error = await failure(invoke(path))
         expect(performance.now() - started).toBeLessThan(1000)
-        expect(error?.code).toBe('IMAGE_TOO_LARGE')
+        if (name.endsWith('.gif')) expect(error?.code).toBe('IMAGE_TOO_LARGE')
+        else expect(error?.message).toContain('Unsupported image format')
       }
       expect(processCalls.length).toBe(processBefore)
       expect(metadataCalls).toBe(metaBefore)
@@ -251,9 +274,9 @@ describe('crafted files whose header understates their size', () => {
       expect(processCalls.length).toBe(processBefore)
     })
 
-    it(`${channel}: a normal PNG, JPEG, GIF, WebP and AVIF still preview`, async () => {
+    it(`${channel}: a normal PNG, JPEG, GIF and WebP still preview`, async () => {
       const make = (fmt: 'png' | 'jpeg' | 'gif' | 'webp' | 'avif') => sharp({ create: { width: 300, height: 200, channels: 3, background: '#2a7fff' } })[fmt]().toBuffer()
-      for (const fmt of ['png', 'jpeg', 'gif', 'webp', 'avif'] as const) {
+      for (const fmt of ['png', 'jpeg', 'gif', 'webp'] as const) {
         const path = join(dir, `${channel.replace(':', '-')}-ok.${fmt}`)
         writeFileSync(path, await make(fmt))
         const result = await invoke(path)
@@ -275,10 +298,10 @@ describe('crafted files whose header understates their size', () => {
     })
   }
 
-  it('readPreviewDataUrl still passes on a file with no known image signature (SVG) to the processor', async () => {
+  it('readPreviewDataUrl refuses SVG at the processor boundary', async () => {
     const path = join(dir, 'vector.svg')
     writeFileSync(path, '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="#f00"/></svg>')
-    expect(await callSmall(path)).toMatch(/^data:image\/png;base64,/)
+    await expect(callSmall(path)).rejects.toThrow('Not a valid image')
   })
 })
 

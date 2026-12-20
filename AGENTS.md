@@ -92,6 +92,10 @@ mocks don't leak into other files; `bun run test` handles that. Run them individ
   (`mkdtempSync(join(tmpdir(), ...))`) and keep paths generic.
 - Never log, print or commit real tokens, credentials or `.env` contents.
 
+## Image preview refusals
+
+Bounded preview RPCs refuse formats or headers they cannot safely bound before decoding. Preserve coded refusals across transports, and do not automatically retry them as raw inline files. Explicit full-file actions and existing direct-render formats are separate.
+
 ## Renderer layouts
 
 - Compact Web UI orchestrator chat (below 64rem) uses the project header as its top bar.

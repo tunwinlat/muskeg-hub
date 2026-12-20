@@ -28,12 +28,12 @@ describe('parseImageHeaderSize', () => {
     expect(parseImageHeaderSize(webpLossless)).toEqual({ width: 40, height: 22 })
   })
 
-  it('reads BMP (bottom-up and top-down) and AVIF', async () => {
+  it('reads BMP and declines AVIF', async () => {
     const bmp = Buffer.alloc(54)
     bmp.write('BM', 0, 'latin1'); bmp.writeUInt32LE(40, 14); bmp.writeInt32LE(300, 18); bmp.writeInt32LE(-200, 22)
     expect(parseImageHeaderSize(bmp)).toEqual({ width: 300, height: 200 })
     const avif = await solid(48, 24).avif({ effort: 0 }).toBuffer()
-    expect(parseImageHeaderSize(avif)).toEqual({ width: 48, height: 24 })
+    expect(parseImageHeaderSize(avif)).toBeNull()
   })
 
   it('finds a JPEG size after a large APP segment', async () => {
@@ -82,6 +82,13 @@ function insertBeforeSof(jpeg: Buffer, extra: Buffer): Buffer {
 const appSegment = (len: number) => { const s = Buffer.alloc(2 + len); s[0] = 0xff; s[1] = 0xe1; s.writeUInt16BE(len, 2); return s }
 
 describe('GIF: the frame can outgrow the logical screen', () => {
+  it('refuses incomplete traversal and excessive frame counts', () => {
+    const gif = gifWithFrame(1, 1)
+    expect(parseImageHeaderSize(gif.subarray(0, -1))).toBeNull()
+    expect(parseImageHeaderSize(Buffer.concat([gif.subarray(0, 13), ...Array(4097).fill(gif.subarray(13, -1)), Buffer.from([0x3b])]))).toBeNull()
+    const blocks = Buffer.alloc(200002, 1); blocks[blocks.length - 1] = 0
+    expect(parseImageHeaderSize(Buffer.concat([gif.subarray(0, 13), Buffer.from([0x21, 0xfe]), blocks, Buffer.from([0x3b])]))).toBeNull()
+  })
   it('reports the 16000x16000 frame of a GIF whose screen says 1x1 (a 29-byte file)', () => {
     const gif = gifWithFrame(16000, 16000)
     expect(gif.length).toBeLessThan(40)
@@ -103,31 +110,21 @@ describe('GIF: the frame can outgrow the logical screen', () => {
     expect(parseImageHeaderSize(frames)).toEqual({ width: 20, height: 60 })
   })
 
-  it('sharp agrees the crafted GIF is huge (the premise), and the cap refuses it before sharp is asked', async () => {
+  it('refuses an oversized GIF frame before decoding', async () => {
     const path = join(dir, 'frame-bomb.gif')
     writeFileSync(path, gifWithFrame(16000, 16000))
-    expect((await sharp(path).metadata()).width).toBe(16000)
     const error = await assertImagePixelsWithinLimit(path).then(() => null, (e) => e)
     expect(error?.code).toBe('IMAGE_TOO_LARGE')
   })
 })
 
-describe('AVIF/HEIC: the largest ispe wins', () => {
-  it('reads a small ispe placed before a huge one as the huge one', () => {
+describe('ISO-BMFF', () => {
+  it('detects but does not parse unsupported containers', () => {
     for (const brand of ['avif', 'heic']) {
-      const file = Buffer.concat([ftyp(brand), box('meta', Buffer.concat([Buffer.alloc(4), ispe(512, 512), ispe(20000, 20000)]))])
-      expect(parseImageHeaderSize(file)).toEqual({ width: 20000, height: 20000 })
+      const bytes = ftyp(brand)
+      expect(detectImageHeaderKind(bytes)).toBe('isobmff')
+      expect(parseImageHeaderSize(bytes)).toBeNull()
     }
-  })
-
-  it('reads a tiled HEIC as its full size, not a tile', () => {
-    const file = Buffer.concat([ftyp('heic'), box('meta', Buffer.concat([Buffer.alloc(4), ispe(512, 512), ispe(512, 512), ispe(4032, 3024)]))])
-    expect(parseImageHeaderSize(file)).toEqual({ width: 4032, height: 3024 })
-  })
-
-  it('ignores an ispe-looking string that is not a box', () => {
-    const file = Buffer.concat([ftyp('avif'), Buffer.from('xispe\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0'), box('meta', Buffer.concat([Buffer.alloc(4), ispe(64, 64)]))])
-    expect(parseImageHeaderSize(file)?.width).toBeLessThanOrEqual(64)
   })
 })
 
@@ -214,26 +211,24 @@ describe('assertImagePixelsWithinLimit', () => {
     expect(error.message).not.toContain(dir)
   })
 
-  it('fails closed on an unreadable header unless allowUnknown is set', async () => {
+  it('fails closed on an unreadable header', async () => {
     const text = join(dir, 'notes.txt')
     writeFileSync(text, 'hello')
     await expect(assertImagePixelsWithinLimit(text)).rejects.toThrow('Not a valid image')
-    expect(await assertImagePixelsWithinLimit(text, { allowUnknown: true })).toBeNull()
     const svg = join(dir, 'pic.svg')
     writeFileSync(svg, '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>')
-    expect(await assertImagePixelsWithinLimit(svg, { allowUnknown: true })).toBeNull() // unrecognised signature: let the processor have it
+    await expect(assertImagePixelsWithinLimit(svg)).rejects.toThrow('Not a valid image')
   })
 
-  it('allowUnknown does NOT let through a file with a known signature and an unreadable size', async () => {
+  it('refuses a known signature with an unreadable size', async () => {
     for (const [name, bytes] of [
       ['trunc.png', Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0])],
       ['trunc.jpg', Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00])],
-      ['noispe.avif', ftyp('avif')],
       ['zero.gif', Buffer.from('GIF89a\0\0\0\0\0\0\0')],
     ] as const) {
       const path = join(dir, name)
       writeFileSync(path, bytes)
-      await expect(assertImagePixelsWithinLimit(path, { allowUnknown: true })).rejects.toThrow('Not a valid image')
+      await expect(assertImagePixelsWithinLimit(path)).rejects.toThrow('Not a valid image')
     }
   })
 })
