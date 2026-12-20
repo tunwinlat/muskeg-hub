@@ -13,6 +13,11 @@ import LanguageDetector from 'i18next-browser-languagedetector'
 import './index.css'
 import { installViewportRoot } from './viewport'
 
+// Load diagnostics only when explicitly requested, before URL synchronization.
+if (new URLSearchParams(window.location.search).get('chatDiagnostics') === '1') {
+  void import('./chat-diagnostics').then(({ installChatDiagnostics }) => installChatDiagnostics())
+}
+
 // Initialize i18n before any React rendering
 setupI18n([LanguageDetector, initReactI18next])
 

@@ -1,0 +1,5 @@
+# Chat diagnostics
+
+To investigate a Web UI chat freeze, open the Web UI with `?chatDiagnostics=1` added to its address (or `&chatDiagnostics=1` if it already has a query). A small Chat diagnostics disclosure appears at the bottom right. Leave the page open while reproducing the problem; the disclosure remains available if the app updates the address. It disappears on reload without the flag.
+
+When the problem happens, open the disclosure, tap Capture snapshot, then copy the selected text and share it privately with the person investigating. The snapshot stays on this device until you copy it; it is not stored or sent automatically. It includes bounded event counts since this page loaded, browser online state, viewport dimensions, and basic chat/composer and overlay state. It does not include message text, element labels, URLs, network payloads, or error messages. Composer focus is the last focus observed outside the diagnostics panel, so it can be stale if focus was lost without moving to another control. Browser online state does not establish whether the application connection is healthy.
