@@ -35,6 +35,8 @@ export function RecoveryDialog({ sourceId, project, copy, onClose, onRecovered }
   const [busy, setBusy] = React.useState(false)
   const [recoveredId, setRecoveredId] = React.useState<string>()
   const [attempt, setAttempt] = React.useState(0)
+  const mountedRef = React.useRef(true)
+  React.useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false } }, [])
   const busyRef = React.useRef(false)
   const cancelRef = React.useRef<HTMLButtonElement>(null)
 
@@ -58,6 +60,7 @@ export function RecoveryDialog({ sourceId, project, copy, onClose, onRecovered }
     setError(false)
     try {
       const result = await window.electronAPI.recoverSdkSession(sourceId)
+      if (!mountedRef.current) return
       if (project?.canAdopt) setRecoveredId(result.sessionId)
       else onRecovered(result.sessionId)
     } catch {
@@ -74,7 +77,7 @@ export function RecoveryDialog({ sourceId, project, copy, onClose, onRecovered }
     setError(false)
     try {
       await window.electronAPI.adoptRecoveredProjectOrchestrator(project.slug, sourceId, recoveredId)
-      onRecovered(recoveredId)
+      if (mountedRef.current) onRecovered(recoveredId)
     } catch {
       setError(true)
     } finally {

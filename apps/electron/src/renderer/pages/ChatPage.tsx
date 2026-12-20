@@ -437,6 +437,7 @@ const ChatPage = React.memo(function ChatPage({ sessionId, variant = 'session', 
       // Session exists in metadata but not loaded yet - show loading state
       const skeletonSession = {
         id: sessionMeta.id,
+        isRecovered: sessionMeta.isRecovered,
         workspaceId: sessionMeta.workspaceId,
         workspaceName: '',
         name: sessionMeta.name,

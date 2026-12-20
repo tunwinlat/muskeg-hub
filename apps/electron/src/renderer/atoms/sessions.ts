@@ -27,6 +27,7 @@ import {
  * Used by SessionList to avoid re-rendering on message changes
  */
 export interface SessionMeta {
+  isRecovered?: boolean
   id: string
   name?: string
   /** Preview of first user message (for title fallback) */

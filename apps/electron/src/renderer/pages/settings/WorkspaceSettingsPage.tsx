@@ -31,6 +31,7 @@ import type { DetailsPageMeta } from '@/lib/navigation-registry'
 import { SourceAvatar } from '@/components/ui/source-avatar'
 import { toast } from 'sonner'
 import { PrivatePinDialog, type PrivatePinMode } from '@/components/private/PrivatePinDialog'
+import { RecoveryList } from "@/components/recovery/RecoveryList"
 import { WORKSPACE_SETTINGS_CHANGED_EVENT } from '@/context/AppShellContext'
 
 import {
@@ -390,6 +391,7 @@ export default function WorkspaceSettingsPage() {
       description={t("settings.workspace.description")}
       actions={headerActions}
     >
+      {activeWorkspaceId && <RecoveryList workspaceId={activeWorkspaceId} />}
       {/* Workspace Info */}
       <SettingsSection title={t("settings.workspace.workspaceInfo")}>
         <SettingsCard>
