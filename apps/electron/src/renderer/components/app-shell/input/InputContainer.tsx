@@ -179,7 +179,10 @@ export function InputContainer({
   const rawTargetHeight = mode === 'freeform'
     ? freeformHeight
     : (structuredHeight ?? FALLBACK_HEIGHTS[structuredInput?.type ?? 'freeform'] ?? FALLBACK_HEIGHTS.freeform)
-  const maxHeight = getComposerMaxHeight(availableHeight, mode)
+  const maxHeight = getComposerMaxHeight(
+    availableHeight,
+    mode === 'freeform' && freeFormProps.compactProjectComposer ? 'project-freeform' : mode,
+  )
   const targetHeight = Math.min(rawTargetHeight, maxHeight)
 
   // Motion value for frame-synchronized height animation

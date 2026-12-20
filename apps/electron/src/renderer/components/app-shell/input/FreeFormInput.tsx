@@ -561,7 +561,7 @@ export function FreeFormInput({
   const containerRef = React.useRef<HTMLDivElement>(null)
   const contentScrollRef = React.useRef<HTMLDivElement>(null)
   const availableHeight = useInputAvailableHeight(containerRef, maxHeight === undefined)
-  const composerMaxHeight = maxHeight ?? getComposerMaxHeight(availableHeight, 'freeform')
+  const composerMaxHeight = maxHeight ?? getComposerMaxHeight(availableHeight, compactProjectComposer ? 'project-freeform' : 'freeform')
   const sourceButtonRef = React.useRef<HTMLButtonElement>(null)
   const fileInputRef = React.useRef<HTMLInputElement>(null)
 

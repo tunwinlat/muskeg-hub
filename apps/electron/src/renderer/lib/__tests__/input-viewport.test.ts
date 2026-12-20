@@ -44,6 +44,14 @@ describe('composer budget', () => {
     expect(getComposerMaxHeight(1000, 'freeform')).toBe(584)
     expect(getComposerMaxHeight(250, 'structured')).toBe(175)
   })
+
+  it('reserves transcript space around a long compact project draft', () => {
+    expect(getComposerMaxHeight(1200, 'project-freeform')).toBe(176)
+    expect(getComposerMaxHeight(450, 'project-freeform')).toBe(150)
+    expect(getComposerMaxHeight(240, 'project-freeform')).toBe(96)
+    expect(getComposerMaxHeight(60, 'project-freeform')).toBe(60)
+  })
+
   it('does not let structured minimum height exceed actual available space', () => {
     expect(getComposerMaxHeight(100, 'structured')).toBe(100)
     expect(getComposerMaxHeight(0, 'freeform')).toBe(0)
