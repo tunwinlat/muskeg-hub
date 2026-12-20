@@ -960,6 +960,8 @@ export interface ManagedSession {
     mergeWith?: object
     /** Mid-turn messages: the pending continuation check that may set `mergeWith`. */
     continuationCheck?: Promise<void>
+    reportQueuedAt?: number
+    reportMessageIds?: string[]
   }>
   /**
    * Replays of the queue that are due but haven't claimed the session yet (see
@@ -967,6 +969,7 @@ export interface ManagedSession {
    * the queued messages instead of starting a turn ahead of them.
    */
   pendingQueueReplays?: number
+  reportReplayTimer?: ReturnType<typeof setTimeout>
   // Original host payloads for backends that can return undelivered text steers.
   // Runtime-only; Pi's native steering does not opt into an acknowledgement protocol.
   acceptedSteers?: Map<string, ManagedSession['messageQueue'][number]>
@@ -989,8 +992,10 @@ export interface ManagedSession {
   // Store last sent message/attachments to enable retry after token refresh
   lastSentMessage?: string
   // IDs of the user bubbles the last send stands for (several for a merged replay); the auth retry
-  // removes exactly these before resending.
+  // removes exactly these for ordinary messages before resending. Report retries preserve their cards.
   lastSentMessageIds?: string[]
+  lastSentReportIds?: string[]
+  reportActivationHint?: string
   // Merged replays in flight: first entry's message ID → IDs of every bubble it replays.
   replayMergedIds?: Map<string, string[]>
   lastSentAttachments?: FileAttachment[]
@@ -3317,7 +3322,8 @@ export class SessionManager implements ISessionManager {
             messageId: msg.id,
             attachments: undefined,
             storedAttachments: msg.attachments,
-            options: undefined,
+            options: msg.teamReport ? { teamReport: msg.teamReport } : undefined,
+            reportQueuedAt: msg.teamReport ? Math.min(msg.timestamp, Date.now()) : undefined,
           })
         }
         if (!managed.isProcessing && managed.messageQueue.length > 0) {
@@ -4151,7 +4157,8 @@ export class SessionManager implements ISessionManager {
             messageId: msg.id,
             attachments: undefined,  // Attachments already stored on disk
             storedAttachments: msg.attachments,
-            options: undefined,
+            options: msg.teamReport ? { teamReport: msg.teamReport } : undefined,
+            reportQueuedAt: msg.teamReport ? Math.min(msg.timestamp, Date.now()) : undefined,
           })
         }
         // Process queue when session becomes active (will be triggered by first message or interaction)
@@ -8089,6 +8096,7 @@ export class SessionManager implements ISessionManager {
     _isAuthRetry?: boolean,
     onAck?: (messageId: string, outcome: MessageAdmission) => void,
     rpcContext?: { callerClientId?: string; authorizeAdmission?: () => void },
+    reportMessageIds?: string[],
   ): Promise<void> {
     const managed = this.sessions.get(sessionId)
     if (!managed) {
@@ -8107,34 +8115,27 @@ export class SessionManager implements ISessionManager {
     // whichever arrives first), subsequent matching calls within the deadline drop.
     // The server's own retry may carry steered corrections, so a legacy renderer's plain copy no
     // longer equals it: it claims the slot directly (that copy is then dropped as a duplicate).
-    const activationResend = managed.pendingActivationResend !== undefined && managed.pendingActivationResend === message
+    const teamReport = !!(options?.teamReport || reportMessageIds)
+    const activationResend = (!teamReport || !!reportMessageIds) && managed.pendingActivationResend !== undefined && managed.pendingActivationResend === message
     if (activationResend) {
       managed.pendingActivationResend = undefined
       if (managed.autoRetryPending) managed.autoRetryPending.committed = true
     }
-    if (!activationResend && claimAutoRetryPending(managed, message) === 'drop') {
+    if (!teamReport && !activationResend && claimAutoRetryPending(managed, message) === 'drop') {
       sessionLog.info(`sendMessage: dropped duplicate source-activation retry for ${sessionId}`)
       return
     }
-    // A team report is not the user answering anything: its turn is not "from the user" (TaskRunner ignores such turns for a step waiting on the user)
-    if (!activationResend && !_isAuthRetry) managed.turnFromUser = !options?.hidden && !options?.teamReport
     // A person typing (a client over the RPC; agent messages come through admitMessage, which carries
     // no client) ends the automatic report loop: the delegations around this session may wake it again
-    if (rpcContext?.callerClientId !== undefined && !activationResend && !_isAuthRetry && !existingMessageId && !options?.hidden && !options?.teamReport) {
+    if (rpcContext?.callerClientId !== undefined && !activationResend && !_isAuthRetry && !existingMessageId && !options?.hidden && !teamReport) {
       this.resetReportRounds(managed)
     }
-    // A message someone sent (not a hidden system nudge) resumes a session the user stopped (#23)
-    if (!options?.hidden && !_isAuthRetry && !existingMessageId && managed.stoppedByUser) {
-      managed.stoppedByUser = undefined
-      this.persistSession(managed)
-    }
-
     // Clear any pending plan execution state when a new user message is sent.
     // The explicit /compact turn immediately after "Accept & Compact" is the
     // one exception: that command is what transitions the pending record from
     // awaiting → ready. Any other message remains a safety valve that cancels it.
     const isCompactCommand = /^\/compact(\s|$)/i.test(message.trim())
-    if (!isCompactCommand) {
+    if (!isCompactCommand && (!teamReport || reportMessageIds)) {
       delete managed.pendingPlanExecution
       await clearStoredPendingPlanExecution(managed.workspace.rootPath, sessionId)
     }
@@ -8143,26 +8144,48 @@ export class SessionManager implements ISessionManager {
     await this.ensureMessagesLoaded(managed)
     rpcContext?.authorizeAdmission?.()
 
-    // The report producer may have checked privacy before this send waited in the
-    // admission slot. Recheck against the source before storing or replaying it.
-    const redactTeamReport = (stored?: Message): boolean => {
-      const report = options?.teamReport ?? stored?.teamReport
-      if (!report || managed.isPrivate) return false
-      const source = this.getSessionPrivacy(report.fromSessionId)
-      if (source ? !source.isPrivate : !existingMessageId && !_isAuthRetry) return false
-      const header = privateDelegationReportHeader(report.fromSessionId, report.outcome)
-      if (message.split('\n', 1)[0] === header && report.profileName === PRIVATE_DELEGATION_NAME
-        && !report.role && !report.teamName) return false
-      message = buildPrivateDelegationReport(report.fromSessionId, report.outcome)
-      options = { ...options, teamReport: { ...report, profileName: PRIVATE_DELEGATION_NAME, role: '', teamName: '' } }
-      if (stored) {
-        stored.content = message
-        stored.teamReport = options.teamReport
-        this.persistSession(managed)
-      }
-      return true
+    // A message someone sent (not a hidden system nudge) resumes a session the user stopped (#23)
+    if (!options?.hidden && !teamReport && !_isAuthRetry && !existingMessageId && managed.stoppedByUser) {
+      this.holdPendingReportQueue(managed)
+      managed.stoppedByUser = undefined
+      this.persistSession(managed)
     }
-    redactTeamReport(existingMessageId ? managed.messages.find(m => m.id === existingMessageId) : undefined)
+
+    if (reportMessageIds && this.isDeletedOrDeleting(managed)) return
+    if (reportMessageIds && this.reportDeferral(managed)) {
+      this.holdQueuedReportCards(managed, reportMessageIds)
+      this.processNextQueuedMessage(sessionId)
+      return
+    }
+    if (options?.teamReport && !reportMessageIds && !existingMessageId) {
+      if (this.isDeletedOrDeleting(managed)) throw new Error('Report recipient is unavailable')
+      const card: Message = {
+        id: generateMessageId(),
+        role: 'user',
+        content: message,
+        timestamp: this.monotonic(),
+        teamReport: options.teamReport,
+        isQueued: true,
+      }
+      this.redactReportCard(managed, card)
+      managed.messages.push(card)
+      managed.messageQueue.push({
+        message: card.content,
+        messageId: card.id,
+        options: { teamReport: card.teamReport },
+        reportQueuedAt: Date.now(),
+      })
+      this.persistSession(managed)
+      await this.flushSession(sessionId)
+      // Stop may have deferred the card while its admission was flushing.
+      if (card.isQueued) {
+        this.sendEvent({ type: 'user_message', sessionId, message: card, status: 'queued' }, managed.workspace.id)
+        if (!managed.isProcessing) this.processNextQueuedMessage(sessionId)
+      }
+      endAdmission()
+      onAck?.(card.id, 'queued')
+      return
+    }
 
     // If currently processing, behavior depends on the connection's
     // `midStreamBehavior` (resolved via {@link resolveMidStreamBehavior},
@@ -8181,7 +8204,7 @@ export class SessionManager implements ISessionManager {
     // (reserveQueueReplay): a message sent before the replay starts its turn is queued behind them,
     // with no turn to steer into. Not the replay itself, nor an auth retry of the running request.
     const behindQueuedMessages = !managed.isProcessing && !existingMessageId && !_isAuthRetry
-      && (managed.pendingQueueReplays ?? 0) > 0
+      && ((managed.pendingQueueReplays ?? 0) > 0 || managed.messageQueue[0]?.reportQueuedAt !== undefined)
     if (managed.isProcessing || behindQueuedMessages) {
       if (existingMessageId) {
         // A replay checks for an idle session in its admission slot (processNextQueuedMessage), and
@@ -8196,7 +8219,9 @@ export class SessionManager implements ISessionManager {
       // queued right away, like any queued message, and the model decides in the background whether
       // it corrects the running work and should be steered in (steerQueuedIfDecided). Recording
       // first keeps send order and leaves the queue the single source of truth.
-      const decideDelivery = canSteerTextPayload(attachments, storedAttachments, options) && this.decisionFeatureActive('midTurnMessages')
+      const reportsAhead = managed.messageQueue.some(entry => entry.reportQueuedAt !== undefined)
+      const decideDelivery = !reportsAhead && canSteerTextPayload(attachments, storedAttachments, options)
+        && this.decisionFeatureActive('midTurnMessages')
       const behavior = decideDelivery ? 'queue' : configured
 
       // Create user message for UI
@@ -8221,7 +8246,7 @@ export class SessionManager implements ISessionManager {
       // A manual compaction owns the turn: nothing consumes steers, so queue for
       // replay after `complete` instead of steering (OSS #1058). Not an interruption.
       const compactionInFlight = agent?.isCompactionInFlight?.() === true
-      const attemptedSteer = !behindQueuedMessages && shouldAttemptMidStreamSteer(behavior, textOnly, agent)
+      const attemptedSteer = !behindQueuedMessages && !reportsAhead && shouldAttemptMidStreamSteer(behavior, textOnly, agent)
       const steered = attemptedSteer && agent
         ? agent.redirect(message, { messageId: userMessage.id })
         : false
@@ -8308,8 +8333,6 @@ export class SessionManager implements ISessionManager {
       this.persistSession(managed)
       await this.flushSession(managed.id)
 
-      if (redactTeamReport(userMessage)) await this.flushSession(managed.id)
-
       // Emit user_message event so UI can confirm the optimistic message
       this.sendEvent({
         type: 'user_message',
@@ -8367,7 +8390,7 @@ export class SessionManager implements ISessionManager {
     // rules (decision model) run fire-and-forget so they never delay the turn,
     // and merge their matches when they arrive.
     // Hidden messages (auto-retries, system nudges) are not user-authored: they label nothing.
-    if (!options?.hidden) {
+    if (!options?.hidden && !teamReport) {
       try {
         const labelTree = listLabels(managed.workspace.rootPath)
         this.applyAutoLabelMatches(managed, evaluateAutoLabels(message, labelTree, managed.labels ?? []), labelTree)
@@ -8377,6 +8400,8 @@ export class SessionManager implements ISessionManager {
       }
     }
 
+    // A team report is not the user answering anything: its turn is not "from the user" (TaskRunner ignores such turns for a step waiting on the user)
+    if (!activationResend && !_isAuthRetry) managed.turnFromUser = !options?.hidden && !teamReport
     managed.lastMessageAt = Date.now()
     this.setProcessing(managed, true)
     managed.streamingText = ''
@@ -8403,7 +8428,9 @@ export class SessionManager implements ISessionManager {
     managed.lastSentOptions = options
     const replayedIds = existingMessageId ? managed.replayMergedIds?.get(existingMessageId) : undefined
     if (existingMessageId) managed.replayMergedIds?.delete(existingMessageId)
-    managed.lastSentMessageIds = replayedIds ?? [userMessage.id]
+    managed.lastSentReportIds = reportMessageIds
+    managed.reportActivationHint = undefined
+    managed.lastSentMessageIds = reportMessageIds ?? replayedIds ?? [userMessage.id]
 
     // Capture the generation to detect if a new request supersedes this one.
     // This prevents the finally block from clobbering state when a follow-up message arrives.
@@ -8422,7 +8449,7 @@ export class SessionManager implements ISessionManager {
     if (options?.skillSlugs?.length) this.preEnableSkillSources(managed, options.skillSlugs)
 
     // Decision-model checks for this turn run while the agent is set up below.
-    const preTurnDecisions = this.startPreTurnDecisions(managed, message, options, { activationResend, authRetry: _isAuthRetry, attachments })
+    const preTurnDecisions = teamReport ? undefined : this.startPreTurnDecisions(managed, message, options, { activationResend, authRetry: _isAuthRetry, attachments })
 
     // Start perf span for entire sendMessage flow
     const sendSpan = perf.span('session.sendMessage', { sessionId })
@@ -8493,6 +8520,12 @@ export class SessionManager implements ISessionManager {
       const stoppedMeanwhile = (managed.stopEpoch ?? 0) !== turnStopEpoch
       const superseded = managed.processingGeneration !== myGeneration
       const deleted = this.sessions.get(sessionId) !== managed
+      if (reportMessageIds && !superseded && !deleted && (stoppedMeanwhile || this.reportDeferral(managed))) {
+        this.holdQueuedReportCards(managed, reportMessageIds)
+        sendSpan.end()
+        this.onProcessingStopped(sessionId, 'interrupted')
+        return
+      }
       if (stoppedMeanwhile || superseded || deleted) {
         sessionLog.info(`Turn for session ${sessionId} not started: ${deleted ? 'deleted' : superseded ? 'superseded' : 'stopped'} before it began`)
         sendSpan.mark('chat.not_started')
@@ -8528,9 +8561,19 @@ export class SessionManager implements ISessionManager {
         ...(turnContext.length > 0 && !isCompactCommand ? { turnContext: turnContext.join('\n\n') } : {}),
       }
 
-      if (redactTeamReport(userMessage)) {
-        managed.lastSentMessage = message
-        managed.lastSentOptions = options
+      if (reportMessageIds) {
+        const activationHint = activationResend ? message : undefined
+        message = this.getReportCards(managed, reportMessageIds).map(card => {
+          const redacted = this.redactReportCard(managed, card)
+          if (card.isQueued || redacted) {
+            if (card.isQueued) card.timestamp = this.monotonic()
+            card.isQueued = false
+            this.persistSession(managed)
+            this.sendEvent({ type: 'user_message', sessionId, message: card, status: 'processing' }, managed.workspace.id)
+          }
+          return card.content
+        }).join('\n\n')
+        if (activationHint) message += '\n\n' + activationHint
       }
       sendSpan.mark('chat.starting')
       const chatIterator = agent.chat(message, modelInputAttachments.attachments, Object.keys(chatOptions).length > 0 ? chatOptions : undefined)
@@ -8690,6 +8733,11 @@ export class SessionManager implements ISessionManager {
         sendSpan.end()
         return
       }
+      // Setup failed before dispatch. Keep the reports available for the next manual turn.
+      if (reportMessageIds && !this.isDeletedOrDeleting(managed)) {
+        const undelivered = this.getReportCards(managed, reportMessageIds).filter(card => card.isQueued)
+        if (undelivered.length) this.holdQueuedReportCards(managed, undelivered.map(card => card.id))
+      }
       // Check if this is an abort error (expected when interrupted)
       const isAbortError = error instanceof Error && (
         error.name === 'AbortError' ||
@@ -8735,7 +8783,7 @@ export class SessionManager implements ISessionManager {
       // Only handle cleanup for unexpected exits (loop break without complete event)
       // Normal completion returns early after calling onProcessingStopped
       // Errors are handled in catch block
-      if (managed.isProcessing && managed.processingGeneration === myGeneration) {
+      if (managed.isProcessing && managed.processingGeneration === myGeneration && !managed.authRetryInProgress) {
         sessionLog.info('Finally block cleanup - unexpected exit')
         sendSpan.mark('chat.unexpected_exit')
         sendSpan.end()
@@ -8750,7 +8798,8 @@ export class SessionManager implements ISessionManager {
     // delegated, and reports to it wait for the user's next message instead of waking it (#23).
     // An idle lead waiting on its members is stopped too.
     if (managed && !silent && origin === 'user'
-        && (managed.isProcessing || managed.delegation?.status === 'running' || this.hasRunningDelegations(managed.id))) {
+        && (managed.isProcessing || managed.delegation?.status === 'running' || this.hasRunningDelegations(managed.id)
+          || managed.messageQueue.some(entry => entry.reportQueuedAt !== undefined))) {
       managed.stoppedByUser = true
       this.persistSession(managed)
       // Idle but still on its assignment (waiting on members or background work): stop that too.
@@ -8758,6 +8807,7 @@ export class SessionManager implements ISessionManager {
       if (!managed.isProcessing) this.stopDelegatedSession(managed)
       this.stopDelegatedDescendants(managed.id, 'the session that assigned it was stopped')
     }
+    if (managed) this.holdPendingReportQueue(managed)
     if (!managed?.isProcessing) {
       return // Not processing, nothing to cancel
     }
@@ -8867,8 +8917,11 @@ export class SessionManager implements ISessionManager {
       timestamp: this.monotonic(),
     }, workspaceId)
 
+    const retryStopEpoch = managed.stopEpoch
+    const retryGeneration = managed.processingGeneration
     setImmediate(async () => {
       try {
+        if (this.isDeletedOrDeleting(managed) || managed.processingGeneration !== retryGeneration) return
         // 1. Reset summarization client so it picks up fresh credentials
         sessionLog.info(`[auth-retry] Resetting summarization client for session ${sessionId}`)
         resetSummarizationClient()
@@ -8884,7 +8937,20 @@ export class SessionManager implements ISessionManager {
         const retryStoredAttachments = managed.lastSentStoredAttachments
         const retryOptions = managed.lastSentOptions
 
-        if (retryMessage) {
+        const reportIds = managed.lastSentReportIds
+        if (reportIds) {
+          await this.sendInSlot(this.reserveAdmission(sessionId), async endAdmission => {
+            if (this.isDeletedOrDeleting(managed) || managed.processingGeneration !== retryGeneration) return
+            managed.authRetryInProgress = false
+            this.setProcessing(managed, false)
+            if (managed.stopRequested || managed.stopEpoch !== retryStopEpoch || this.reportDeferral(managed)) {
+              this.onProcessingStopped(sessionId, 'interrupted')
+              return
+            }
+            await this.sendAdmittedMessage(endAdmission, sessionId, '[Team updates]', undefined, undefined,
+              undefined, reportIds[0], true, undefined, undefined, reportIds)
+          })
+        } else if (retryMessage) {
           sessionLog.info(`[auth-retry] Retrying message for session ${sessionId}`)
           this.setProcessing(managed, false)
 
@@ -9055,6 +9121,11 @@ export class SessionManager implements ISessionManager {
 
     sessionLog.info(`Processing stopped for session ${sessionId}: ${reason}`)
 
+    const reportActivationHint = managed.reportActivationHint
+    const reportIds = managed.lastSentReportIds
+    const stoppedGeneration = managed.processingGeneration
+    managed.reportActivationHint = undefined
+
     // Backend recovery events precede complete; discard payloads already delivered.
     managed.acceptedSteers?.clear()
 
@@ -9141,6 +9212,15 @@ export class SessionManager implements ISessionManager {
         // Has queued messages - process next
         this.processNextQueuedMessage(sessionId, releaseReplay)
         releaseReplay = undefined
+      } else if (reason === 'complete' && reportActivationHint && reportIds && !managed.isProcessing) {
+        // Source activation finished this report turn. Rebuild from its cards in a fresh slot.
+        void this.sendInSlot(this.reserveAdmission(sessionId), async endAdmission => {
+          if (this.isDeletedOrDeleting(managed) || managed.isProcessing || managed.messageQueue.length
+            || managed.processingGeneration !== stoppedGeneration || this.reportDeferral(managed)) return
+          managed.pendingActivationResend = reportActivationHint
+          await this.sendAdmittedMessage(endAdmission, sessionId, reportActivationHint, undefined, undefined,
+            undefined, reportIds[0], undefined, undefined, undefined, reportIds)
+        }).catch(error => sessionLog.error(`Report activation retry failed for ${sessionId}:`, error))
       } else if (managed.isProcessing) {
         // A turn started while the steps above ran (a message sent when none was queued, or this
         // turn's end reported twice): the session isn't done, and that turn's own end completes it.
@@ -9235,6 +9315,16 @@ export class SessionManager implements ISessionManager {
           releaseReplay()
           return
         }
+        const reportAt = managed.messageQueue[0]?.reportQueuedAt
+        const delay = reportAt === undefined ? 0 : reportAt + SessionManager.REPORT_BATCH_WINDOW_MS - Date.now()
+        if (delay > 0 && !this.reportDeferral(managed)) {
+          // Wake-up only. Reports are stored in the queue and replay claims its own slot.
+          managed.reportReplayTimer ??= setTimeout(() => {
+            managed.reportReplayTimer = undefined
+            if (this.sessions.get(sessionId) === managed) this.processNextQueuedMessage(sessionId)
+          }, delay).unref()
+          return
+        }
         next = this.takeQueuedTurn(managed)
         await this.sendAdmittedMessage(
           () => {
@@ -9248,6 +9338,7 @@ export class SessionManager implements ISessionManager {
           next.storedAttachments,
           next.options,
           next.messageId,
+          ...(next.reportMessageIds ? [undefined, undefined, undefined, next.reportMessageIds] as const : [] as const),
         )
       }).catch(err => {
         sessionLog.error('replay failed', {
@@ -9288,17 +9379,29 @@ export class SessionManager implements ISessionManager {
     const first = managed.messageQueue.shift()!
     // Mid-turn messages: entries judged to continue this one are replayed with it as one turn.
     const merged: typeof managed.messageQueue = []
-    let last: object = first
-    while (managed.messageQueue[0]?.mergeWith === last) {
-      last = managed.messageQueue.shift()!
-      merged.push(last as typeof first)
-    }
-    const next = merged.length > 0
-      ? { ...first, message: [first, ...merged].map(entry => entry.message).join('\n\n') }
-      : first
-    if (merged.length > 0 && first.messageId) {
-      const ids = [first, ...merged].map(entry => entry.messageId).filter((id): id is string => !!id)
-      ;(managed.replayMergedIds ??= new Map()).set(first.messageId, ids)
+    let next = first
+    if (first.reportQueuedAt !== undefined) {
+      const cutoff = first.reportQueuedAt + SessionManager.REPORT_BATCH_WINDOW_MS
+      while (merged.length + 1 < SessionManager.MAX_REPORT_BATCH) {
+        const candidate = managed.messageQueue[0]
+        if (candidate?.reportQueuedAt === undefined || candidate.reportQueuedAt > cutoff) break
+        merged.push(managed.messageQueue.shift()!)
+      }
+      next = { message: '[Team updates]', messageId: first.messageId,
+        reportMessageIds: [first, ...merged].map(entry => entry.messageId!) }
+    } else {
+      let last: object = first
+      while (managed.messageQueue[0]?.mergeWith === last) {
+        const continuation = managed.messageQueue.shift()!
+        merged.push(continuation)
+        last = continuation
+      }
+      if (merged.length && first.messageId) {
+        const entries = [first, ...merged]
+        next = { ...first, message: entries.map(entry => entry.message).join('\n\n') }
+        const ids = entries.map(entry => entry.messageId).filter((id): id is string => !!id)
+        ;(managed.replayMergedIds ??= new Map()).set(first.messageId, ids)
+      }
     }
     sessionLog.info('replay queued', {
       sessionId,
@@ -9308,6 +9411,8 @@ export class SessionManager implements ISessionManager {
     })
 
     // Update UI: queued → processing (merged continuations are delivered in the same turn)
+    // Report cards stay queued on disk through backend setup, until dispatch.
+    if (next.reportMessageIds) return next
     for (const entry of [first, ...merged]) {
       if (!entry.messageId) continue
       const existingMessage = managed.messages.find(m => m.id === entry.messageId)
@@ -10211,7 +10316,15 @@ export class SessionManager implements ISessionManager {
           ? this.sessions.get(session.parentSessionId) : undefined
         return parent && !parent.isPrivate ? [parent] : []
       }))
-      for (const parent of reportParents) this.redactDeferredTeamReports(parent)
+      for (const parent of reportParents) {
+        this.redactDeferredTeamReports(parent)
+        const retryIds = new Set(parent.lastSentReportIds)
+        let redacted = false
+        for (const card of parent.messages) {
+          if ((card.isQueued || retryIds.has(card.id)) && this.redactReportCard(parent, card)) redacted = true
+        }
+        if (redacted) this.persistSession(parent)
+      }
       const written = await mapWithConcurrency(changed, PROJECT_MOVE_WRITE_CONCURRENCY, async (session) => {
         await sessionPersistenceQueue.patchHeader(session.workspace.rootPath, session.id, () => ({
           isPrivate: session.isPrivate,
@@ -10229,6 +10342,7 @@ export class SessionManager implements ISessionManager {
         this.sendEvent({ type: 'session_metadata_changed', sessionId: session.id, changes: { isPrivate } }, session.workspace.id)
         return true
       })
+      await Promise.all([...reportParents].map(parent => this.flushSession(parent.id)))
       if (written.includes(false)) throw new Error('Could not persist privacy for the whole session family. Retry the move.')
     } finally {
       for (const session of changed) {
@@ -11026,8 +11140,50 @@ export class SessionManager implements ISessionManager {
     return null
   }
 
+  private getReportCards(parent: ManagedSession, ids: string[]): Message[] {
+    return ids.map(id => {
+      const card = parent.messages.find(message => message.id === id)
+      if (!card?.teamReport || card.role !== 'user') throw new Error('Queued team report card is missing')
+      return card
+    })
+  }
+
+  private redactReportCard(parent: ManagedSession, card: Message): boolean {
+    const report = card.teamReport
+    if (!report || parent.isPrivate || this.getSessionPrivacy(report.fromSessionId)?.isPrivate === false) return false
+    const stub = privateDelegationReportHeader(report.fromSessionId, report.outcome)
+    if (card.content.split('\n', 1)[0] === stub && report.profileName === PRIVATE_DELEGATION_NAME
+      && !report.role && !report.teamName) return false
+    card.content = buildPrivateDelegationReport(report.fromSessionId, report.outcome)
+    card.teamReport = { ...report, profileName: PRIVATE_DELEGATION_NAME, role: '', teamName: '' }
+    return true
+  }
+
+  private holdPendingReportQueue(parent: ManagedSession): void {
+    const reports = parent.messageQueue.filter(entry => entry.reportQueuedAt !== undefined)
+    if (!reports.length) return
+    this.holdQueuedReportCards(parent, reports.map(entry => entry.messageId!))
+    parent.messageQueue = parent.messageQueue.filter(entry => entry.reportQueuedAt === undefined)
+  }
+
+  /** Keep admitted transcript cards and carry their bodies into the next manual turn. */
+  private holdQueuedReportCards(parent: ManagedSession, ids: string[]): void {
+    const cards = this.getReportCards(parent, ids)
+    for (const card of cards) this.redactReportCard(parent, card)
+    this.writeDeferredTeamReports(parent, [...new Set([...this.readDeferredTeamReports(parent), ...cards.map(card => card.content)])]
+      .slice(-SessionManager.MAX_DEFERRED_TEAM_REPORTS))
+    for (const card of cards) {
+      card.isQueued = false
+      this.sendEvent({ type: 'user_message', sessionId: parent.id, message: card, status: 'accepted' }, parent.workspace.id)
+    }
+    this.persistSession(parent)
+  }
+
   /** Most deferred reports kept per session (the oldest go first). */
   private static readonly MAX_DEFERRED_TEAM_REPORTS = 20
+  // Match consecutive arrivals against the first report, even while the parent is busy.
+  private static readonly REPORT_BATCH_WINDOW_MS = 1500
+  private static readonly MAX_REPORT_BATCH = 10
 
   /**
    * Record a team report or notice on `session` without starting a turn: a short line in its
@@ -12752,11 +12908,12 @@ export class SessionManager implements ISessionManager {
         // longer fires its own auto_retry (see processor.ts).
         sessionLog.info(`Source "${event.sourceSlug}" activated for session ${sessionId}, scheduling auto-retry`)
 
+        const reportIds = managed?.lastSentReportIds
         this.sendEvent({
           type: 'source_activated',
           sessionId,
           sourceSlug: event.sourceSlug,
-          originalMessage: event.originalMessage,
+          originalMessage: reportIds ? undefined : event.originalMessage,
         }, workspaceId)
 
         if (!managed) break
@@ -12767,10 +12924,15 @@ export class SessionManager implements ISessionManager {
         // persisted user message so an activation that ended the turn still
         // continues; skip only when there is genuinely nothing to resend (preserves
         // the "no bogus empty resend" intent). See bugfix/session-continuation.
+        if (reportIds) {
+          managed.reportActivationHint = `[${event.sourceSlug} activated]`
+          break
+        }
+
         const capturedMessage = event.originalMessage ?? ''
         const resendMessage = capturedMessage.trim()
           ? capturedMessage
-          : lastUserMessageContent(managed.messages)
+          : lastUserMessageContent(managed.messages.filter(card => !card.teamReport))
         if (!resendMessage.trim()) {
           sessionLog.warn(`Source "${event.sourceSlug}" activated for session ${sessionId}, but no message to resend (empty capture, no prior user message); skipping auto-retry`)
           break

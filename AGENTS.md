@@ -92,6 +92,12 @@ mocks don't leak into other files; `bun run test` handles that. Run them individ
   (`mkdtempSync(join(tmpdir(), ...))`) and keep paths generic.
 - Never log, print or commit real tokens, credentials or `.env` contents.
 
+## Delegation reports
+
+The parent session's durable queue batches consecutive team reports into one turn. Each report
+keeps its own transcript card and ID. Model dispatch and retries rebuild the input from those
+cards and check each source's privacy again.
+
 ## Renderer layouts
 
 - Compact Web UI orchestrator chat (below 64rem) uses the project header as its top bar.

@@ -20,6 +20,11 @@ type Internals = {
   buildTeamsFns(session: Managed): TeamsCapability
   takeDeferredTeamReports(session: Managed, retry?: boolean): string | null
   persistSession(session: Managed): void
+  setUpTurnAgent: () => Promise<unknown>
+  takeQueuedTurn(session: Managed): Managed['messageQueue'][number]
+  onProcessingStopped(id: string, reason: 'complete'): Promise<void>
+  attemptAuthRetry(id: string, session: Managed, workspaceId: string): boolean
+  processEvent(session: Managed, event: { type: 'source_activated'; sourceSlug: string; originalMessage: string }): Promise<void>
 }
 
 const title = 'Fixture restricted title'
@@ -158,6 +163,185 @@ describe('Private delegation reports', () => {
     expect(runtime.recoverReportText).not.toHaveBeenCalled()
     expectStub(capture.mock.calls[0]![1])
     expect(member.delegation.reportPending).toBeUndefined()
+  })
+
+  function secondMember() {
+    const second = createManagedSession({ id: 'second', name: 'Second fixture', parentSessionId: chief.id },
+      chief.workspace, { messagesLoaded: true })
+    second.team = member.team
+    second.delegation = { ...member.delegation!, status: 'running' }
+    runtime.sessions.set(second.id, second)
+    return second
+  }
+
+  async function finishSecond(second: Managed) {
+    expect(runtime.finishDelegation(second, 'delivered', 'Second result')).toBe(true)
+    await runtime.reportChains.get(second.id)
+  }
+
+  function captureChats(onChat?: (number: number) => Promise<void>) {
+    const prompts: string[] = []
+    runtime.setUpTurnAgent = async () => ({
+      getSessionId: () => undefined,
+      getModel: () => 'fixture-model',
+      async *chat(prompt: string) {
+        prompts.push(prompt)
+        await onChat?.(prompts.length)
+        yield { type: 'complete' }
+      },
+    })
+    return prompts
+  }
+
+  async function waitFor(condition: () => boolean) {
+    const deadline = performance.now() + 3500
+    while (!condition() && performance.now() < deadline) await Bun.sleep(10)
+    expect(condition()).toBe(true)
+  }
+
+  it('batches reports to an idle parent before later ordinary messages and keeps each card', async () => {
+    const second = secondMember()
+    const fromUser: Array<boolean | undefined> = []
+    const prompts = captureChats(async () => { fromUser.push(chief.turnFromUser) })
+    await finish()
+    await finishSecond(second)
+    const ids = chief.messages.map(card => card.id)
+    expect(chief.messages.every(card => card.isQueued)).toBe(true)
+    expect(prompts).toEqual([])
+    await manager.sendMessage(chief.id, '/compact')
+    await waitFor(() => prompts.length === 2 && !chief.isProcessing)
+    expect(prompts[0]).toContain(detail)
+    expect(prompts[0]).toContain('Second result')
+    expect(prompts[1]).toBe('/compact')
+    expect(fromUser).toEqual([false, true])
+    expect(chief.messages.filter(card => card.teamReport).map(card => card.id)).toEqual(ids)
+    expect([member.delegation?.rounds, second.delegation?.rounds]).toEqual([1, 1])
+  })
+
+  it('batches reports accumulated on a busy parent and redacts the second card during setup', async () => {
+    chief.isProcessing = true
+    const second = secondMember()
+    const prompts = captureChats()
+    const setup = runtime.setUpTurnAgent
+    runtime.setUpTurnAgent = async () => {
+      await manager.setSessionPrivate(second.id, true)
+      return setup()
+    }
+    await finish()
+    await finishSecond(second)
+    expect(prompts).toEqual([])
+    await runtime.onProcessingStopped(chief.id, 'complete')
+    await waitFor(() => prompts.length === 1 && !chief.isProcessing)
+    expect(prompts[0]).toContain(detail)
+    expect(prompts[0]).toContain('Private delegation (session second)')
+    expect(prompts[0]).not.toContain('Second result')
+    expect(chief.messages[1]!.content).not.toContain('Second result')
+  })
+
+  it('uses the same individual cards on auth retry and rechecks privacy', async () => {
+    const second = secondMember()
+    const prompts = captureChats(async n => {
+      if (n !== 1) return
+      await manager.setSessionPrivate(second.id, true)
+      await manager.sendMessage(chief.id, '/compact')
+      expect(runtime.attemptAuthRetry(chief.id, chief, chief.workspace.id)).toBe(true)
+    })
+    await finish()
+    await finishSecond(second)
+    const ids = chief.messages.map(card => card.id)
+    await waitFor(() => prompts.length === 3 && !chief.isProcessing)
+    expect(prompts[2]).toBe('/compact')
+    expect(prompts[0]).toContain('Second result')
+    expect(prompts[1]).toContain(detail)
+    expect(prompts[1]).toContain('Private delegation (session second)')
+    expect(prompts[1]).not.toContain('Second result')
+    expect(chief.messages.filter(card => card.teamReport).map(card => card.id)).toEqual(ids)
+  })
+
+  it('caps the batch size and measures the window from its first report', () => {
+    const firstArrival = Date.now() - 5000
+    chief.messageQueue = Array.from({ length: 11 }, (_, index) => ({
+      message: 'unused queue body',
+      messageId: `report-${index}`,
+      reportQueuedAt: firstArrival + index * 100,
+    }))
+    chief.messageQueue.push(
+      { message: 'unused queue body', messageId: 'report-later', reportQueuedAt: firstArrival + 2501 },
+      { message: 'unused queue body', messageId: 'report-latest', reportQueuedAt: firstArrival + 2600 },
+    )
+    expect(runtime.takeQueuedTurn(chief).reportMessageIds).toHaveLength(10)
+    expect(runtime.takeQueuedTurn(chief).reportMessageIds).toEqual(['report-10'])
+    expect(runtime.takeQueuedTurn(chief).reportMessageIds).toEqual(['report-later', 'report-latest'])
+  })
+
+  it('keeps a regular message between reports in FIFO order', async () => {
+    chief.isProcessing = true
+    const second = secondMember()
+    const prompts = captureChats()
+    await finish()
+    await manager.sendMessage(chief.id, '/compact')
+    await finishSecond(second)
+    await runtime.onProcessingStopped(chief.id, 'complete')
+    await waitFor(() => prompts.length === 3 && !chief.isProcessing)
+    expect(prompts[0]).toContain(detail)
+    expect(prompts[0]).not.toContain('Second result')
+    expect(prompts[1]).toBe('/compact')
+    expect(prompts[2]).toContain('Second result')
+  })
+
+  it('rebuilds the report prompt after source activation without resending the captured body', async () => {
+    const second = secondMember()
+    const prompts = captureChats(async n => {
+      if (n !== 1) return
+      await runtime.processEvent(chief, { type: 'source_activated', sourceSlug: 'fixture', originalMessage: prompts[0]! })
+      await manager.setSessionPrivate(second.id, true)
+    })
+    await finish()
+    await finishSecond(second)
+    const ids = chief.messages.map(card => card.id)
+    await waitFor(() => prompts.length === 2 && !chief.isProcessing)
+    expect(prompts[1]).toContain('[fixture activated]')
+    expect(prompts[1]).toContain('Private delegation (session second)')
+    expect(prompts[1]).not.toContain('Second result')
+    expect(chief.messages.filter(card => card.teamReport).map(card => card.id)).toEqual(ids)
+  })
+
+  it('restores a persisted busy queue and deduplicates the child’s pending report', async () => {
+    chief.isProcessing = true
+    const second = secondMember()
+    await finish()
+    await finishSecond(second)
+    const ids = chief.messages.map(card => card.id)
+    await manager.flushAllSessions()
+    manager = new SessionManager()
+    manager.setEventSink(() => {})
+    runtime = manager as unknown as Internals
+    chief = createManagedSession({ id: chief.id, name: chief.name }, chief.workspace, { messagesLoaded: false })
+    runtime.sessions.set(chief.id, chief)
+    runtime.sessions.set(member.id, member)
+    runtime.sessions.set(second.id, second)
+    member.delegation!.reportPending = true
+    const prompts = captureChats()
+    await runtime.deliverReportNow(member)
+    await waitFor(() => prompts.length === 1 && !chief.isProcessing)
+    expect(member.delegation?.reportPending).toBeUndefined()
+    expect(prompts[0]).toContain(detail)
+    expect(prompts[0]).toContain('Second result')
+    expect(chief.messages.filter(card => card.teamReport).map(card => card.id)).toEqual(ids)
+  })
+
+  it.each(['stop', 'archive'])('defers admitted reports on %s and keeps their cards', async action => {
+    const prompts = captureChats()
+    const second = secondMember()
+    await finish()
+    await finishSecond(second)
+    const ids = chief.messages.map(card => card.id)
+    if (action === 'stop') await manager.cancelProcessing(chief.id)
+    else chief.isArchived = true
+    await waitFor(() => chief.messageQueue.length === 0 && chief.messages.every(card => !card.isQueued))
+    expect(prompts).toEqual([])
+    expect(chief.messages.map(card => card.id)).toEqual(ids)
+    expect(runtime.takeDeferredTeamReports(chief)).toContain('Second result')
   })
 
   it('shows status only through both the host and check_delegations formatter', async () => {
