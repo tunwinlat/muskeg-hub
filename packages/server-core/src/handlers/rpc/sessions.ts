@@ -105,7 +105,7 @@ async function scanSessionDirectory(dirPath: string, rootPath = dirPath): Promis
       if (children.length > 0) {
         files.push({
           name: entry.name,
-          relativePath: relative(rootPath, fullPath),
+          relativePath: relative(rootPath, fullPath).split(sep).join('/'),
           path: fullPath,
           type: 'directory',
           children,
@@ -115,7 +115,7 @@ async function scanSessionDirectory(dirPath: string, rootPath = dirPath): Promis
       const stats = await stat(fullPath)
       files.push({
         name: entry.name,
-        relativePath: relative(rootPath, fullPath),
+        relativePath: relative(rootPath, fullPath).split(sep).join('/'),
         path: fullPath,
         type: 'file',
         size: stats.size,
@@ -678,7 +678,7 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
     const workspaceId = ctx.workspaceId ?? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
     if (!session || !workspaceId || session.workspaceId !== workspaceId) throw missing()
     guardSession(ctx, sessionId)
-    if (typeof relativePath !== 'string' || !relativePath || isAbsolute(relativePath) || relativePath.split(/[\/]/).some(part => !part || part === '.' || part === '..' || part.startsWith('.') || part === 'session.jsonl')) throw missing()
+    if (typeof relativePath !== 'string' || !relativePath || isAbsolute(relativePath) || relativePath.includes('\\') || /^[a-zA-Z]:/.test(relativePath) || relativePath.split(/[\\/]/).some(part => !part || part === '.' || part === '..' || part.startsWith('.') || part === 'session.jsonl')) throw missing()
     const sessionPath = sessionManager.getSessionPath(sessionId)
     if (!sessionPath) throw missing()
     try {
