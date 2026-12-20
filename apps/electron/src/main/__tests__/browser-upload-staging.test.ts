@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
 import {
-  existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync,
+  existsSync, truncateSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync,
   symlinkSync, writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -122,6 +122,24 @@ describe('stageUploadFiles', () => {
 
   it('reports a missing file by name', async () => {
     await expect(stageUploadFiles([join(project, 'gone.txt')], [project], staging)).rejects.toThrow('File not found')
+    nothingLeft()
+  })
+
+  it('rejects oversized files and cleans partial copies', async () => {
+    const path = join(project, 'large.bin')
+    writeFileSync(path, '')
+    truncateSync(path, 100 * 1024 * 1024 + 1)
+    await expect(stageUploadFiles([path], [project], staging)).rejects.toThrow('Upload size limit exceeded')
+    nothingLeft()
+  })
+
+  it('notifies the owner when copies expire', async () => {
+    let notifications = 0
+    await stageUploadFiles([join(project, 'report.txt')], [project], staging, {
+      ttlMs: 20, onDispose: () => { notifications++ },
+    })
+    await new Promise(resolve => setTimeout(resolve, 200))
+    expect(notifications).toBe(1)
     nothingLeft()
   })
 

@@ -325,7 +325,7 @@ interface BrowserInstance {
   networkLogs: BrowserNetworkEntry[]
   downloads: BrowserDownloadEntry[]
   /** Private copies of files the agent uploaded; deleted when the instance is destroyed. */
-  stagedUploads: StagedUpload[]
+  stagedUploads: Set<StagedUpload>
   lastLaunchToken: string | null
   /** Background throttling is off: the hidden page keeps painting (agent control, or a capture). */
   rendersWhileHidden: boolean
@@ -668,7 +668,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       consoleLogs: [],
       networkLogs: [],
       downloads: [],
-      stagedUploads: [],
+      stagedUploads: new Set(),
       lastLaunchToken: null,
       pageWebContentsId: pageView.webContents.id,
       rendersWhileHidden: false,
@@ -1954,10 +1954,17 @@ export class BrowserPaneManager implements IBrowserPaneManager {
 
     // Chromium opens an upload by path when the page submits. Never hand it the agent's path:
     // copy the verified bytes into a private folder and upload the copy (browser-upload-staging.ts).
-    const staged = await stageUploadFiles(filePaths, getWorkspaceAllowedDirs(this.resolveLaunchWorkspaceId()), app.getPath('temp'))
+    let staged: StagedUpload | undefined
+    staged = await stageUploadFiles(filePaths, getWorkspaceAllowedDirs(this.resolveLaunchWorkspaceId()), app.getPath('temp'), {
+      onDispose: () => { if (staged) instance.stagedUploads.delete(staged) },
+    })
+    if (instance.window.isDestroyed()) {
+      await staged.dispose()
+      throw new Error('Browser window closed during upload')
+    }
     // The page reads the file when it submits, which can be long after this call returns, so the
     // copies stay until the window closes (or the staging time limit passes).
-    instance.stagedUploads.push(staged)
+    instance.stagedUploads.add(staged)
     try {
       return await instance.cdp.setFileInputFiles(ref, staged.paths)
     } catch (error) {
@@ -2474,7 +2481,8 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     this.runCleanupStep(instance.id, 'updateNativeOverlayState', () => this.updateNativeOverlayState(instance))
     this.runCleanupStep(instance.id, 'cdp.detach', () => instance.cdp.detach())
     this.runCleanupStep(instance.id, 'stagedUploads', () => {
-      for (const staged of instance.stagedUploads.splice(0)) void staged.dispose().catch(() => {})
+      for (const staged of instance.stagedUploads) void staged.dispose().catch(() => {})
+      instance.stagedUploads.clear()
     })
     this.instances.delete(instance.id)
     this.removedCallback?.(instance.id)

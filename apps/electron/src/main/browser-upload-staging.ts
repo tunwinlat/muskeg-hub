@@ -5,8 +5,8 @@
  * the agent that asked for the upload can often write into the folders it named. So the browser is
  * never handed the agent's path. Each file is read through the verified handle
  * (`withValidatedFile`: protected-path rules, symlink and hardlink checks, no path lookup between
- * the check and the bytes) and copied into a fresh private folder the agent cannot write to. The
- * browser gets the copy.
+ * the check and the bytes) and copied into a fresh private folder. The browser gets the copy.
+ * File modes alone do not prevent an agent running as the same user from modifying the copy.
  *
  * This module has no Electron imports so it can be tested on its own.
  */
@@ -14,10 +14,14 @@ import { createWriteStream, rmSync } from 'node:fs'
 import { chmod, mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
+import { Transform } from 'node:stream'
 import { withValidatedFile } from '@craft-agent/server-core/handlers'
 
 /** How long a staged copy lives when nothing disposes it first. */
 export const STAGED_UPLOAD_TTL_MS = 30 * 60_000
+export const STAGED_UPLOAD_FILE_LIMIT = 100 * 1024 * 1024
+export const STAGED_UPLOAD_TOTAL_LIMIT = 250 * 1024 * 1024
+export const STAGED_UPLOAD_COUNT_LIMIT = 100
 
 export interface StagedUpload {
   /** The private copies, in the order requested. */
@@ -31,6 +35,8 @@ export interface StageOptions {
   authorize?: (path: string) => Promise<void>
   /** Delete the copies after this long if nothing disposed them (default 30 minutes). */
   ttlMs?: number
+  /** Called when copies are disposed, including expiry. */
+  onDispose?: () => void
 }
 
 // Copies still on disk, removed synchronously if the process exits before a dispose.
@@ -63,6 +69,7 @@ export async function stageUploadFiles(
   tempRoot: string,
   options: StageOptions = {},
 ): Promise<StagedUpload> {
+  if (requested.length > STAGED_UPLOAD_COUNT_LIMIT) throw new Error('Too many upload files')
   installExitHook()
   const root = await mkdtemp(join(tempRoot, 'muskeg-upload-'))
   live.add(root)
@@ -72,12 +79,17 @@ export async function stageUploadFiles(
     if (disposed) return
     disposed = true
     if (timer) clearTimeout(timer)
-    live.delete(root)
-    await rm(root, { recursive: true, force: true })
+    try {
+      await rm(root, { recursive: true, force: true })
+      live.delete(root)
+    } finally {
+      options.onDispose?.()
+    }
   }
   try {
     await chmod(root, 0o700) // mkdtemp already does this on POSIX; be explicit
     const paths: string[] = []
+    let total = 0
     for (const [index, path] of requested.entries()) {
       // One folder per file, so two files with the same name do not collide
       const folder = join(root, String(index))
@@ -85,8 +97,19 @@ export async function stageUploadFiles(
       const copy = join(folder, uploadName(path))
       try {
         await withValidatedFile(path, allowedDirs, async ({ handle }) => {
+          let fileBytes = 0
+          const limit = new Transform({
+            transform(chunk: Buffer, _encoding, callback) {
+              fileBytes += chunk.length
+              total += chunk.length
+              if (fileBytes > STAGED_UPLOAD_FILE_LIMIT || total > STAGED_UPLOAD_TOTAL_LIMIT) {
+                callback(new Error('Upload size limit exceeded'))
+              } else callback(null, chunk)
+            },
+          })
           await pipeline(
             handle.createReadStream({ start: 0, autoClose: false }),
+            limit,
             createWriteStream(copy, { flags: 'wx', mode: 0o600 }),
           )
         }, options.authorize)
