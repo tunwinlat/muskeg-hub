@@ -26,7 +26,7 @@ interface Scenario {
   host: '127.0.0.1' | 'server.test' | '10.255.255.1'
   /** Host name the proxy is reached by (the resolver's answer). */
   proxyHost: string
-  /** What the proxy does with CONNECT: tunnel, refuse with 403, or answer 101 instead of tunnelling. */
+  /** What the proxy does with CONNECT: tunnel, refuse with 403/407, or answer 101 instead of tunnelling. */
   proxyMode: 'tunnel' | 'deny' | 'fake101' | 'auth'
   /** Trust the test CA in Node's own verification. */
   trustCa: boolean
@@ -118,24 +118,34 @@ async function main() {
   const socksPort = (socksServer.address() as AddressInfo).port
   const socks4Server = createNetServer((client) => {
     client.on('error', () => client.destroy())
-    client.once('data', (req: Buffer) => {
-      if (req.length < 9 || req[0] !== 4 || req[1] !== 1) { client.destroy(); return }
+    let req = Buffer.alloc(0)
+    const onHandshake = (chunk: Buffer) => {
+      req = Buffer.concat([req, chunk])
+      if (req.length > 4096) { client.destroy(); return }
+      if (req.length < 8) return
+      if (req[0] !== 4 || req[1] !== 1) { client.destroy(); return }
       const port = req.readUInt16BE(2)
       const address = [...req.subarray(4, 8)].join('.')
       const userEnd = req.indexOf(0, 8)
-      if (userEnd < 0) { client.destroy(); return }
-      const nameEnd = req.indexOf(0, userEnd + 1)
-      const host = address.startsWith('0.0.0.') && address !== '0.0.0.0'
-        ? req.subarray(userEnd + 1, nameEnd < 0 ? undefined : nameEnd).toString()
-        : address
+      if (userEnd < 0) return
+      const isSocks4a = address.startsWith('0.0.0.') && address !== '0.0.0.0'
+      const nameEnd = isSocks4a ? req.indexOf(0, userEnd + 1) : userEnd
+      if (nameEnd < 0) return
+      const host = isSocks4a ? req.subarray(userEnd + 1, nameEnd).toString() : address
       proxyConnects.push(`${host}:${port}`)
       if (port !== serverPort || (host !== 'server.test' && host !== '10.255.255.1')) { client.destroy(); return }
+      client.pause()
+      client.off('data', onHandshake)
+      const remaining = req.subarray(nameEnd + 1)
       const upstream = netConnect(port, '127.0.0.1', () => {
         client.write(Buffer.from([0, 90, 0, 0, 0, 0, 0, 0]))
+        upstream.write(remaining)
         upstream.pipe(client); client.pipe(upstream)
+        client.resume()
       })
       upstream.on('error', () => client.destroy())
-    })
+    }
+    client.on('data', onHandshake)
   })
   await new Promise<void>((resolve) => socks4Server.listen(0, '127.0.0.1', resolve))
   const socks4Port = (socks4Server.address() as AddressInfo).port
