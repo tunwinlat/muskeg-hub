@@ -233,6 +233,7 @@ export const CHANNEL_MAP = {
 
   // Session Info Panel
   getSessionFiles: invoke(RPC_CHANNELS.sessions.GET_FILES),
+  readSessionFilePreview: invoke(RPC_CHANNELS.sessions.READ_FILE_PREVIEW),
   getSessionNotes: invoke(RPC_CHANNELS.sessions.GET_NOTES),
   setSessionNotes: invoke(RPC_CHANNELS.sessions.SET_NOTES),
   watchSessionFiles: invoke(RPC_CHANNELS.sessions.WATCH_FILES),
