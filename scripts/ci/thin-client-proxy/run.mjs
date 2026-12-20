@@ -1,4 +1,7 @@
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { createServer } from 'node:http'
+import { createInterface } from 'node:readline'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -39,7 +42,6 @@ try {
   }
   const env = {
     ...process.env,
-    THIN_CLIENT_NATIVE_HELPER: nativeMac ? nativeHelper : '',
     CRAFT_CONFIG_DIR: join(dir, 'config'),
     CRAFT_IS_PACKAGED: 'true',
     NODE_EXTRA_CA_CERTS: cert,
@@ -49,12 +51,72 @@ try {
       delete env[key]
     }
   }
-  const child = spawnSync(electron, [
-    '--disable-background-networking', bundle, dir,
-    fileURLToPath(new URL('./socks.py', import.meta.url)),
-  ], { env, stdio: 'inherit', timeout: 150_000 })
-  if (child.error) throw child.error
-  process.exitCode = child.status ?? 1
+  let pac
+  let writer
+  let restored
+  let nativeFetches = 0
+  let controlFetches = 0
+  try {
+    if (nativeMac) {
+      // Allocate an unused loopback port for the Electron fixture proxy.
+      const reservation = createServer()
+      reservation.listen(0, '127.0.0.1')
+      await once(reservation, 'listening')
+      const proxyPort = reservation.address().port
+      await new Promise((resolve, reject) => {
+        reservation.close(error => error ? reject(error) : resolve())
+      })
+
+      pac = createServer((req, res) => {
+        if (req.url === '/native.pac') nativeFetches++
+        else if (req.url === '/control.pac') controlFetches++
+        else {
+          res.writeHead(404).end()
+          return
+        }
+        res.setHeader('Content-Type', 'application/x-ns-proxy-autoconfig')
+        res.setHeader('Cache-Control', 'no-store')
+        res.end("function FindProxyForURL(url, host) { return host === 'server.test' ? 'PROXY 127.0.0.1:" + proxyPort + "' : 'DIRECT'; }")
+      })
+      pac.listen(0, '127.0.0.1')
+      await once(pac, 'listening')
+      const pacUrl = 'http://127.0.0.1:' + pac.address().port + '/native.pac'
+      writer = spawn('sudo', ['-n', nativeHelper, pacUrl], { stdio: ['pipe', 'pipe', 'inherit'] })
+      restored = once(writer, 'exit')
+      restored.catch(() => {})
+      writer.stdin.on('error', () => {}) // The helper may already have failed and closed its pipe.
+      const lines = createInterface({ input: writer.stdout })
+      const result = await Promise.race([
+        once(lines, 'line').then(([line]) => line),
+        restored.then(() => null),
+      ])
+      if (result !== 'ready') throw new Error('Native helper did not confirm the volatile fixture')
+      execFileSync(nativeHelper, ['--check', pacUrl], { stdio: 'inherit', timeout: 5_000 })
+      env.THIN_CLIENT_NATIVE_PAC_URL = pacUrl
+      env.THIN_CLIENT_NATIVE_PROXY_PORT = String(proxyPort)
+      console.log('Native fixture confirmed before Electron launch')
+    }
+
+    const child = spawn(electron, [
+      '--disable-background-networking', bundle, dir,
+      fileURLToPath(new URL('./socks.py', import.meta.url)),
+    ], { env, stdio: 'inherit' })
+    const timer = setTimeout(() => child.kill('SIGKILL'), nativeMac ? 50_000 : 150_000)
+    try {
+      const [code] = await once(child, 'exit')
+      process.exitCode = code ?? 1
+    } finally {
+      clearTimeout(timer)
+    }
+  } finally {
+    pac?.close()
+    if (writer) {
+      console.log('Fixture PAC requests, native: ' + nativeFetches + ', injected control: ' + controlFetches)
+      writer.stdin.end()
+      const [code] = await restored
+      if (code !== 0) throw new Error('Native helper failed or did not verify restoration')
+    }
+  }
 } finally {
   rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
 }

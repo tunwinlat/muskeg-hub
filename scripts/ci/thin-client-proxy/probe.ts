@@ -6,6 +6,7 @@ import { createServer, type Server } from 'node:http'
 import { createServer as createHttpsServer } from 'node:https'
 import { connect, type AddressInfo } from 'node:net'
 import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { createInterface } from 'node:readline'
 import { app, session, type ProxyConfig } from 'electron'
 import { HttpsProxyAgent } from 'https-proxy-agent'
@@ -18,8 +19,8 @@ const profile = join(dir, 'profile')
 mkdirSync(profile)
 app.setPath('userData', profile)
 
-async function listen(server: Server): Promise<number> {
-  server.listen(0, '127.0.0.1')
+async function listen(server: Server, port = 0): Promise<number> {
+  server.listen(port, '127.0.0.1')
   await once(server, 'listening')
   return (server.address() as AddressInfo).port
 }
@@ -97,7 +98,9 @@ async function main(): Promise<void> {
     upstream.on('error', () => client.destroy())
     client.on('close', () => upstream.destroy())
   })
-  const httpAddress = `127.0.0.1:${await listen(httpProxy)}`
+  const nativePac = process.env.THIN_CLIENT_NATIVE_PAC_URL
+  const proxyPort = nativePac ? Number(process.env.THIN_CLIENT_NATIVE_PROXY_PORT) : 0
+  const httpAddress = `127.0.0.1:${await listen(httpProxy, proxyPort)}`
 
   const probe = async (route: string, targetUrl = url) => {
     assert.equal(await chromium.resolveProxy(targetUrl), route)
@@ -106,44 +109,41 @@ async function main(): Promise<void> {
     assert.equal(tokens, before + 1)
   }
 
-  const nativeHelper = process.env.THIN_CLIENT_NATIVE_HELPER
-  if (nativeHelper) {
-    // Route only the synthetic host so the runner's unrelated requests stay direct.
-    const pac = createServer((_req, res) => {
-      res.setHeader('Content-Type', 'application/x-ns-proxy-autoconfig')
-      res.end(`function FindProxyForURL(url, host) { return host === 'server.test' ? "PROXY ${httpAddress}" : 'DIRECT'; }`)
-    })
-    const pacUrl = `http://127.0.0.1:${await listen(pac)}/native.pac`
-    const writer = spawn('sudo', ['-n', nativeHelper, pacUrl], {
-      stdio: ['pipe', 'pipe', 'inherit'],
-    })
-    const exited = once(writer, 'exit')
-    const lines = createInterface({ input: writer.stdout })
-    try {
-      const ready = await Promise.race([
-        once(lines, 'line').then(([line]) => line),
-        exited.then(() => null),
-      ])
-      assert.equal(ready, 'ready', 'Native SCDynamicStoreCopyProxies did not verify fixture')
-      console.log('Native SCDynamicStoreCopyProxies saw the loopback PAC fixture')
-      await chromium.forceReloadProxyConfig()
-      const expected = `PROXY ${httpAddress}`
-      // Classify the result without printing any runner proxy addresses.
-      const route = await chromium.resolveProxy(url)
-      console.log(`Default Chromium resolution: ${route === expected ? 'expected loopback HTTP proxy' : summarizeSystemRoute(route)}`)
-      if (route !== expected) {
-        await setProxy({ mode: 'system' })
-        assert.ok(await chromium.resolveProxy(url) === expected, 'Explicit system mode did not find loopback proxy')
-        console.log('Explicit Chromium system mode resolved expected loopback HTTP proxy')
+  if (nativePac) {
+    const expected = `PROXY ${httpAddress}`
+    const resolveWithRetries = async (mode: string) => {
+      for (const wait of [0, 250, 1_000, 3_000, 5_000]) {
+        await delay(wait)
+        const route = await chromium.resolveProxy(url)
+        console.log(`Chromium ${mode} after ${wait}ms delay: ${route === expected ? 'expected loopback HTTP proxy' : summarizeSystemRoute(route)}`)
+        if (route === expected) return true
       }
+      return false
+    }
+    const defaultFound = await resolveWithRetries('default')
+    if (defaultFound) {
       await sendProbe(service.createWebSocket(url))
       assert.deepEqual(connects, ['absent'])
       assert.equal(tokens, 1)
-      console.log('Production WSS through OS-discovered proxy: one CONNECT, one application token, acknowledgement received')
-    } finally {
-      writer.stdin.end()
-      const [code] = await exited
-      assert.equal(code, 0, 'Native helper failed or did not verify restoration')
+      console.log('Production WSS in default mode: one CONNECT, one application token, acknowledgement received')
+    }
+
+    await setProxy({ mode: 'system' })
+    const systemFound = await resolveWithRetries('explicit system')
+    if (systemFound) {
+      await sendProbe(service.createWebSocket(url))
+      assert.equal(connects.length, defaultFound ? 2 : 1)
+      assert.equal(tokens, connects.length)
+      console.log('Production WSS in explicit system mode: one CONNECT, one application token, acknowledgement received')
+    }
+    console.log(`OS discovery totals: ${connects.length} CONNECT, ${connections} target sessions, ${tokens} application tokens`)
+    if (!defaultFound || !systemFound) {
+      await setProxy({ mode: 'pac_script', pacScript: new URL('/control.pac', nativePac).href })
+      const controlFound = await resolveWithRetries('injected PAC control')
+      assert.ok(controlFound, 'Injected control could not resolve the same PAC fixture')
+      await probe(expected)
+      console.log('Injected control: same PAC resolved, CONNECT succeeded and acknowledged application token')
+      throw new Error('One or more Chromium system modes did not discover the native PAC fixture')
     }
     return
   }

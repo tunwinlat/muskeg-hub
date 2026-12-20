@@ -13,14 +13,25 @@ static Boolean matches(CFDictionaryRef proxies, CFNumberRef enabled, CFStringRef
 }
 
 int main(int argc, char **argv) {
-    if (argc != 2 || strncmp(argv[1], "http://127.0.0.1:", 17) != 0) return 2;
+    bool checkOnly = argc == 3 && strcmp(argv[1], "--check") == 0;
+    if ((!checkOnly && argc != 2) || strncmp(argv[argc - 1], "http://127.0.0.1:", 17) != 0) return 2;
+    CFStringRef url = CFStringCreateWithCString(NULL, argv[argc - 1], kCFStringEncodingUTF8);
+    int one = 1;
+    CFNumberRef enabled = CFNumberCreate(NULL, kCFNumberIntType, &one);
+    if (checkOnly) {
+        CFDictionaryRef visible = SCDynamicStoreCopyProxies(NULL);
+        Boolean verified = matches(visible, enabled, url);
+        if (visible) CFRelease(visible);
+        CFRelease(enabled);
+        CFRelease(url);
+        fprintf(stderr, "Unprivileged SCDynamicStoreCopyProxies: %s\n",
+                verified ? "fixture visible" : "fixture absent");
+        return verified ? 0 : 1;
+    }
     SCDynamicStoreRef store = SCDynamicStoreCreate(NULL, CFSTR("CI native proxy fixture"), NULL, NULL);
     if (!store) return 2;
     CFStringRef key = SCDynamicStoreKeyCreateProxies(NULL);
     CFPropertyListRef previous = SCDynamicStoreCopyValue(store, key);
-    CFStringRef url = CFStringCreateWithCString(NULL, argv[1], kCFStringEncodingUTF8);
-    int one = 1;
-    CFNumberRef enabled = CFNumberCreate(NULL, kCFNumberIntType, &one);
     const void *keys[] = {kSCPropNetProxiesProxyAutoConfigEnable, kSCPropNetProxiesProxyAutoConfigURLString};
     const void *values[] = {enabled, url};
     CFDictionaryRef fixture = CFDictionaryCreate(
@@ -39,7 +50,7 @@ int main(int argc, char **argv) {
         fflush(stdout);
         // EOF on parent exit or a hard time limit bounds the fixture's lifetime.
         struct pollfd parent = {.fd = 0, .events = POLLIN};
-        poll(&parent, 1, 25000);
+        poll(&parent, 1, 65000);
     } else {
         fputs("Independent SCDynamicStoreCopyProxies read did not match fixture\n", stderr);
     }
