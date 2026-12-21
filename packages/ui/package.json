@@ -1,6 +1,6 @@
 {
   "name": "@craft-agent/ui",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "license": "Apache-2.0",
   "description": "Shared React UI components for Muskeg Hub - session viewer, chat display, markdown rendering",
   "type": "module",
