@@ -52,13 +52,14 @@ $env:TMP = $env:TEMP
 $env:TMPDIR = $env:TEMP
 $env:CRAFT_CONFIG_DIR = Join-Path $root 'App Config'
 $env:MUSKEG_DISABLE_UPDATES = '1'
+$env:CRAFT_IS_PACKAGED = 'false' # Enable file logging as in the Windows release-path check.
 $env:ELECTRON_ENABLE_LOGGING = '1'
 $env:ELECTRON_LOG_FILE = Join-Path $EvidenceDir 'chromium.log'
 $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
 New-Item -ItemType Directory -Force -Path $env:HOME, $env:APPDATA, $env:LOCALAPPDATA, $env:TEMP, $profile | Out-Null
 
 $app = Start-Process -FilePath $exe -WorkingDirectory $installDir -PassThru `
-    -ArgumentList "--remote-debugging-port=$port --user-data-dir=`"$profile`" --enable-logging=file --debug" `
+    -ArgumentList "--remote-debugging-port=$port --user-data-dir=`"$profile`" --enable-logging=file" `
     -RedirectStandardOutput (Join-Path $EvidenceDir 'app.out.log') `
     -RedirectStandardError (Join-Path $EvidenceDir 'app.err.log')
 try {
