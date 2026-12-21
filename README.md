@@ -11,7 +11,7 @@ Muskeg Hub is a community fork of [Craft Agents](https://github.com/craft-ai-age
 
 The name comes from muskeg, the northern Canadian peatland of black spruce, moss and open water. A few internal names still carry the upstream name, such as the `~/.craft-agent` data folder and the `CRAFT_*` environment variables (`MUSKEG_*` works as an alias). See [Names kept from upstream](#names-kept-from-upstream).
 
-The current version is 1.0.2. It is based on upstream version 0.16.3, and Muskeg Hub versions are numbered independently from upstream from now on. See [docs/releasing.md](docs/releasing.md) for how releases are made.
+The current version is 1.0.3. It includes changes from upstream 0.16.4, and Muskeg Hub versions are numbered independently. See [docs/releasing.md](docs/releasing.md) for how releases are made.
 
 ![A chat session with the session list on the left and the conversation and tool activity on the right](docs/images/chat-session.png)
 
@@ -91,7 +91,7 @@ To build an installer, run `bun run electron:dist:mac`, `electron:dist:win` or `
 
 > **Document tools need `uv`.** The built-in document tools (`markitdown`, `pdf-tool`, `docx-tool`, `xlsx-tool`, `pptx-tool`, `img-tool`, `doc-diff`, `ical-tool`) run Python through [uv](https://docs.astral.sh/uv/getting-started/installation/), which the installers don't include. Install `uv` and restart the app; on Linux and macOS, start it from a session that has `uv` on its `PATH`. The first run downloads Python 3.12 and the tools' packages, so it needs network access.
 
-> **Linux AppImage.** It needs no extra packages: from the first release built with the static runtime, it starts on hosts without `libfuse2` (for example Ubuntu 24.04 and later). AppImages from 1.0.2 and earlier need `libfuse2` or `APPIMAGE_EXTRACT_AND_RUN=1`: see [Older AppImages need libfuse2](#older-appimages-need-libfuse2). If you already run an older AppImage and in-app updates are on, it can update itself to this version; if it won't start, install `libfuse2` once first. It runs with Chromium's sandbox on. On Ubuntu 23.10 and later (including 24.04), AppArmor blocks the user namespaces the sandbox needs until you allow the app. See [Linux AppImage and the Chromium sandbox](#linux-appimage-and-the-chromium-sandbox).
+> **Linux AppImage.** Starting with 1.0.3, the static runtime runs on FUSE 3 hosts without `libfuse2` (for example Ubuntu 24.04 and later). AppImages from 1.0.2 and earlier need `libfuse2` or `APPIMAGE_EXTRACT_AND_RUN=1`: see [Older AppImages need libfuse2](#older-appimages-need-libfuse2). If you already run an older AppImage and in-app updates are on, it can update itself to this version; if it won't start, install `libfuse2` once first. It runs with Chromium's sandbox on. On Ubuntu 23.10 and later (including 24.04), AppArmor blocks the user namespaces the sandbox needs until you allow the app. See [Linux AppImage and the Chromium sandbox](#linux-appimage-and-the-chromium-sandbox).
 
 On first launch:
 
@@ -450,7 +450,7 @@ App state lives in `~/.craft-agent/` by default. Set `MUSKEG_CONFIG_DIR` to use 
 
 ### Upgrade notes
 
-The release that renamed the remaining `craft` protocol identifiers (below) changes two things on disk. Read [Upgrade notes and rollback](docs/releasing.md#upgrade-notes-and-rollback-credentials-file-web-ui-sessions) before upgrading a setup you care about.
+Version 1.0.3 renames the remaining `craft` protocol identifiers (below) and changes two things on disk. Read [Upgrade notes and rollback](docs/releasing.md#upgrade-notes-and-rollback-credentials-file-web-ui-sessions) before upgrading a setup you care about.
 
 > **Warning: upgrade the desktop app and the headless server together.** When they share a config folder, an older build cannot read the migrated `credentials.enc`, takes it for damaged and deletes it. Never start an older build against a folder that a newer build has already used.
 

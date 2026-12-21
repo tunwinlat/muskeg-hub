@@ -13,8 +13,8 @@ body:
     id: version
     attributes:
       label: Muskeg Hub Version
-      description: "Found in Settings or the title bar (e.g. 1.0.2), plus the commit if you built from source (git rev-parse --short HEAD)"
-      placeholder: "1.0.2 (abc1234)"
+      description: "Found in Settings or the title bar (e.g. 1.0.3), plus the commit if you built from source (git rev-parse --short HEAD)"
+      placeholder: "1.0.3 (abc1234)"
     validations:
       required: true
 
