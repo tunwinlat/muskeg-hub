@@ -204,6 +204,7 @@ jobs:
           fi
 
       - name: Build Windows installer
+        id: build_windows
         if: runner.os == 'Windows'
         shell: pwsh
         run: pwsh -NoProfile -ExecutionPolicy Bypass -File apps/electron/scripts/build-win.ps1
@@ -281,7 +282,7 @@ jobs:
 
       # Retain the scanned installer for replay even when the smoke fails.
       - name: Verify Native Codex from the installed Windows app
-        if: runner.os == 'Windows'
+        if: ${{ !cancelled() && steps.build_windows.outcome == 'success' }}
         shell: pwsh
         run: |
           bun test packages/shared/src/agent/backend/codex/session-client.test.ts
