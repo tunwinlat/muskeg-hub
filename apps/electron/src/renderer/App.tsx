@@ -36,7 +36,7 @@ import { navigate, routes } from './lib/navigate'
 import { attachmentFromContentRef, toDraftRef } from './lib/drafts'
 import { stripMarkdown } from './utils/text'
 import { coerceInputText } from './lib/input-text'
-import { getSessionsToRefreshAfterStaleReconnect, refreshSessionWithRetry, type SessionRefreshResult } from './lib/reconnect-recovery'
+import { canRetireAbsentSession, chooseRecoveryWitness, createStaleReconnectRecovery, getSessionsToRefreshAfterStaleReconnect, recoverReconnectSessions, refreshSessionWithRetry, type SessionRefreshResult } from './lib/reconnect-recovery'
 import { formatSessionLoadFailure, shouldTreatSessionLoadFailureAsTransportFallback } from './lib/session-load'
 import { createKeyedBatcher } from './lib/project-move'
 import { dismissFailedStatus } from './lib/failed-status'
@@ -56,18 +56,27 @@ import {
   sessionIdsAtom,
   loadedSessionsAtom,
   forceSessionMessagesReloadAtom,
+  ensureSessionMessagesLoadedAtom,
+  isSessionMessagesLoading,
   backgroundTasksAtomFamily,
   extractSessionMeta,
   windowWorkspaceIdAtom,
+  windowWorkspaceGenerationAtom,
+  reconnectGenerationAtom,
+  captureSessionRequest,
+  captureRecoverySessionRequest,
+  protectConcurrentPrivateMetadata,
   markSessionPrivateLockedAtom,
   redactLockedPrivateSessionsAtom,
+  revokePrivateMetadataAndEvictAtom,
   type SessionMeta,
   type BackgroundTask,
 } from '@/atoms/sessions'
 import { createSessionStoreEventGate } from '@/lib/session-hydration'
-import { isPrivateLockedError, isPrivateUnlockedFor, privateUnlockedWorkspacesAtom, withoutWorkspaces } from '@/atoms/private-sessions'
+import { isPrivateLockedError, isPrivateUnlockedFor, privateUnlockedWorkspacesAtom, privateUnlockGenerationsAtom, withoutWorkspaces } from '@/atoms/private-sessions'
 import { buildSendAttachments } from '@/lib/send-attachments'
-import { fileDataUrlLoader, loadInlineImage, rethrowReportingPrivateLock, setPrivateLockedFileHandler } from '@/lib/file-loaders'
+import { clearFileLoaderCaches, fileDataUrlLoader, loadInlineImage, rethrowReportingPrivateLock, setPrivateLockedFileHandler } from '@/lib/file-loaders'
+import { clearHighlightCache } from '@craft-agent/ui'
 import { sourcesAtom } from '@/atoms/sources'
 import { skillsAtom } from '@/atoms/skills'
 import {
@@ -111,6 +120,8 @@ type SessionListRefreshOptions = {
   removeMissing?: boolean
   reason?: string
   selectedSessionId?: string | null
+  getVisibleSessionIds?: () => ReadonlySet<string>
+  isCurrent?: () => boolean
 }
 
 const SESSION_REFRESH_LOG_ID_LIMIT = 25
@@ -562,9 +573,10 @@ export default function App() {
   }, [])
 
   const reconcilePermissionModeState = useCallback(async (sessionId: string) => {
+    const valid = captureSessionRequest(store.get, sessionId)
     try {
       const state = await window.electronAPI.getSessionPermissionModeState(sessionId)
-      if (!state) return
+      if (!state || !valid()) return
       applyPermissionModeState(sessionId, state, 'reconcile')
     } catch (error) {
       window.electronAPI.debugLog('[ModeSync] Failed to reconcile permission mode', {
@@ -572,7 +584,7 @@ export default function App() {
         error: error instanceof Error ? error.message : String(error),
       })
     }
-  }, [applyPermissionModeState])
+  }, [applyPermissionModeState, store])
 
   // Event processor hook - handles all agent events through pure functions
   const { processAgentEvent, clearStreamingState } = useEventProcessor()
@@ -602,10 +614,17 @@ export default function App() {
     })
   }, [])
 
-  const refreshSessionFromServer = useCallback(async (sessionId: string): Promise<SessionRefreshResult> => {
+  const refreshSessionFromServer = useCallback(async (sessionId: string, isCurrent: () => boolean = () => true, witnessId?: string): Promise<SessionRefreshResult> => {
+    const request = captureRecoverySessionRequest(store.get, sessionId)
+    const valid = () => request.valid() && isCurrent()
     try {
-      const fresh = await window.electronAPI.getSessionMessages(sessionId)
-      if (!fresh) return 'failed'
+      const fresh = await window.electronAPI.getSessionMessages(sessionId, { recoveryAbsence: true, witnessId })
+      if (!valid() || !fresh) return 'failed'
+      if ('recoveryStatus' in fresh) {
+        const owner = store.get(sessionMetaMapAtom).get(sessionId)?.workspaceId
+        return fresh.recoveryStatus === 'absent' && canRetireAbsentSession(owner, windowRemoteWorkspaceId ?? windowWorkspaceId) ? 'deleted' : 'failed'
+      }
+      if (fresh.isPrivate && (!request.permitsPrivate() || !store.get(privateUnlockedWorkspacesAtom).has(fresh.workspaceId))) return 'failed'
 
       const prevSession = store.get(sessionAtomFamily(sessionId))
       const preservedStaleMessages = !!prevSession && prevSession.messages.length > 0 && (!fresh.messages || fresh.messages.length === 0)
@@ -619,15 +638,17 @@ export default function App() {
       void reconcilePermissionModeState(sessionId)
       return preservedStaleMessages ? 'preserved_stale_messages' : 'refreshed'
     } catch (err) {
+      if (!valid()) return 'failed'
       // Private and locked for this connection: show the locked view rather than retrying (#14)
       if (isPrivateLockedError(err)) {
+        if (!request.privateValid()) return 'failed'
         store.set(markSessionPrivateLockedAtom, sessionId)
         return 'private_locked'
       }
       console.error(`[App] Failed to refresh session ${sessionId}:`, err)
       return 'failed'
     }
-  }, [clearStreamingState, replaceLoadedSession, syncSessionOptionsFromSession, reconcilePermissionModeState, store])
+  }, [clearStreamingState, replaceLoadedSession, syncSessionOptionsFromSession, reconcilePermissionModeState, store, windowRemoteWorkspaceId, windowWorkspaceId])
 
   const loadSessionsFromServer = useCallback(async () => {
     setSessionLoadError(null)
@@ -687,13 +708,31 @@ export default function App() {
       removeMissing = true,
       reason = 'manual-or-authoritative',
       selectedSessionId = null,
+      isCurrent: externalIsCurrent = () => true,
     } = options
+    const workspaceGeneration = store.get(windowWorkspaceGenerationAtom)
+    const reconnectGeneration = store.get(reconnectGenerationAtom)
+    const isCurrent = () => externalIsCurrent() && store.get(windowWorkspaceGenerationAtom) === workspaceGeneration &&
+      store.get(reconnectGenerationAtom) === reconnectGeneration
     const beforeMetaMap = store.get(sessionMetaMapAtom)
     const beforeIds = new Set(beforeMetaMap.keys())
     const transportState = await window.electronAPI.getTransportConnectionState().catch(() => null)
+    if (!isCurrent()) return null
 
     try {
-      const sessions = await window.electronAPI.getSessions()
+      const unlockedBefore = store.get(privateUnlockedWorkspacesAtom)
+      const generationsBefore = store.get(privateUnlockGenerationsAtom)
+      let sessions = await window.electronAPI.getSessions()
+      if (!isCurrent()) return null
+      sessions = protectConcurrentPrivateMetadata(store.get, sessions, generationsBefore)
+      if (reason === 'stale-reconnect') {
+        store.set(revokePrivateMetadataAndEvictAtom, {
+          workspaceIds: sessions.filter(s => s.isPrivate && s.privateLocked).map(s => s.workspaceId),
+          unlockedBefore,
+          generationsBefore,
+          clearCaches: () => { clearFileLoaderCaches(); clearHighlightCache() },
+        })
+      }
       const returnedIds = new Set(sessions.map(s => s.id))
       const missingIds = Array.from(beforeIds).filter(id => !returnedIds.has(id))
       const addedIds = sessions.map(s => s.id).filter(id => !beforeIds.has(id))
@@ -724,7 +763,10 @@ export default function App() {
       // Single transactional atom write — all cross-atom mutations happen
       // inside one Jotai write function so React subscribers see one
       // consistent update instead of intermediate states.
-      const nextMetaMap = store.set(refreshSessionsMetadataAtom, { sessions, loadedSessionIds, removeMissing })
+      const nextMetaMap = store.set(refreshSessionsMetadataAtom, {
+        sessions, loadedSessionIds, removeMissing,
+        ...(reason === 'stale-reconnect' ? { staleReconnectVisible: options.getVisibleSessionIds?.() ?? new Set<string>() } : {}),
+      })
 
       // Sync app-level state (React hooks / non-atom concerns) after the atom transaction
       for (const session of sessions) {
@@ -754,6 +796,7 @@ export default function App() {
   const refreshOffScreenSession = useCallback((sessionId: string) => refreshOffScreenSessionMetadata(store, sessionId, {
     fetchMetadata: (id) => window.electronAPI.getSessionMetadata(id),
     onNoLongerProcessing: clearStreamingState,
+    clearPrivateCaches: () => { clearFileLoaderCaches(); clearHighlightCache() },
   }), [store, clearStreamingState])
   const isSessionShown = useCallback((sessionId: string) => isSessionOnScreen(store, sessionId), [store])
 
@@ -863,6 +906,8 @@ export default function App() {
 
   // Session selection state
   const [sessionSelection, setSession] = useSession()
+  const reconnectSelectedSessionRef = useRef(sessionSelection.selected)
+  reconnectSelectedSessionRef.current = sessionSelection.selected
 
   // Notification system - shows native OS notifications and badge count
   const handleNavigateToSession = useCallback((sessionId: string) => {
@@ -1256,56 +1301,98 @@ export default function App() {
     refreshPendingPermissions,
   ])
 
+  const [staleRecovery] = useState(createStaleReconnectRecovery)
+
   // Transport reconnect recovery — refresh session metadata plus active/processing
   // session content after stale reconnects.
   useEffect(() => {
+    let disposed = false
     const cleanup = window.electronAPI.onReconnected(async (isStale: boolean) => {
-      if (!isStale) {
-        // Server replayed buffered events — we're caught up, nothing to do
-        console.info('[App] Reconnected with event replay — no refresh needed')
+      const selectedSessionId = reconnectSelectedSessionRef.current
+      const workspaceAtReconnect = store.get(windowWorkspaceGenerationAtom)
+      const recovery = staleRecovery.begin(isStale, workspaceAtReconnect, store.get(sessionMetaMapAtom))
+      const getVisibleSessionIds = () => {
+        const visible = new Set(store.get(visibleSessionIdsAtom))
+        const selected = reconnectSelectedSessionRef.current
+        if (selected) visible.add(selected)
+        return visible
+      }
+      store.set(reconnectGenerationAtom, n => n + 1)
+      if (!recovery) {
+        for (const sessionId of getVisibleSessionIds()) {
+          if (!isSessionMessagesLoading(sessionId)) continue
+          void store.set(ensureSessionMessagesLoadedAtom, sessionId).catch(error => {
+            if (!isPrivateLockedError(error)) console.error('[App] Session reload after reconnect failed:', error)
+          })
+        }
         return
       }
-
-      console.warn('[App] Stale reconnect — refreshing session metadata and active/processing sessions')
-
-      const refreshedMetaMap = await refreshSessionListMetadataFromServer({
-        removeMissing: false,
-        reason: 'stale-reconnect',
-        selectedSessionId: sessionSelection.selected,
-      })
-      const metaMap = refreshedMetaMap ?? store.get(sessionMetaMapAtom)
-      const refreshIds = getSessionsToRefreshAfterStaleReconnect(metaMap, sessionSelection.selected)
-
-      console.info(`[App] Stale reconnect — refreshing ${refreshIds.length} session(s):`, refreshIds)
-
-      // Refresh full message content only for the active session plus any
-      // session still marked processing after the metadata refresh.
-      // A private session comes back PRIVATE_LOCKED here when the reconnect gave this window a new
-      // connection id (the server's unlock was for the old one): that locks Private in the window,
-      // which shows the PIN prompt. It is not retried and not force-reloaded (#101).
-      let activeSessionPrivateLocked = false
-      for (const sessionId of refreshIds) {
-        const refreshResult = await refreshSessionWithRetry(
-          () => refreshSessionFromServer(sessionId),
-          {
-            onRetry: (delay, previous) => {
-              // Server may need time to restart session subprocess after reconnect,
-              // or it may still be lazily loading session messages.
-              console.warn(`[App] Retrying session refresh for ${sessionId} after ${delay}ms (${previous})`)
+      const reconnectGeneration = store.get(reconnectGenerationAtom)
+      const workspaceGeneration = store.get(windowWorkspaceGenerationAtom)
+      const isCurrent = () => !disposed && store.get(reconnectGenerationAtom) === reconnectGeneration &&
+        store.get(windowWorkspaceGenerationAtom) === workspaceGeneration
+      let activeRequestValid: (() => boolean) | undefined
+      let activeSessionDeleted = false
+      let recoverySelected = selectedSessionId
+      let metadataReconciled = false
+      const { activePrivateLocked: activeSessionPrivateLocked } = await recoverReconnectSessions({
+        stale: true,
+        isCurrent,
+        selected: selectedSessionId,
+        getSelected: () => recoverySelected,
+        pendingTargets: recovery.targets,
+        prepare: async () => {
+          const previousMetaMap = store.get(sessionMetaMapAtom)
+          const loaded = store.get(loadedSessionsAtom)
+          for (const id of getSessionsToRefreshAfterStaleReconnect(previousMetaMap, selectedSessionId, loaded, previousMetaMap, getVisibleSessionIds())) {
+            recovery.targets.add(id)
+          }
+          const refreshedMetaMap = await refreshSessionListMetadataFromServer({
+            removeMissing: false,
+            reason: 'stale-reconnect',
+            selectedSessionId,
+            getVisibleSessionIds: () => {
+              const visible = getVisibleSessionIds()
+              for (const id of visible) recovery.targets.add(id)
+              return visible
             },
-          },
-        )
-        if (refreshResult === 'private_locked' && sessionId === sessionSelection.selected) activeSessionPrivateLocked = true
-      }
+            isCurrent,
+          })
+          if (!isCurrent()) return []
+          metadataReconciled = refreshedMetaMap !== null
+          const metaMap = refreshedMetaMap ?? store.get(sessionMetaMapAtom)
+          recoverySelected = reconnectSelectedSessionRef.current
+          return getSessionsToRefreshAfterStaleReconnect(metaMap, recoverySelected, store.get(loadedSessionsAtom), previousMetaMap, getVisibleSessionIds())
+        },
+        refresh: async sessionId => {
+          // Once chosen, refresh this transcript even if the user navigates away: the
+          // metadata pass left its loaded cache in place for this refresh to update.
+          const validRequest = captureRecoverySessionRequest(store.get, sessionId).valid
+          if (sessionId === recoverySelected) activeRequestValid = validRequest
+          const result = await refreshSessionWithRetry(
+            () => refreshSessionFromServer(sessionId, isCurrent, chooseRecoveryWitness(recovery.witnesses, store.get(sessionMetaMapAtom), windowRemoteWorkspaceId ?? windowWorkspaceId, sessionId, getVisibleSessionIds())),
+            {
+              isCurrent: () => isCurrent() && validRequest(),
+              onRetry: (delay, previous) => {
+                console.warn(`[App] Retrying session refresh for ${sessionId} after ${delay}ms (${previous})`)
+              },
+            },
+          )
+          if (sessionId === recoverySelected && result === 'deleted') activeSessionDeleted = true
+          return result
+        },
+      })
+      if (!isCurrent()) return
 
       // Final fallback: if the active session is still empty, force a reload
       // even when the session is already marked loaded.
-      if (sessionSelection.selected && !activeSessionPrivateLocked) {
-        const session = store.get(sessionAtomFamily(sessionSelection.selected))
+      if (recoverySelected && recoverySelected === reconnectSelectedSessionRef.current && !activeSessionPrivateLocked && !activeSessionDeleted && (!activeRequestValid || activeRequestValid())) {
+        const session = store.get(sessionAtomFamily(recoverySelected))
         if (session && (!session.messages || session.messages.length === 0)) {
           console.warn('[App] Active session still has no messages after stale reconnect refresh — forcing message reload')
           try {
-            await store.set(forceSessionMessagesReloadAtom, sessionSelection.selected)
+            await store.set(forceSessionMessagesReloadAtom, recoverySelected,
+              () => isCurrent() && recoverySelected === reconnectSelectedSessionRef.current)
           } catch (error) {
             // loadSessionMessages already locked Private for PRIVATE_LOCKED
             if (!isPrivateLockedError(error)) console.error('[App] Forced message reload after stale reconnect failed:', error)
@@ -1315,10 +1402,14 @@ export default function App() {
         }
       }
 
+      if (metadataReconciled) staleRecovery.complete(recovery, isCurrent)
     })
 
-    return cleanup
-  }, [store, sessionSelection.selected, refreshSessionFromServer, refreshSessionListMetadataFromServer])
+    return () => {
+      disposed = true
+      cleanup()
+    }
+  }, [store, staleRecovery, refreshSessionFromServer, refreshSessionListMetadataFromServer, windowRemoteWorkspaceId, windowWorkspaceId])
 
   // Listen for menu bar events
   useEffect(() => {

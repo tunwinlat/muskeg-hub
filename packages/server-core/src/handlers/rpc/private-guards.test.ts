@@ -50,6 +50,8 @@ function harness(getMetadata = async () => ({ width: 8, height: 8 }), processIma
   ])
   const calls: Array<{ method: string; args: unknown[] }> = []
   const record = (method: string, result?: unknown) => (...args: unknown[]) => { calls.push({ method, args }); return result }
+  const pendingFolders: string[] = []
+  let beforeBranchPublication = async () => {}
   const sessionManager = {
     async listSdkRecovery(workspaceId: string, allowed: () => boolean) { return allowed() ? [{ id: workspaceId }] : [] },
     async getSdkRecoveryStatus(workspaceId: string, id: string, allowed: () => boolean) { return allowed() ? { outcome: 'eligible', canAdopt: workspaceId === 'ws' && id === 'pub' } : { outcome: 'unavailable' } },
@@ -57,6 +59,7 @@ function harness(getMetadata = async () => ({ width: 8, height: 8 }), processIma
     async recoverSdkSession(workspaceId: string, id: string, allowed: () => boolean) { if (!allowed()) throw new Error('Recovery is unavailable'); return { sessionId: workspaceId + id, canAdopt: false } },
     async waitForSessionsLoaded() {},
     async waitForInit() {},
+    getPendingBranchFolders: () => pendingFolders,
     getSessions: (workspaceId?: string) => [...sessions.values()].filter(s => !workspaceId || s.workspaceId === workspaceId).map(s => ({ ...s })),
     getSessionSnapshot: (id: string) => (sessions.has(id) ? { ...sessions.get(id)! } : null),
     async getSession(id: string) { calls.push({ method: 'getSession', args: [id] }); return sessions.has(id) ? { ...sessions.get(id)!, messages: ['SECRET'] } : null },
@@ -73,8 +76,12 @@ function harness(getMetadata = async () => ({ width: 8, height: 8 }), processIma
     dismissFailedStatus: record('dismissFailedStatus', { dismissed: true }),
     refreshTitle: record('refreshTitle'),
     async continueSessionInNewSession(...args: unknown[]) { calls.push({ method: 'continueSessionInNewSession', args }); return { sessionId: 'continued' } },
-    async createSession(workspaceId: string, options?: { isPrivate?: boolean; branchFromSessionId?: string }) {
+    async createSession(workspaceId: string, options?: { isPrivate?: boolean; branchFromSessionId?: string }, internal?: { authorizeBranchSource?: (id: string) => void }) {
       calls.push({ method: 'createSession', args: [workspaceId, options] })
+      if (options?.branchFromSessionId) {
+        await beforeBranchPublication()
+        internal?.authorizeBranchSource?.(options.branchFromSessionId)
+      }
       const isPrivate = options?.isPrivate || sessions.get(options?.branchFromSessionId ?? '')?.isPrivate
       return { id: 'branch', workspaceId, isPrivate, messages: ['SECRET copy'] }
     },
@@ -129,7 +136,7 @@ function harness(getMetadata = async () => ({ width: 8, height: 8 }), processIma
     expect(err?.code).not.toBe('PRIVATE_LOCKED')
   }
   const callContext = (ctx: RequestContext, channel: string, ...args: unknown[]) => Promise.resolve().then(() => handlers.get(channel)!(ctx, ...args))
-  return { call, callContext, calls, imageCalls, debugLogs, store, locked, notLocked, advance: (ms: number) => { now += ms }, sessions }
+  return { call, callContext, calls, imageCalls, debugLogs, store, locked, notLocked, advance: (ms: number) => { now += ms }, sessions, sessionManager, pendingFolders, onBeforeBranchPublication: (fn: () => Promise<void>) => { beforeBranchPublication = fn } }
 }
 
 const UNLOCKED = 'conn-unlocked'
@@ -276,7 +283,73 @@ describe('sessions:command', () => {
 })
 
 describe('copies of a private session', () => {
+  it('rechecks the request connection after a Private relock during branch preflight', async () => {
+    using workspace = spyOn(config, 'getWorkspaceByNameOrId').mockReturnValue({ id: 'ws', name: 'W', slug: 'w', rootPath: root, createdAt: 0 })
+    const h = unlockedHarness()
+    h.onBeforeBranchPublication(async () => { h.store.lock(UNLOCKED, 'ws') })
+    await h.locked(h.call(UNLOCKED, RPC_CHANNELS.sessions.CREATE, 'ws', { branchFromSessionId: 'priv', branchFromMessageId: 'm' }))
+    expect(h.calls.map(call => call.method)).toEqual(['createSession'])
+  })
+  it('hides a newly pending folder while search or listing is in flight for locked and unlocked clients', async () => {
+    for (const client of [LOCKED, UNLOCKED]) for (const channel of [RPC_CHANNELS.fs.SEARCH, RPC_CHANNELS.fs.LIST_DIRECTORY]) {
+      const h = unlockedHarness()
+      const candidate = folder(`candidate-${client}-${channel === RPC_CHANNELS.fs.SEARCH ? 'search' : 'listing'}`)
+      let entered!: () => void
+      let release!: () => void
+      const waiting = new Promise<void>(resolve => { entered = resolve })
+      const resume = new Promise<void>(resolve => { release = resolve })
+      let checks = 0
+      h.sessionManager.waitForSessionsLoaded = async () => { if (++checks === 3) { entered(); await resume } }
+      const operation = channel === RPC_CHANNELS.fs.SEARCH
+        ? h.call(client, channel, join(root, 'sessions'), 'candidate')
+        : h.call(client, channel, join(root, 'sessions'))
+      await waiting
+      h.pendingFolders.push(candidate)
+      release()
+      const result = await operation as any
+      const rows = Array.isArray(result) ? result : result.entries
+      expect(rows.some((row: { path: string }) => row.path.startsWith(candidate))).toBe(false)
+    }
+  })
+  it('rechecks a Private branch published while search or listing is in flight', async () => {
+    for (const client of [LOCKED, UNLOCKED]) for (const channel of [RPC_CHANNELS.fs.SEARCH, RPC_CHANNELS.fs.LIST_DIRECTORY]) {
+      const h = unlockedHarness()
+      const id = `published-${client}-${channel === RPC_CHANNELS.fs.SEARCH ? 'search' : 'listing'}`
+      const candidate = folder(id)
+      h.pendingFolders.push(candidate)
+      let entered!: () => void
+      let release!: () => void
+      const waiting = new Promise<void>(resolve => { entered = resolve })
+      const resume = new Promise<void>(resolve => { release = resolve })
+      let checks = 0
+      h.sessionManager.waitForSessionsLoaded = async () => { if (++checks === 3) { entered(); await resume } }
+      const operation = channel === RPC_CHANNELS.fs.SEARCH
+        ? h.call(client, channel, join(root, 'sessions'), id)
+        : h.call(client, channel, join(root, 'sessions'))
+      await waiting
+      h.sessions.set(id, { ...h.sessions.get('priv')!, id, sessionFolderPath: candidate })
+      h.pendingFolders.length = 0
+      release()
+      const result = await operation as any
+      const rows = Array.isArray(result) ? result : result.entries
+      // A snapshot may conservatively hide an unlocked branch until the next request.
+      if (client === LOCKED) expect(rows.some((row: { path: string }) => row.path.startsWith(candidate))).toBe(false)
+    }
+  })
+  it('refuses malformed, absent, pending and cross-workspace branch sources at RPC admission', async () => {
+    using workspace = spyOn(config, 'getWorkspaceByNameOrId').mockReturnValue({ id: 'ws', name: 'W', slug: 'w', rootPath: root, createdAt: 0 })
+    const { call, calls, sessions, pendingFolders } = unlockedHarness()
+    const request = (id: string) => call(UNLOCKED, RPC_CHANNELS.sessions.CREATE, 'ws', { branchFromSessionId: id, branchFromMessageId: 'm' })
+    await expect(request('../bad')).rejects.toThrow()
+    await expect(request('disk-only')).rejects.toThrow('Invalid branch source')
+    sessions.set('foreign', { ...sessions.get('pub')!, id: 'foreign', workspaceId: 'other' })
+    await expect(request('foreign')).rejects.toThrow('Invalid branch source')
+    pendingFolders.push(sessions.get('pub')!.sessionFolderPath as string)
+    await expect(request('pub')).rejects.toThrow('Invalid branch source')
+    expect(calls).toEqual([])
+  })
   it('branching a private session needs it unlocked, and the branch stays in Private', async () => {
+    using workspace = spyOn(config, 'getWorkspaceByNameOrId').mockReturnValue({ id: 'ws', name: 'W', slug: 'w', rootPath: root, createdAt: 0 })
     const { call, calls, locked } = unlockedHarness()
     const branch = { branchFromSessionId: 'priv', branchFromMessageId: 'm1' }
     await locked(call(LOCKED, RPC_CHANNELS.sessions.CREATE, 'ws', branch))

@@ -29,7 +29,7 @@ const { loadLabelConfig } = await import('@craft-agent/shared/labels/storage')
 const { loadSession, sessionPersistenceQueue } = await import('@craft-agent/shared/sessions')
 const { isTaskPrivate, setTaskPrivate, taskDir, taskYamlPath } = await import('@craft-agent/shared/tasks')
 const { getSessionScopedToolCallbacks } = await import('../../../shared/src/agent/session-scoped-tool-callback-registry')
-const { SessionManager, setSessionPlatform } = await import('./SessionManager')
+const { SessionManager, createManagedSession, setSessionPlatform } = await import('./SessionManager')
 const { assertPathReadable, PrivateUnlockStore } = await import('./private-access')
 const { createPrivatePushFilter } = await import('./private-events')
 const { registerFilesHandlers } = await import('../handlers/rpc/files')
@@ -88,6 +88,20 @@ function startAgent(manager: InstanceType<typeof SessionManager>, sessionId: str
 const locked = 'locked'
 const unlocked = 'unlocked'
 const { sessions, workspace: privateSettings, tasks } = RPC_CHANNELS
+
+it('registers browser callbacks before a branch candidate is published', async () => {
+  const workspace = addWorkspace({ name: 'Browser candidate', rootPath: join(configDir, 'browser-candidate') })
+  const manager = new SessionManager()
+  manager.setRpcServer({} as RpcServer)
+  const candidate = createManagedSession({ id: 'browser-candidate' }, workspace, { messagesLoaded: true })
+  await (manager as any).getOrCreateAgent(candidate)
+  const browser = getSessionScopedToolCallbacks(candidate.id)?.browserPaneFns
+  expect(browser).toBeDefined()
+  await expect(browser!.listWindows()).rejects.toThrow('Browser pane manager unavailable')
+  const local = { setSessionPathResolver: () => {}, listInstancesAsync: async () => [] }
+  manager.setBrowserPaneManager(local as never)
+  expect(await browser!.listWindows()).toEqual([])
+})
 
 it('persists private chat, spawned child and task privacy before the first announcement', async () => {
   const { workspace, manager, store, announcements, pushFilter, call, create, get } = harness('creation')

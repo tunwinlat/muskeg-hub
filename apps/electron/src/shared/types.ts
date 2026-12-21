@@ -261,6 +261,7 @@ export interface ElectronAPI {
   getProviderUsage(sessionId: string, options?: { allowSpawn?: boolean }): Promise<import('@craft-agent/shared/agent/provider-usage').ProviderUsage | null>
   markAllSessionsRead(workspaceId: string): Promise<void>
   getSessionMessages(sessionId: string): Promise<Session | null>
+  getSessionMessages(sessionId: string, options: { recoveryAbsence: true; witnessId?: string }): Promise<Session | null | { recoveryStatus: 'absent' }>
   /** One session without its messages (servers before `sessions:getMetadata` reject it). */
   getSessionMetadata(sessionId: string): Promise<Session | null>
   createSession(workspaceId: string, options?: CreateSessionOptions): Promise<Session>

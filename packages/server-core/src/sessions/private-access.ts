@@ -366,6 +366,18 @@ export function assertPathVisible(
 export interface PrivateSessionSource {
   waitForSessionsLoaded(): Promise<void>
   getSessions(): Array<Pick<Session, 'isPrivate' | 'workspaceId' | 'sessionFolderPath'>>
+  getPendingBranchFolders?(): string[]
+}
+
+function pendingFolders(source: PrivateSessionSource): string[] {
+  return (source.getPendingBranchFolders?.() ?? []).flatMap(folder => [canonical(folder), foldPath(folder)])
+}
+
+/** Check the current pending set, including branches registered after enumeration started. */
+export function isPendingBranchPath(path: string, source: PrivateSessionSource): boolean {
+  const folders = pendingFolders(source)
+  if (!folders.length) return false
+  return isInsideAnyFolder(canonical(path), folders) || isInsideAnyFolder(foldPath(path), folders)
 }
 
 /**
@@ -391,8 +403,9 @@ export async function lockedFoldersFor(
   source: PrivateSessionSource,
   store: PrivateUnlockStore = privateUnlocks,
 ): Promise<string[]> {
-  if (!await sessionsLoaded(source)) return failClosedFolders()
+  if (!await sessionsLoaded(source)) return [...failClosedFolders(), ...pendingFolders(source)]
   const folders = lockedPrivateSessionFolders(viewer, source.getSessions(), store)
+  folders.push(...pendingFolders(source))
   for (const workspace of getWorkspaces()) {
     if (store.isUnlocked(viewer.clientId, workspace.id)) continue
     for (const slug of listPrivateTaskSlugs(workspace.rootPath)) {
@@ -462,6 +475,7 @@ export async function assertPathReadable(
   const loaded = await sessionsLoaded(source)
   const sessions = loaded ? source.getSessions() : []
   const folders = loaded ? lockedPrivateSessionFolders(viewer, sessions, store) : failClosedFolders()
+  folders.push(...pendingFolders(source))
   const target = canonical(path)
   const lexical = foldPath(path)
   if (folders.length > 0 && (isInsideAnyFolder(target, folders) || isInsideAnyFolder(lexical, folders))) throw privateLockedError()

@@ -3,8 +3,8 @@ import { createStore } from 'jotai'
 import type { Message, Session } from '../../../shared/types'
 import { routes, type ViewRoute } from '../../../shared/routes'
 import { panelStackAtom, type PanelStackEntry } from '../../atoms/panel-stack'
-import { privateUnlockedWorkspacesAtom } from '../../atoms/private-sessions'
-import { extractSessionMeta, loadedSessionsAtom, sessionAtomFamily, sessionMetaMapAtom } from '../../atoms/sessions'
+import { acceptPrivateUnlockAtom, pendingPrivateLocksAtom, privateUnlockedWorkspacesAtom } from '../../atoms/private-sessions'
+import { extractSessionMeta, reconnectGenerationAtom, loadedSessionsAtom, sessionAtomFamily, sessionMetaMapAtom, windowWorkspaceIdAtom } from '../../atoms/sessions'
 import { addCreatedSessionFromMetadata, applyCreatedSessionMetadata, isSessionOnScreen, refreshOffScreenSessionMetadata } from '../background-session-refresh'
 
 const WS = 'ws-1'
@@ -100,6 +100,64 @@ describe('refreshOffScreenSessionMetadata', () => {
     expect(store.get(sessionAtomFamily('s1'))?.messages).toEqual([])
   })
 
+  for (const transition of ['PIN grant', 'workspace switch away and back', 'reconnect'] as const) {
+    it(`ignores a redacted reply from before a ${transition}`, async () => {
+      const store = createStore()
+      store.set(windowWorkspaceIdAtom, WS)
+      seed(store, [session({ isPrivate: true, name: 'Secret', messages: [msg('m1')] })], ['s1'])
+      store.set(acceptPrivateUnlockAtom, WS, 'original-grant')
+      let resolve!: (value: Session) => void
+      const pending = refreshOffScreenSessionMetadata(store, 's1', {
+        fetchMetadata: () => new Promise<Session>(r => { resolve = r }),
+      })
+      switch (transition) {
+        case 'PIN grant':
+          store.set(acceptPrivateUnlockAtom, WS, 'new-grant')
+          break
+        case 'workspace switch away and back':
+          store.set(windowWorkspaceIdAtom, 'another-workspace')
+          store.set(windowWorkspaceIdAtom, WS)
+          break
+        case 'reconnect':
+          store.set(reconnectGenerationAtom, n => n + 1)
+          break
+      }
+      resolve(session({ isPrivate: true, privateLocked: true }))
+      expect(await pending).toBe('failed')
+      expect(store.get(privateUnlockedWorkspacesAtom).has(WS)).toBe(true)
+      expect(store.get(sessionAtomFamily('s1'))?.messages).toHaveLength(1)
+      expect(store.get(pendingPrivateLocksAtom).size).toBe(0)
+    })
+  }
+
+  it('evicts cached private messages on an authoritative redacted reply', async () => {
+    const store = createStore()
+    seed(store, [session({ isPrivate: true, isProcessing: true, name: 'Secret', messages: [msg('m1')] })], ['s1'])
+    store.set(acceptPrivateUnlockAtom, WS, 'current-grant')
+    let clears = 0
+    expect(await refreshOffScreenSessionMetadata(store, 's1', {
+      fetchMetadata: async () => session({ isPrivate: true, privateLocked: true }),
+      clearPrivateCaches: () => { clears++ },
+    })).toBe('private_locked')
+    expect(store.get(sessionAtomFamily('s1'))?.messages).toEqual([])
+    expect(store.get(loadedSessionsAtom).has('s1')).toBe(false)
+    expect(store.get(privateUnlockedWorkspacesAtom).has(WS)).toBe(false)
+    expect(store.get(pendingPrivateLocksAtom).size).toBe(0)
+    expect(clears).toBe(1)
+  })
+
+  it('redacts a cached public row moved into Private while the workspace is already locked', async () => {
+    const store = createStore()
+    seed(store, [session({ name: 'Previous name', messages: [msg('m1')] })], ['s1'])
+    expect(await refreshOffScreenSessionMetadata(store, 's1', {
+      fetchMetadata: async () => session({ isPrivate: true, privateLocked: true }),
+    })).toBe('private_locked')
+    expect(store.get(sessionMetaMapAtom).get('s1')).toMatchObject({ isPrivate: true, privateLocked: true })
+    expect(store.get(sessionAtomFamily('s1'))?.messages).toEqual([])
+    expect(store.get(loadedSessionsAtom).has('s1')).toBe(false)
+    expect(store.get(pendingPrivateLocksAtom).size).toBe(0)
+  })
+
   it('does not touch the session when it was opened while the request was in flight', async () => {
     const store = createStore()
     seed(store, [session({ isProcessing: true, messages: [msg('m1')] })], ['s1'])
@@ -163,6 +221,16 @@ describe('addCreatedSessionFromMetadata', () => {
     expect(store.get(sessionAtomFamily('branch1'))?.messages).toEqual([])
     // Not loaded: opening it fetches the transcript, nothing before
     expect(store.get(loadedSessionsAtom).has('branch1')).toBe(false)
+  })
+
+  it('leaves creation metadata with an unknown message count unloaded', async () => {
+    const store = createStore()
+    seed(store, [])
+    const { fetchMetadata, calls } = fetcher(session({ id: 'branch-unknown' }))
+    await addCreatedSessionFromMetadata(store, 'branch-unknown', fetchMetadata)
+    expect(calls).toEqual(['branch-unknown'])
+    expect(store.get(sessionMetaMapAtom).has('branch-unknown')).toBe(true)
+    expect(store.get(loadedSessionsAtom).has('branch-unknown')).toBe(false)
   })
 
   it('keeps stream events that reached an empty new session before the metadata arrived', async () => {

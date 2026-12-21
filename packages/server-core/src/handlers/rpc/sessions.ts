@@ -17,6 +17,7 @@ import { renderFilePreview } from './files'
 import { withValidatedFile } from '../file-access'
 import { setTransferableHandler } from './transfer'
 import { projectMoveDestination, projectMoveSelection, projectRestoreStates } from '../../sessions/project-move'
+import { getRecoveryWorkspaceRoot, isSessionStorageAbsent } from '../../sessions/recovery-absence'
 import {
   assertCanSeeSession,
   assertPathReadable,
@@ -287,11 +288,37 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
   })
 
   // Get a single session with messages (for lazy loading)
-  server.handle(RPC_CHANNELS.sessions.GET_MESSAGES, async (ctx, sessionId: string) => {
+  server.handle(RPC_CHANNELS.sessions.GET_MESSAGES, async (ctx, sessionId: string, options?: { recoveryAbsence?: boolean; witnessId?: string }) => {
     guardSession(ctx, sessionId)
     const end = perf.start('rpc.getSessionMessages')
     const session = await sessionManager.getSession(sessionId)
     end()
+    if (!session && options?.recoveryAbsence === true) {
+      const workspaceId = ctx.workspaceId ?? (ctx.webContentsId != null ? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId) : undefined)
+      if (!workspaceId) return null
+      try { await sessionManager.waitForSessionsLoaded() } catch { return null }
+      // A session may have appeared while startup was in progress. Preserve the normal guard.
+      guardSession(ctx, sessionId)
+      if (sessionManager.getSessionSnapshot(sessionId)) return null
+      const witnessId = options.witnessId
+      if (typeof witnessId !== 'string' || witnessId === sessionId) return null
+      const validWitness = () => {
+        const witness = sessionManager.getSessionSnapshot(witnessId)
+        return !!witness && witness.id === witnessId && witness.workspaceId === workspaceId && witness.isPrivate !== true && canSeeSession(ctx, witness, privateUnlocks)
+      }
+      if (!validWitness()) return null
+      const workspaceRoot = await getRecoveryWorkspaceRoot(workspaceId)
+      if (!workspaceRoot || !await isSessionStorageAbsent(workspaceRoot, sessionId, witnessId)) return null
+      const witnessPath = sessionManager.getSessionPath(witnessId)
+      if (!witnessPath) return null
+      try {
+        if (await realpath(witnessPath) !== await realpath(join(workspaceRoot, 'sessions', witnessId))) return null
+      } catch { return null }
+      guardSession(ctx, sessionId)
+      if (await getRecoveryWorkspaceRoot(workspaceId) !== workspaceRoot) return null
+      if (sessionManager.getSessionSnapshot(sessionId) || !validWitness() || sessionManager.getSessionPath(witnessId) !== witnessPath) return null
+      return { recoveryStatus: 'absent' as const }
+    }
     return session
   })
 
@@ -320,6 +347,10 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
   // Create a new session
   server.handle(RPC_CHANNELS.sessions.CREATE, async (ctx, workspaceId: string, options?: import('@craft-agent/shared/protocol').CreateSessionOptions) => {
     const end = perf.start('rpc.createSession', { workspaceId })
+    if (options?.branchFromSessionId !== undefined || options?.branchFromMessageId !== undefined) {
+      if (typeof options.branchFromSessionId !== 'string' || typeof options.branchFromMessageId !== 'string' || !options.branchFromMessageId) throw new Error('Invalid branch request')
+      validateSessionId(options.branchFromSessionId)
+    }
     await sessionManager.waitForSessionsLoaded()
     if (options?.isPrivate === true || typeof options?.taskSlug === 'string') {
       const workspace = getWorkspaceByNameOrId(workspaceId)
@@ -327,10 +358,22 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
         assertCanSeeSession(ctx, { workspaceId: workspace?.id ?? workspaceId, isPrivate: true }, privateUnlocks)
       }
     }
-    for (const sourceId of [options?.parentSessionId, options?.branchFromSessionId]) {
+    for (const sourceId of [options?.parentSessionId]) {
       if (typeof sourceId === 'string' && sourceId) guardSession(ctx, sourceId)
     }
-    const session = await sessionManager.createSession(workspaceId, options, { emitCreatedEvent: false })
+    const authorizeBranchSource = (id: string) => {
+      validateSessionId(id)
+      const workspace = getWorkspaceByNameOrId(workspaceId)
+      const source = sessionManager.getSessionSnapshot(id)
+      if (!workspace || !source || source.workspaceId !== workspace.id ||
+          (source.sessionFolderPath && sessionManager.getPendingBranchFolders().includes(source.sessionFolderPath))) throw new Error('Invalid branch source')
+      assertCanSeeSession(ctx, source, privateUnlocks)
+    }
+    if (options?.branchFromSessionId !== undefined || options?.branchFromMessageId !== undefined) {
+      if (typeof options.branchFromSessionId !== 'string' || typeof options.branchFromMessageId !== 'string' || !options.branchFromMessageId) throw new Error('Invalid branch request')
+      authorizeBranchSource(options.branchFromSessionId)
+    }
+    const session = await sessionManager.createSession(workspaceId, options, { emitCreatedEvent: false, authorizeBranchSource })
     // The caller adds the session from this return value (App.tsx handleCreateSession), so it skips
     // the announcement and its hydrate round-trip; every other client of the workspace (another
     // window, Crafty, another device on this server) needs it to list the session.

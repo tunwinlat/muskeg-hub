@@ -68,6 +68,7 @@ import {
   getSessionFilePath,
   readSessionHeader,
   generateSessionId,
+  validateSessionId,
   sessionPersistenceQueue,
   getHeaderMetadataSignature,
   writeSessionJsonl,
@@ -176,6 +177,8 @@ import { WorkersRuntime, isWorkerSession, MAX_WORKER_REPORT_ROUNDS, type Workers
 
 // Import from server-core domain utilities
 import { sanitizeForTitle, shouldActivateBrowserOverlay, normalizeBrowserToolName, rollbackFailedBranchCreation, releaseBrowserOwnershipOnForcedStop } from '@craft-agent/server-core/domain'
+import { copyBranchFiles } from './branch-files'
+import { PendingBranchFiles } from './pending-branch-files'
 import { resizeImageForAPI, resizeIconBuffer } from '@craft-agent/server-core/services'
 export { sanitizeForTitle }
 
@@ -1626,6 +1629,10 @@ export class SessionManager implements ISessionManager {
    *  the critical path (so cloud-evicted files can't block the first window —
    *  craft-agents#1113). List endpoints await this via waitForSessionsLoaded. */
   private sessionsGate = new InitGate()
+  private readonly pendingBranchFiles = new PendingBranchFiles()
+
+  getPendingBranchFolders(): string[] { return this.pendingBranchFiles.list() }
+  recoverPendingBranchFiles(workspaceRoot: string): void { this.pendingBranchFiles.recover(workspaceRoot) }
   /**
    * WS2 keep-alive flag (default ON, opt-out via `CRAFT_KEEP_BG_AGENTS_ALIVE=0`).
    * When true, a persistent streaming query keeps the subprocess alive across
@@ -3123,14 +3130,15 @@ export class SessionManager implements ISessionManager {
    * are lazy-loaded). Runs off the critical path so a cloud-evicted session file
    * can't block the first window (craft-agents#1113): listStoredSessionsAsync
    * reads headers on the libuv threadpool and skips offloaded/unreadable files.
-   * Settles sessionsGate in `finally` so list handlers (getSessions, unread,
-   * badge) resolve against a populated map even if a workspace fails.
+   * Settles sessionsGate in `finally`; a workspace load or pending-marker scan failure rejects
+   * the gate so file-access checks fail closed against an incomplete map.
    */
   private async loadSessionsFromDiskAsync(): Promise<void> {
     try {
       const workspaces = getWorkspaces()
       let totalSessions = 0
       for (const workspace of workspaces) {
+        this.pendingBranchFiles.recover(workspace.rootPath)
         totalSessions += this.ingestWorkspaceSessions(workspace, await listStoredSessionsAsync(workspace.rootPath))
         // Orchestrators named from their first prompt before the name was fixed get it now (idempotent)
         try {
@@ -3143,6 +3151,7 @@ export class SessionManager implements ISessionManager {
       sessionLog.info(`Loaded ${totalSessions} sessions from disk (metadata only, async)`)
     } catch (error) {
       sessionLog.error('Failed to load sessions from disk (async):', error)
+      this.sessionsGate.markFailed(error)
     } finally {
       // Idempotent: no-op if initialize() already markFailed'd on a fast-path error.
       this.sessionsGate.markReady()
@@ -3165,6 +3174,7 @@ export class SessionManager implements ISessionManager {
 
     let count = 0
     for (const meta of sessionMetadata) {
+      if (this.pendingBranchFiles.has(getSessionStoragePath(workspaceRootPath, meta.id))) continue
       // Create managed session from metadata only (messages lazy-loaded on demand)
       // This dramatically reduces memory usage at startup - messages are loaded
       // when getSession() is called for a specific session
@@ -4197,11 +4207,22 @@ export class SessionManager implements ISessionManager {
       emitCreatedEvent?: boolean
       privacySourceSessionId?: string
       preparePublication?: (isPrivate: boolean) => void
+      authorizeBranchSource?: (sessionId: string) => void
     },
   ): Promise<Session> {
     const workspace = getWorkspaceByNameOrId(workspaceId)
     if (!workspace) {
       throw new Error(`Workspace ${workspaceId} not found`)
+    }
+
+    let branchSource: ManagedSession | undefined
+    if (options?.branchFromSessionId !== undefined || options?.branchFromMessageId !== undefined) {
+      if (typeof options.branchFromSessionId !== 'string' || typeof options.branchFromMessageId !== 'string' || !options.branchFromMessageId) throw new Error('Invalid branch request')
+      validateSessionId(options.branchFromSessionId)
+      branchSource = this.sessions.get(options.branchFromSessionId)
+      if (!branchSource || branchSource.workspace.id !== workspace.id || this.pendingBranchFiles.has(getSessionStoragePath(workspace.rootPath, options.branchFromSessionId))) throw new Error('Invalid branch source')
+      if (branchSource.isPrivate && !internal?.authorizeBranchSource) throw new Error('Private branch source requires authorization')
+      internal?.authorizeBranchSource?.(options.branchFromSessionId)
     }
 
     // Get new session defaults from workspace config (with global fallback)
@@ -4336,7 +4357,7 @@ export class SessionManager implements ISessionManager {
         throw new Error('Invalid branch request: both branchFromSessionId and branchFromMessageId are required')
       }
 
-      const sourceManaged = this.sessions.get(options.branchFromSessionId)
+      const sourceManaged = branchSource
       if (sourceManaged) {
         if (sourceManaged.workspace.rootPath !== workspaceRootPath) {
           sessionLog.warn('Branch validation failed: source session belongs to different workspace', {
@@ -4559,180 +4580,196 @@ export class SessionManager implements ISessionManager {
       }
     }
 
-    // Branch: copy messages from source session up to and including the branch point
-    if (validatedBranch) {
-      const branchedStored = loadStoredSession(workspaceRootPath, storedSession.id)
-      if (!branchedStored) {
-        throw new Error(`Failed to load newly created session ${storedSession.id} for branch copy`)
-      }
+    const pendingBranchDir = validatedBranch ? getSessionStoragePath(workspaceRootPath, storedSession.id) : undefined
+    const isBranch = !!validatedBranch
+    let managed!: ManagedSession
+    try {
+      if (pendingBranchDir) this.pendingBranchFiles.register(pendingBranchDir)
 
-      const sourceMessages = validatedBranch.sourceSession.messages.slice(0, validatedBranch.branchIdx + 1)
+      // Branch: copy messages from source session up to and including the branch point
+      if (validatedBranch) {
+        const branchedStored = loadStoredSession(workspaceRootPath, storedSession.id)
+        if (!branchedStored) {
+          throw new Error(`Failed to load newly created session ${storedSession.id} for branch copy`)
+        }
 
-      // Re-map embedded paths: source messages were loaded with expandSessionPath(sourceDir),
-      // so they contain absolute paths to the *source* session directory. When saved to the
-      // branch session, makeSessionPathPortable uses the *branch* dir — which won't match.
-      // Fix: replace source dir paths with branch dir paths so tokenization works on save.
-      const sourceDir = normalizePath(getSessionStoragePath(workspaceRootPath, validatedBranch.sourceSessionId))
-      const branchDir = normalizePath(getSessionStoragePath(workspaceRootPath, storedSession.id))
-      if (sourceDir !== branchDir) {
-        branchedStored.messages = sourceMessages.map(m => {
-          const json = JSON.stringify(m)
-          if (!json.includes(sourceDir)) return m
-          return JSON.parse(json.replaceAll(sourceDir, branchDir)) as StoredMessage
-        })
-      } else {
-        branchedStored.messages = sourceMessages
-      }
+        const sourceMessages = validatedBranch.sourceSession.messages.slice(0, validatedBranch.branchIdx + 1)
 
-      branchedStored.branchFromMessageId = validatedBranch.sourceMessageId
-      if (validatedBranch.branchContextStrategy === 'sdk-fork') {
-        branchedStored.branchFromSdkSessionId = validatedBranch.branchFromSdkSessionId
-        branchedStored.branchFromSessionPath = validatedBranch.branchFromSessionPath
-        branchedStored.branchFromSdkCwd = validatedBranch.branchFromSdkCwd
-        branchedStored.branchFromSdkTurnId = validatedBranch.branchFromSdkTurnId
-      } else {
-        delete branchedStored.branchFromSdkSessionId
-        delete branchedStored.branchFromSessionPath
-        delete branchedStored.branchFromSdkCwd
-        delete branchedStored.branchFromSdkTurnId
-      }
-      await saveStoredSession(branchedStored)
-
-      // Propagate the Pi turn-anchor sidecar into the branch so a downstream
-      // branch can still resolve anchors for messages copied here from the
-      // source. Without this step, branch-of-branch silently falls back to
-      // full-history fork — see craft-agents-oss#782.
-      if (
-        validatedBranch.branchContextStrategy === 'sdk-fork' &&
-        validatedBranch.sourceProvider === 'pi'
-      ) {
-        try {
-          await copyPiTurnAnchorsForBranch(
-            sourceDir,
-            branchDir,
-            branchedStored.messages.map((m) => m.id),
-          )
-        } catch (err) {
-          sessionLog.warn('Failed to copy Pi turn-anchors sidecar to branch', {
-            err,
-            sourceSessionId: validatedBranch.sourceSessionId,
-            branchSessionId: storedSession.id,
+        // Re-map embedded paths: source messages were loaded with expandSessionPath(sourceDir),
+        // so they contain absolute paths to the *source* session directory. When saved to the
+        // branch session, makeSessionPathPortable uses the *branch* dir — which won't match.
+        // Fix: replace source dir paths with branch dir paths so tokenization works on save.
+        const sourceDir = normalizePath(getSessionStoragePath(workspaceRootPath, validatedBranch.sourceSessionId))
+        const branchDir = normalizePath(getSessionStoragePath(workspaceRootPath, storedSession.id))
+        if (sourceDir !== branchDir) {
+          await copyBranchFiles(sourceMessages, sourceDir, branchDir)
+          branchedStored.messages = sourceMessages.map(m => {
+            const json = JSON.stringify(m)
+            if (!json.includes(sourceDir)) return m
+            return JSON.parse(json.replaceAll(sourceDir, branchDir)) as StoredMessage
           })
+        } else {
+          branchedStored.messages = sourceMessages
+        }
+
+        branchedStored.branchFromMessageId = validatedBranch.sourceMessageId
+        if (validatedBranch.branchContextStrategy === 'sdk-fork') {
+          branchedStored.branchFromSdkSessionId = validatedBranch.branchFromSdkSessionId
+          branchedStored.branchFromSessionPath = validatedBranch.branchFromSessionPath
+          branchedStored.branchFromSdkCwd = validatedBranch.branchFromSdkCwd
+          branchedStored.branchFromSdkTurnId = validatedBranch.branchFromSdkTurnId
+        } else {
+          delete branchedStored.branchFromSdkSessionId
+          delete branchedStored.branchFromSessionPath
+          delete branchedStored.branchFromSdkCwd
+          delete branchedStored.branchFromSdkTurnId
+        }
+        await saveStoredSession(branchedStored)
+
+        // Propagate the Pi turn-anchor sidecar into the branch so a downstream
+        // branch can still resolve anchors for messages copied here from the
+        // source. Without this step, branch-of-branch silently falls back to
+        // full-history fork — see craft-agents-oss#782.
+        if (
+          validatedBranch.branchContextStrategy === 'sdk-fork' &&
+          validatedBranch.sourceProvider === 'pi'
+        ) {
+          try {
+            await copyPiTurnAnchorsForBranch(
+              sourceDir,
+              branchDir,
+              branchedStored.messages.map((m) => m.id),
+            )
+          } catch (err) {
+            sessionLog.warn('Failed to copy Pi turn-anchors sidecar to branch', {
+              err,
+              sourceSessionId: validatedBranch.sourceSessionId,
+              branchSessionId: storedSession.id,
+            })
+          }
         }
       }
-    }
 
-    // Resolve connection/provider/auth/model using the provider-agnostic backend resolver.
-    // Reuse precomputed target context so branch validation and session construction share the same target identity.
-    const resolvedContext = targetBackendContext
-    const resolvedModel = resolvedContext.resolvedModel
+      // Resolve connection/provider/auth/model using the provider-agnostic backend resolver.
+      // Reuse precomputed target context so branch validation and session construction share the same target identity.
+      const resolvedContext = targetBackendContext
+      const resolvedModel = resolvedContext.resolvedModel
 
-    // Log mini agent session creation
-    if (options?.systemPromptPreset === 'mini' || options?.model) {
-      sessionLog.info(`🤖 Creating mini agent session: model=${resolvedModel}, systemPromptPreset=${options?.systemPromptPreset}`)
-    }
+      // Log mini agent session creation
+      if (options?.systemPromptPreset === 'mini' || options?.model) {
+        sessionLog.info(`🤖 Creating mini agent session: model=${resolvedModel}, systemPromptPreset=${options?.systemPromptPreset}`)
+      }
 
-    const isBranch = !!validatedBranch
+      managed = createManagedSession(storedSession, workspace, {
+        permissionMode: initialPermissionMode,
+        workingDirectory: resolvedWorkingDir,
+        model: resolvedModel,
+        // A native session must not turn into a Pi/Claude session if the default is changed again.
+        llmConnection: resolvedContext.provider === 'codex' ? resolvedContext.connection?.slug : options?.llmConnection,
+        thinkingLevel: defaultThinkingLevel,
+        // Coding mode: branch source → caller → workspace default. Stored only when on, so default sessions stay unchanged.
+        codingMode: (validatedBranch ? branchSourceCodingMode : options?.codingMode ?? wsConfig?.defaults?.codingMode) || undefined,
+        systemPromptPreset: options?.systemPromptPreset,
+        enabledSourceSlugs: defaultEnabledSourceSlugs,
+        branchFromMessageId: validatedBranch?.sourceMessageId,
+        branchContextStrategy: validatedBranch?.branchContextStrategy,
+        branchFromSdkSessionId: validatedBranch?.branchFromSdkSessionId,
+        branchFromSessionPath: validatedBranch?.branchFromSessionPath,
+        branchFromSdkCwd: validatedBranch?.branchFromSdkCwd,
+        branchFromSdkTurnId: validatedBranch?.branchFromSdkTurnId,
+        branchSeedApplied: validatedBranch ? validatedBranch.branchContextStrategy === 'sdk-fork' : undefined,
+        messagesLoaded: !isBranch,  // Branched sessions: lazy-load messages from JSONL
+      })
+      if (options?.unattended) managed.unattended = true
 
-    const managed = createManagedSession(storedSession, workspace, {
-      permissionMode: initialPermissionMode,
-      workingDirectory: resolvedWorkingDir,
-      model: resolvedModel,
-      // A native session must not turn into a Pi/Claude session if the default is changed again.
-      llmConnection: resolvedContext.provider === 'codex' ? resolvedContext.connection?.slug : options?.llmConnection,
-      thinkingLevel: defaultThinkingLevel,
-      // Coding mode: branch source → caller → workspace default. Stored only when on, so default sessions stay unchanged.
-      codingMode: (validatedBranch ? branchSourceCodingMode : options?.codingMode ?? wsConfig?.defaults?.codingMode) || undefined,
-      systemPromptPreset: options?.systemPromptPreset,
-      enabledSourceSlugs: defaultEnabledSourceSlugs,
-      branchFromMessageId: validatedBranch?.sourceMessageId,
-      branchContextStrategy: validatedBranch?.branchContextStrategy,
-      branchFromSdkSessionId: validatedBranch?.branchFromSdkSessionId,
-      branchFromSessionPath: validatedBranch?.branchFromSessionPath,
-      branchFromSdkCwd: validatedBranch?.branchFromSdkCwd,
-      branchFromSdkTurnId: validatedBranch?.branchFromSdkTurnId,
-      branchSeedApplied: validatedBranch ? validatedBranch.branchContextStrategy === 'sdk-fork' : undefined,
-      messagesLoaded: !isBranch,  // Branched sessions: lazy-load messages from JSONL
-    })
-    if (options?.unattended) managed.unattended = true
+      // Eagerly load messages for branched sessions so the renderer gets the full
+      // conversation immediately (needed for scroll-to-bottom on panel open)
+      if (isBranch) {
+        await this.ensureMessagesLoaded(managed)
 
-    // Eagerly load messages for branched sessions so the renderer gets the full
-    // conversation immediately (needed for scroll-to-bottom on panel open)
-    if (isBranch) {
-      await this.ensureMessagesLoaded(managed)
+        const requiresBranchPreflight = managed.branchContextStrategy === 'sdk-fork'
+        if (requiresBranchPreflight) {
+          // Enforce branch correctness at creation time.
+          // A branch is only valid if backend context can be established now,
+          // not deferred to the first user message.
+          try {
+            await this.getOrCreateAgent(managed)
+            await managed.agent!.ensureBranchReady()
+          } catch (error) {
+            sessionLog.warn('Branch creation failed during backend preflight handshake', {
+              workspaceId,
+              sessionId: storedSession.id,
+              branchFromSessionId: validatedBranch?.sourceSessionId,
+              branchFromMessageId: validatedBranch?.sourceMessageId,
+              branchContextStrategy: managed.branchContextStrategy,
+              error: error instanceof Error ? error.message : String(error),
+            })
 
-      const requiresBranchPreflight = managed.branchContextStrategy === 'sdk-fork'
-      if (requiresBranchPreflight) {
-        // Enforce branch correctness at creation time.
-        // A branch is only valid if backend context can be established now,
-        // not deferred to the first user message.
-        try {
-          await this.getOrCreateAgent(managed)
-          await managed.agent!.ensureBranchReady()
-        } catch (error) {
-          sessionLog.warn('Branch creation failed during backend preflight handshake', {
-            workspaceId,
-            sessionId: storedSession.id,
-            branchFromSessionId: validatedBranch?.sourceSessionId,
-            branchFromMessageId: validatedBranch?.sourceMessageId,
-            branchContextStrategy: managed.branchContextStrategy,
-            error: error instanceof Error ? error.message : String(error),
-          })
+            throw new Error(
+              `Could not create branch: ${error instanceof Error ? error.message : String(error)}`
+            )
+          }
+        }
+      }
 
+      // A source can move into Private while the initial save or branch copy is in flight.
+      // Recheck before publishing the new session through the runtime map or the event stream.
+      const inheritedDuringSave = !managed.isPrivate && inheritsPrivacy()
+      try {
+        if (inheritedDuringSave) {
+          managed.isPrivate = true
+          await sessionPersistenceQueue.patchHeader(workspaceRootPath, managed.id, () => ({ isPrivate: true }))
+          if (readSessionHeader(getSessionFilePath(workspaceRootPath, managed.id))?.isPrivate !== true) {
+            throw new Error('Could not persist the inherited session privacy')
+          }
+        }
+        if (managed.isPrivate && !loadWorkspaceConfig(workspaceRootPath)?.privateSessions) {
+          throw new Error('Private sessions are no longer enabled for this workspace')
+        }
+        if (internal?.preparePublication) {
+          internal.preparePublication(managed.isPrivate === true)
+        } else if (managed.isPrivate && managed.taskSlug && !managed.parentSessionId) {
+          setTaskPrivate(workspaceRootPath, managed.taskSlug, true)
+        }
+      } catch (error) {
+        if (!pendingBranchDir) deleteStoredSession(workspaceRootPath, storedSession.id)
+        throw error
+      }
+      // Initialize mode-manager state immediately to avoid UI/enforcement races
+      // before the agent instance is lazily created.
+      setPermissionMode(storedSession.id, managed.permissionMode ?? 'ask', { changedBy: 'restore' })
+      if (managed.previousPermissionMode) {
+        hydratePreviousPermissionMode(storedSession.id, managed.previousPermissionMode)
+      }
+
+      if (validatedBranch) {
+        if (this.sessions.get(validatedBranch.sourceSessionId) !== branchSource || branchSource?.workspace.id !== workspace.id || this.pendingBranchFiles.has(getSessionStoragePath(workspaceRootPath, validatedBranch.sourceSessionId))) throw new Error('Invalid branch source')
+        if (branchSource?.isPrivate && !internal?.authorizeBranchSource) throw new Error('Private branch source requires authorization')
+        internal?.authorizeBranchSource?.(validatedBranch.sourceSessionId)
+      }
+      this.sessions.set(storedSession.id, managed)
+      if (pendingBranchDir) this.pendingBranchFiles.publish(pendingBranchDir)
+    } catch (error) {
+      if (pendingBranchDir) {
+        let deleted = false
+        if (managed) {
           await rollbackFailedBranchCreation({
-            managed,
-            workspaceRootPath,
-            sessionId: storedSession.id,
-            deleteFromRuntimeSessions: (id) => {
-              const m = this.sessions.get(id)
-              if (m?.autoRetryTimer) {
-                clearTimeout(m.autoRetryTimer)
-                m.autoRetryTimer = undefined
-              }
-              if (m) m.autoRetryPending = undefined
+            managed, workspaceRootPath, sessionId: storedSession.id,
+            deleteFromRuntimeSessions: id => {
+              const current = this.sessions.get(id)
+              if (current?.autoRetryTimer) clearTimeout(current.autoRetryTimer)
+              if (current) { current.autoRetryTimer = undefined; current.autoRetryPending = undefined }
               this.sessions.delete(id)
             },
-            deleteStoredSession,
+            deleteStoredSession: (root, id) => { deleted = deleteStoredSession(root, id); return deleted },
           })
-
-          throw new Error(
-            `Could not create branch: ${error instanceof Error ? error.message : String(error)}`
-          )
+        } else {
+          deleted = deleteStoredSession(workspaceRootPath, storedSession.id)
         }
+        if (deleted) this.pendingBranchFiles.deleted(pendingBranchDir)
       }
-    }
-
-    // A source can move into Private while the initial save or branch copy is in flight.
-    // Recheck before publishing the new session through the runtime map or the event stream.
-    const inheritedDuringSave = !managed.isPrivate && inheritsPrivacy()
-    try {
-      if (inheritedDuringSave) {
-        managed.isPrivate = true
-        await sessionPersistenceQueue.patchHeader(workspaceRootPath, managed.id, () => ({ isPrivate: true }))
-        if (readSessionHeader(getSessionFilePath(workspaceRootPath, managed.id))?.isPrivate !== true) {
-          throw new Error('Could not persist the inherited session privacy')
-        }
-      }
-      if (managed.isPrivate && !loadWorkspaceConfig(workspaceRootPath)?.privateSessions) {
-        throw new Error('Private sessions are no longer enabled for this workspace')
-      }
-      if (internal?.preparePublication) {
-        internal.preparePublication(managed.isPrivate === true)
-      } else if (managed.isPrivate && managed.taskSlug && !managed.parentSessionId) {
-        setTaskPrivate(workspaceRootPath, managed.taskSlug, true)
-      }
-    } catch (error) {
-      deleteStoredSession(workspaceRootPath, storedSession.id)
       throw error
     }
-    // Initialize mode-manager state immediately to avoid UI/enforcement races
-    // before the agent instance is lazily created.
-    setPermissionMode(storedSession.id, managed.permissionMode ?? 'ask', { changedBy: 'restore' })
-    if (managed.previousPermissionMode) {
-      hydratePreviousPermissionMode(storedSession.id, managed.previousPermissionMode)
-    }
-
-    this.sessions.set(storedSession.id, managed)
 
     // Initialize session metadata in AutomationSystem for diffing
     const automationSystem = this.automationSystems.get(workspaceRootPath)
@@ -5045,13 +5082,17 @@ export class SessionManager implements ISessionManager {
         sessionLog.info(`Locked session ${managed.id} to connection "${connection.slug}"`)
         this.persistSession(managed)
 
-        // Keep renderer session capabilities in sync when auto-locking the connection.
-        this.sendEvent({
-          type: 'connection_changed',
-          sessionId: managed.id,
-          connectionSlug: connection.slug,
-          supportsBranching: this.sessionSupportsBranching(managed),
-        }, managed.workspace.id)
+        // Branch preflight can lock a connection before the candidate is published.
+        // Observers fetch the finalized state after the ID-only creation event;
+        // the initiating client receives it in the create RPC response.
+        if (this.sessions.get(managed.id) === managed) {
+          this.sendEvent({
+            type: 'connection_changed',
+            sessionId: managed.id,
+            connectionSlug: connection.slug,
+            supportsBranching: this.sessionSupportsBranching(managed),
+          }, managed.workspace.id)
+        }
       }
 
       const provider = backendContext.provider
@@ -5362,22 +5403,21 @@ export class SessionManager implements ISessionManager {
       })
       if ((this.browserPaneManager || this.rpcServer) && !isWorkerSession(managed)) {
         const sid = managed.id
-        const bpm = this.getBrowserPaneManagerForSession(sid)
-        if (!bpm) {
-          throw new Error('Browser pane manager unavailable despite passing the gate — this is a bug.')
+        // Branch preflight creates the agent before publishing its session. Resolve
+        // the manager only when a browser callback runs, through the normal lookup.
+        const getBpm = (): IBrowserPaneManager => {
+          const bpm = this.getBrowserPaneManagerForSession(sid)
+          if (!bpm) throw new Error('Browser pane manager unavailable for session.')
+          return bpm
         }
-        sessionLog.info('[browser-pane] BPF block resolved BPM', {
-          sessionId: sid,
-          bpmKind: this.browserPaneManager === bpm ? 'local' : 'remote',
-        })
 
         const workspaceId = managed.workspace.id
-        const listAgentPanes = async () => (await bpm.listInstancesAsync()).filter(pane =>
+        const listAgentPanes = async (bpm: IBrowserPaneManager) => (await bpm.listInstancesAsync()).filter(pane =>
           browserPaneSessionIds(pane).every(id =>
             id === sid || (!isRemoteBrowserOwner(id) && this.getSessionPrivacy(id)?.isPrivate === false),
           ),
         )
-        const resolveSessionBrowserInstance = async (toolName: string, options?: { show?: boolean }): Promise<string> => {
+        const resolveSessionBrowserInstance = async (bpm: IBrowserPaneManager, toolName: string, options?: { show?: boolean }): Promise<string> => {
           const instanceId = await bpm.createForSessionAsync(sid, {
             show: options?.show ?? false,
             workspaceId,
@@ -5387,8 +5427,8 @@ export class SessionManager implements ISessionManager {
           return instanceId
         }
 
-        const resolveLifecycleWindowTarget = async (command: 'release' | 'close' | 'hide', requestedInstanceId?: string) => {
-          const windows = await listAgentPanes()
+        const resolveLifecycleWindowTarget = async (bpm: IBrowserPaneManager, command: 'release' | 'close' | 'hide', requestedInstanceId?: string) => {
+          const windows = await listAgentPanes(bpm)
 
           if (windows.length === 0) {
             return { windows, reason: 'No browser windows are available. Use "open" first.' }
@@ -5437,6 +5477,7 @@ export class SessionManager implements ISessionManager {
         mergeSessionScopedToolCallbacks(sid, {
           browserPaneFns: {
             openPanel: async (options) => {
+              const bpm = getBpm()
               const instanceId = options?.background
                 ? await bpm.createForSessionAsync(sid, { show: false, workspaceId })
                 : await bpm.focusBoundForSessionAsync(sid, { workspaceId })
@@ -5445,99 +5486,123 @@ export class SessionManager implements ISessionManager {
               return { instanceId }
             },
             navigate: async (url) => {
-              const instanceId = await resolveSessionBrowserInstance('browser_navigate')
+              const bpm = getBpm()
+              const instanceId = await resolveSessionBrowserInstance(bpm, 'browser_navigate')
               return bpm.navigate(instanceId, url)
             },
             snapshot: async () => {
-              const instanceId = await resolveSessionBrowserInstance('browser_snapshot')
+              const bpm = getBpm()
+              const instanceId = await resolveSessionBrowserInstance(bpm, 'browser_snapshot')
               return bpm.getAccessibilitySnapshot(instanceId)
             },
             click: async (ref, options) => {
-              const instanceId = await resolveSessionBrowserInstance('browser_click')
+              const bpm = getBpm()
+              const instanceId = await resolveSessionBrowserInstance(bpm, 'browser_click')
               return bpm.clickElement(instanceId, ref, options)
             },
             clickAt: async (x, y) => {
-              const instanceId = await resolveSessionBrowserInstance('browser_click_at')
+              const bpm = getBpm()
+              const instanceId = await resolveSessionBrowserInstance(bpm, 'browser_click_at')
               return bpm.clickAtCoordinates(instanceId, x, y)
             },
             drag: async (x1, y1, x2, y2) => {
-              const instanceId = await resolveSessionBrowserInstance('browser_drag')
+              const bpm = getBpm()
+              const instanceId = await resolveSessionBrowserInstance(bpm, 'browser_drag')
               return bpm.drag(instanceId, x1, y1, x2, y2)
             },
             fill: async (ref, value) => {
-              const instanceId = await resolveSessionBrowserInstance('browser_fill')
+              const bpm = getBpm()
+              const instanceId = await resolveSessionBrowserInstance(bpm, 'browser_fill')
               return bpm.fillElement(instanceId, ref, value)
             },
             type: async (text) => {
-              const instanceId = await resolveSessionBrowserInstance('browser_type')
+              const bpm = getBpm()
+              const instanceId = await resolveSessionBrowserInstance(bpm, 'browser_type')
               return bpm.typeText(instanceId, text)
             },
             select: async (ref, value) => {
-              const instanceId = await resolveSessionBrowserInstance('browser_select')
+              const bpm = getBpm()
+              const instanceId = await resolveSessionBrowserInstance(bpm, 'browser_select')
               return bpm.selectOption(instanceId, ref, value)
             },
             setClipboard: async (text) => {
-              const instanceId = await resolveSessionBrowserInstance('browser_set_clipboard')
+              const bpm = getBpm()
+              const instanceId = await resolveSessionBrowserInstance(bpm, 'browser_set_clipboard')
               return bpm.setClipboard(instanceId, text)
             },
             getClipboard: async () => {
-              const instanceId = await resolveSessionBrowserInstance('browser_get_clipboard')
+              const bpm = getBpm()
+              const instanceId = await resolveSessionBrowserInstance(bpm, 'browser_get_clipboard')
               return bpm.getClipboard(instanceId)
             },
             screenshot: async (options) => {
-              const instanceId = await resolveSessionBrowserInstance('browser_screenshot')
+              const bpm = getBpm()
+              const instanceId = await resolveSessionBrowserInstance(bpm, 'browser_screenshot')
               return bpm.screenshot(instanceId, options)
             },
             screenshotRegion: async (options) => {
-              const instanceId = await resolveSessionBrowserInstance('browser_screenshot_region')
+              const bpm = getBpm()
+              const instanceId = await resolveSessionBrowserInstance(bpm, 'browser_screenshot_region')
               return bpm.screenshotRegion(instanceId, options)
             },
             getConsoleLogs: async (options) => {
-              const instanceId = await resolveSessionBrowserInstance('browser_console')
+              const bpm = getBpm()
+              const instanceId = await resolveSessionBrowserInstance(bpm, 'browser_console')
               return bpm.getConsoleLogs(instanceId, options)
             },
             windowResize: async (options) => {
-              const instanceId = await resolveSessionBrowserInstance('browser_window_resize')
+              const bpm = getBpm()
+              const instanceId = await resolveSessionBrowserInstance(bpm, 'browser_window_resize')
               return bpm.windowResize(instanceId, options.width, options.height)
             },
             getNetworkLogs: async (options) => {
-              const instanceId = await resolveSessionBrowserInstance('browser_network')
+              const bpm = getBpm()
+              const instanceId = await resolveSessionBrowserInstance(bpm, 'browser_network')
               return bpm.getNetworkLogs(instanceId, options)
             },
             waitFor: async (options) => {
-              const instanceId = await resolveSessionBrowserInstance('browser_wait')
+              const bpm = getBpm()
+              const instanceId = await resolveSessionBrowserInstance(bpm, 'browser_wait')
               return bpm.waitFor(instanceId, options)
             },
             sendKey: async (options) => {
-              const instanceId = await resolveSessionBrowserInstance('browser_key')
+              const bpm = getBpm()
+              const instanceId = await resolveSessionBrowserInstance(bpm, 'browser_key')
               return bpm.sendKey(instanceId, options)
             },
             getDownloads: async (options) => {
-              const instanceId = await resolveSessionBrowserInstance('browser_downloads')
+              const bpm = getBpm()
+              const instanceId = await resolveSessionBrowserInstance(bpm, 'browser_downloads')
               return bpm.getDownloads(instanceId, options)
             },
             upload: async (ref, filePaths) => {
-              const instanceId = await resolveSessionBrowserInstance('browser_upload')
+              const bpm = getBpm()
+              const instanceId = await resolveSessionBrowserInstance(bpm, 'browser_upload')
               return bpm.uploadFile(instanceId, ref, filePaths).then(() => {})
             },
             scroll: async (direction, amount) => {
-              const instanceId = await resolveSessionBrowserInstance('browser_scroll')
+              const bpm = getBpm()
+              const instanceId = await resolveSessionBrowserInstance(bpm, 'browser_scroll')
               return bpm.scroll(instanceId, direction, amount)
             },
             goBack: async () => {
-              const instanceId = await resolveSessionBrowserInstance('browser_back')
+              const bpm = getBpm()
+              const instanceId = await resolveSessionBrowserInstance(bpm, 'browser_back')
               return bpm.goBack(instanceId)
             },
             goForward: async () => {
-              const instanceId = await resolveSessionBrowserInstance('browser_forward')
+              const bpm = getBpm()
+              const instanceId = await resolveSessionBrowserInstance(bpm, 'browser_forward')
               return bpm.goForward(instanceId)
             },
             evaluate: async (expression) => {
-              const instanceId = await resolveSessionBrowserInstance('browser_evaluate')
+              const bpm = getBpm()
+              const instanceId = await resolveSessionBrowserInstance(bpm, 'browser_evaluate')
               return bpm.evaluate(instanceId, expression)
             },
             focusWindow: async (targetInstanceId) => {
-              const windows = await listAgentPanes()
+              const bpm = getBpm()
+              const windows = await listAgentPanes(bpm)
               if (windows.length === 0) {
                 throw new Error('No browser windows available to focus. Use "open" first.')
               }
@@ -5569,11 +5634,12 @@ export class SessionManager implements ISessionManager {
               }
             },
             releaseControl: async (requestedInstanceId) => {
+              const bpm = getBpm()
               if (requestedInstanceId === 'all') {
-                const before = await listAgentPanes()
+                const before = await listAgentPanes(bpm)
                 const beforeActive = before.filter((w) => !!w.agentControlActive).length
                 bpm.clearAgentControl(sid)
-                const after = await listAgentPanes()
+                const after = await listAgentPanes(bpm)
                 const afterActive = after.filter((w) => !!w.agentControlActive).length
                 const released = afterActive < beforeActive
 
@@ -5587,7 +5653,7 @@ export class SessionManager implements ISessionManager {
                 }
               }
 
-              const resolution = await resolveLifecycleWindowTarget('release', requestedInstanceId)
+              const resolution = await resolveLifecycleWindowTarget(bpm, 'release', requestedInstanceId)
               if (!resolution.target) {
                 sessionLog.info(`[browser-pane] lifecycle release session=${sid} requested=${requestedInstanceId ?? 'auto'} result=noop reason=${resolution.reason}`)
                 return {
@@ -5611,7 +5677,8 @@ export class SessionManager implements ISessionManager {
               }
             },
             closeWindow: async (requestedInstanceId) => {
-              const resolution = await resolveLifecycleWindowTarget('close', requestedInstanceId)
+              const bpm = getBpm()
+              const resolution = await resolveLifecycleWindowTarget(bpm, 'close', requestedInstanceId)
               if (!resolution.target) {
                 sessionLog.info(`[browser-pane] lifecycle close session=${sid} requested=${requestedInstanceId ?? 'auto'} result=noop reason=${resolution.reason}`)
                 return {
@@ -5633,7 +5700,8 @@ export class SessionManager implements ISessionManager {
               }
             },
             hideWindow: async (requestedInstanceId) => {
-              const resolution = await resolveLifecycleWindowTarget('hide', requestedInstanceId)
+              const bpm = getBpm()
+              const resolution = await resolveLifecycleWindowTarget(bpm, 'hide', requestedInstanceId)
               if (!resolution.target) {
                 sessionLog.info(`[browser-pane] lifecycle hide session=${sid} requested=${requestedInstanceId ?? 'auto'} result=noop reason=${resolution.reason}`)
                 return {
@@ -5655,10 +5723,12 @@ export class SessionManager implements ISessionManager {
               }
             },
             listWindows: async () => {
-              return listAgentPanes()
+              const bpm = getBpm()
+              return listAgentPanes(bpm)
             },
             detectChallenge: async () => {
-              const instanceId = await resolveSessionBrowserInstance('browser_detect_challenge')
+              const bpm = getBpm()
+              const instanceId = await resolveSessionBrowserInstance(bpm, 'browser_detect_challenge')
               return bpm.detectSecurityChallenge(instanceId)
             },
           } satisfies BrowserPaneFns,

@@ -8,9 +8,9 @@ import { setBrowserInstancesAtom } from './browser-pane'
  * so a reload locks everything again; leaving the Private list locks it too (see AppShell).
  *
  * The server keeps its own unlock state per connection (#14) and is the authority: this atom only
- * decides what the UI offers. AppShell tells the server whenever a workspace leaves this set
- * (`lockPrivateSessions`), and a `PRIVATE_LOCKED` error from the server removes the workspace from
- * it (see `isPrivateLockedError`).
+ * decides what the UI offers. Normal relocks tell the server (`lockPrivateSessions`). Authoritative
+ * redacted metadata can revoke locally without another lock request, since the server was already
+ * locked. A `PRIVATE_LOCKED` error also removes the workspace (see `isPrivateLockedError`).
  */
 const unlockedWorkspacesAtom = atom<ReadonlySet<string>>(new Set<string>())
 
@@ -18,6 +18,8 @@ type PrivateLockRequest = { workspaceId: string; lockGrantId?: string }
 const pendingLocksAtom = atom<ReadonlyMap<string, PrivateLockRequest>>(new Map())
 export const pendingPrivateLocksAtom = atom(get => get(pendingLocksAtom))
 const privateGrantIdsAtom = atom<ReadonlyMap<string, string>>(new Map())
+export const privateUnlockGenerationsAtom = atom<ReadonlyMap<string, number>>(new Map())
+export const privateMetadataRevocationVersionAtom = atom(0)
 const unlockAttemptsAtom = atom<ReadonlySet<object>>(new Set<object>())
 export const pendingPrivateUnlockAttemptsAtom = atom(get => get(unlockAttemptsAtom))
 
@@ -47,17 +49,49 @@ export const privateUnlockedWorkspacesAtom = atom(
       set(privateGrantIdsAtom, grants)
       set(pendingLocksAtom, requests)
     }
-    if (relocked.length) set(setBrowserInstancesAtom, [])
+    if (relocked.length) {
+      const generations = new Map(get(privateUnlockGenerationsAtom))
+      for (const id of relocked) generations.set(id, (generations.get(id) ?? 0) + 1)
+      set(privateUnlockGenerationsAtom, generations)
+      set(setBrowserInstancesAtom, [])
+    }
     set(unlockedWorkspacesAtom, next)
   },
 )
 
 export const acceptPrivateUnlockAtom = atom(null, (get, set, workspaceId: string, lockGrantId?: string) => {
+  const generations = new Map(get(privateUnlockGenerationsAtom))
+  generations.set(workspaceId, (generations.get(workspaceId) ?? 0) + 1)
+  set(privateUnlockGenerationsAtom, generations)
   const grants = new Map(get(privateGrantIdsAtom))
   if (lockGrantId) grants.set(workspaceId, lockGrantId)
   else grants.delete(workspaceId)
   set(privateGrantIdsAtom, grants)
   set(privateUnlockedWorkspacesAtom, previous => new Set(previous).add(workspaceId))
+})
+
+/** A redacted response establishes that the server was already locked. Do not send a
+ * second lock: a PIN request may be in flight, including against a legacy server. */
+export const revokePrivateUnlocksFromMetadataAtom = atom(null, (get, set, payload: {
+  workspaceIds: readonly string[]
+  unlockedBefore: ReadonlySet<string>
+  generationsBefore: ReadonlyMap<string, number>
+}) => {
+  const current = get(unlockedWorkspacesAtom)
+  const generations = get(privateUnlockGenerationsAtom)
+  const revoke = payload.workspaceIds.filter(id => payload.unlockedBefore.has(id) && current.has(id) &&
+    (payload.generationsBefore.get(id) ?? 0) === (generations.get(id) ?? 0))
+  if (!revoke.length) return []
+  const nextGenerations = new Map(generations)
+  for (const id of revoke) nextGenerations.set(id, (nextGenerations.get(id) ?? 0) + 1)
+  set(privateUnlockGenerationsAtom, nextGenerations)
+  const grants = new Map(get(privateGrantIdsAtom))
+  for (const id of revoke) grants.delete(id)
+  set(privateGrantIdsAtom, grants)
+  set(setBrowserInstancesAtom, [])
+  set(unlockedWorkspacesAtom, withoutWorkspaces(current, revoke))
+  set(privateMetadataRevocationVersionAtom, version => version + 1)
+  return revoke
 })
 
 export const acknowledgePrivateLockAtom = atom(null, (get, set, request: PrivateLockRequest) => {
@@ -168,6 +202,7 @@ export function mergePrivateSessionContent<T extends PrivateSessionContent>(inco
   if (existing.name === undefined && existing.preview === undefined) return incoming
   return {
     ...incoming,
+    privateLocked: undefined,
     name: incoming.name ?? existing.name,
     preview: incoming.preview ?? existing.preview,
   }

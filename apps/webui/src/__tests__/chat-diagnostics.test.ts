@@ -15,6 +15,7 @@ describe('chat diagnostics counters', () => {
 })
 
 test('transport status is a strict allowlist', () => {
-  for (const status of ['idle', 'connecting', 'connected', 'reconnecting', 'disconnected', 'failed']) expect(projectTransportStatus(status)).toBe(status)
+  const statuses: Array<ReturnType<typeof projectTransportStatus>> = ['idle', 'connecting', 'connected', 'reconnecting', 'disconnected', 'failed']
+  for (const status of statuses) expect(projectTransportStatus(status)).toBe(status)
   for (const value of ['https://secret.example', 'error details', undefined, { status: 'connected' }]) expect(projectTransportStatus(value)).toBe('unknown')
 })
