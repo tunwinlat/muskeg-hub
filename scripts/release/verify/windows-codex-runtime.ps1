@@ -71,6 +71,19 @@ try {
         Get-Process -Name 'Muskeg Hub' -ErrorAction SilentlyContinue |
             Select-Object Id, MainWindowTitle, Responding | Format-Table | Out-String |
             Set-Content (Join-Path $EvidenceDir 'app-processes.log')
+        if (-not $app.HasExited -and $app.MainWindowHandle -ne [IntPtr]::Zero) {
+            try {
+                Add-Type -AssemblyName UIAutomationClient
+                Add-Type -AssemblyName UIAutomationTypes
+                $window = [System.Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
+                $window.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+                    [System.Windows.Automation.Condition]::TrueCondition) |
+                    ForEach-Object { $_.Current.Name } |
+                    Set-Content (Join-Path $EvidenceDir 'startup-dialog.log')
+            } catch {
+                Write-Warning "Could not read the startup window: $($_.Exception.Message)"
+            }
+        }
         throw 'Installed app did not become ready.'
     }
     & $node $cdpJs $port codex-runtime $Expected | Tee-Object -FilePath (Join-Path $EvidenceDir 'codex-runtime.log')
