@@ -24,7 +24,7 @@ $profile = Join-Path $root 'Electron Profile'
 $cdpJs = Join-Path $PSScriptRoot 'cdp.mjs'
 # Capture the first PATH match before isolating the installed app's environment.
 $node = (Get-Command node -CommandType Application -TotalCount 1).Source
-$port = 9331
+$port = 9337
 
 # NSIS requires /D to be last and unquoted, even with spaces in the path.
 $setup = Start-Process -FilePath $Installer -ArgumentList "/S /D=$installDir" -PassThru
@@ -36,6 +36,7 @@ if ($setup.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $exe -PathType Leaf))
     throw "NSIS did not install the executable to the requested path (exit $($setup.ExitCode))."
 }
 Write-Host "NSIS installed $exe"
+Write-Host "Installed product version: $((Get-Item -LiteralPath $exe).VersionInfo.ProductVersion)"
 Get-FileHash -Algorithm SHA256 $Installer | Format-List | Out-String |
     Set-Content (Join-Path $EvidenceDir 'installer.log')
 
@@ -51,21 +52,35 @@ $env:TMP = $env:TEMP
 $env:TMPDIR = $env:TEMP
 $env:CRAFT_CONFIG_DIR = Join-Path $root 'App Config'
 $env:MUSKEG_DISABLE_UPDATES = '1'
+$env:ELECTRON_ENABLE_LOGGING = '1'
+$env:ELECTRON_LOG_FILE = Join-Path $EvidenceDir 'chromium.log'
 $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
 New-Item -ItemType Directory -Force -Path $env:HOME, $env:APPDATA, $env:LOCALAPPDATA, $env:TEMP, $profile | Out-Null
 
 $app = Start-Process -FilePath $exe -WorkingDirectory $installDir -PassThru `
-    -ArgumentList "--remote-debugging-port=$port --user-data-dir=`"$profile`"" `
+    -ArgumentList "--remote-debugging-port=$port --user-data-dir=`"$profile`" --enable-logging=file --debug" `
     -RedirectStandardOutput (Join-Path $EvidenceDir 'app.out.log') `
     -RedirectStandardError (Join-Path $EvidenceDir 'app.err.log')
 try {
     & $node $cdpJs $port wait-ready 120
-    if ($LASTEXITCODE -ne 0) { throw 'Installed app did not become ready.' }
+    if ($LASTEXITCODE -ne 0) {
+        $app.Refresh()
+        $state = if ($app.HasExited) { "exited with code $($app.ExitCode)" } else { 'still running' }
+        Write-Host "Electron PID $($app.Id) is $state."
+        Get-Process -Name 'Muskeg Hub' -ErrorAction SilentlyContinue |
+            Select-Object Id, MainWindowTitle, Responding | Format-Table | Out-String |
+            Set-Content (Join-Path $EvidenceDir 'app-processes.log')
+        throw 'Installed app did not become ready.'
+    }
     & $node $cdpJs $port codex-runtime $Expected | Tee-Object -FilePath (Join-Path $EvidenceDir 'codex-runtime.log')
     if ($LASTEXITCODE -ne 0) { throw 'Installed Native Codex account check failed.' }
 } finally {
     if (-not $app.HasExited) {
         $app.Kill($true)
         $null = $app.WaitForExit(30000)
+    }
+    $mainLog = Join-Path $profile 'logs\main.log'
+    if (Test-Path -LiteralPath $mainLog -PathType Leaf) {
+        Copy-Item -LiteralPath $mainLog -Destination (Join-Path $EvidenceDir 'app-main.log')
     }
 }
