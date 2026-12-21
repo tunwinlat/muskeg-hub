@@ -22,7 +22,8 @@ $installDir = Join-Path $root 'Installed Muskeg Hub'
 $exe = Join-Path $installDir 'Muskeg Hub.exe'
 $profile = Join-Path $root 'Electron Profile'
 $cdpJs = Join-Path $PSScriptRoot 'cdp.mjs'
-$node = (Get-Command node -CommandType Application).Source
+# Capture the first PATH match before isolating the installed app's environment.
+$node = (Get-Command node -CommandType Application -TotalCount 1).Source
 $port = 9331
 
 # NSIS requires /D to be last and unquoted, even with spaces in the path.
