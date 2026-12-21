@@ -9,6 +9,20 @@ import type { ElectronAPI } from '../../../shared/types'
 
 export type RemoteWorkspaceApi = Pick<ElectronAPI, 'createRemoteWorkspace'>
 
+/** Try the exact credential first: configured tokens can intentionally contain spaces. */
+export async function testRemoteWorkspaceConnection(
+  api: Pick<ElectronAPI, 'testRemoteConnection'>,
+  url: string,
+  enteredToken: string,
+) {
+  const result = await api.testRemoteConnection(url, enteredToken)
+  const trimmed = enteredToken.trim()
+  if (!result.ok && result.error === 'Invalid token' && trimmed && trimmed !== enteredToken) {
+    return { result: await api.testRemoteConnection(url, trimmed), token: trimmed }
+  }
+  return { result, token: enteredToken }
+}
+
 export async function createWorkspaceOnRemoteServer(
   api: RemoteWorkspaceApi,
   serverUrl: string,
