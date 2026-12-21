@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { request as httpsRequest } from 'node:https'
 import { createConnection, createServer } from 'node:net'
 import { dirname, join, parse } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -14,9 +15,9 @@ const root = mkdtempSync(join(process.env.RUNNER_TEMP, 'remote-qa-'))
 const evidence = join(process.env.RUNNER_TEMP, 'qa-evidence', 'results.json')
 const exe = join(process.env.LOCALAPPDATA, 'Programs', 'muskeg-hub', 'Muskeg Hub.exe')
 const product = join(process.env.GITHUB_WORKSPACE, 'product')
-const token = randomBytes(32).toString('hex')
-const wrong = randomBytes(32).toString('hex')
-const password = randomBytes(32).toString('hex')
+const token = randomBytes(12).toString('hex')
+const wrong = randomBytes(12).toString('hex')
+const password = randomBytes(12).toString('hex')
 const body = 'Synthetic transcript from standalone server'
 const after = 'Synthetic transcript refreshed after reconnect'
 const sessionId = '261221-remote-fixture'
@@ -25,7 +26,9 @@ const result = { kind, platform: process.platform, arch: process.arch, checks: [
 let stage = 'initialize'
 let app
 let server
+let compatibility
 let cdp
+let tls
 let rpcPort
 let cdpPort
 let foundCredential = false
@@ -151,6 +154,8 @@ async function startServer(label) {
     env: environment('server', {
       CRAFT_RPC_HOST: '127.0.0.1', CRAFT_RPC_PORT: String(rpcPort), CRAFT_PRINT_SERVER_TOKEN: '0',
       CRAFT_SERVER_TOKEN: token, CRAFT_WEBUI_PASSWORD: password, CRAFT_WEBUI_DIR: web,
+      CRAFT_RPC_TLS_CERT: tls.cert, CRAFT_RPC_TLS_KEY: tls.key,
+      CRAFT_WEBUI_PUBLIC_URL: 'https://127.0.0.1:' + rpcPort,
     }),
   })
   check(label + ' listening on loopback', await waitFor(() => reachable(rpcPort), 90000))
@@ -238,9 +243,9 @@ async function page(fn, ...args) {
 async function launch(label) {
   startupSignals.clear()
   cdpPort = await freePort()
-  app = start(label, exe, ['--remote-debugging-port=' + cdpPort, 
+  app = start(label, exe, ['--remote-debugging-port=' + cdpPort,
     '--user-data-dir=' + dir('app', 'profile'), '--disable-background-networking', '--no-first-run'], {
-    cwd: dirname(exe), env: environment('app', { ELECTRON_ENABLE_LOGGING: '1' }), windowsHide: false,
+    cwd: dirname(exe), env: environment('app', { ELECTRON_ENABLE_LOGGING: '1', NODE_EXTRA_CA_CERTS: tls.ca }), windowsHide: false,
   })
   const diagnostics = { http: false, last: 'not probed' }
   let attached = false
@@ -306,6 +311,34 @@ async function fill(selector, value) {
   }, selector, value)) throw new Error('form input missing')
 }
 const tokenInput = 'input[type=password]'
+const urlInput = 'input[placeholder="ws://192.168.1.100:9100"]'
+async function typeInto(selector, value, label) {
+  const focused = await page(query => {
+    const input = document.querySelector(query)
+    if (!input) return false
+    input.focus()
+    input.select()
+    window.__typedInput = 0
+    input.addEventListener('input', event => {
+      if (event.isTrusted && event.inputType === 'insertText') window.__typedInput++
+    })
+    return document.activeElement === input
+  }, selector)
+  if (!focused) throw new Error('could not focus typed input')
+  const backspace = { key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8, nativeVirtualKeyCode: 8 }
+  await cdp.call('Input.dispatchKeyEvent', { ...backspace, type: 'rawKeyDown' })
+  await cdp.call('Input.dispatchKeyEvent', { ...backspace, type: 'keyUp' })
+  for (const character of value) {
+    const code = /^[0-9]$/.test(character) ? 'Digit' + character : 'Key' + character.toUpperCase()
+    const keyCode = character.toUpperCase().charCodeAt(0)
+    const key = { key: character, code, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode }
+    await cdp.call('Input.dispatchKeyEvent', { ...key, type: 'keyDown', text: character, unmodifiedText: character })
+    await cdp.call('Input.dispatchKeyEvent', { ...key, type: 'keyUp' })
+  }
+  check(label + ': trusted text input matches typed bytes', await page((query, expected) =>
+    document.querySelector(query).value === expected && window.__typedInput === expected.length, selector, value))
+}
+
 async function discovery(label, success) {
   await button('Test Connection')
   check(label, await waitFor(() => page(expected => {
@@ -401,27 +434,117 @@ function collectLogs(path) {
     else if (entry.isFile() && /\.log$/i.test(entry.name)) foundCredential ||= hasCredential(readFileSync(child, 'utf8'))
   }
 }
+async function generateTlsFixture() {
+  const folder = dir('tls')
+  const file = name => join(folder, name)
+  const knownOpenSsl = [
+    join(process.env.ProgramFiles ?? 'C:/Program Files', 'OpenSSL-Win64', 'bin', 'openssl.exe'),
+    join(process.env.ProgramFiles ?? 'C:/Program Files', 'Git', 'usr', 'bin', 'openssl.exe'),
+  ].find(existsSync)
+  const openssl = knownOpenSsl ?? 'openssl.exe'
+  const command = async args => {
+    const child = spawn(openssl, args, { cwd: folder, stdio: 'ignore', windowsHide: true })
+    const [code] = await once(child, 'exit')
+    if (code !== 0) throw new Error('OpenSSL fixture command failed')
+  }
+  writeFileSync(file('extensions.cnf'), [
+    'basicConstraints=critical,CA:FALSE', 'keyUsage=critical,digitalSignature,keyEncipherment',
+    'extendedKeyUsage=serverAuth', 'subjectAltName=IP:127.0.0.1,DNS:localhost', '',
+  ].join('\n'))
+  await command(['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-sha256', '-days', '2', '-subj', '/CN=Muskeg Hub QA ephemeral root',
+    '-keyout', 'ca.key', '-out', 'ca.pem', '-addext', 'basicConstraints=critical,CA:TRUE',
+    '-addext', 'keyUsage=critical,keyCertSign,cRLSign'])
+  await command(['req', '-new', '-newkey', 'rsa:2048', '-nodes', '-sha256', '-subj', '/CN=localhost',
+    '-keyout', 'server.key', '-out', 'server.csr'])
+  await command(['x509', '-req', '-in', 'server.csr', '-CA', 'ca.pem', '-CAkey', 'ca.key', '-CAcreateserial',
+    '-out', 'server.pem', '-days', '2', '-sha256', '-extfile', 'extensions.cnf'])
+  await command(['verify', '-CAfile', 'ca.pem', '-verify_ip', '127.0.0.1', 'server.pem'])
+  return { ca: file('ca.pem'), cert: file('server.pem'), key: file('server.key') }
+}
+function webAuth(value) {
+  return new Promise((resolve, reject) => {
+    const request = httpsRequest({
+      hostname: '127.0.0.1', port: rpcPort, path: '/api/auth', method: 'POST',
+      ca: readFileSync(tls.ca), headers: { 'content-type': 'application/json' },
+    }, response => {
+      const evidence = { status: response.statusCode, cookie: Boolean(response.headers['set-cookie']?.length),
+        verifiedTls: response.socket.authorized === true }
+      response.resume()
+      resolve(evidence)
+    })
+    request.once('error', reject)
+    request.setTimeout(10000, () => request.destroy(new Error('HTTPS timeout')))
+    request.end(JSON.stringify({ password: value }))
+  })
+}
+
 try {
+  stage = 'trusted TLS fixture'
+  tls = await generateTlsFixture()
+  check('synthetic CA signs and verifies the loopback IP certificate', !!tls.ca)
   stage = 'initial source fixture'
   rpcPort = await freePort()
   seed()
   await startServer('standalone server')
-  stage = 'installed app launch and authentication controls'
+  stage = 'browser HTTPS authentication'
+  const browserOk = await webAuth(password)
+  const browserWrong = await webAuth(token)
+  check('HTTPS browser auth accepts separate password and issues a cookie', browserOk.status === 200 && browserOk.cookie && browserOk.verifiedTls)
+  check('HTTPS browser auth rejects the desktop RPC token', browserWrong.status === 401 && !browserWrong.cookie && browserWrong.verifiedTls)
+  stage = 'installed app launch and typed authentication'
   await launch('initial launch')
   await openForm()
-  await fill('input[placeholder="ws://192.168.1.100:9100"]', 'http://127.0.0.1:' + rpcPort)
-  await fill(tokenInput, token)
-  await discovery('exact token discovers existing workspace', true)
-  await fill(tokenInput, ' ' + wrong + '\t')
-  await discovery('padded wrong credential rejected', false)
-  await fill(tokenInput, password)
+  check('RPC token and browser password are distinct and each is 24 ASCII alphanumerics',
+    /^[0-9A-Za-z]{24}$/.test(token) && /^[0-9A-Za-z]{24}$/.test(password) && token !== password)
+  await fill(urlInput, 'wss://127.0.0.1:' + rpcPort + '/')
+  await typeInto(tokenInput, token, 'typed exact 24-character RPC token')
+  await discovery('typed exact RPC token discovers workspace from explicit verified WSS with port and root path', true)
+  await fill(urlInput, 'https://127.0.0.1:' + rpcPort)
+  await discovery('matching browser HTTPS URL normalizes to verified WSS', true)
+  await typeInto(tokenInput, wrong, 'typed wrong token')
+  await discovery('typed wrong credential rejected', false)
+  await typeInto(tokenInput, password, 'typed browser password')
   await discovery('separate browser password rejected by desktop discovery', false)
+  await fill(urlInput, 'invalid-url')
+  await button('Test Connection')
+  check('malformed address reports URL error', await waitFor(() => page(() => document.body.innerText.includes('url is not a valid URL'))))
+  await fill(urlInput, 'ftp://127.0.0.1:' + rpcPort)
+  await button('Test Connection')
+  check('unsupported scheme reports protocol requirement', await waitFor(() => page(() => document.body.innerText.includes('url must use ws:// or wss://'))))
+  const unusedPort = await freePort()
+  await fill(urlInput, 'wss://127.0.0.1:' + unusedPort)
+  await button('Test Connection')
+  check('unused loopback port reports connection refusal', await waitFor(() => page(() => /ECONNREFUSED|could not connect|connection refused/i.test(document.body.innerText))))
+  await fill(urlInput, 'wss://127.0.0.1:' + rpcPort + '/#ignored')
+  await button('Test Connection')
+  check('fragment in address receives a path validation error', await waitFor(() => page(() => document.body.innerText.includes('url must not contain a fragment'))))
+  await fill(urlInput, 'wss://127.0.0.1:' + rpcPort + '/' + 'x'.repeat(2048))
+  await button('Test Connection')
+  check('oversized address reports input limit', await waitFor(() => page(() => document.body.innerText.includes('url is too long'))))
+  await fill(urlInput, 'wss://127.0.0.1:' + rpcPort + '/')
+  await fill(tokenInput, 'x'.repeat(4097))
+  await button('Test Connection')
+  check('oversized credential reports input limit', await waitFor(() => page(() => document.body.innerText.includes('token is too long'))))
+  stage = 'authenticated compatibility fixture'
+  const otherPort = await freePort()
+  compatibility = start('compatibility', 'bun.exe', [join(process.env.GITHUB_WORKSPACE, 'harness', 'scripts', 'qa', 'windows-add-server-compat.mjs')], {
+    cwd: product,
+    env: environment('compatibility', { QA_PORT: String(otherPort), QA_TOKEN: token, QA_PRODUCT: product,
+      QA_CERT: tls.cert, QA_KEY: tls.key }),
+  })
+  check('compatibility fixture listens on loopback', await waitFor(() => reachable(otherPort)))
+  await fill(urlInput, 'wss://127.0.0.1:' + otherPort + '/')
+  await typeInto(tokenInput, token, 'typed compatibility fixture RPC token')
+  await button('Test Connection')
+  check('reachable authenticated peer without discovery reports No handler for: server:getWorkspaces',
+    await waitFor(() => page(() => document.body.innerText.includes('No handler for: server:getWorkspaces'))))
+  await fill(urlInput, 'wss://127.0.0.1:' + rpcPort + '/')
   stage = 'native Windows clipboard'
   await nativePaste()
   await discovery(kind === 'candidate' ? 'candidate discovers workspace from the native clipboard paste'
     : 'released baseline rejects native clipboard padding', kind === 'candidate')
   if (kind === 'baseline') {
-    await fill(tokenInput, token)
+    await typeInto(tokenInput, token, 'retyped exact token')
     await discovery('baseline exact token still works after padded refusal', true)
   }
   stage = 'visible save and routed transcript'
@@ -456,7 +579,7 @@ try {
   process.exitCode = 1
 } finally {
   cdp?.close()
-  for (const child of [app, server]) {
+  for (const child of [app, server, compatibility]) {
     try { await stop(child) } catch { result.cleanupFailed = true; process.exitCode = 1 }
   }
   // Raw streams, profile, clipboard and workspace data never leave the disposable runner.
