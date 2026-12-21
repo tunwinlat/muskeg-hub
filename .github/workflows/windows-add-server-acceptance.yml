@@ -104,7 +104,7 @@ jobs:
           $p = Start-Process -FilePath $installer -ArgumentList '/S' -PassThru
           if (-not $p.WaitForExit(120000) -or $p.ExitCode -ne 0 -or -not (Test-Path $exe)) { throw 'Silent NSIS install failed' }
           $app = Get-Item $exe
-          if ($app.VersionInfo.ProductVersion -ne '1.0.3') { throw 'Unexpected ProductVersion' }
+          if ($app.VersionInfo.ProductVersion -notin @('1.0.3', '1.0.3.0')) { throw 'Unexpected ProductVersion' }
           $renderer = Join-Path $app.Directory.FullName 'resources/app/dist/renderer/index.html'
           $rendererHash = (Get-FileHash $renderer -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($env:CASE_KIND -eq 'candidate') {
