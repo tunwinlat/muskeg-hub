@@ -76,6 +76,7 @@ mocks don't leak into other files; `bun run test` handles that. Run them individ
 
 ## Testing expectations
 
+- For Windows Native Codex packaging changes, run the installed NSIS account-status smoke in the Release dry run. See [Windows Native Codex installed-app check](docs/releasing.md#windows-native-codex-installed-app-check).
 - Behavior changes ship with new or updated tests next to the code (`__tests__/` or `*.test.ts`).
 - Before committing: run the affected test files and `bun run typecheck` (use
   `bun run typecheck:all` when you touch `core`, `server-core`, `server` or exported types).

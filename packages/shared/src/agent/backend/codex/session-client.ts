@@ -1,4 +1,5 @@
 import { homedir, tmpdir } from 'node:os';
+import { delimiter } from 'node:path';
 import { CHILD_ENV_DENY_RULES, isDeniedEnvName } from '@craft-agent/session-tools-core/secret-env';
 import type { ModelDefinition } from '../../../config/models.ts';
 import { CodexAppServerClient, type CodexServerRequestHandler } from './app-server-client.ts';
@@ -50,13 +51,15 @@ export function buildCodexEnv(host: NativeCodexHost, source: NodeJS.ProcessEnv =
     if (isDeniedEnvName(key, CHILD_ENV_DENY_RULES)) continue;
     env[key] = value;
   }
-  const basePath = source.PATH || '/usr/local/bin:/usr/bin:/bin';
+  const basePath = process.platform === 'win32'
+    ? Object.entries(source).find(([key]) => key.toUpperCase() === 'PATH')?.[1]
+    : source.PATH || '/usr/local/bin:/usr/bin:/bin';
   return {
     ...env,
     ...(opts.tmpDir && { TMPDIR: opts.tmpDir }),
     HOME: source.HOME || homedir(),
     CODEX_HOME: host.profileDir,
-    PATH: [...host.pathDirs, basePath].join(':'),
+    PATH: [...host.pathDirs, ...(basePath ? [basePath] : [])].join(delimiter),
   };
 }
 

@@ -68,7 +68,8 @@ export function resolveCodexRuntime(
   const pkg = codexPlatformPackage(target.platform ?? process.platform, target.arch ?? process.arch);
   if (!pkg) return undefined;
   try {
-    const require = createRequire(import.meta.url);
+    // Electron bundles this module into dist/main.cjs, where esbuild leaves import.meta.url empty.
+    const require = createRequire(import.meta.url ?? __filename);
     const root = dirname(require.resolve(`${pkg}/package.json`));
     const vendor = join(root, 'vendor');
     for (const target of existsSync(vendor) ? readdirSync(vendor) : []) {

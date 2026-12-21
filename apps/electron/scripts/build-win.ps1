@@ -213,6 +213,15 @@ if ($BinSize -lt 50000000) {
 }
 Write-Host "  Native binary: $([math]::Round($BinSize / 1MB)) MB"
 
+# electron-builder can skip missing extraResources. Check the lockfile-pinned input first.
+$CodexSource = "$RootDir\node_modules\@openai\codex-win32-x64"
+$CodexVendor = "$CodexSource\vendor\x86_64-pc-windows-msvc"
+foreach ($f in @("$CodexSource\package.json", "$CodexVendor\codex-package.json", "$CodexVendor\bin\codex.exe")) {
+    if (-not (Test-Path -LiteralPath $f -PathType Leaf)) {
+        throw "Missing Windows x64 Codex runtime file $f. Run bun install --frozen-lockfile with optional dependencies on Windows x64."
+    }
+}
+
 # 5. Copy ripgrep (sourced from @vscode/ripgrep since 0.2.113).
 $RgSource = "$RootDir\node_modules\@vscode\ripgrep"
 if (-not (Test-Path $RgSource) -or -not (Test-Path "$RgSource\bin\rg.exe")) {

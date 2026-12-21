@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { delimiter } from 'node:path';
 import { buildCodexEnv, NATIVE_CODEX_THREAD_CONFIG } from './session-client.ts';
 
 const host = { executable: '/x/codex', profileDir: '/p/codex', pathDirs: ['/x'], disabledFeatures: [] };
@@ -9,11 +10,12 @@ const source = {
   CRAFT_SERVER_TOKEN: 'secret',
 };
 const desktop = ['SSH_AUTH_SOCK', 'DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR', 'DISPLAY', 'WAYLAND_DISPLAY', 'GIT_SSH_COMMAND', 'GIT_DIR'];
+const expectedPath = ['/x', '/usr/bin'].join(delimiter);
 
 test('standard env keeps agent sockets and git settings; Craft secrets never pass', () => {
   const standard = buildCodexEnv(host, source);
   for (const key of desktop) expect(standard[key]).toBe(source[key as keyof typeof source]);
-  expect(standard).toMatchObject({ TMPDIR: '/tmp', CODEX_HOME: '/p/codex', PATH: '/x:/usr/bin', HOME: '/home/u' });
+  expect(standard).toMatchObject({ TMPDIR: '/tmp', CODEX_HOME: '/p/codex', PATH: expectedPath, HOME: '/home/u' });
   expect(standard.CRAFT_SERVER_TOKEN).toBeUndefined();
 });
 
@@ -23,7 +25,7 @@ test('restricted env is an allowlist: no ssh-agent, session bus, runtime dir, di
   expect(restricted.CRAFT_SERVER_TOKEN).toBeUndefined();
   expect(restricted).toEqual({
     LANG: 'C.UTF-8', LC_ALL: 'C', SHELL: '/usr/bin/zsh', HTTPS_PROXY: 'http://proxy:3128', XDG_CONFIG_HOME: '/home/u/.config',
-    TMPDIR: '/tmp/craft-codex-abc', HOME: '/home/u', CODEX_HOME: '/p/codex', PATH: '/x:/usr/bin',
+    TMPDIR: '/tmp/craft-codex-abc', HOME: '/home/u', CODEX_HOME: '/p/codex', PATH: expectedPath,
   });
   // Without a private dir the inherited TMPDIR is not passed either.
   expect(buildCodexEnv(host, source, { restricted: true }).TMPDIR).toBeUndefined();
@@ -50,7 +52,13 @@ test('#72: OAuth client credentials and release build secrets never reach Codex 
   for (const env of [buildCodexEnv(host, withSecrets), buildCodexEnv(host, withSecrets, { restricted: true })]) {
     for (const key of Object.keys(withSecrets).filter(k => /OAUTH|CSC_|APPLE_|SENTRY_/.test(k))) expect(env[key]).toBeUndefined();
     expect(env.HOME).toBe('/home/u');
-    expect(env.PATH).toBe('/x:/usr/bin');
+    expect(env.PATH).toBe(expectedPath);
   }
   expect(buildCodexEnv(host, withSecrets).GIT_DIR).toBe('/repo/.git');
+});
+
+test.skipIf(process.platform !== 'win32')('Windows keeps drive letters, spaces and the inherited Path', () => {
+  const pathDirs = ['C:\\Program Files\\Muskeg Hub\\codex\\bin', 'C:\\Program Files\\Muskeg Hub\\codex\\codex-path'];
+  const env = buildCodexEnv({ ...host, pathDirs }, { Path: 'C:\\Windows\\System32' });
+  expect(env.PATH).toBe([...pathDirs, 'C:\\Windows\\System32'].join(';'));
 });

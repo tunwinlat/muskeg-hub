@@ -759,6 +759,30 @@ Known behaviour these runs record as INFO, not failures:
   space) stay until the new version quits. The job requires that no AppImage mount is left once
   the app has quit.
 
+### Windows Native Codex installed-app check
+
+The Windows job in `release.yml` installs the generated NSIS x64 installer into a path
+containing spaces. It starts the installed app with a fresh local workspace and profile,
+and asks the embedded server to validate a synthetic Native Codex connection. A pass reports
+`Not signed in to ChatGPT. Sign in again to use Codex.`, after the real bundled app-server
+initializes and answers `account/read`. The check leaves the profile signed out.
+
+After review and a branch push, dispatch the existing Release workflow with
+`gh workflow run release.yml --ref <branch>`. This dry run builds and verifies the installer
+without publishing. Check **Verify Native Codex from the installed Windows app** and the
+`windows-codex-runtime` evidence artifact.
+
+For a manual repeat, use PowerShell 7 and Node.js 22+ on a clean Windows x64 VM or throwaway
+Windows user account. Verify the installer hash first, then run:
+
+```powershell
+./scripts/release/verify/windows-codex-runtime.ps1 -Installer .\Muskeg-Hub-x64.exe -EvidenceDir .\codex-smoke
+```
+
+Use `-Expected unavailable` with the published v1.0.3 installer on a separate clean VM or
+account to reproduce its missing-runtime error. The script performs a registered per-user
+install, so use separate clean Windows environments for the baseline and candidate.
+
 ### Stock-host launch check
 
 `scripts/release/verify/linux-stock-host.sh` ([#129](https://github.com/tunwinlat/muskeg-hub/issues/129))

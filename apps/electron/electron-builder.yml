@@ -256,6 +256,10 @@ win:
       to: app/node_modules/@anthropic-ai/claude-agent-sdk
     - from: node_modules/@anthropic-ai/claude-agent-sdk-binary
       to: app/node_modules/@anthropic-ai/claude-agent-sdk-binary
+    # Ship the optional platform package intact so the runtime resolver can find its manifest,
+    # vendor executable and helpers relative to app/dist/main.cjs.
+    - from: ../../node_modules/@openai/codex-win32-x64
+      to: app/node_modules/@openai/codex-win32-x64
     - from: node_modules/@vscode/ripgrep
       to: app/node_modules/@vscode/ripgrep
     - from: resources/bin/win32-x64

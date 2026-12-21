@@ -1,0 +1,70 @@
+# Requires a clean Windows x64 runner or disposable Windows user account and Node.js 22+.
+# This exercises the real per-user NSIS installer, which registers the application in HKCU.
+param(
+    [Parameter(Mandatory)][string]$Installer,
+    [Parameter(Mandatory)][string]$EvidenceDir,
+    [ValidateSet('ready', 'unavailable')][string]$Expected = 'ready'
+)
+
+$ErrorActionPreference = 'Stop'
+if (-not $IsWindows) { throw 'This check requires Windows.' }
+$existingInstall = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue |
+    Where-Object DisplayName -EQ 'Muskeg Hub'
+if ((Get-Process -Name 'Muskeg Hub' -ErrorAction SilentlyContinue) -or
+    $existingInstall -or (Test-Path (Join-Path $env:LOCALAPPDATA 'Programs\muskeg-hub'))) {
+    throw 'Use a fresh runner or a disposable Windows user without an existing Muskeg Hub install.'
+}
+
+$Installer = (Resolve-Path -LiteralPath $Installer).Path
+$EvidenceDir = (New-Item -ItemType Directory -Force -Path $EvidenceDir).FullName
+$root = Join-Path $EvidenceDir ([guid]::NewGuid().ToString('N'))
+$installDir = Join-Path $root 'Installed Muskeg Hub'
+$exe = Join-Path $installDir 'Muskeg Hub.exe'
+$profile = Join-Path $root 'Electron Profile'
+$cdpJs = Join-Path $PSScriptRoot 'cdp.mjs'
+$node = (Get-Command node -CommandType Application).Source
+$port = 9331
+
+# NSIS requires /D to be last and unquoted, even with spaces in the path.
+$setup = Start-Process -FilePath $Installer -ArgumentList "/S /D=$installDir" -PassThru
+if (-not $setup.WaitForExit(300000)) {
+    $setup.Kill($true)
+    throw 'NSIS install timed out.'
+}
+if ($setup.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $exe -PathType Leaf)) {
+    throw "NSIS did not install the executable to the requested path (exit $($setup.ExitCode))."
+}
+Write-Host "NSIS installed $exe"
+Get-FileHash -Algorithm SHA256 $Installer | Format-List | Out-String |
+    Set-Content (Join-Path $EvidenceDir 'installer.log')
+
+# Isolate the app from account profiles, inherited runtime overrides and checkout tools.
+Get-ChildItem Env: | Where-Object Name -Match '^(CRAFT_|MUSKEG_|CODEX_|OPENAI_|NODE_PATH$|ELECTRON_RUN_AS_NODE$)' |
+    ForEach-Object { [Environment]::SetEnvironmentVariable($_.Name, $null, 'Process') }
+$env:HOME = Join-Path $root 'Home'
+$env:USERPROFILE = $env:HOME
+$env:APPDATA = Join-Path $root 'Roaming'
+$env:LOCALAPPDATA = Join-Path $root 'Local'
+$env:TEMP = Join-Path $root 'Temp'
+$env:TMP = $env:TEMP
+$env:TMPDIR = $env:TEMP
+$env:CRAFT_CONFIG_DIR = Join-Path $root 'App Config'
+$env:MUSKEG_DISABLE_UPDATES = '1'
+$env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
+New-Item -ItemType Directory -Force -Path $env:HOME, $env:APPDATA, $env:LOCALAPPDATA, $env:TEMP, $profile | Out-Null
+
+$app = Start-Process -FilePath $exe -WorkingDirectory $installDir -PassThru `
+    -ArgumentList "--remote-debugging-port=$port --user-data-dir=`"$profile`"" `
+    -RedirectStandardOutput (Join-Path $EvidenceDir 'app.out.log') `
+    -RedirectStandardError (Join-Path $EvidenceDir 'app.err.log')
+try {
+    & $node $cdpJs $port wait-ready 120
+    if ($LASTEXITCODE -ne 0) { throw 'Installed app did not become ready.' }
+    & $node $cdpJs $port codex-runtime $Expected | Tee-Object -FilePath (Join-Path $EvidenceDir 'codex-runtime.log')
+    if ($LASTEXITCODE -ne 0) { throw 'Installed Native Codex account check failed.' }
+} finally {
+    if (-not $app.HasExited) {
+        $app.Kill($true)
+        $null = $app.WaitForExit(30000)
+    }
+}
