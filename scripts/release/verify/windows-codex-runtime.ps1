@@ -44,9 +44,8 @@ Get-FileHash -Algorithm SHA256 $Installer | Format-List | Out-String |
 Get-ChildItem Env: | Where-Object Name -Match '^(CRAFT_|MUSKEG_|CODEX_|OPENAI_|NODE_PATH$|ELECTRON_RUN_AS_NODE$)' |
     ForEach-Object { [Environment]::SetEnvironmentVariable($_.Name, $null, 'Process') }
 $env:HOME = Join-Path $root 'Home'
-$env:USERPROFILE = $env:HOME
-$env:APPDATA = Join-Path $root 'Roaming'
-$env:LOCALAPPDATA = Join-Path $root 'Local'
+# Electron resolves Windows known folders during startup. Preserve the disposable
+# user's USERPROFILE, APPDATA and LOCALAPPDATA, and isolate the app via its own paths.
 $env:TEMP = Join-Path $root 'Temp'
 $env:TMP = $env:TEMP
 $env:TMPDIR = $env:TEMP
@@ -56,7 +55,7 @@ $env:CRAFT_IS_PACKAGED = 'false' # Enable file logging as in the Windows release
 $env:ELECTRON_ENABLE_LOGGING = '1'
 $env:ELECTRON_LOG_FILE = Join-Path $EvidenceDir 'chromium.log'
 $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
-New-Item -ItemType Directory -Force -Path $env:HOME, $env:APPDATA, $env:LOCALAPPDATA, $env:TEMP, $profile | Out-Null
+New-Item -ItemType Directory -Force -Path $env:HOME, $env:TEMP, $profile | Out-Null
 
 $app = Start-Process -FilePath $exe -WorkingDirectory $installDir -PassThru `
     -ArgumentList "--remote-debugging-port=$port --user-data-dir=`"$profile`" --enable-logging=file" `
