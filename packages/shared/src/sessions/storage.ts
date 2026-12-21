@@ -828,7 +828,12 @@ export function getPendingPlanExecution(
   workspaceRootPath: string,
   sessionId: string
 ): { planPath: string; draftInputSnapshot?: string; awaitingCompaction: boolean; executionDispatched: boolean } | null {
-  const session = loadSession(workspaceRootPath, sessionId);
+  const header = readSessionHeader(getSessionFilePath(workspaceRootPath, sessionId), { requireComplete: true });
+  // The full reader expands these fields even though this lookup does not use
+  // them. Fall back for unusual values, leading blank lines or oversized headers.
+  const compatible = header && [header.workspaceRootPath, header.workingDirectory, header.sdkCwd]
+    .every(value => !value || typeof value === 'string');
+  const session = compatible ? header : loadSession(workspaceRootPath, sessionId);
   if (!session?.pendingPlanExecution) return null;
   return {
     ...session.pendingPlanExecution,

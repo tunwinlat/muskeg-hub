@@ -102,16 +102,43 @@ cards and check each source's privacy again.
 
 Bounded preview RPCs refuse formats or headers they cannot safely bound before decoding. Preserve coded refusals across transports, and do not automatically retry them as raw inline files. Explicit full-file actions and existing direct-render formats are separate.
 
+## Branch file publication
+
+Branches copy referenced attachment and generated preview files before publication. Pending branch
+folders are inaccessible through file RPCs to every client; workspace-local pending markers retain
+that denial across a restart or a failed rollback. Recover markers at startup and before registering
+an existing workspace, not during every file read. Preserve these guards when changing branch creation
+or file access. Missing legacy references remain missing, linked source files are refused, and media
+indexes and partial files are never copied. Branch sources must be published in the target workspace;
+check the requester's access again immediately before publication. Search and directory listing must
+recheck pending and newly published private folders after asynchronous enumeration. Preview references
+follow the renderer's Markdown parser, including nested and tilde-fenced blocks.
+
 ## Git probes and Pi shell cancellation
 
 App-owned read-only Git probes disable optional locks; mutating Git operations retain normal locking. Pi's pinned shell backend sends SIGTERM to its own Unix Bash process group on abort or timeout, then SIGKILL after one second only while the spawned leader is observed alive. The liveness check and signal are not atomic. A leader observed to have exited is not signalled by group ID, reducing reuse risk but potentially leaving background descendants running. Cancellation bounds output draining even if a descendant keeps writing. Processes that detach into a new group are also outside this cleanup. Windows and third-party Claude and Codex cancellation retain their own behavior. Never remove an existing Git lock automatically.
 
 ## Renderer layouts
 
+- Stale reconnect recovery prioritizes visible chats and retires a missing target only after the
+  opt-in server absence check confirms it in the attached workspace using a distinct persisted,
+  pre-reconnect public witness; legacy nulls and missing witnesses stay retryable.
 - Compact Web UI orchestrator chat (below 64rem) uses the project header as its top bar.
   Keep workspace switching, project actions, notes, and completed team activity reachable
   from Project details, and surface work that needs attention directly above the transcript.
   The compact composer should keep attach, permission mode, and send or stop available as a draft grows.
+
+- Reconnect recovery refreshes transcripts for visible split chats and loaded running chats.
+  Changed idle transcripts outside the visible panels are evicted and fetched when opened.
+  Redacted watchdog metadata revokes Private access locally only, after checking the request's
+  PIN, workspace and reconnect generations.
+
+## Session publication
+
+Publish a new session in the runtime map before emitting its ID-only `session_created` event.
+Observers fetch finalized metadata after that event; the creating RPC client receives it in the
+response. Only an explicit zero message count can mark a new transcript loaded; an absent count
+means unknown and is fetched on selection, including for ordinary new sessions. Do not emit connection updates for an unpublished branch during preflight.
 
 ## Pointers
 

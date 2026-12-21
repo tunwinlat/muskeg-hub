@@ -10,13 +10,15 @@
 import type { getDefaultStore } from 'jotai'
 import type { Session } from '../../shared/types'
 import {
+  captureSessionRequest,
   loadedSessionsAtom,
-  markSessionPrivateLockedAtom,
+  revokePrivateMetadataAndEvictAtom,
   refreshSessionsMetadataAtom,
   sessionAtomFamily,
+  sessionMetaMapAtom,
 } from '@/atoms/sessions'
 import { focusedSessionIdAtom, visibleSessionIdsAtom } from '@/atoms/panel-stack'
-import { isRedactedPrivateSession } from '@/atoms/private-sessions'
+import { isRedactedPrivateSession, privateUnlockedWorkspacesAtom, privateUnlockGenerationsAtom } from '@/atoms/private-sessions'
 import type { SessionRefreshResult } from '@/lib/reconnect-recovery'
 
 type JotaiStore = ReturnType<typeof getDefaultStore>
@@ -43,7 +45,7 @@ function dropLoadedFlag(store: JotaiStore, sessionId: string): void {
  * - Still processing: only the metadata is applied. The messages already held keep receiving stream
  *   events, and replacing them would leave a partial transcript behind for the next open.
  * - Private and locked for this connection: the server answers with a redacted copy. That is the
- *   same signal as a refused `getSessionMessages`, and is handled the same way (`private_locked`).
+ *   same signal as a refused `getSessionMessages`. Revoke locally and clear cached content.
  */
 export async function refreshOffScreenSessionMetadata(
   store: JotaiStore,
@@ -52,14 +54,25 @@ export async function refreshOffScreenSessionMetadata(
     fetchMetadata: (sessionId: string) => Promise<Session | null>
     /** Called when the server reports the session finished, to drop streaming buffers held for it. */
     onNoLongerProcessing?: (sessionId: string) => void
+    clearPrivateCaches?: () => void
   },
 ): Promise<SessionRefreshResult> {
+  const valid = captureSessionRequest(store.get, sessionId)
+  const workspaceId = store.get(sessionMetaMapAtom).get(sessionId)?.workspaceId
+  const unlockedBefore = store.get(privateUnlockedWorkspacesAtom)
+  const generationsBefore = store.get(privateUnlockGenerationsAtom)
   try {
     const metadata = await options.fetchMetadata(sessionId)
-    if (!metadata) return 'failed'
+    if (!valid() || !metadata || metadata.id !== sessionId || metadata.workspaceId !== workspaceId) return 'failed'
 
     if (isRedactedPrivateSession(metadata)) {
-      store.set(markSessionPrivateLockedAtom, sessionId)
+      store.set(revokePrivateMetadataAndEvictAtom, {
+        workspaceIds: [metadata.workspaceId],
+        unlockedBefore,
+        generationsBefore,
+        redactedSession: metadata,
+        clearCaches: options.clearPrivateCaches,
+      })
       return 'private_locked'
     }
 
@@ -110,7 +123,7 @@ export function applyCreatedSessionMetadata(store: JotaiStore, metadata: Session
   // that is already running and whose stream events this window has not kept (they were dropped while
   // it was unknown) is left unloaded, so its transcript is fetched on open rather than shown partial.
   const keptStreamEvents = (store.get(sessionAtomFamily(sessionId))?.messages.length ?? 0) > 0
-  const startsEmpty = (metadata.messageCount ?? 0) === 0
+  const startsEmpty = metadata.messageCount === 0
     && (metadata.isProcessing !== true || keptStreamEvents)
     && !isRedactedPrivateSession(metadata)
   store.set(refreshSessionsMetadataAtom, {

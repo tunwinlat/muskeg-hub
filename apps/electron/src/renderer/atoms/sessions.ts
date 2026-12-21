@@ -19,6 +19,8 @@ import {
   isRedactedPrivateSession,
   mergePrivateSessionContent,
   privateUnlockedWorkspacesAtom,
+  privateUnlockGenerationsAtom,
+  revokePrivateUnlocksFromMetadataAtom,
   redactPrivateSession,
   withoutWorkspaces,
 } from './private-sessions'
@@ -246,7 +248,8 @@ export const loadedSessionsAtom = atom<Set<string>>(new Set<string>())
  * start loading before the first completes and marks the session as loaded.
  * Module-level map since it tracks in-flight promises, not React state.
  */
-const sessionLoadingPromises = new Map<string, Promise<Session | null>>()
+const sessionLoadingPromises = new Map<string, { promise: Promise<Session | null>; valid: () => boolean }>()
+export const isSessionMessagesLoading = (sessionId: string): boolean => sessionLoadingPromises.has(sessionId)
 
 /**
  * Currently active session ID - the session displayed in the main content area
@@ -435,9 +438,10 @@ export const refreshSessionsMetadataAtom = atom(
   (
     get,
     set,
-    payload: { sessions: Session[]; loadedSessionIds: Set<string>; removeMissing?: boolean }
+    payload: { sessions: Session[]; loadedSessionIds: Set<string>; removeMissing?: boolean; staleReconnectVisible?: ReadonlySet<string> }
   ): Map<string, SessionMeta> => {
-    const { loadedSessionIds, removeMissing = true } = payload
+    const { removeMissing = true } = payload
+    const loadedSessionIds = new Set(payload.loadedSessionIds)
     let { sessions } = payload
 
     // Remove stale sessions only for authoritative refreshes. Stale reconnect
@@ -460,6 +464,18 @@ export const refreshSessionsMetadataAtom = atom(
     // was locked again) is redacted before it is stored.
     const privateUnlocked = get(privateUnlockedWorkspacesAtom)
     const metaBefore = get(sessionMetaMapAtom)
+    if (payload.staleReconnectVisible) {
+      for (const session of sessions) {
+        const old = metaBefore.get(session.id)
+        if (!payload.staleReconnectVisible.has(session.id) && loadedSessionIds.has(session.id) && old &&
+          !old.isProcessing && !session.isProcessing &&
+          (old.lastMessageAt !== session.lastMessageAt || old.messageCount !== session.messageCount ||
+            (session.lastFinalMessageId != null && old.lastFinalMessageId !== session.lastFinalMessageId))) {
+          loadedSessionIds.delete(session.id)
+        }
+      }
+      set(loadedSessionsAtom, loadedSessionIds)
+    }
     sessions = sessions.map(session => {
       if (session.isPrivate !== true) return session
       if (!isPrivateUnlockedFor(privateUnlocked, session.workspaceId)) return redactPrivateSession(session)
@@ -511,6 +527,20 @@ export const refreshSessionsMetadataAtom = atom(
   }
 )
 
+/** Keep current rows when an authorization transition overtook a metadata request. */
+export function protectConcurrentPrivateMetadata(get: Getter, sessions: Session[], before: ReadonlyMap<string, number>): Session[] {
+  const now = get(privateUnlockGenerationsAtom)
+  return sessions.map(session => {
+    if (!session.isPrivate || (before.get(session.workspaceId) ?? 0) === (now.get(session.workspaceId) ?? 0)) return session
+    const existing = get(sessionAtomFamily(session.id))
+    if (existing) return existing
+    const redacted = redactPrivateSession(session)
+    return get(privateUnlockedWorkspacesAtom).has(session.workspaceId)
+      ? { ...redacted, privateLocked: undefined }
+      : redacted
+  })
+}
+
 // ---------------------------------------------------------------------------
 // Private sessions and the server-side lock (#14)
 // ---------------------------------------------------------------------------
@@ -542,14 +572,15 @@ export const markSessionPrivateLockedAtom = atom(
  */
 export const redactLockedPrivateSessionsAtom = atom(
   null,
-  (get, set) => {
+  (get, set, revokedWorkspaceIds?: readonly string[]) => {
     const unlocked = get(privateUnlockedWorkspacesAtom)
     const metaMap = get(sessionMetaMapAtom)
     let nextMetaMap: Map<string, SessionMeta> | null = null
     let nextLoaded: Set<string> | null = null
 
     for (const meta of metaMap.values()) {
-      if (meta.isPrivate !== true || isPrivateUnlockedFor(unlocked, meta.workspaceId)) continue
+      if (meta.isPrivate !== true || isPrivateUnlockedFor(unlocked, meta.workspaceId) ||
+          (revokedWorkspaceIds && !revokedWorkspaceIds.includes(meta.workspaceId))) continue
 
       if (!isRedactedPrivateSession(meta) || meta.name !== undefined || meta.preview !== undefined) {
         nextMetaMap ??= new Map(metaMap)
@@ -558,7 +589,7 @@ export const redactLockedPrivateSessionsAtom = atom(
 
       const session = get(sessionAtomFamily(meta.id))
       if (session) {
-        const keepMessages = session.isProcessing === true
+        const keepMessages = !revokedWorkspaceIds && session.isProcessing === true
         set(sessionAtomFamily(meta.id), {
           ...redactPrivateSession(session),
           messages: keepMessages ? session.messages : [],
@@ -575,6 +606,31 @@ export const redactLockedPrivateSessionsAtom = atom(
   }
 )
 
+/** Revoke and purge before a later PIN success can make the workspace visible again. */
+export const revokePrivateMetadataAndEvictAtom = atom(null, (get, set, payload: {
+  workspaceIds: readonly string[]
+  unlockedBefore: ReadonlySet<string>
+  generationsBefore: ReadonlyMap<string, number>
+  clearCaches?: () => void
+  redactedSession?: Pick<Session, 'id' | 'workspaceId'>
+}) => {
+  const revoked = set(revokePrivateUnlocksFromMetadataAtom, payload)
+  const redacted = payload.redactedSession
+  const workspacesToEvict = new Set(revoked)
+  if (redacted && !get(privateUnlockedWorkspacesAtom).has(redacted.workspaceId)) {
+    const meta = get(sessionMetaMapAtom).get(redacted.id)
+    if (meta?.workspaceId === redacted.workspaceId) {
+      if (!meta.isPrivate) set(setSessionMetaAtom, redacted.id, { ...meta, isPrivate: true })
+      workspacesToEvict.add(redacted.workspaceId)
+    }
+  }
+  if (workspacesToEvict.size) {
+    set(redactLockedPrivateSessionsAtom, [...workspacesToEvict])
+    payload.clearCaches?.()
+  }
+  return revoked
+})
+
 /**
  * After the PIN is accepted: fetch the session list again so private sessions get their real name
  * and preview (a locked connection only received redacted copies). Only private sessions are
@@ -584,9 +640,15 @@ export const redactLockedPrivateSessionsAtom = atom(
 export const refreshPrivateSessionsAfterUnlockAtom = atom(
   null,
   async (get, set, workspaceId: string): Promise<boolean> => {
+    const generation = get(privateUnlockGenerationsAtom).get(workspaceId) ?? 0
+    const workspaceGeneration = get(windowWorkspaceGenerationAtom)
+    const reconnectGeneration = get(reconnectGenerationAtom)
     const sessions = await window.electronAPI.getSessions()
-    if (!get(privateUnlockedWorkspacesAtom).has(workspaceId)) return false
-    const privateSessions = sessions.filter(session => session.isPrivate === true)
+    if (!get(privateUnlockedWorkspacesAtom).has(workspaceId) ||
+        (get(privateUnlockGenerationsAtom).get(workspaceId) ?? 0) !== generation ||
+        get(windowWorkspaceGenerationAtom) !== workspaceGeneration ||
+        get(reconnectGenerationAtom) !== reconnectGeneration) return false
+    const privateSessions = sessions.filter(session => session.isPrivate === true && session.workspaceId === workspaceId)
     set(refreshSessionsMetadataAtom, {
       sessions: privateSessions,
       loadedSessionIds: get(loadedSessionsAtom),
@@ -741,7 +803,7 @@ async function loadSessionMessages(
   get: Getter,
   set: Setter,
   sessionId: string,
-  options?: { force?: boolean },
+  options?: { force?: boolean; isCurrent?: () => boolean },
 ): Promise<Session | null> {
   const force = options?.force ?? false
 
@@ -763,9 +825,12 @@ async function loadSessionMessages(
 
   // Check if already loading - return existing promise to deduplicate concurrent calls
   const existingPromise = sessionLoadingPromises.get(sessionId)
-  if (existingPromise) {
-    return existingPromise
-  }
+  if (existingPromise?.valid()) return existingPromise.promise
+  const requestValid = captureSessionRequest(get, sessionId, true)
+  const capturePrivateValid = captureSessionRequest(get, sessionId)
+  const initiallyPrivate = get(sessionMetaMapAtom).get(sessionId)?.isPrivate === true
+  let entry: { promise: Promise<Session | null>; valid: () => boolean } | undefined
+  const valid = () => requestValid() && (options?.isCurrent?.() ?? true) && (!entry || sessionLoadingPromises.get(sessionId) === entry)
 
   // Create the loading promise with all the fetch and update logic
   const loadPromise = (async (): Promise<Session | null> => {
@@ -775,9 +840,15 @@ async function loadSessionMessages(
       loadedSession = await window.electronAPI.getSessionMessages(sessionId)
     } catch (error) {
       // The server has Private locked for this connection: show the locked view (#14)
-      if (isPrivateLockedError(error)) set(markSessionPrivateLockedAtom, sessionId)
+      if (!valid()) return null
+      if (isPrivateLockedError(error)) {
+        if (!capturePrivateValid()) return null
+        set(markSessionPrivateLockedAtom, sessionId)
+      }
       throw error
     }
+    if (!valid() || (loadedSession?.isPrivate && (!initiallyPrivate || !capturePrivateValid()))) return null
+    if (loadedSession?.isPrivate && !get(privateUnlockedWorkspacesAtom).has(loadedSession.workspaceId)) return null
     if (!loadedSession) {
       return get(sessionAtomFamily(sessionId))
     }
@@ -850,13 +921,14 @@ async function loadSessionMessages(
   })()
 
   // Cache the promise before awaiting
-  sessionLoadingPromises.set(sessionId, loadPromise)
+  entry = { promise: loadPromise, valid }
+  sessionLoadingPromises.set(sessionId, entry)
 
   try {
     return await loadPromise
   } finally {
     // Always clean up the cache, whether success or failure
-    sessionLoadingPromises.delete(sessionId)
+    if (sessionLoadingPromises.get(sessionId) === entry) sessionLoadingPromises.delete(sessionId)
   }
 }
 
@@ -873,8 +945,8 @@ export const ensureSessionMessagesLoadedAtom = atom(
  */
 export const forceSessionMessagesReloadAtom = atom(
   null,
-  async (get, set, sessionId: string): Promise<Session | null> => {
-    return loadSessionMessages(get, set, sessionId, { force: true })
+  async (get, set, sessionId: string, isCurrent?: () => boolean): Promise<Session | null> => {
+    return loadSessionMessages(get, set, sessionId, { force: true, isCurrent })
   }
 )
 
@@ -940,7 +1012,49 @@ export const backgroundTasksAtomFamily = atomFamily(
  * Window's current workspace ID — shared between Root (ThemeProvider) and App.
  * Written by App on workspace switch, read by Root to keep the theme in sync.
  */
-export const windowWorkspaceIdAtom = atom<string | null>(null)
+const windowWorkspaceValueAtom = atom<string | null>(null)
+export const windowWorkspaceGenerationAtom = atom(0)
+export const reconnectGenerationAtom = atom(0)
+export const windowWorkspaceIdAtom = atom(
+  get => get(windowWorkspaceValueAtom),
+  (get, set, value: string | null) => {
+    if (get(windowWorkspaceValueAtom) !== value) {
+      set(windowWorkspaceGenerationAtom, n => n + 1)
+      set(windowWorkspaceValueAtom, value)
+    }
+  },
+)
+
+/** Snapshot request authority before the first await, including ABA workspace changes. */
+export function captureSessionRequest(get: Getter, sessionId: string, allowPublicGrantChange = false): () => boolean {
+  const workspace = get(windowWorkspaceIdAtom)
+  const workspaceGeneration = get(windowWorkspaceGenerationAtom)
+  const reconnectGeneration = get(reconnectGenerationAtom)
+  const meta = get(sessionMetaMapAtom).get(sessionId)
+  const owner = meta?.workspaceId
+  const generation = owner ? get(privateUnlockGenerationsAtom).get(owner) ?? 0 : 0
+  const unlocked = owner ? get(privateUnlockedWorkspacesAtom).has(owner) : false
+  return () => {
+    const current = get(sessionMetaMapAtom).get(sessionId)
+    return get(windowWorkspaceIdAtom) === workspace && get(windowWorkspaceGenerationAtom) === workspaceGeneration &&
+      get(reconnectGenerationAtom) === reconnectGeneration && current?.workspaceId === owner &&
+      (!allowPublicGrantChange || !!meta?.isPrivate || !current?.isPrivate) &&
+      ((!meta?.isPrivate && !current?.isPrivate && allowPublicGrantChange) || !owner || ((get(privateUnlockGenerationsAtom).get(owner) ?? 0) === generation &&
+        get(privateUnlockedWorkspacesAtom).has(owner) === unlocked))
+  }
+}
+
+/** Authority for a reconnect transcript, captured before the request is sent. */
+export function captureRecoverySessionRequest(get: Getter, sessionId: string) {
+  const valid = captureSessionRequest(get, sessionId, true)
+  const privateValid = captureSessionRequest(get, sessionId)
+  const initiallyPrivate = get(sessionMetaMapAtom).get(sessionId)?.isPrivate === true
+  return {
+    valid,
+    privateValid,
+    permitsPrivate: () => initiallyPrivate && privateValid(),
+  }
+}
 
 /**
  * State for "Send to Workspace" dialog.

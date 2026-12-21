@@ -16,8 +16,8 @@
 
 import http from 'node:http';
 import { createInterface } from 'node:readline';
-import { join } from 'node:path';
-import { mkdirSync, readdirSync, statSync, existsSync } from 'node:fs';
+import { basename, join } from 'node:path';
+import { mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync, existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 
 // Pi SDK
@@ -744,22 +744,35 @@ async function ensureSession(): Promise<AgentSession> {
       }
 
       debugLog(`Forking Pi session from parent: ${parentPiSessionFile}`);
-      const forkedSessionManager = PiSessionManager.forkFrom(parentPiSessionFile, cwd, sessionDir);
-
-      // Strict branch cutoff: move leaf to the selected parent entry if provided.
-      // This is Pi's equivalent of Claude resumeSessionAt.
+      let forkedSessionManager: PiSessionManager;
       if (initConfig.branchFromSdkTurnId) {
-        const anchorId = initConfig.branchFromSdkTurnId;
-        const anchorEntry = forkedSessionManager.getEntry(anchorId);
-        if (!anchorEntry) {
-          throw new Error(`Pi branch preflight failed: branch anchor not found: ${anchorId}`);
+        // Keep the SDK's uncut fork out of continueRecent's search until the
+        // anchor is checked and the cutoff has been persisted. This also makes
+        // retries after a failed preflight safe, including after a restart.
+        const stagingDir = mkdtempSync(join(sessionDir, '.branch-staging-'));
+        try {
+          const staged = PiSessionManager.forkFrom(parentPiSessionFile, cwd, stagingDir);
+          const anchorId = initConfig.branchFromSdkTurnId;
+          const anchorEntry = staged.getEntry(anchorId);
+          if (!anchorEntry) {
+            throw new Error(`Pi branch preflight failed: branch anchor not found: ${anchorId}`);
+          }
+          staged.branch(anchorId);
+          // branch() moves the leaf in memory only: the file reopened before the branch's first
+          // message would take its last entry, the parent's latest, as the leaf. An entry under the
+          // anchor (not part of the model's context) keeps the cutoff in the file.
+          staged.appendCustomEntry('craft-branch-point', { anchorId });
+          const stagedFile = staged.getSessionFile();
+          if (!stagedFile) throw new Error('Pi branch preflight failed: fork has no session file');
+          const finalFile = join(sessionDir, basename(stagedFile));
+          renameSync(stagedFile, finalFile);
+          forkedSessionManager = PiSessionManager.open(finalFile, sessionDir, cwd);
+          debugLog(`Applied Pi branch cutoff at entry: ${anchorId}`);
+        } finally {
+          rmSync(stagingDir, { recursive: true, force: true });
         }
-        forkedSessionManager.branch(anchorId);
-        // branch() moves the leaf in memory only: the file reopened before the branch's first
-        // message would take its last entry, the parent's latest, as the leaf. An entry under the
-        // anchor (not part of the model's context) keeps the cutoff in the file.
-        forkedSessionManager.appendCustomEntry('craft-branch-point', { anchorId });
-        debugLog(`Applied Pi branch cutoff at entry: ${anchorId}`);
+      } else {
+        forkedSessionManager = PiSessionManager.forkFrom(parentPiSessionFile, cwd, sessionDir);
       }
 
       sessionOptions.sessionManager = forkedSessionManager;

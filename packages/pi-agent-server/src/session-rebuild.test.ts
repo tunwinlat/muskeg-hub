@@ -36,7 +36,7 @@ class Server {
   constructor() {
     this.child = spawn(process.execPath, ['--preload', blockNetworkPreloadPath, serverPath], {
       cwd: scratchDir,
-      env: { PATH: process.env.PATH, HOME: scratchDir, TMPDIR: scratchDir },
+      env: { PATH: process.env.PATH, HOME: scratchDir, CRAFT_CONFIG_DIR: join(scratchDir, 'config'), TMPDIR: scratchDir },
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     this.child.stdout.on('data', (chunk: Buffer) => { this.output += chunk.toString(); });
@@ -144,4 +144,39 @@ describe('Pi session rebuilds', () => {
     expect(readdirSync(join(branchPath, '.pi-sessions'))).toHaveLength(1);
     expect(contextTexts(branchPath)).toEqual(['Parent question', 'Answer the branch starts from']);
   }, WAIT_MS * 3);
+
+  it('rejects a missing explicit anchor on retry and restart without leaving a fork', async () => {
+    const parentPath = join(scratchDir, 'parent');
+    const parent = SessionManager.continueRecent(scratchDir, join(parentPath, '.pi-sessions'));
+    parent.appendMessage({ role: 'user', content: [{ type: 'text', text: 'parent remains' }], timestamp: Date.now() });
+    const branchPath = join(scratchDir, 'branch');
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const server = new Server();
+      server.send(init(branchPath, { fromSessionPath: parentPath, turnId: 'deadbeef' }));
+      server.send({ type: 'set_auto_compaction', id: `c${attempt}`, enabled: false });
+      let at = await server.waitFor('"success":false');
+      server.send({ type: 'ensure_session_ready', id: `e${attempt}` });
+      const errorAt = await server.waitFor('"type":"error"', at);
+      expect(server.output.slice(errorAt)).toContain('branch anchor not found: deadbeef');
+      expect(server.output.slice(at, errorAt)).not.toContain('"type":"ensure_session_ready_result"');
+      server.stop();
+      expect(readdirSync(join(branchPath, '.pi-sessions'))).toEqual([]);
+      expect(contextTexts(parentPath)).toEqual(['parent remains']);
+    }
+  }, WAIT_MS * 3);
+
+  it('forks the full parent history when no anchor is supplied', async () => {
+    const parentPath = join(scratchDir, 'parent');
+    const parent = SessionManager.continueRecent(scratchDir, join(parentPath, '.pi-sessions'));
+    for (const text of ['first', 'later']) {
+      parent.appendMessage({ role: 'user', content: [{ type: 'text', text }], timestamp: Date.now() });
+    }
+    const branchPath = join(scratchDir, 'branch');
+    const server = new Server();
+    server.send(init(branchPath, { fromSessionPath: parentPath }));
+    server.send({ type: 'ensure_session_ready', id: 'e1' });
+    await server.waitFor('"type":"ensure_session_ready_result"');
+    server.stop();
+    expect(contextTexts(branchPath)).toEqual(['first', 'later']);
+  }, WAIT_MS * 2);
 });

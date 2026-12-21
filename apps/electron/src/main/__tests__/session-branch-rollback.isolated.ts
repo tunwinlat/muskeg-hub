@@ -1,10 +1,15 @@
-import { beforeEach, describe, expect, it, mock } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
-const workspaceRootPath = '/tmp/ws-rollback'
+let workspaceRootPath: string
 const workspace = {
   id: 'ws-1',
   name: 'Workspace',
-  rootPath: workspaceRootPath,
+  slug: 'workspace',
+  createdAt: 0,
+  get rootPath() { return workspaceRootPath },
 }
 
 let idCounter = 0
@@ -214,6 +219,7 @@ mock.module('@craft-agent/shared/sessions', () => ({
   },
   createSession: async (_root: string, opts: any) => {
     const id = `child-${++idCounter}`
+    mkdirSync(join(workspaceRootPath, 'sessions', id))
     const now = Date.now()
     const session = {
       id,
@@ -232,9 +238,11 @@ mock.module('@craft-agent/shared/sessions', () => ({
     storedById.set(id, session)
     return session
   },
-  deleteSession: async (_root: string, id: string) => {
+  deleteSession: (_root: string, id: string) => {
     deletedIds.push(id)
     storedById.delete(id)
+    rmSync(join(workspaceRootPath, 'sessions', id), { recursive: true, force: true })
+    return true
   },
   updateSessionMetadata: async () => {},
   canUpdateSdkCwd: () => false,
@@ -245,7 +253,10 @@ mock.module('@craft-agent/shared/sessions', () => ({
   getSessionAttachmentsPath: () => '/tmp/attachments',
   getSessionPath: (_root: string, id: string) => `${workspaceRootPath}/sessions/${id}`,
   getOrCreateLatestSession: async () => null,
-  sessionPersistenceQueue: { flush: async () => {} },
+  sessionPersistenceQueue: {
+    enqueue: (session: any) => { storedById.set(session.id, session) },
+    flush: async () => {},
+  },
   pickSessionFields: (s: any) => {
     // Must match SESSION_PERSISTENT_FIELDS to prevent contamination of persistence tests
     const fields = [
@@ -266,10 +277,19 @@ mock.module('@craft-agent/shared/sessions', () => ({
   validateSessionId: () => true,
 }))
 
-const { SessionManager } = await import('@craft-agent/server-core/sessions')
+const { SessionManager, createManagedSession } = await import('../../../../../packages/server-core/src/sessions/SessionManager.ts')
+
+function managerWithPublishedSource() {
+  const manager = new SessionManager()
+  const source = storedById.get('source-1')
+  ;(manager as any).sessions.set(source.id, createManagedSession(source, workspace))
+  return manager
+}
 
 describe('session branch rollback on preflight failure', () => {
   beforeEach(() => {
+    workspaceRootPath = mkdtempSync(join(realpathSync(tmpdir()), 'ws-rollback-'))
+    mkdirSync(join(workspaceRootPath, 'sessions', 'source-1'), { recursive: true })
     mockedProvider = 'anthropic'
     idCounter = 0
     storedById.clear()
@@ -290,8 +310,12 @@ describe('session branch rollback on preflight failure', () => {
     })
   })
 
+  afterEach(() => {
+    rmSync(workspaceRootPath, { recursive: true, force: true })
+  })
+
   it('deletes newly created child session when ensureBranchReady throws', async () => {
-    const manager = new SessionManager()
+    const manager = managerWithPublishedSource()
 
     let destroyCalled = false
     let poolStopCalled = false
@@ -321,6 +345,7 @@ describe('session branch rollback on preflight failure', () => {
     expect(deletedIds).toEqual(['child-1'])
     expect(storedById.has('child-1')).toBe(false)
     expect((manager as any).sessions.has('child-1')).toBe(false)
+    expect(manager.getPendingBranchFolders()).toEqual([])
     expect(destroyCalled).toBe(true)
     expect(poolStopCalled).toBe(true)
   })
@@ -330,7 +355,7 @@ describe('session branch rollback on preflight failure', () => {
     source.sdkSessionId = undefined
     storedById.set('source-1', source)
 
-    const manager = new SessionManager()
+    const manager = managerWithPublishedSource()
 
     await expect(
       manager.createSession('ws-1', {
@@ -346,7 +371,7 @@ describe('session branch rollback on preflight failure', () => {
   it('runs backend preflight for pi branches and rolls back on failure', async () => {
     mockedProvider = 'pi'
 
-    const manager = new SessionManager()
+    const manager = managerWithPublishedSource()
     let getOrCreateAgentCalled = false
 
     ;(manager as any).ensureMessagesLoaded = async (_managed: any) => {}

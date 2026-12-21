@@ -1654,9 +1654,7 @@ function AppShellContent({
     privatePromptDismissedRef.current = false
   }, [setPrivateUnlocked]))
 
-  // Whenever a workspace leaves the unlocked set (leaving the Private list, or the server answering
-  // PRIVATE_LOCKED), lock it on the server for this connection too and drop private session names
-  // and messages from memory (#14). Watching the atom covers every place that relocks.
+  // Lock requests and their cache cleanup are handled for normal relocks here.
   const redactLockedPrivateSessions = useSetAtom(redactLockedPrivateSessionsAtom)
   const pendingPrivateLocks = useAtomValue(pendingPrivateLocksAtom)
   const acknowledgePrivateLock = useSetAtom(acknowledgePrivateLockAtom)

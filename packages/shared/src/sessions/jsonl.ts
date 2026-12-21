@@ -50,7 +50,7 @@ function firstLineFromChunks(chunks: Buffer[], total: number): string {
   return content.toString('utf-8', 0, newline >= 0 ? newline : content.length);
 }
 
-function readFirstLineSync(fd: number): string {
+function readFirstLineSync(fd: number, requireComplete = false): string {
   const chunks: Buffer[] = [];
   let total = 0;
   while (total < SESSION_HEADER_MAX_BYTES) {
@@ -60,6 +60,10 @@ function readFirstLineSync(fd: number): string {
     chunks.push(chunk.subarray(0, bytesRead));
     total += bytesRead;
     if (chunk.subarray(0, bytesRead).includes(0x0a)) break;
+  }
+  if (requireComplete && total >= SESSION_HEADER_MAX_BYTES && !chunks[chunks.length - 1]?.includes(0x0a)) {
+    const next = Buffer.alloc(1);
+    if (readSync(fd, next, 0, 1, total) > 0) throw new Error('Session header exceeds read limit');
   }
   return firstLineFromChunks(chunks, total);
 }
@@ -161,8 +165,10 @@ function parseHeaderLine(line: string, sessionFile: string): SessionHeader {
 /**
  * Read only the header (first line) from a session.jsonl file.
  * Uses low-level fs to read minimal bytes for fast list loading.
+ * requireComplete rejects a capped line with more bytes, allowing callers that
+ * need full-loader compatibility to fall back instead of accepting a prefix.
  */
-export function readSessionHeader(sessionFile: string): SessionHeader | null {
+export function readSessionHeader(sessionFile: string, options?: { requireComplete?: boolean }): SessionHeader | null {
   let fd: number | undefined;
   try {
     // Skip cloud-evicted files: reading one would block this (often the Electron
@@ -173,7 +179,7 @@ export function readSessionHeader(sessionFile: string): SessionHeader | null {
     }
 
     fd = openSync(sessionFile, 'r');
-    return parseHeaderLine(readFirstLineSync(fd), sessionFile);
+    return parseHeaderLine(readFirstLineSync(fd, options?.requireComplete), sessionFile);
   } catch (error) {
     debug('[jsonl] Failed to read session header:', sessionFile, error);
     return null;

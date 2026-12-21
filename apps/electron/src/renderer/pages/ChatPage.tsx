@@ -146,7 +146,7 @@ const ChatPage = React.memo(function ChatPage({ sessionId, variant = 'session', 
     return () => {
       cancelled = true
     }
-  }, [sessionId, ensureMessagesLoaded, forceMessagesReload, shouldForceInitialMessagesReload])
+  }, [sessionId, ensureMessagesLoaded, forceMessagesReload, shouldForceInitialMessagesReload, messagesLoaded])
 
   const handleRetryMessagesLoad = React.useCallback(async () => {
     setMessagesLoadError(null)

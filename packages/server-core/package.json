@@ -29,6 +29,8 @@
     "@craft-agent/shared": "workspace:*",
     "heic-convert": "^2.1.0",
     "jose": "^6.0.0",
+    "remark-parse": "^11.0.0",
+    "unified": "^11.0.0",
     "ws": "^8.19.0",
     "sharp": "0.35.6",
     "@earendil-works/pi-ai": "1.9.0"

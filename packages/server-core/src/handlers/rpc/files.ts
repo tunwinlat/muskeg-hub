@@ -27,6 +27,8 @@ import {
   isInsideAnyFolder,
   isPrivateLockedError,
   lockedFoldersFor,
+  lockedPrivateSessionFolders,
+  isPendingBranchPath,
   privateUnlocks as defaultPrivateUnlocks,
 } from '../../sessions/private-access'
 
@@ -604,11 +606,14 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
     deps.platform.logger.info('[FS_SEARCH] called:', basePath, query)
     const MAX_RESULTS = 50
     // Never list (or walk into) private session folders this connection hasn't unlocked
-    const lockedFolders = await lockedFoldersFor(ctx, deps.sessionManager, privateUnlocks)
-    const canonicalBase = lockedFolders.length > 0 && typeof basePath === 'string' && basePath ? canonicalPath(basePath) : ''
+    let lockedFolders = await lockedFoldersFor(ctx, deps.sessionManager, privateUnlocks)
+    const refreshPublished = () => { lockedFolders = lockedFolders.concat(lockedPrivateSessionFolders(ctx, deps.sessionManager.getSessions(), privateUnlocks)) }
+    refreshPublished()
+    const canonicalBase = typeof basePath === 'string' && basePath ? canonicalPath(basePath) : ''
     const isLocked = (relativePath: string) =>
-      lockedFolders.length > 0 && isInsideAnyFolder(foldPath(join(canonicalBase, relativePath)), lockedFolders)
-    if (lockedFolders.length > 0 && isInsideAnyFolder(canonicalBase, lockedFolders)) return []
+      isPendingBranchPath(join(basePath, relativePath), deps.sessionManager) ||
+      (lockedFolders.length > 0 && isInsideAnyFolder(foldPath(join(canonicalBase, relativePath)), lockedFolders))
+    if (isLocked('')) return []
 
     // Directories to never recurse into
     const SKIP_DIRS = new Set([
@@ -625,12 +630,15 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
       let queue = ['']
 
       while (queue.length > 0 && results.length < MAX_RESULTS) {
+        lockedFolders = await lockedFoldersFor(ctx, deps.sessionManager, privateUnlocks)
+        refreshPublished()
         // Process current level: read all directories in parallel
         const nextQueue: string[] = []
 
         const dirResults = await Promise.all(
           queue.map(async (relDir) => {
             const absDir = relDir ? join(basePath, relDir) : basePath
+            if (isLocked(relDir)) return { relDir, entries: [] as import('fs').Dirent[] }
             try {
               return { relDir, entries: await readdir(absDir, { withFileTypes: true }) }
             } catch {
@@ -640,6 +648,8 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
           })
         )
 
+        lockedFolders = await lockedFoldersFor(ctx, deps.sessionManager, privateUnlocks)
+        refreshPublished()
         for (const { relDir, entries } of dirResults) {
           if (results.length >= MAX_RESULTS) break
 
@@ -683,7 +693,10 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
       })
 
       deps.platform.logger.info('[FS_SEARCH] returning', results.length, 'results')
-      return results
+      lockedFolders = await lockedFoldersFor(ctx, deps.sessionManager, privateUnlocks)
+      refreshPublished()
+      if (isLocked('')) return []
+      return results.filter(result => !isLocked(result.relativePath))
     } catch (err) {
       deps.platform.logger.error('[FS_SEARCH] error:', err)
       return []
@@ -709,7 +722,7 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
     await guardPath(ctx, resolved)
 
     // A task directory's name is derived from its title, so omit locked entries too.
-    const lockedFolders = await lockedFoldersFor(ctx, deps.sessionManager, privateUnlocks)
+    let lockedFolders = await lockedFoldersFor(ctx, deps.sessionManager, privateUnlocks)
     const raw = await readdir(resolved, { withFileTypes: true })
 
     const entries: Array<{ name: string; path: string; isSymlink: boolean }> = []
@@ -717,7 +730,7 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
       const fullPath = join(resolved, entry.name)
       const isSymlink = entry.isSymbolicLink()
       if (isSessionSidecarPath(fullPath) || (isSymlink && isSessionSidecarPath(canonicalPath(fullPath)))) continue
-      if (lockedFolders.length && isInsideAnyFolder(canonicalPath(fullPath), lockedFolders)) continue
+      if (isPendingBranchPath(fullPath, deps.sessionManager) || (lockedFolders.length && isInsideAnyFolder(canonicalPath(fullPath), lockedFolders))) continue
 
       if (entry.isDirectory()) {
         entries.push({ name: entry.name, path: fullPath, isSymlink: false })
@@ -734,6 +747,14 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
       }
     }
 
+    await guardPath(ctx, resolved)
+    lockedFolders = await lockedFoldersFor(ctx, deps.sessionManager, privateUnlocks)
+    lockedFolders.push(...lockedPrivateSessionFolders(ctx, deps.sessionManager.getSessions(), privateUnlocks))
+    if (isPendingBranchPath(resolved, deps.sessionManager) || isInsideAnyFolder(canonicalPath(resolved), lockedFolders)) throw new Error('Directory is unavailable')
+    // A pending branch may have appeared while readdir, stat or the guard yielded.
+    for (let i = entries.length - 1; i >= 0; i--) {
+      if (isPendingBranchPath(entries[i]!.path, deps.sessionManager) || isInsideAnyFolder(canonicalPath(entries[i]!.path), lockedFolders)) entries.splice(i, 1)
+    }
     // Sort alphabetically (case-insensitive), cap at 500
     entries.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
     const totalEntries = entries.length

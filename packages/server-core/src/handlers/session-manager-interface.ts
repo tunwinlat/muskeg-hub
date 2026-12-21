@@ -68,6 +68,8 @@ export interface ISessionManager {
   previewSdkRecovery(workspaceId: string, id: string, canReadPrivate: () => boolean): Promise<{ messageCount: number; lastActivity: number | null; incompleteTail: boolean }>
   recoverSdkSession(workspaceId: string, id: string, canReadPrivate: () => boolean): Promise<{ sessionId: string; canAdopt: boolean }>
   getSessions(workspaceId?: string): Session[]
+  getPendingBranchFolders(): string[]
+  recoverPendingBranchFiles(workspaceRoot: string): void
   getSession(sessionId: string): Promise<Session | null>
   /** Creates a session and (unless `internal.emitCreatedEvent === false`) announces it to the
    *  renderer so it hydrates full metadata instead of fabricating a "New Chat" placeholder. */
@@ -78,6 +80,7 @@ export interface ISessionManager {
       emitCreatedEvent?: boolean
       privacySourceSessionId?: string
       preparePublication?: (isPrivate: boolean) => void
+      authorizeBranchSource?: (sessionId: string) => void
     },
   ): Promise<Session>
   /** Announce a session to the workspace's clients (`session_created`), except `exclude` (a client id). */
