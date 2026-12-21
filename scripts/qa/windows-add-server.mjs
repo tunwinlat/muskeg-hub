@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { createConnection, createServer } from 'node:net'
-import { join } from 'node:path'
+import { dirname, join, parse } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 
 const kind = process.env.CASE_KIND
@@ -29,6 +29,7 @@ let cdp
 let rpcPort
 let cdpPort
 let foundCredential = false
+const startupSignals = new Set()
 const logTail = new Map()
 
 function publish() {
@@ -48,13 +49,15 @@ function dir(...parts) {
 function environment(role, extra = {}) {
   const env = {}
   for (const name of ['PATH', 'SystemRoot', 'SystemDrive', 'COMSPEC', 'PATHEXT', 'WINDIR',
-    'ProgramFiles', 'ProgramFiles(x86)', 'ProgramData', 'PROCESSOR_ARCHITECTURE', 'USERNAME']) {
+    'ProgramFiles', 'ProgramFiles(x86)', 'ProgramData', 'PROCESSOR_ARCHITECTURE', 'USERNAME',
+    'SESSIONNAME', 'USERDOMAIN', 'ALLUSERSPROFILE', 'PUBLIC', 'COMMONPROGRAMFILES', 'NUMBER_OF_PROCESSORS']) {
     if (process.env[name]) env[name] = process.env[name]
   }
   const temporary = dir(role, 'tmp')
   const home = dir(role, 'home')
   return {
-    ...env, HOME: home, USERPROFILE: home, APPDATA: dir(role, 'roaming'),
+    ...env, HOME: home, USERPROFILE: home, HOMEDRIVE: parse(home).root.slice(0, 2),
+    HOMEPATH: home.slice(2), APPDATA: dir(role, 'roaming'),
     LOCALAPPDATA: dir(role, 'local'), TMP: temporary, TEMP: temporary, TMPDIR: temporary,
     CRAFT_CONFIG_DIR: dir(role, 'config'), MUSKEG_DISABLE_UPDATES: '1', ...extra,
   }
@@ -71,6 +74,18 @@ function start(name, command, args, options) {
     stream.on('data', chunk => {
       const text = (logTail.get(key) ?? '') + chunk
       foundCredential ||= hasCredential(text)
+      if (/^initial launch|^relaunch/.test(name)) {
+        const signals = [
+          ['devtools-listener', /DevTools listening on/],
+          ['uncaught-js', /Uncaught Exception|JavaScript error occurred|UnhandledPromiseRejection/i],
+          ['module-resolution', /Cannot find module|Cannot find package|MODULE_NOT_FOUND|ERR_INVALID_ARG_VALUE/i],
+          ['sandbox-runtime', /sandbox.{0,60}(fatal|error)|sandbox_win.{0,60}denied/i],
+          ['address-in-use', /address already in use|ERR_ADDRESS_IN_USE/i],
+          ['permission', /access is denied|access denied|EACCES|EPERM/i],
+          ['window-created', /Created window for first workspace|did-finish-load/i],
+        ]
+        for (const [label, pattern] of signals) if (pattern.test(text)) startupSignals.add(label)
+      }
       logTail.set(key, text.slice(-256))
     })
   }
@@ -170,19 +185,47 @@ function usePage(ws) {
     },
   }
 }
-async function attach() {
-  const response = await fetch('http://127.0.0.1:' + cdpPort + '/json/list', { signal: AbortSignal.timeout(2000) })
-  const target = (await response.json()).find(entry => entry.type === 'page' && entry.url.startsWith('file:') && entry.url.includes('index.html'))
-  if (!target) return false
+async function attach(probe) {
+  let response
+  try {
+    response = await fetch('http://127.0.0.1:' + cdpPort + '/json/list', { signal: AbortSignal.timeout(2000) })
+  } catch {
+    probe.last = 'CDP HTTP unavailable'
+    return false
+  }
+  probe.http = response.ok
+  const targets = await response.json()
+  const target = targets.find(entry => entry.type === 'page' && entry.webSocketDebuggerUrl && entry.url.startsWith('file:') && entry.url.includes('index.html'))
+    ?? targets.find(entry => entry.type === 'page' && entry.webSocketDebuggerUrl && !entry.url.startsWith('devtools:'))
+  if (!target) {
+    probe.last = 'no debuggable page'
+    return false
+  }
   const url = new URL(target.webSocketDebuggerUrl)
-  if (url.hostname !== '127.0.0.1' || Number(url.port) !== cdpPort) throw new Error('non-loopback CDP')
+  if (!['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname) || Number(url.port) !== cdpPort) {
+    probe.last = 'advertised debugger endpoint unexpected'
+    return false
+  }
+  url.hostname = '127.0.0.1'
   const socket = new WebSocket(url)
-  await new Promise((resolve, reject) => {
-    socket.addEventListener('open', resolve, { once: true })
-    socket.addEventListener('error', reject, { once: true })
-    setTimeout(() => { if (socket.readyState !== WebSocket.OPEN) { socket.close(); reject(new Error('CDP open timeout')) } }, 2500).unref()
-  })
+  try {
+    await new Promise((resolve, reject) => {
+      socket.addEventListener('open', resolve, { once: true })
+      socket.addEventListener('error', reject, { once: true })
+      setTimeout(() => { if (socket.readyState !== WebSocket.OPEN) { socket.close(); reject(new Error('CDP open timeout')) } }, 2500).unref()
+    })
+  } catch {
+    probe.last = 'debugger websocket unavailable'
+    return false
+  }
   cdp = usePage(socket)
+  if (!await page(() => typeof window.electronAPI?.getWorkspaces === 'function').catch(() => false)) {
+    probe.last = 'page missing app preload'
+    cdp.close()
+    cdp = null
+    return false
+  }
+  probe.last = 'attached'
   return true
 }
 async function page(fn, ...args) {
@@ -193,12 +236,24 @@ async function page(fn, ...args) {
   return reply.result.value
 }
 async function launch(label) {
+  startupSignals.clear()
   cdpPort = await freePort()
-  app = start(label, exe, ['--remote-debugging-port=' + cdpPort, '--remote-debugging-address=127.0.0.1',
+  app = start(label, exe, ['--remote-debugging-port=' + cdpPort, 
     '--user-data-dir=' + dir('app', 'profile'), '--disable-background-networking', '--no-first-run'], {
-    cwd: dir('app'), env: environment('app'), windowsHide: false,
+    cwd: dirname(exe), env: environment('app', { ELECTRON_ENABLE_LOGGING: '1' }), windowsHide: false,
   })
-  check(label + ' installed renderer connected', await waitFor(attach, 90000))
+  const diagnostics = { http: false, last: 'not probed' }
+  let attached = false
+  await waitFor(async () => {
+    if (app.exitCode !== null || app.qaSpawnError) return true
+    attached = await attach(diagnostics)
+    return attached
+  }, 120000)
+  result.launch = { ...result.launch, [label]: {
+    ...diagnostics, exitCode: app.exitCode, spawnError: !!app.qaSpawnError,
+    signals: [...startupSignals],
+  } }
+  check(label + ' installed renderer connected', attached)
   check(label + ' workspace switcher or first-run page visible', await waitFor(() => page(() => (
     !!document.querySelector('[aria-label="Select Workspace"]') || document.body?.innerText.includes('Setup later')
   )), 90000))
