@@ -1,0 +1,132 @@
+name: Windows Add Server acceptance
+on:
+  push:
+    branches: ['test/windows-add-server-acceptance']
+
+permissions:
+  contents: read
+
+jobs:
+  installed-nsis:
+    name: Installed NSIS (${{ matrix.kind }})
+    runs-on: windows-2025
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [baseline, candidate]
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      PRODUCT_SHA: 63b855e1e890c937e195bd7a80602df224afbe14
+      SERVER_BASE_SHA: 37948b09b39e1f0c2719aea4cd444bb2719d9b59
+      BASELINE_EXE_SHA: be40d231eaa9a014069a4f3d55af89ea2b5452ad8d128b0db8901cdc799eac13
+    steps:
+      - name: Checkout harness
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: harness
+          persist-credentials: false
+      - name: Checkout exact candidate separately
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.PRODUCT_SHA }}
+          path: product
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: '1.3.10'
+          no-cache: true
+      - name: Verify product and server provenance
+        working-directory: product
+        run: |
+          if ((git rev-parse HEAD) -ne $env:PRODUCT_SHA) { throw 'Wrong product revision' }
+          if (git status --porcelain --untracked-files=no) { throw 'Dirty product checkout' }
+          $trees = [ordered]@{
+            'packages/server/src' = 'cdaa5287b2bd51821593dd31858e3c83055c8da3'
+            'packages/server-core/src' = 'a55faa02c3728327439d245bf068f7b7b3672fba'
+            'packages/shared/src' = '6003dd3c48765a4a2728fe172e819ff27818df74'
+          }
+          foreach ($entry in $trees.GetEnumerator()) {
+            if ((git rev-parse "HEAD:$($entry.Key)") -ne $entry.Value) { throw 'Server sources differ from the pinned baseline' }
+          }
+          $out = New-Item -Force -ItemType Directory (Join-Path $env:RUNNER_TEMP 'qa-evidence')
+          [ordered]@{
+            candidate = $env:PRODUCT_SHA
+            harness = $env:GITHUB_SHA
+            compatibleServerSource = $env:SERVER_BASE_SHA
+            serverTrees = $trees
+            runnerOS = $env:ImageOS
+            runnerImage = $env:ImageVersion
+            node = (node --version)
+            bun = (bun --version)
+          } | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $out.FullName 'provenance.json')
+      - name: Install locked dependencies
+        working-directory: product
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bun install --frozen-lockfile
+      - name: Build exact candidate NSIS installer without publishing
+        if: matrix.kind == 'candidate'
+        working-directory: product
+        run: |
+          bun run --silent release:check-env --forbid-github-token
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pwsh -NoProfile -ExecutionPolicy Bypass -File apps/electron/scripts/build-win.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (git status --porcelain --untracked-files=no) { throw 'Tracked source changed during build' }
+      - name: Download and verify released v1.0.3 NSIS
+        if: matrix.kind == 'baseline'
+        run: |
+          $base = 'https://github.com/tunwinlat/muskeg-hub/releases/download/v1.0.3'
+          $exe = Join-Path $env:RUNNER_TEMP 'Muskeg-Hub-x64.exe'
+          $sums = Join-Path $env:RUNNER_TEMP 'SHA256SUMS'
+          curl.exe --fail --silent --show-error --location --retry 3 "$base/Muskeg-Hub-x64.exe" -o $exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          curl.exe --fail --silent --show-error --location --retry 3 "$base/SHA256SUMS" -o $sums
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $manifest = (Select-String '^([0-9a-f]{64})\s+\*?Muskeg-Hub-x64\.exe$' $sums).Matches.Groups[1].Value
+          if ($manifest -ne $env:BASELINE_EXE_SHA -or (Get-FileHash $exe -Algorithm SHA256).Hash -ne $manifest) { throw 'Released installer checksum mismatch' }
+      - name: Install into the disposable runner user
+        env:
+          CASE_KIND: ${{ matrix.kind }}
+        run: |
+          $installer = if ($env:CASE_KIND -eq 'baseline') { Join-Path $env:RUNNER_TEMP 'Muskeg-Hub-x64.exe' } else { Join-Path $env:GITHUB_WORKSPACE 'product/apps/electron/release/Muskeg-Hub-x64.exe' }
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs/muskeg-hub/Muskeg Hub.exe'
+          if (Test-Path $exe) { throw 'Runner already contains an installed app' }
+          $p = Start-Process -FilePath $installer -ArgumentList '/S' -PassThru
+          if (-not $p.WaitForExit(120000) -or $p.ExitCode -ne 0 -or -not (Test-Path $exe)) { throw 'Silent NSIS install failed' }
+          $app = Get-Item $exe
+          if ($app.VersionInfo.ProductVersion -ne '1.0.3') { throw 'Unexpected ProductVersion' }
+          $renderer = Join-Path $app.Directory.FullName 'resources/app/dist/renderer/index.html'
+          $rendererHash = (Get-FileHash $renderer -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($env:CASE_KIND -eq 'candidate') {
+            $built = Join-Path $env:GITHUB_WORKSPACE 'product/apps/electron/release/win-unpacked/resources/app/dist/renderer/index.html'
+            if ((Get-FileHash $built -Algorithm SHA256).Hash -ne $rendererHash) { throw 'Installed candidate renderer differs from the build' }
+          }
+          [ordered]@{
+            kind = $env:CASE_KIND
+            productVersion = $app.VersionInfo.ProductVersion
+            installerSha256 = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+            installedExeSha256 = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+            rendererIndexSha256 = $rendererHash
+          } | ConvertTo-Json | Set-Content (Join-Path $env:RUNNER_TEMP 'qa-evidence/installer.json')
+      - name: Drive installed desktop and native clipboard
+        env:
+          CASE_KIND: ${{ matrix.kind }}
+        run: node harness/scripts/qa/windows-add-server.mjs
+      - name: Upload sanitized acceptance evidence only
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: add-server-${{ matrix.kind }}-evidence
+          path: ${{ runner.temp }}/qa-evidence/
+          if-no-files-found: error
+          retention-days: 7
