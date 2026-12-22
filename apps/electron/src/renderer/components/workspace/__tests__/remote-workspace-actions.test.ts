@@ -1,5 +1,63 @@
-import { describe, expect, it } from 'bun:test'
-import { createWorkspaceOnRemoteServer } from '../remote-workspace-actions'
+import { describe, expect, it, spyOn } from 'bun:test'
+import { createWorkspaceOnRemoteServer, testRemoteWorkspaceConnection, remoteDiscoveryError } from '../remote-workspace-actions'
+
+describe('testRemoteWorkspaceConnection', () => {
+  const valid = 'synthetic token with interior spaces'
+  function server(actual: string, failure = 'Invalid token') {
+    const calls: string[] = []
+    return {
+      calls,
+      api: { testRemoteConnection: async (_url: string, token: string) => {
+        calls.push(token)
+        return token === actual ? { ok: true } : { ok: false, error: failure }
+      } },
+    }
+  }
+
+  it('accepts exact tokens, including intentional surrounding whitespace', async () => {
+    for (const token of [valid, ` ${valid} `]) {
+      const s = server(token)
+      expect(await testRemoteWorkspaceConnection(s.api, 'ws://example.test', token)).toEqual({ result: { ok: true }, token })
+      expect(s.calls).toEqual([token])
+    }
+  })
+
+  it('retries only after an invalid token and returns the verified value', async () => {
+    const s = server(valid)
+    expect(await testRemoteWorkspaceConnection(s.api, 'ws://example.test', ` \r\n${valid}\t`)).toEqual({ result: { ok: true }, token: valid })
+    expect(s.calls).toEqual([` \r\n${valid}\t`, valid])
+  })
+
+  it('refuses genuinely invalid and empty values without altering interior bytes', async () => {
+    for (const value of ['', '   ', ' wrong token ']) {
+      const s = server(valid)
+      const tested = await testRemoteWorkspaceConnection(s.api, 'ws://example.test', value)
+      expect(tested.result.ok).toBe(false)
+      expect(s.calls).toEqual(value === ' wrong token ' ? [value, 'wrong token'] : [value])
+    }
+    const s = server(valid)
+    expect((await testRemoteWorkspaceConnection(s.api, 'ws://example.test', ' synthetic  token with interior spaces ')).result.ok).toBe(false)
+  })
+
+  it('does not retry URL, network or unsupported-server failures', async () => {
+    for (const error of ['url is not a valid URL', 'Connection timeout', 'Channel not found']) {
+      const s = server(valid, error)
+      expect((await testRemoteWorkspaceConnection(s.api, 'bad-url', ` ${valid} `)).result).toEqual({ ok: false, error })
+      expect(s.calls).toEqual([` ${valid} `])
+    }
+  })
+
+  it('does not log either attempted credential', async () => {
+    const logs = [spyOn(console, 'log'), spyOn(console, 'warn'), spyOn(console, 'error')]
+    try {
+      const s = server(valid)
+      await testRemoteWorkspaceConnection(s.api, 'ws://example.test', ` ${valid} `)
+      expect(logs.flatMap(log => log.mock.calls).flat().join(' ')).not.toContain(valid)
+    } finally {
+      logs.forEach(log => log.mockRestore())
+    }
+  })
+})
 
 describe('createWorkspaceOnRemoteServer', () => {
   it('uses the typed createRemoteWorkspace operation with url, token and name', async () => {
@@ -31,5 +89,17 @@ describe('createWorkspaceOnRemoteServer', () => {
     const src = await Bun.file(new URL('../AddWorkspaceStep_ConnectRemote.tsx', import.meta.url)).text()
     expect(src).not.toContain('invokeOnServer')
     expect(src).toContain('createWorkspaceOnRemoteServer')
+  })
+})
+
+describe('remoteDiscoveryError', () => {
+  it('adds guidance only to the final explicit refusal in Add Server', async () => {
+    const api = { testRemoteConnection: async () => ({ ok: false, error: 'Invalid token' }) }
+    const { result } = await testRemoteWorkspaceConnection(api, 'wss://example.test', ' wrong ')
+    expect(remoteDiscoveryError(result.error, false, 'guidance')).toBe('Invalid token — guidance')
+    expect(remoteDiscoveryError(result.error, true, 'guidance')).toBe('Invalid token')
+    for (const error of ['Invalid URL', 'Connection timeout', 'Unauthorized', 'Channel not found']) {
+      expect(remoteDiscoveryError(error, false, 'guidance')).toBe(error)
+    }
   })
 })

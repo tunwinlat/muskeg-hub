@@ -3071,5 +3071,6 @@
   "workspace.selectWorkspaceDesc": "Wybierz Workspace na tym serwerze lub utwórz nowy.",
   "workspace.selectWorkspacePlaceholder": "Wybierz Workspace...",
   "workspace.serverAuthToken": "Token uwierzytelniający serwera",
+  "workspace.serverInvalidTokenGuidance": "Dodanie serwera wymaga tokenu serwera. Hasło interfejsu internetowego może być inne. Sprawdź adres serwera.",
   "workspace.underDefaultFolder": "w folderze .craft-agent"
 }

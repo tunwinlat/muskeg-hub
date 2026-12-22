@@ -3013,5 +3013,6 @@
   "workspace.selectWorkspaceDesc": "选择此服务器上的 Workspace 或创建新的。",
   "workspace.selectWorkspacePlaceholder": "选择 Workspace...",
   "workspace.serverAuthToken": "服务器认证令牌",
+  "workspace.serverInvalidTokenGuidance": "添加服务器需要服务器令牌。Web 界面密码可能不同。请确认服务器地址。",
   "workspace.underDefaultFolder": ".craft-agent 文件夹下"
 }

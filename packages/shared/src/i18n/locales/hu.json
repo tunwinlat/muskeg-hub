@@ -3013,5 +3013,6 @@
   "workspace.selectWorkspaceDesc": "Válassz egy munkaterületet ezen a szerveren, vagy hozz létre újat.",
   "workspace.selectWorkspacePlaceholder": "Válassz munkaterületet...",
   "workspace.serverAuthToken": "Szerver hitelesítési token",
+  "workspace.serverInvalidTokenGuidance": "A szerver hozzáadásához a szerver tokenje szükséges. A webes felület jelszava eltérhet. Ellenőrizze a szerver címét.",
   "workspace.underDefaultFolder": "a .craft-agent mappában"
 }

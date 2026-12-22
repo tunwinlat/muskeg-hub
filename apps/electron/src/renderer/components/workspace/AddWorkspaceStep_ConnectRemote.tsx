@@ -6,7 +6,7 @@ import { slugify } from "@/lib/slugify"
 import { Input } from "../ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select"
 import { AddWorkspaceContainer, AddWorkspaceStepHeader, AddWorkspacePrimaryButton, AddWorkspaceSecondaryButton } from "./primitives"
-import { createWorkspaceOnRemoteServer } from "./remote-workspace-actions"
+import { createWorkspaceOnRemoteServer, testRemoteWorkspaceConnection, remoteDiscoveryError } from "./remote-workspace-actions"
 
 const CREATE_NEW_VALUE = '__create_new__'
 
@@ -77,6 +77,10 @@ export function AddWorkspaceStep_ConnectRemote({
   const [selectedValue, setSelectedValue] = useState<string | null>(null) // workspace ID or CREATE_NEW_VALUE
   const [newWorkspaceName, setNewWorkspaceName] = useState('')
   const [serverVersion, setServerVersion] = useState<string | null>(null)
+  const [tested, setTested] = useState<{ url: string; enteredToken: string; token: string } | null>(null)
+  const currentInput = useRef({ url: serverUrl, token })
+  const inputRevision = useRef(0)
+  currentInput.current = { url: serverUrl, token }
   const selectPortalRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -95,16 +99,19 @@ export function AddWorkspaceStep_ConnectRemote({
     setRemoteWorkspaces([])
     setSelectedValue(null)
     setNewWorkspaceName('')
+    setTested(null)
   }, [serverUrl, token])
 
   const handleTestConnection = useCallback(async () => {
     if (!serverUrl || !token) return
+    const revision = ++inputRevision.current
     setTestState('testing')
     setTestError(null)
     try {
-      const result = await window.electronAPI.testRemoteConnection(serverUrl, token)
-      console.log('[ConnectRemote] testRemoteConnection result:', JSON.stringify(result, null, 2))
+      const { result, token: testedToken } = await testRemoteWorkspaceConnection(window.electronAPI, serverUrl, token)
+      if (inputRevision.current !== revision || currentInput.current.url !== serverUrl || currentInput.current.token !== token) return
       if (result.ok) {
+        setTested({ url: serverUrl, enteredToken: token, token: testedToken })
         setTestState('ok')
         setServerVersion(result.serverVersion ?? null)
         if (result.needsWorkspace) {
@@ -120,23 +127,25 @@ export function AddWorkspaceStep_ConnectRemote({
         }
       } else {
         setTestState('error')
-        setTestError(result.error || 'Connection failed')
+        setTestError(remoteDiscoveryError(result.error, isReconnectMode, t("workspace.serverInvalidTokenGuidance")))
       }
     } catch (err) {
+      if (inputRevision.current !== revision || currentInput.current.url !== serverUrl || currentInput.current.token !== token) return
       setTestState('error')
       setTestError(err instanceof Error ? err.message : 'Connection failed')
     }
-  }, [serverUrl, token])
+  }, [serverUrl, token, isReconnectMode, t])
 
   const handleConnect = useCallback(async () => {
-    if (!serverUrl || !token) return
+    if (!tested || tested.url !== serverUrl || tested.enteredToken !== token) return
+    const verifiedToken = tested.token
 
     // Reconnect mode — update existing workspace config
     if (isReconnectMode && onUpdate) {
       try {
         await onUpdate(reconnectWorkspace!.id, {
           url: serverUrl,
-          token,
+          token: verifiedToken,
           remoteWorkspaceId: reconnectWorkspace!.remoteWorkspaceId,
         })
         return
@@ -156,11 +165,11 @@ export function AddWorkspaceStep_ConnectRemote({
       if (!name) return
 
       try {
-        const created = await createWorkspaceOnRemoteServer(window.electronAPI, serverUrl, token, name)
+        const created = await createWorkspaceOnRemoteServer(window.electronAPI, serverUrl, verifiedToken, name)
 
         const { slug, path } = await resolveUniqueSlug(name)
         const finalPath = path || `${defaultBasePath}/${slug}`
-        await onCreate(finalPath, name, { url: serverUrl, token, remoteWorkspaceId: created.id })
+        await onCreate(finalPath, name, { url: serverUrl, token: verifiedToken, remoteWorkspaceId: created.id })
       } catch (err) {
         setTestState('error')
         setTestError(err instanceof Error ? err.message : 'Failed to create workspace on remote server')
@@ -170,11 +179,11 @@ export function AddWorkspaceStep_ConnectRemote({
       // Connect to existing workspace — auto-resolve local slug
       const { slug, path } = await resolveUniqueSlug(selectedWorkspace.name)
       const finalPath = path || `${defaultBasePath}/${slug}`
-      await onCreate(finalPath, selectedWorkspace.name, { url: serverUrl, token, remoteWorkspaceId: selectedWorkspace.id })
+      await onCreate(finalPath, selectedWorkspace.name, { url: serverUrl, token: verifiedToken, remoteWorkspaceId: selectedWorkspace.id })
     }
-  }, [serverUrl, token, homeDir, isCreateNew, isFreshServer, newWorkspaceName, selectedWorkspace, onCreate, isReconnectMode, onUpdate, reconnectWorkspace])
+  }, [serverUrl, token, tested, homeDir, isCreateNew, isFreshServer, newWorkspaceName, selectedWorkspace, onCreate, isReconnectMode, onUpdate, reconnectWorkspace])
 
-  const canConnect = testState === 'ok' && !isCreating && (
+  const canConnect = testState === 'ok' && tested?.url === serverUrl && tested.enteredToken === token && !isCreating && (
     isReconnectMode ? true :
     (isFreshServer || isCreateNew) ? !!newWorkspaceName.trim() : !!selectedWorkspace
   )
@@ -215,7 +224,7 @@ export function AddWorkspaceStep_ConnectRemote({
           <div className="bg-background shadow-minimal rounded-lg">
             <Input
               value={serverUrl}
-              onChange={(e) => setServerUrl(e.target.value)}
+              onChange={(e) => { inputRevision.current++; setServerUrl(e.target.value) }}
               placeholder="ws://192.168.1.100:9100"
               disabled={isCreating}
               autoFocus
@@ -233,7 +242,7 @@ export function AddWorkspaceStep_ConnectRemote({
             <Input
               type="password"
               value={token}
-              onChange={(e) => setToken(e.target.value)}
+              onChange={(e) => { inputRevision.current++; setToken(e.target.value) }}
               placeholder={t("workspace.serverAuthToken")}
               disabled={isCreating}
               className="border-0 bg-transparent shadow-none"

@@ -3013,5 +3013,6 @@
   "workspace.selectWorkspaceDesc": "このサーバー上のWorkspaceを選択するか、新規作成してください。",
   "workspace.selectWorkspacePlaceholder": "Workspaceを選択...",
   "workspace.serverAuthToken": "サーバー認証トークン",
+  "workspace.serverInvalidTokenGuidance": "サーバーの追加にはサーバートークンが必要です。Web UIのパスワードとは異なる場合があります。サーバーアドレスを確認してください。",
   "workspace.underDefaultFolder": ".craft-agentフォルダ内"
 }
