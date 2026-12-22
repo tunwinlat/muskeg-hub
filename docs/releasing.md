@@ -196,10 +196,12 @@ variable or file, pattern and offset), **2** usage error.
 - **Allowlist (`ALLOWED_PUBLIC_VALUES`):** known-public third-party values that a pattern flags.
   Each entry is keyed by the file's path suffix, the pattern and the sha256 of the exact matched
   value (the value itself is never stored), and is printed as "allowed". The same value in any
-  other file, or any other value in that file, still fails. Current entry: the Google desktop-app
-  OAuth client of `@earendil-works/pi-coding-agent` in `resources/pi-agent-server/index.js`, which
-  upstream documents as public by design (RFC 8252 §8.5). To add one, hash the matched bytes
-  locally and never paste the value into the repo, a log or a PR.
+  other file, or any other value in that file, still fails. The entries cover the public Google
+  desktop-app OAuth client of `@earendil-works/pi-coding-agent` (RFC 8252 §8.5) and the public
+  Codex feedback Sentry DSN and its ingest hostname in the packaged Windows x64 `codex.exe`.
+  The scanner still checks the rest of the Codex executable. When updating its npm pin, verify
+  any new findings against the lockfile-verified vendor executable and tagged upstream source.
+  Hash the exact matched bytes locally and keep raw values out of the repo, logs and PRs.
 - **Blind spots:**
   - A Slack *client secret* is 32 plain hex characters, indistinguishable from any hash, so it has
     no scan pattern. Only the environment check catches it, or the literal-value scan if the
