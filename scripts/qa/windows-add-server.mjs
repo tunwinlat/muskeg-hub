@@ -31,6 +31,7 @@ let cdp
 let tls
 let rpcPort
 let cdpPort
+let appPid
 let foundCredential = false
 const startupSignals = new Set()
 const logTail = new Map()
@@ -243,9 +244,32 @@ async function page(fn, ...args) {
 async function launch(label) {
   startupSignals.clear()
   cdpPort = await freePort()
-  app = start(label, exe, ['--remote-debugging-port=' + cdpPort,
-    '--user-data-dir=' + dir('app', 'profile'), '--disable-background-networking', '--no-first-run'], {
-    cwd: dirname(exe), env: environment('app', { ELECTRON_ENABLE_LOGGING: '1', NODE_EXTRA_CA_CERTS: tls.ca }), windowsHide: false,
+  appPid = null
+  // Match the installed-app launch path used by the release verifier. Keep the native process
+  // attached to a PowerShell supervisor so it can report the PID and actual exit status.
+  const launcher = [
+    '$ErrorActionPreference = "Stop"',
+    '$proc = Start-Process -FilePath $env:QA_EXE -WorkingDirectory $env:QA_EXE_DIR -ArgumentList $env:QA_APP_ARGS -PassThru',
+    'Write-Output ("QA_APP_PID=" + $proc.Id)',
+    '$proc.WaitForExit()',
+    'exit $proc.ExitCode',
+  ].join('; ')
+  const profile = dir('app', 'profile')
+  app = start(label, 'powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', launcher], {
+    cwd: dirname(exe),
+    env: environment('app', {
+      CRAFT_IS_PACKAGED: 'false', ELECTRON_ENABLE_LOGGING: '1', NODE_EXTRA_CA_CERTS: tls.ca,
+      QA_EXE: exe, QA_EXE_DIR: dirname(exe),
+      QA_APP_ARGS: '--remote-debugging-port=' + cdpPort + ' --user-data-dir="' + profile + '"',
+    }),
+    windowsHide: true,
+  })
+  let launcherText = ''
+  app.stdout.setEncoding('utf8')
+  app.stdout.on('data', chunk => {
+    launcherText = (launcherText + chunk).slice(-512)
+    const match = launcherText.match(/QA_APP_PID=(\d+)/)
+    if (match) appPid = Number(match[1])
   })
   const diagnostics = { http: false, last: 'not probed' }
   let attached = false
@@ -255,7 +279,7 @@ async function launch(label) {
     return attached
   }, 120000)
   result.launch = { ...result.launch, [label]: {
-    ...diagnostics, exitCode: app.exitCode, spawnError: !!app.qaSpawnError,
+    ...diagnostics, exitCode: app.exitCode, spawnError: !!app.qaSpawnError, nativePidSeen: appPid !== null,
     signals: [...startupSignals],
   } }
   check(label + ' installed renderer connected', attached)
@@ -380,7 +404,7 @@ async function nativePaste() {
   }
   const paste = await waitFor(() => page(() => !!window.__acceptancePaste), 3000)
   if (!paste) {
-    const activate = '$w=New-Object -ComObject WScript.Shell; if (!$w.AppActivate(' + String(app.pid) + ')) { exit 2 }; $w.SendKeys("^v")'
+    const activate = '$w=New-Object -ComObject WScript.Shell; if (!$w.AppActivate(' + String(appPid ?? app.pid) + ')) { exit 2 }; $w.SendKeys("^v")'
     const input = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', activate], { stdio: 'ignore', windowsHide: true })
     await Promise.race([once(input, 'exit'), sleep(10000, undefined, { ref: false })])
   }
@@ -426,6 +450,7 @@ async function quit(label) {
   cdp.close()
   cdp = null
   app = null
+  appPid = null
 }
 function collectLogs(path) {
   for (const entry of readdirSync(path, { withFileTypes: true })) {
