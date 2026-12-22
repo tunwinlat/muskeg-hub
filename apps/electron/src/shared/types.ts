@@ -243,6 +243,7 @@ import type {
   ImportRemoteSessionTransferResult,
   BackgroundTaskOutput,
   StopBackgroundTaskResult,
+  LlmModelRefreshResult,
 } from '@craft-agent/shared/protocol'
 
 /** Native window material the renderer may paint translucently over (see ThemeContext data-vibrancy). */
@@ -542,7 +543,7 @@ export interface ElectronAPI {
   // Pi provider discovery (main process only — Pi SDK can't run in renderer)
   getPiApiKeyProviders(): Promise<Array<{ key: string; label: string; placeholder: string }>>
   getPiProviderBaseUrl(provider: string): Promise<string | undefined>
-  getPiProviderModels(provider: string): Promise<{ models: Array<{ id: string; name: string; costInput: number; costOutput: number; contextWindow: number; reasoning: boolean }>; totalCount: number }>
+  getPiProviderModels(provider: string, connectionSlug?: string): Promise<{ models: Array<{ id: string; name: string; costInput: number; costOutput: number; contextWindow: number; reasoning: boolean }>; totalCount: number }>
 
   // Session-specific model (overrides global)
   getSessionModel(sessionId: string, workspaceId: string): Promise<string | null>
@@ -821,6 +822,7 @@ export interface ElectronAPI {
   saveLlmConnection(connection: LlmConnection): Promise<{ success: boolean; error?: string }>
   deleteLlmConnection(slug: string): Promise<{ success: boolean; error?: string }>
   testLlmConnection(slug: string): Promise<{ success: boolean; error?: string }>
+  refreshLlmConnectionModels(slug: string): Promise<LlmModelRefreshResult>
   setDefaultLlmConnection(slug: string): Promise<{ success: boolean; error?: string }>
   // Image/video models on a connection
   setConnectionMedia(slug: string, media: { mediaModels?: import('@craft-agent/shared/media').MediaModelDefinition[]; mediaApi?: import('@craft-agent/shared/media').MediaApiConfig }): Promise<{ success: boolean; error?: string }>

@@ -121,6 +121,10 @@ App-owned read-only Git probes disable optional locks; mutating Git operations r
 
 ## Renderer layouts
 
+- Pi model refresh uses the existing connection refresh RPC and the connection-change event.
+  The tier editor requests choices for the saved connection and keeps its current selections
+  when those choices refresh. Setup without a saved connection uses the bundled provider list.
+
 - Stale reconnect recovery prioritizes visible chats and retires a missing target only after the
   opt-in server absence check confirms it in the attached workspace using a distinct persisted,
   pre-reconnect public witness; legacy nulls and missing witnesses stay retryable.
