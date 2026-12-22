@@ -9,6 +9,7 @@
 // Usage: node cdp.mjs <port> <command> [args]
 //   wait-ready <seconds>              wait until the main window exposes window.electronAPI
 //   version                           print the running app version
+//   codex-runtime <ready|unavailable> validate the installed runtime with a signed-out profile
 //   update-info                       print getUpdateInfo() as JSON
 //   wait-update-ready <ver> <seconds> wait until the update to <ver> is downloaded (state "ready")
 //   install-update                    "Restart to update" (installUpdate -> quitAndInstall)
@@ -263,6 +264,25 @@ async function main() {
       case 'version':
         console.log(await c.eval(api(`return (await a.getUpdateInfo()).currentVersion`)))
         break
+      case 'codex-runtime': {
+        const expected = {
+          ready: 'Not signed in to ChatGPT. Sign in again to use Codex.',
+          unavailable: 'The Codex runtime is not available on this server.',
+        }[args[0]]
+        if (!expected) throw new Error('usage: codex-runtime <ready|unavailable>')
+        const status = await c.eval(api(`
+          await a.deferSetup()
+          const slug = 'chatgpt-codex-native'
+          const saved = await a.saveLlmConnection({
+            slug, name: 'Codex runtime smoke test', providerType: 'codex', authType: 'none',
+            models: ['codex/auto'], defaultModel: 'codex/auto', createdAt: Date.now(),
+          })
+          if (!saved.success) throw new Error(saved.error)
+          return await a.testLlmConnection(slug)
+        `))
+        check('installed Native Codex account read', status.success === false && status.error === expected, JSON.stringify(status))
+        break
+      }
       case 'update-info':
         console.log(JSON.stringify(await updateInfo(c)))
         break

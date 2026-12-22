@@ -309,6 +309,21 @@ export const ALLOWED_PUBLIC_VALUES: readonly AllowedPublicValue[] = [
     sha256: '4cfcbab0e26cc1dad201d9b482e2aa3cf674e2ad48f4e49ec8b88777ece03ad5',
     package: '@earendil-works/pi-coding-agent',
   },
+  {
+    // @openai/codex 0.177.1-win32-x64. The executable embeds the public feedback
+    // DSN from codex-rs/feedback/src/lib.rs at the upstream rust-v0.177.1 tag.
+    pathSuffix: 'app/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe',
+    pattern: 'sentry-dsn',
+    sha256: '75da7b84f76b59c8b7dc7d971310dadb7401960e69640320eaa89505d82f43db',
+    package: '@openai/codex-win32-x64',
+  },
+  {
+    // The ingest-host pattern also matches within that same upstream feedback DSN.
+    pathSuffix: 'app/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe',
+    pattern: 'sentry-ingest-host',
+    sha256: '9df25f62892e8f20954dde6a93c523449d8cf927a36edea10526056fb9097a5f',
+    package: '@openai/codex-win32-x64',
+  },
 ]
 
 export function pathHasSuffix(file: string, suffix: string): boolean {

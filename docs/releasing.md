@@ -196,10 +196,12 @@ variable or file, pattern and offset), **2** usage error.
 - **Allowlist (`ALLOWED_PUBLIC_VALUES`):** known-public third-party values that a pattern flags.
   Each entry is keyed by the file's path suffix, the pattern and the sha256 of the exact matched
   value (the value itself is never stored), and is printed as "allowed". The same value in any
-  other file, or any other value in that file, still fails. Current entry: the Google desktop-app
-  OAuth client of `@earendil-works/pi-coding-agent` in `resources/pi-agent-server/index.js`, which
-  upstream documents as public by design (RFC 8252 §8.5). To add one, hash the matched bytes
-  locally and never paste the value into the repo, a log or a PR.
+  other file, or any other value in that file, still fails. The entries cover the public Google
+  desktop-app OAuth client of `@earendil-works/pi-coding-agent` (RFC 8252 §8.5) and the public
+  Codex feedback Sentry DSN and its ingest hostname in the packaged Windows x64 `codex.exe`.
+  The scanner still checks the rest of the Codex executable. When updating its npm pin, verify
+  any new findings against the lockfile-verified vendor executable and tagged upstream source.
+  Hash the exact matched bytes locally and keep raw values out of the repo, logs and PRs.
 - **Blind spots:**
   - A Slack *client secret* is 32 plain hex characters, indistinguishable from any hash, so it has
     no scan pattern. Only the environment check catches it, or the literal-value scan if the
@@ -758,6 +760,30 @@ Known behaviour these runs record as INFO, not failures:
   the old version's FUSE mount. The old mount and its runtime process (and the replaced file's disk
   space) stay until the new version quits. The job requires that no AppImage mount is left once
   the app has quit.
+
+### Windows Native Codex installed-app check
+
+The Windows job in `release.yml` installs the generated NSIS x64 installer into a path
+containing spaces. It starts the installed app with a fresh local workspace and profile,
+and asks the embedded server to validate a synthetic Native Codex connection. A pass reports
+`Not signed in to ChatGPT. Sign in again to use Codex.`, after the real bundled app-server
+initializes and answers `account/read`. The check leaves the profile signed out.
+
+After review and a branch push, dispatch the existing Release workflow with
+`gh workflow run release.yml --ref <branch>`. This dry run builds and verifies the installer
+without publishing. Check **Verify Native Codex from the installed Windows app** and the
+`windows-codex-runtime` evidence artifact.
+
+For a manual repeat, use PowerShell 7 and Node.js 22+ on a clean Windows x64 VM or throwaway
+Windows user account. Verify the installer hash first, then run:
+
+```powershell
+./scripts/release/verify/windows-codex-runtime.ps1 -Installer .\Muskeg-Hub-x64.exe -EvidenceDir .\codex-smoke
+```
+
+Use `-Expected unavailable` with the published v1.0.3 installer on a separate clean VM or
+account to reproduce its missing-runtime error. The script performs a registered per-user
+install, so use separate clean Windows environments for the baseline and candidate.
 
 ### Stock-host launch check
 
