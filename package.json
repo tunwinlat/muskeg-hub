@@ -155,8 +155,8 @@
     "@dnd-kit/dom": "^0.4.0-beta-20260227032529",
     "@dnd-kit/helpers": "^0.4.0-beta-20260227032529",
     "@github/copilot-sdk": "^0.1.23",
-    "@earendil-works/pi-ai": "1.9.0",
-    "@earendil-works/pi-coding-agent": "1.9.0",
+    "@earendil-works/pi-ai": "1.11.0",
+    "@earendil-works/pi-coding-agent": "1.11.0",
     "@modelcontextprotocol/sdk": "^1.29.0",
     "@radix-ui/react-avatar": "^1.1.11",
     "@radix-ui/react-collapsible": "^1.1.12",
@@ -229,7 +229,8 @@
     "zod": "^4.6.7"
   },
   "patchedDependencies": {
-    "@earendil-works/pi-agent-core@1.9.0": "patches/@earendil-works%2Fpi-agent-core@1.9.0.patch",
-    "@earendil-works/pi-coding-agent@1.9.0": "patches/@earendil-works%2Fpi-coding-agent@1.9.0.patch"
+    "@earendil-works/pi-ai@1.11.0": "patches/@earendil-works%2Fpi-ai@1.11.0.patch",
+    "@earendil-works/pi-agent-core@1.11.0": "patches/@earendil-works%2Fpi-agent-core@1.11.0.patch",
+    "@earendil-works/pi-coding-agent@1.11.0": "patches/@earendil-works%2Fpi-coding-agent@1.11.0.patch"
   }
 }

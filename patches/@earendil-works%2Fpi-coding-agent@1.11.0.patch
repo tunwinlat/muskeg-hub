@@ -1,7 +1,8 @@
 diff --git a/dist/core/tools/bash.js b/dist/core/tools/bash.js
+index 750c823..09025cd 100644
 --- a/dist/core/tools/bash.js
 +++ b/dist/core/tools/bash.js
-@@ -90,26 +90,52 @@
+@@ -90,26 +90,52 @@ export function createLocalShellOperations(shellName, resolveShellConfig) {
                  trackDetachedChildPid(child.pid);
              const startedAt = performance.now();
              let shellExitedAfterMs;
@@ -28,7 +29,6 @@ diff --git a/dist/core/tools/bash.js b/dist/core/tools/bash.js
 +                if (!child.pid) return;
 +                if (process.platform === "win32" || shellName !== "bash") {
                      killProcessTree(child.pid);
--            };
 +                    return;
 +                }
 +                // A writer that inherited the pipes may outlive the shell. Bound draining on cancellation.
@@ -44,7 +44,7 @@ diff --git a/dist/core/tools/bash.js b/dist/core/tools/bash.js
 +                        try { process.kill(-child.pid, "SIGKILL"); } catch { /* already exited */ }
 +                    }
 +                }, 1000);
-+            };
+             };
 +            const onAbort = () => stop();
              try {
                  // Set timeout if provided.
@@ -61,7 +61,7 @@ diff --git a/dist/core/tools/bash.js b/dist/core/tools/bash.js
                      }, timeoutMs);
                  }
                  // Stream stdout and stderr.
-@@ -140,10 +166,13 @@
+@@ -140,10 +166,13 @@ export function createLocalShellOperations(shellName, resolveShellConfig) {
                  return { exitCode: resolvedExitCode };
              }
              finally {
