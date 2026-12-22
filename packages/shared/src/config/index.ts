@@ -5,6 +5,7 @@ export * from './llm-validation.ts';
 export * from './models.ts';
 export * from './models-pi.ts';
 export * from './pi-context-overrides.ts';
+export * from './pi-discovered-resolver.ts';
 export * from './model-fetcher.ts';
 export * from './preferences.ts';
 export * from './storage.ts';

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test'
-import type { LlmConnection } from '@craft-agent/shared/config'
+import { registerPiDiscoveredModelResolver, type LlmConnection } from '@craft-agent/shared/config'
 import type { FileAttachment } from '@craft-agent/shared/protocol'
 import { buildBackendRuntimeSignature, filterAttachmentsForModelInput } from './runtime-config'
 
@@ -44,6 +44,13 @@ const textAttachment: FileAttachment = {
 }
 
 describe('buildBackendRuntimeSignature', () => {
+  it('detects discovery changes for an already running Pi session', () => {
+    const connection: LlmConnection = { slug: 'direct', name: 'Direct', providerType: 'pi', authType: 'api_key', piAuthProvider: 'anthropic', createdAt: 1, models: ['pi/new'] }
+    const before = sig(connection)
+    registerPiDiscoveredModelResolver(() => [{ id: 'pi/new', name: 'New', shortName: 'New', description: '', provider: 'pi', contextWindow: 1000,
+      piRuntime: { api: 'anthropic-messages', maxTokens: 100, supportsImages: false } }])
+    try { expect(sig(connection)).not.toBe(before) } finally { registerPiDiscoveredModelResolver(undefined) }
+  })
   it('changes when a custom endpoint model image override changes', () => {
     const enabled = sig(baseCompat)
     const disabled = sig({
@@ -71,6 +78,16 @@ describe('buildBackendRuntimeSignature', () => {
 })
 
 describe('filterAttachmentsForModelInput', () => {
+  it('does not send image attachments to a discovered text-only Pi model', () => {
+    const connection: LlmConnection = { slug: 'direct', name: 'Direct', providerType: 'pi', authType: 'api_key', piAuthProvider: 'anthropic', createdAt: 1, models: ['pi/new'] }
+    registerPiDiscoveredModelResolver(() => [{ id: 'pi/new', name: 'New', shortName: 'New', description: '', provider: 'pi', contextWindow: 1000,
+      piRuntime: { api: 'anthropic-messages', maxTokens: 100, supportsImages: false } }])
+    try {
+      const result = filterAttachmentsForModelInput([imageAttachment, textAttachment], connection, 'pi/new')
+      expect(result.omittedImages).toEqual([imageAttachment])
+      expect(result.attachments).toEqual([textAttachment])
+    } finally { registerPiDiscoveredModelResolver(undefined) }
+  })
   it('omits images for pi_compat text-only models while preserving other attachments', () => {
     const result = filterAttachmentsForModelInput(
       [imageAttachment, textAttachment],

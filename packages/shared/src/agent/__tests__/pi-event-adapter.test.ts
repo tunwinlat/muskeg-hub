@@ -49,6 +49,15 @@ describe('PiEventAdapter', () => {
       expect(events[0]).toMatchObject({ type: 'complete' });
     });
 
+    it('keeps token counts but omits cost for an unknown-priced call', () => {
+      collect(adapter.adaptEvent({ type: 'message_end', pricingUnknown: true,
+        message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'x' }],
+          usage: { input: 15, output: 6, cacheRead: 2, cacheWrite: 1, totalTokens: 24, cost: { total: 0 } } } } as any));
+      const completed = collect(adapter.adaptEvent({ type: 'agent_end' } as any)).find(e => e.type === 'complete');
+      expect(completed.usage).toMatchObject({ inputTokens: 17, outputTokens: 6, cacheReadTokens: 2 });
+      expect(completed.usage.costUsd).toBeUndefined();
+    });
+
     it('should count the output and cost of every call in the turn, not only the last', () => {
       const usage = (input: number, output: number, cost: number) =>
         ({ input, output, cacheRead: 0, cacheWrite: 0, totalTokens: input + output, cost: { total: cost } });

@@ -4,10 +4,8 @@
  * Centralized service for fetching and refreshing model lists across all providers.
  * Replaces the scattered fetchAndStore*Models() functions and startCodexModelRefresh().
  *
- * Fallback chain (same for every provider):
- * 1. Provider runtime discovery via backend driver dispatch
- * 2. Persisted connection.models — previously fetched, survives offline/restart
- * 3. MODEL_REGISTRY — hardcoded offline seed data, last resort
+ * Pi uses live discovery, a credential-scoped encrypted last-known-good cache,
+ * then bundled models. Other providers retain their existing fallback paths.
  */
 
 import type { ModelFetcherMap, ModelFetcherCredentials, FetchableProvider } from '@craft-agent/shared/config'
@@ -18,11 +16,14 @@ import {
   updateLlmConnection,
   isCompatProvider,
   getModelsForProviderType,
+  registerPiDiscoveredModelResolver,
 } from '@craft-agent/shared/config'
 import { MODEL_FETCHERS } from './registry'
 import { getNativeCodexHost, listNativeCodexModels } from '@craft-agent/shared/agent/codex'
 import { getModelById, NATIVE_CODEX_MODEL_ID } from '@craft-agent/shared/config'
 import { handlerLog } from './runtime'
+import { loadPiCache, savePiCache } from './pi-cache'
+import { getLlmCredentialRevision } from '@craft-agent/shared/credentials'
 
 /** Copilot models are server-managed — refresh every 10 minutes to pick up policy changes. */
 const COPILOT_REFRESH_INTERVAL_MS = 10 * 60 * 1000
@@ -32,31 +33,131 @@ const COPILOT_REFRESH_INTERVAL_MS = 10 * 60 * 1000
 // ============================================================
 
 type CredentialResolver = (slug: string) => Promise<ModelFetcherCredentials>
+export type ModelRefreshResult = { source: 'live' | 'cached' | 'bundled' | 'preserved' | 'unavailable' }
 
 // ============================================================
 // ModelRefreshService
 // ============================================================
 
-class ModelRefreshService {
+export class ModelRefreshService {
   private timers = new Map<string, ReturnType<typeof setInterval>>()
-  private inFlight = new Map<string, Promise<void>>()
+  private timerIntervals = new Map<string, number>()
+  private inFlight = new Map<string, Promise<ModelRefreshResult>>()
+  private piChoices = new Map<string, { scope: string; credentialRevision: number; models: ModelDefinition[] }>()
+  private generations = new Map<string, number>()
 
   constructor(
     private fetchers: ModelFetcherMap,
     private getCredentials: CredentialResolver,
   ) {}
 
+  private piScope(connection: NonNullable<ReturnType<typeof getLlmConnection>>): string {
+    return JSON.stringify([connection.createdAt, connection.providerType, connection.authType,
+      connection.piAuthProvider, connection.baseUrl, connection.customEndpoint])
+  }
+
+  private reconcileTimer(connection: NonNullable<ReturnType<typeof getLlmConnection>>): void {
+    const fetcher = this.fetchers[connection.providerType as FetchableProvider]
+    const direct = !connection.baseUrl && !connection.customEndpoint
+    const copilot = connection.providerType === 'pi' && connection.piAuthProvider === 'github-copilot' && direct
+    const dynamicPi = connection.providerType === 'pi' && connection.authType === 'api_key' && direct &&
+      ['openai', 'anthropic'].includes(connection.piAuthProvider ?? '')
+    const interval = copilot ? COPILOT_REFRESH_INTERVAL_MS :
+      (connection.providerType !== 'pi' || dynamicPi) && fetcher ? fetcher.refreshIntervalMs : 0
+    const previous = this.timerIntervals.get(connection.slug)
+    if (previous === interval) return
+    const timer = this.timers.get(connection.slug)
+    if (timer) clearInterval(timer)
+    this.timers.delete(connection.slug)
+    this.timerIntervals.delete(connection.slug)
+    if (interval > 0) this.startTimer(connection.slug, interval)
+  }
+
+  getPiModelChoices(slug: string): ModelDefinition[] | undefined {
+    const connection = getLlmConnection(slug)
+    const entry = this.piChoices.get(slug)
+    return connection && connection.providerType === 'pi' && entry?.scope === this.piScope(connection) &&
+      entry.credentialRevision >= 0 && entry.credentialRevision === getLlmCredentialRevision(slug)
+      ? structuredClone(entry.models) : undefined
+  }
+
+  private async refreshPi(slug: string, connection: NonNullable<ReturnType<typeof getLlmConnection>>): Promise<ModelRefreshResult> {
+    const generation = this.generations.get(slug) ?? 0
+    const credentialRevision = getLlmCredentialRevision(slug)
+    if (credentialRevision < 0) return { source: 'preserved' }
+    const original = JSON.stringify(connection)
+    let credentials: ModelFetcherCredentials
+    try { credentials = await this.getCredentials(slug) } catch {
+      const bundled = getModelsForProviderType('pi', connection.piAuthProvider)
+      if (!bundled.length) return { source: 'unavailable' }
+      if ((this.generations.get(slug) ?? 0) !== generation || JSON.stringify(getLlmConnection(slug)) !== original) return { source: 'preserved' }
+      this.piChoices.set(slug, { scope: this.piScope(connection), credentialRevision, models: bundled })
+      return { source: 'bundled' }
+    }
+    const cached = await loadPiCache(connection, credentials)
+    if (cached) {
+      let witness: ModelFetcherCredentials | undefined
+      try { witness = await this.getCredentials(slug) } catch { /* cannot establish scope */ }
+      if (witness && JSON.stringify(witness) === JSON.stringify(credentials) &&
+          (this.generations.get(slug) ?? 0) === generation && getLlmCredentialRevision(slug) === credentialRevision &&
+          JSON.stringify(getLlmConnection(slug)) === original) {
+        // Make validated offline choices available while the network request is pending.
+        this.piChoices.set(slug, { scope: this.piScope(connection), credentialRevision, models: cached })
+      }
+    }
+    let models: ModelDefinition[] | undefined
+    let source: ModelRefreshResult['source'] = 'unavailable'
+    try {
+      const result = await this.fetchers.pi.fetchModels(connection, credentials)
+      if (result.models.length) {
+        models = result.models
+        source = result.source ?? 'live'
+      }
+    } catch {
+      handlerLog.warn(`Model refresh [${slug}]: provider fetch failed`)
+    }
+    if (source !== 'live') {
+      if (cached) { models = cached; source = 'cached' }
+    }
+    if (!models?.length) {
+      models = getModelsForProviderType('pi', connection.piAuthProvider)
+      source = models.length ? 'bundled' : 'unavailable'
+    }
+    let currentCredentials: ModelFetcherCredentials
+    try { currentCredentials = await this.getCredentials(slug) } catch { return { source: 'preserved' } }
+    if ((this.generations.get(slug) ?? 0) !== generation ||
+        getLlmCredentialRevision(slug) !== credentialRevision ||
+        JSON.stringify(getLlmConnection(slug)) !== original ||
+        JSON.stringify(credentials) !== JSON.stringify(currentCredentials)) return { source: 'preserved' }
+    if (!models.length) return { source: 'unavailable' }
+    if (source === 'live') {
+      try { await savePiCache(connection, credentials, models) } catch { handlerLog.warn(`Model refresh [${slug}]: cache write failed`) }
+      let finalCredentials: ModelFetcherCredentials
+      try { finalCredentials = await this.getCredentials(slug) } catch { return { source: 'preserved' } }
+      if ((this.generations.get(slug) ?? 0) !== generation || JSON.stringify(getLlmConnection(slug)) !== original ||
+          getLlmCredentialRevision(slug) !== credentialRevision ||
+          JSON.stringify(finalCredentials) !== JSON.stringify(credentials)) return { source: 'preserved' }
+    }
+    this.piChoices.set(slug, { scope: this.piScope(connection), credentialRevision, models })
+    const userOwned = connection.modelSelectionMode === 'userDefined3Tier' && connection.piAuthProvider !== 'github-copilot'
+    if (userOwned) return { source }
+    if (source === 'bundled' && connection.authType === 'api_key' &&
+        ['anthropic', 'openai'].includes(connection.piAuthProvider ?? '') && !credentials.apiKey && connection.models?.length) return { source }
+    updateLlmConnection(slug, { models, ...(!connection.defaultModel ? { defaultModel: models[0]?.id } : {}) })
+    return { source }
+  }
+
   /**
    * Fetch models for a connection through the fallback chain.
    * Deduplicates concurrent calls for the same slug — if a refresh is already
    * in progress, callers share the same promise instead of racing.
    */
-  async refreshConnection(slug: string): Promise<void> {
+  async refreshConnection(slug: string): Promise<ModelRefreshResult> {
     const existing = this.inFlight.get(slug)
     if (existing) return existing
 
     const promise = this._doRefresh(slug).finally(() => {
-      this.inFlight.delete(slug)
+      if (this.inFlight.get(slug) === promise) this.inFlight.delete(slug)
     })
     this.inFlight.set(slug, promise)
     return promise
@@ -68,51 +169,59 @@ class ModelRefreshService {
    * Preserves user's defaultModel if still valid.
    * Updates connection.models in storage on success.
    */
-  private async _doRefresh(slug: string): Promise<void> {
+  private async _doRefresh(slug: string): Promise<ModelRefreshResult> {
     const connection = getLlmConnection(slug)
     if (!connection) {
       handlerLog.warn(`Model refresh: connection not found: ${slug}`)
-      return
+      return { source: 'unavailable' }
     }
+
+    if (connection.providerType === 'pi' && !connection.customEndpoint && !connection.baseUrl) return this.refreshPi(slug, connection)
+    if (connection.providerType === 'pi' && (connection.customEndpoint || connection.baseUrl)) return { source: 'preserved' }
 
     // Native Codex: the signed-in runtime reports the account's models.
     if (connection.providerType === 'codex') {
-      await this.refreshNativeCodex(slug)
-      return
+      return this.refreshNativeCodex(slug)
     }
 
     // Compat models are user-configured.
     if (isCompatProvider(connection.providerType)) {
-      return
+      return { source: 'preserved' }
     }
 
     const providerType = connection.providerType as FetchableProvider
     const fetcher = this.fetchers[providerType]
     if (!fetcher) {
       handlerLog.warn(`Model refresh: no fetcher for provider type: ${providerType}`)
-      return
+      return { source: 'unavailable' }
     }
 
     let newModels: ModelDefinition[] | null = null
     let serverDefault: string | undefined
+    let source: ModelRefreshResult['source'] = 'live'
+    let fetchedCredentials: ModelFetcherCredentials | undefined
 
     // Layer 1: Provider API/SDK
     try {
       const credentials = await this.getCredentials(slug)
+      fetchedCredentials = credentials
       handlerLog.info(`Model refresh [${slug}]: fetching (provider=${connection.providerType}, piAuth=${connection.piAuthProvider}, hasOAuthRefresh=${!!credentials.oauthRefreshToken}, hasOAuthAccess=${!!credentials.oauthAccessToken})`)
       const result = await fetcher.fetchModels(connection, credentials)
-      newModels = result.models
+      newModels = result.models.length ? result.models : null
+      source = result.source ?? 'live'
       serverDefault = result.serverDefault
-      handlerLog.info(`Model refresh [${slug}]: fetched ${newModels.length} models from provider: ${newModels.map(m => m.id).join(', ')}`)
+      handlerLog.info(`Model refresh [${slug}]: fetched ${result.models.length} models from provider`)
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error)
-      handlerLog.warn(`Model refresh [${slug}]: provider fetch failed: ${msg}`)
+      handlerLog.warn(`Model refresh [${slug}]: provider fetch failed`)
     }
+
+    // A bundled catalog is a fallback, not a newer provider result.
+    if (source === 'bundled' && connection.models?.length) return { source: 'cached' }
 
     // Layer 2: Persisted connection.models (keep what we have)
     if (!newModels && connection.models && connection.models.length > 0) {
       handlerLog.warn(`Model refresh [${slug}]: keeping ${connection.models.length} stale persisted models (live fetch failed)`)
-      return // Nothing to update
+      return { source: 'cached' } // Nothing to update
     }
 
     // Layer 3: MODEL_REGISTRY hardcoded fallback
@@ -120,32 +229,26 @@ class ModelRefreshService {
       const registryModels = getModelsForProviderType(providerType, connection.piAuthProvider)
       if (registryModels.length > 0) {
         newModels = registryModels
+        source = 'bundled'
         handlerLog.info(`Model refresh [${slug}]: using ${newModels.length} models from MODEL_REGISTRY`)
       }
     }
 
     if (!newModels || newModels.length === 0) {
       handlerLog.warn(`Model refresh [${slug}]: no models available from any source`)
-      return
+      return { source: 'unavailable' }
     }
 
-    // For Pi connections with explicit user-owned 3-tier selection,
-    // never overwrite model lists from background refresh.
-    // Exception: Copilot connections are always server-managed — GitHub's
-    // model policy controls which models are enabled, so we must always
-    // accept the live API result.
-    const isCopilot = connection.providerType === 'pi' && connection.piAuthProvider === 'github-copilot'
-    if (connection.providerType === 'pi' && connection.modelSelectionMode === 'userDefined3Tier' && !isCopilot) {
-      const modelCount = connection.models?.length ?? 0
-      handlerLog.info(`Model refresh [${slug}]: preserving user-defined Pi model list (${modelCount} models)`)
-      if (modelCount > 10) {
-        handlerLog.warn(`Model refresh [${slug}]: userDefined3Tier has suspicious model count (${modelCount})`)
-      }
-      return
+    // A refresh started for an older connection or credential must not overwrite edits.
+    const current = getLlmConnection(slug)
+    if (!current || JSON.stringify(current) !== JSON.stringify(connection)) return { source: 'preserved' }
+    if (fetchedCredentials) {
+      const currentCredentials = await this.getCredentials(slug)
+      if (JSON.stringify(currentCredentials) !== JSON.stringify(fetchedCredentials) ||
+          JSON.stringify(getLlmConnection(slug)) !== JSON.stringify(connection)) return { source: 'preserved' }
     }
 
-    // Preserve user's defaultModel if still valid, else take the first model: the Pi
-    // fetcher lists models in Craft's preference order (sortPiModelsByPreference).
+    // Preserve the user's default when it remains available.
     const currentDefault = connection.defaultModel
     const stillValid = currentDefault && newModels.some(m => m.id === currentDefault)
     const newDefault = stillValid
@@ -156,19 +259,22 @@ class ModelRefreshService {
       models: newModels,
       ...(newDefault && !stillValid ? { defaultModel: newDefault } : {}),
     })
+    return { source }
   }
 
-  private async refreshNativeCodex(slug: string): Promise<void> {
+  private async refreshNativeCodex(slug: string): Promise<ModelRefreshResult> {
     const connection = getLlmConnection(slug)
     const host = getNativeCodexHost()
-    if (!connection || !host) return
+    if (!connection || !host) return { source: connection?.models?.length ? 'cached' : 'unavailable' }
     let listed
     try {
       listed = await listNativeCodexModels(host)
     } catch (error) {
-      handlerLog.warn(`Model refresh [${slug}]: Codex model list failed: ${error instanceof Error ? error.message : error}`)
-      return
+      handlerLog.warn(`Model refresh [${slug}]: Codex model list failed`)
+      return { source: connection.models?.length ? 'cached' : 'unavailable' }
     }
+    if (!listed.length) return { source: connection.models?.length ? 'cached' : 'unavailable' }
+    if (JSON.stringify(getLlmConnection(slug)) !== JSON.stringify(connection)) return { source: 'preserved' }
     const auto = getModelById(NATIVE_CODEX_MODEL_ID)
     const models: ModelDefinition[] = [...(auto ? [auto] : []), ...listed.map(m => m.definition)]
     const stillValid = !!connection.defaultModel && models.some(m => m.id === connection.defaultModel)
@@ -178,6 +284,7 @@ class ModelRefreshService {
       ...(!stillValid && { defaultModel: NATIVE_CODEX_MODEL_ID }),
       ...(/read-only/i.test(connection.name) && { name: connection.name.replace(/,?\s*read-only/i, '') }),
     })
+    return { source: 'live' }
   }
 
   /**
@@ -190,8 +297,8 @@ class ModelRefreshService {
 
     for (const conn of connections) {
       if (conn.providerType === 'codex') {
-        this.refreshConnection(conn.slug).catch(err => {
-          handlerLog.warn(`Initial model refresh failed for ${conn.slug}: ${err instanceof Error ? err.message : err}`)
+        this.refreshConnection(conn.slug).catch(() => {
+          handlerLog.warn(`Initial model refresh failed for ${conn.slug}`)
         })
         continue
       }
@@ -202,19 +309,11 @@ class ModelRefreshService {
       if (!fetcher) continue
 
       // Immediate non-blocking fetch
-      this.refreshConnection(conn.slug).catch(err => {
-        handlerLog.warn(`Initial model refresh failed for ${conn.slug}: ${err instanceof Error ? err.message : err}`)
+      this.refreshConnection(conn.slug).catch(() => {
+        handlerLog.warn(`Initial model refresh failed for ${conn.slug}`)
       })
 
-      // Set up periodic refresh: Copilot connections get their own interval
-      // (models are server-managed by GitHub policy), other providers use
-      // the fetcher's generic interval (0 = no periodic refresh for static SDK models).
-      const isCopilot = conn.providerType === 'pi' && conn.piAuthProvider === 'github-copilot'
-      if (isCopilot) {
-        this.startTimer(conn.slug, COPILOT_REFRESH_INTERVAL_MS)
-      } else if (fetcher.refreshIntervalMs > 0) {
-        this.startTimer(conn.slug, fetcher.refreshIntervalMs)
-      }
+      this.reconcileTimer(conn)
     }
   }
 
@@ -227,6 +326,7 @@ class ModelRefreshService {
       handlerLog.info(`Stopped model refresh timer for ${slug}`)
     }
     this.timers.clear()
+    this.timerIntervals.clear()
   }
 
   /**
@@ -234,31 +334,28 @@ class ModelRefreshService {
    * Also starts a periodic timer if the fetcher supports it.
    * Called when: connection created, auth completed, user clicks refresh.
    */
-  async refreshNow(slug: string): Promise<void> {
-    await this.refreshConnection(slug)
+  async refreshNow(slug: string): Promise<ModelRefreshResult> {
+    const result = await this.refreshConnection(slug)
 
     // Ensure periodic timer is running
     const connection = getLlmConnection(slug)
-    if (!connection || isCompatProvider(connection.providerType)) return
-
-    const providerType = connection.providerType as FetchableProvider
-    const fetcher = this.fetchers[providerType]
-    const isCopilot = connection.providerType === 'pi' && connection.piAuthProvider === 'github-copilot'
-    if (isCopilot && !this.timers.has(slug)) {
-      this.startTimer(slug, COPILOT_REFRESH_INTERVAL_MS)
-    } else if (fetcher && fetcher.refreshIntervalMs > 0 && !this.timers.has(slug)) {
-      this.startTimer(slug, fetcher.refreshIntervalMs)
-    }
+    if (!connection) return result
+    this.reconcileTimer(connection)
+    return result
   }
 
   /**
    * Stop timer for a specific connection (e.g., when deleted).
    */
   stopConnection(slug: string): void {
+    this.generations.set(slug, (this.generations.get(slug) ?? 0) + 1)
+    this.piChoices.delete(slug)
+    this.inFlight.delete(slug)
     const timer = this.timers.get(slug)
     if (timer) {
       clearInterval(timer)
       this.timers.delete(slug)
+      this.timerIntervals.delete(slug)
     }
   }
 
@@ -269,12 +366,13 @@ class ModelRefreshService {
     const timer = setInterval(async () => {
       try {
         await this.refreshConnection(slug)
-      } catch (err) {
-        handlerLog.warn(`Periodic model refresh failed for ${slug}: ${err instanceof Error ? err.message : err}`)
+      } catch {
+        handlerLog.warn(`Periodic model refresh failed for ${slug}`)
       }
     }, intervalMs)
 
     this.timers.set(slug, timer)
+    this.timerIntervals.set(slug, intervalMs)
   }
 }
 
@@ -301,6 +399,12 @@ export function getModelRefreshService(): ModelRefreshService {
  */
 export function initModelRefreshService(getCredentials: CredentialResolver): ModelRefreshService {
   _service = new ModelRefreshService(MODEL_FETCHERS, getCredentials)
+  registerPiDiscoveredModelResolver(connection => {
+    const current = getLlmConnection(connection.slug)
+    if (!current || JSON.stringify([current.createdAt, current.providerType, current.authType, current.piAuthProvider, current.baseUrl, current.customEndpoint]) !==
+        JSON.stringify([connection.createdAt, connection.providerType, connection.authType, connection.piAuthProvider, connection.baseUrl, connection.customEndpoint])) return undefined
+    return _service?.getPiModelChoices(connection.slug)
+  })
   return _service
 }
 
