@@ -1,0 +1,88 @@
+name: Pi SDK updater
+
+on:
+  schedule:
+    - cron: '23 15 * * 2'
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Request a draft PR if repository publication is enabled
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  verify:
+    name: Pi SDK dry run
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    outputs:
+      candidate: ${{ steps.verify.outputs.candidate }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: '1.3.10'
+          no-cache: true
+      - name: Updater regression tests
+        run: bun test ./scripts/pi-updater/verify.test.mjs
+      - name: Rehearse candidate
+        id: verify
+        env:
+          EVENT: ${{ github.event_name }}
+          PUBLICATION_ENABLED: ${{ vars.PI_SDK_UPDATER_PUBLISH }}
+        run: |
+          set -euo pipefail
+          mode=dry-run
+          if [[ "$EVENT" == pull_request ]]; then mode=pull-request; fi
+          if [[ "$PUBLICATION_ENABLED" != true ]]; then
+            echo 'Draft PR publication is disabled. A verified upgrade can be downloaded and opened manually.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+          bun scripts/pi-updater/verify.mjs "$mode" "$RUNNER_TEMP/pi-candidate"
+      - name: Upload candidate handoff
+        if: steps.verify.outputs.candidate == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pi-sdk-candidate
+          path: ${{ runner.temp }}/pi-candidate/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Open draft upgrade PR
+    needs: verify
+    if: >-
+      github.repository == 'tunwinlat/muskeg-hub' &&
+      github.ref == 'refs/heads/main' &&
+      github.event.repository.default_branch == 'main' &&
+      !github.event.repository.fork &&
+      vars.PI_SDK_UPDATER_PUBLISH == 'true' &&
+      needs.verify.outputs.candidate == 'true' &&
+      (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: pi-sdk-updater-publication-main
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pi-sdk-candidate
+          path: ${{ runner.temp }}/pi-candidate
+      - name: Validate candidate data and open draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/pi-updater/publish.mjs "$RUNNER_TEMP/pi-candidate/candidate.json"
