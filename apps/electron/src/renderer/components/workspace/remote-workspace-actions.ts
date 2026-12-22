@@ -31,3 +31,9 @@ export async function createWorkspaceOnRemoteServer(
 ): Promise<{ id: string; name: string }> {
   return api.createRemoteWorkspace({ url: serverUrl, token, name })
 }
+
+/** Add guidance only to a final, explicit discovery refusal. */
+export function remoteDiscoveryError(error: string | undefined, isReconnect: boolean, guidance: string): string {
+  if (!isReconnect && error === 'Invalid token') return `${error} — ${guidance}`
+  return error || 'Connection failed'
+}

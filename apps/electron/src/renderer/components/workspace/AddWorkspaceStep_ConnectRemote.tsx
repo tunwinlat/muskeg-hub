@@ -6,7 +6,7 @@ import { slugify } from "@/lib/slugify"
 import { Input } from "../ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select"
 import { AddWorkspaceContainer, AddWorkspaceStepHeader, AddWorkspacePrimaryButton, AddWorkspaceSecondaryButton } from "./primitives"
-import { createWorkspaceOnRemoteServer, testRemoteWorkspaceConnection } from "./remote-workspace-actions"
+import { createWorkspaceOnRemoteServer, testRemoteWorkspaceConnection, remoteDiscoveryError } from "./remote-workspace-actions"
 
 const CREATE_NEW_VALUE = '__create_new__'
 
@@ -127,14 +127,14 @@ export function AddWorkspaceStep_ConnectRemote({
         }
       } else {
         setTestState('error')
-        setTestError(result.error || 'Connection failed')
+        setTestError(remoteDiscoveryError(result.error, isReconnectMode, t("workspace.serverInvalidTokenGuidance")))
       }
     } catch (err) {
       if (inputRevision.current !== revision || currentInput.current.url !== serverUrl || currentInput.current.token !== token) return
       setTestState('error')
       setTestError(err instanceof Error ? err.message : 'Connection failed')
     }
-  }, [serverUrl, token])
+  }, [serverUrl, token, isReconnectMode, t])
 
   const handleConnect = useCallback(async () => {
     if (!tested || tested.url !== serverUrl || tested.enteredToken !== token) return

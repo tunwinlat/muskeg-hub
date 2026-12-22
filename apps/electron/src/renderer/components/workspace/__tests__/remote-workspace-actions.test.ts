@@ -1,5 +1,5 @@
 import { describe, expect, it, spyOn } from 'bun:test'
-import { createWorkspaceOnRemoteServer, testRemoteWorkspaceConnection } from '../remote-workspace-actions'
+import { createWorkspaceOnRemoteServer, testRemoteWorkspaceConnection, remoteDiscoveryError } from '../remote-workspace-actions'
 
 describe('testRemoteWorkspaceConnection', () => {
   const valid = 'synthetic token with interior spaces'
@@ -89,5 +89,17 @@ describe('createWorkspaceOnRemoteServer', () => {
     const src = await Bun.file(new URL('../AddWorkspaceStep_ConnectRemote.tsx', import.meta.url)).text()
     expect(src).not.toContain('invokeOnServer')
     expect(src).toContain('createWorkspaceOnRemoteServer')
+  })
+})
+
+describe('remoteDiscoveryError', () => {
+  it('adds guidance only to the final explicit refusal in Add Server', async () => {
+    const api = { testRemoteConnection: async () => ({ ok: false, error: 'Invalid token' }) }
+    const { result } = await testRemoteWorkspaceConnection(api, 'wss://example.test', ' wrong ')
+    expect(remoteDiscoveryError(result.error, false, 'guidance')).toBe('Invalid token — guidance')
+    expect(remoteDiscoveryError(result.error, true, 'guidance')).toBe('Invalid token')
+    for (const error of ['Invalid URL', 'Connection timeout', 'Unauthorized', 'Channel not found']) {
+      expect(remoteDiscoveryError(error, false, 'guidance')).toBe(error)
+    }
   })
 })
