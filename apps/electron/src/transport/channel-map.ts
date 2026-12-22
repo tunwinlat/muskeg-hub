@@ -443,6 +443,7 @@ export const CHANNEL_MAP = {
   saveLlmConnection: invoke(RPC_CHANNELS.llmConnections.SAVE),
   deleteLlmConnection: invoke(RPC_CHANNELS.llmConnections.DELETE),
   testLlmConnection: invoke(RPC_CHANNELS.llmConnections.TEST),
+  refreshLlmConnectionModels: invoke(RPC_CHANNELS.llmConnections.REFRESH_MODELS),
   setDefaultLlmConnection: invoke(RPC_CHANNELS.llmConnections.SET_DEFAULT),
   setConnectionMedia: invoke(RPC_CHANNELS.llmConnections.SET_MEDIA),
   discoverConnectionMedia: invoke(RPC_CHANNELS.llmConnections.DISCOVER_MEDIA),

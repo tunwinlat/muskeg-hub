@@ -766,6 +766,12 @@ export interface ClaudeOAuthIdentityDto {
   organization?: { uuid?: string; name?: string }
 }
 
+export interface LlmModelRefreshResult {
+  success: boolean
+  error?: string
+  source?: 'live' | 'cached' | 'bundled' | 'preserved' | 'unavailable'
+}
+
 export interface LlmConnectionSetup {
   slug: string
   credential?: string
