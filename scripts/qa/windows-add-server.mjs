@@ -249,18 +249,21 @@ async function launch(label) {
   // attached to a PowerShell supervisor so it can report the PID and actual exit status.
   const launcher = [
     '$ErrorActionPreference = "Stop"',
-    '$proc = Start-Process -FilePath $env:QA_EXE -WorkingDirectory $env:QA_EXE_DIR -ArgumentList $env:QA_APP_ARGS -PassThru',
+    '$proc = Start-Process -FilePath $env:QA_EXE -WorkingDirectory $env:QA_EXE_DIR -ArgumentList $env:QA_APP_ARGS -PassThru -RedirectStandardOutput $env:QA_STDOUT -RedirectStandardError $env:QA_STDERR',
     'Write-Output ("QA_APP_PID=" + $proc.Id)',
     '$proc.WaitForExit()',
     'exit $proc.ExitCode',
   ].join('; ')
-  const profile = dir('app', 'profile')
   app = start(label, 'powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', launcher], {
     cwd: dirname(exe),
     env: environment('app', {
       CRAFT_IS_PACKAGED: 'false', ELECTRON_ENABLE_LOGGING: '1', NODE_EXTRA_CA_CERTS: tls.ca,
       QA_EXE: exe, QA_EXE_DIR: dirname(exe),
-      QA_APP_ARGS: '--remote-debugging-port=' + cdpPort + ' --user-data-dir="' + profile + '"',
+      // The VM user itself is disposable. Match the official installed verifier's default
+      // Electron profile resolution while keeping product configuration, HOME and TMP separate.
+      APPDATA: process.env.APPDATA, LOCALAPPDATA: process.env.LOCALAPPDATA,
+      QA_APP_ARGS: '--remote-debugging-port=' + cdpPort,
+      QA_STDOUT: join(root, label + '.stdout.log'), QA_STDERR: join(root, label + '.stderr.log'),
     }),
     windowsHide: true,
   })
@@ -281,6 +284,13 @@ async function launch(label) {
   result.launch = { ...result.launch, [label]: {
     ...diagnostics, exitCode: app.exitCode, spawnError: !!app.qaSpawnError, nativePidSeen: appPid !== null,
     signals: [...startupSignals],
+    nativeLogFiles: [label + '.stdout.log', label + '.stderr.log'].map(log => {
+      const path = join(root, log)
+      const content = existsSync(path) ? readFileSync(path, 'utf8') : ''
+      return { present: existsSync(path), bytes: Buffer.byteLength(content),
+        debuggerListener: /DevTools listening on/.test(content),
+        javascriptError: /Uncaught Exception|JavaScript error occurred|MODULE_NOT_FOUND|ERR_INVALID_ARG_VALUE/.test(content) }
+    }),
   } }
   check(label + ' installed renderer connected', attached)
   check(label + ' workspace switcher or first-run page visible', await waitFor(() => page(() => (
@@ -343,9 +353,11 @@ async function typeInto(selector, value, label) {
     input.focus()
     input.select()
     window.__typedInput = 0
+    window.__typedInputController?.abort()
+    window.__typedInputController = new AbortController()
     input.addEventListener('input', event => {
       if (event.isTrusted && event.inputType === 'insertText') window.__typedInput++
-    })
+    }, { signal: window.__typedInputController.signal })
     return document.activeElement === input
   }, selector)
   if (!focused) throw new Error('could not focus typed input')
@@ -426,16 +438,28 @@ async function route(label, marker, open = true) {
     return mode === 'remote' && status === 'connected'
   })))
   check(label + ': actual remote-only session listed', await waitFor(() => page(() => document.body.innerText.includes('Remote Route Witness'))))
-  if (open) {
+  if (open && !await page(text => document.body.innerText.includes(text), marker)) {
+    await cdp.call('Page.bringToFront')
     const point = await page(id => {
-      const bounds = document.getElementById('item-' + id).getBoundingClientRect()
-      return { x: bounds.left + bounds.width / 2, y: bounds.top + bounds.height / 2 }
+      const row = document.getElementById('item-' + id)
+      row.scrollIntoView({ block: 'nearest' })
+      const target = [...row.querySelectorAll('span')].find(el => el.textContent.trim().startsWith('Remote Route Witness'))
+      const bounds = (target ?? row).getBoundingClientRect()
+      return { x: Math.round(bounds.left + bounds.width / 2), y: Math.round(bounds.top + bounds.height / 2) }
     }, sessionId)
+    await cdp.call('Input.dispatchMouseEvent', { ...point, type: 'mouseMoved' })
     for (const clickCount of [1, 2]) {
       await cdp.call('Input.dispatchMouseEvent', { ...point, type: 'mousePressed', button: 'left', clickCount })
       await cdp.call('Input.dispatchMouseEvent', { ...point, type: 'mouseReleased', button: 'left', clickCount })
     }
+    if (!await waitFor(() => page(text => document.body.innerText.includes(text), marker), 2500)) {
+      await page(id => document.getElementById('item-' + id).click(), sessionId)
+    }
   }
+  check(label + ': authenticated remote transcript returned through renderer IPC', await waitFor(() => page(async (id, text) => {
+    const session = await window.electronAPI.getSessionMessages(id)
+    return session?.messages?.some(message => message.content === text)
+  }, sessionId, marker)))
   check(label + ': actual remote transcript visible', await waitFor(() => page(text => document.body.innerText.includes(text), marker)))
 }
 function savedToken(label) {
@@ -576,8 +600,9 @@ try {
   check('discovered fixture selected in visible workspace picker', await page(() =>
     document.querySelector('[role=combobox]')?.innerText.includes('Remote Fixture')))
   await button('Connect')
-  await route('after visible Connect', body)
+  check('visible Connect saved the discovered workspace', await waitFor(() => page(() => document.querySelector('[aria-label="Select Workspace"]')?.innerText.includes('Remote Fixture'))))
   savedToken('after visible Connect')
+  await route('after visible Connect', body)
   stage = 'clean quit and relaunch'
   await quit('first quit')
   await launch('relaunch')
