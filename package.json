@@ -1,6 +1,6 @@
 {
   "name": "craft-agent",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "license": "Apache-2.0",
   "description": "Muskeg Hub: desktop, server, Web UI and CLI for AI agents",
   "type": "module",

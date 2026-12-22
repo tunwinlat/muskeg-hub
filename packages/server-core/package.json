@@ -1,6 +1,6 @@
 {
   "name": "@craft-agent/server-core",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "license": "Apache-2.0",
   "description": "Reusable headless server infrastructure for Muskeg Hub",
   "type": "module",
