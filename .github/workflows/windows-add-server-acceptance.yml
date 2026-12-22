@@ -19,7 +19,7 @@ jobs:
       run:
         shell: pwsh
     env:
-      PRODUCT_SHA: 63b855e1e890c937e195bd7a80602df224afbe14
+      PRODUCT_SHA: 7f2c8640ea8625e1a467ae54c5d147bb09642a77
       SERVER_BASE_SHA: 37948b09b39e1f0c2719aea4cd444bb2719d9b59
       BASELINE_EXE_SHA: be40d231eaa9a014069a4f3d55af89ea2b5452ad8d128b0db8901cdc799eac13
     steps:
@@ -52,17 +52,24 @@ jobs:
           $trees = [ordered]@{
             'packages/server/src' = 'cdaa5287b2bd51821593dd31858e3c83055c8da3'
             'packages/server-core/src' = 'a55faa02c3728327439d245bf068f7b7b3672fba'
-            'packages/shared/src' = '6003dd3c48765a4a2728fe172e819ff27818df74'
+            'packages/shared/src' = '9ea85bc63149c02c0893f1b3c06e218b859326a9'
           }
           foreach ($entry in $trees.GetEnumerator()) {
             if ((git rev-parse "HEAD:$($entry.Key)") -ne $entry.Value) { throw 'Server sources differ from the pinned baseline' }
           }
+          git fetch --no-tags --depth=1 origin $env:SERVER_BASE_SHA
+          if ($LASTEXITCODE -ne 0 -or (git rev-parse FETCH_HEAD) -ne $env:SERVER_BASE_SHA) { throw 'Cannot verify the server reference commit' }
+          $serverDelta = @(git diff --name-only $env:SERVER_BASE_SHA HEAD -- packages/server/src packages/server-core/src packages/shared/src)
+          if ($LASTEXITCODE -ne 0) { throw 'Server source comparison failed' }
+          $localeFiles = @('de','en','es','hu','ja','pl','zh-Hans') | ForEach-Object { "packages/shared/src/i18n/locales/$_.json" }
+          if (Compare-Object $localeFiles $serverDelta) { throw 'Expected only the seven locale files to differ from the server reference source' }
           $out = New-Item -Force -ItemType Directory (Join-Path $env:RUNNER_TEMP 'qa-evidence')
           [ordered]@{
             candidate = $env:PRODUCT_SHA
             harness = $env:GITHUB_SHA
             compatibleServerSource = $env:SERVER_BASE_SHA
             serverTrees = $trees
+            serverDelta = $serverDelta
             runnerOS = $env:ImageOS
             runnerImage = $env:ImageVersion
             node = (node --version)

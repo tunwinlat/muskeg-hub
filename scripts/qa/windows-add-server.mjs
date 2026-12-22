@@ -345,6 +345,7 @@ async function fill(selector, value) {
   }, selector, value)) throw new Error('form input missing')
 }
 const tokenInput = 'input[type=password]'
+const tokenGuidance = 'Add Server requires the server token. The Web UI password may differ. Verify the server address.'
 const urlInput = 'input[placeholder="ws://192.168.1.100:9100"]'
 async function typeInto(selector, value, label) {
   const focused = await page(query => {
@@ -379,9 +380,25 @@ async function discovery(label, success) {
   await button('Test Connection')
   check(label, await waitFor(() => page(expected => {
     if (expected) return /^Connected — v[0-9]+[.][0-9]+[.][0-9]+/m.test(document.body.innerText)
-    const canConnect = [...document.querySelectorAll('button')].some(b => b.textContent.trim() === 'Connect' && !b.disabled)
-    return document.body.innerText.includes('Invalid token') && !canConnect
+    const dialog = document.querySelector('[role=dialog]')
+    const error = dialog?.querySelector('span.text-destructive')?.innerText.trim()
+    const canConnect = [...(dialog?.querySelectorAll('button') ?? [])].some(b => b.textContent.trim() === 'Connect' && !b.disabled)
+    return error?.startsWith('Invalid token') && !canConnect
   }, success)))
+  if (!success) {
+    const expected = kind === 'candidate' ? 'Invalid token — ' + tokenGuidance : 'Invalid token'
+    check(label + ': exact version-specific refusal displayed', await page(message =>
+      document.querySelector('[role=dialog] span.text-destructive')?.innerText.trim() === message, expected))
+  }
+}
+async function nonAuthDiscovery(label, expected) {
+  await button('Test Connection')
+  const guidanceClauses = tokenGuidance.split('. ').map(part => part.replace(/[.]$/, ''))
+  check(label, await waitFor(() => page((source, flags, clauses) => {
+    const error = document.querySelector('[role=dialog] span.text-destructive')?.innerText.trim()
+    return !!error && new RegExp(source, flags).test(error) &&
+      !error.includes('Invalid token') && clauses.every(clause => !error.includes(clause))
+  }, expected.source, expected.flags, guidanceClauses)))
 }
 async function nativePaste() {
   await fill(tokenInput, '')
@@ -555,25 +572,19 @@ try {
   await typeInto(tokenInput, password, 'typed browser password')
   await discovery('separate browser password rejected by desktop discovery', false)
   await fill(urlInput, 'invalid-url')
-  await button('Test Connection')
-  check('malformed address reports URL error', await waitFor(() => page(() => document.body.innerText.includes('url is not a valid URL'))))
+  await nonAuthDiscovery('malformed address reports URL error without token guidance', /^url is not a valid URL$/)
   await fill(urlInput, 'ftp://127.0.0.1:' + rpcPort)
-  await button('Test Connection')
-  check('unsupported scheme reports protocol requirement', await waitFor(() => page(() => document.body.innerText.includes('url must use ws:// or wss://'))))
+  await nonAuthDiscovery('unsupported scheme reports protocol requirement without token guidance', /^url must use ws:.. or wss:..$/)
   const unusedPort = await freePort()
   await fill(urlInput, 'wss://127.0.0.1:' + unusedPort)
-  await button('Test Connection')
-  check('unused loopback port reports connection refusal', await waitFor(() => page(() => /ECONNREFUSED|could not connect|connection refused/i.test(document.body.innerText))))
+  await nonAuthDiscovery('unused loopback port reports connection refusal without token guidance', /ECONNREFUSED|could not connect|connection refused/i)
   await fill(urlInput, 'wss://127.0.0.1:' + rpcPort + '/#ignored')
-  await button('Test Connection')
-  check('fragment in address receives a path validation error', await waitFor(() => page(() => document.body.innerText.includes('url must not contain a fragment'))))
+  await nonAuthDiscovery('fragment in address receives a path validation error without token guidance', /^url must not contain a fragment$/)
   await fill(urlInput, 'wss://127.0.0.1:' + rpcPort + '/' + 'x'.repeat(2048))
-  await button('Test Connection')
-  check('oversized address reports input limit', await waitFor(() => page(() => document.body.innerText.includes('url is too long'))))
+  await nonAuthDiscovery('oversized address reports input limit without token guidance', /^url is too long$/)
   await fill(urlInput, 'wss://127.0.0.1:' + rpcPort + '/')
   await fill(tokenInput, 'x'.repeat(4097))
-  await button('Test Connection')
-  check('oversized credential reports input limit', await waitFor(() => page(() => document.body.innerText.includes('token is too long'))))
+  await nonAuthDiscovery('oversized credential reports input limit without token guidance', /^token is too long$/)
   stage = 'authenticated compatibility fixture'
   const otherPort = await freePort()
   compatibility = start('compatibility', 'bun.exe', [join(process.env.GITHUB_WORKSPACE, 'harness', 'scripts', 'qa', 'windows-add-server-compat.mjs')], {
@@ -584,9 +595,8 @@ try {
   check('compatibility fixture listens on loopback', await waitFor(() => reachable(otherPort)))
   await fill(urlInput, 'wss://127.0.0.1:' + otherPort + '/')
   await typeInto(tokenInput, token, 'typed compatibility fixture RPC token')
-  await button('Test Connection')
-  check('reachable authenticated peer without discovery reports No handler for: server:getWorkspaces',
-    await waitFor(() => page(() => document.body.innerText.includes('No handler for: server:getWorkspaces'))))
+  await nonAuthDiscovery('authenticated peer without discovery reports its own error without token guidance',
+    /^No handler for: server:getWorkspaces$/)
   await fill(urlInput, 'wss://127.0.0.1:' + rpcPort + '/')
   stage = 'native Windows clipboard'
   await nativePaste()
