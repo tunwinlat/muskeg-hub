@@ -154,15 +154,7 @@ export function writeHandoff(artifact, base, version, lockfile, migration) {
   writeFileSync(join(artifact, "pi-sdk.patch"), execFileSync("git", ["diff", "--no-ext-diff", "--binary"], { cwd: handoff }));
 }
 
-async function main() {
-  const mode = process.argv[2] ?? 'dry-run';
-  requireThat(['dry-run', 'pull-request'].includes(mode), 'Expected dry-run or pull-request');
-  const artifact = process.argv[3] && resolve(process.argv[3]);
-  const base = git('rev-parse', 'HEAD').trim();
-  const manifests = Object.fromEntries(trackedManifests().map(path => [path, json(path)]));
-  const current = pins(manifests);
-  const baselineLock = parseLock(read('bun.lock'));
-  checkLock(baselineLock, manifests, current);
+async function discover(current, manifests) {
   const metadata = {};
   const tagged = Object.fromEntries(await Promise.all(sdk.map(async name => [
     name, await (await npm(`${registry}/${encodeURIComponent(name)}`)).json(),
@@ -199,10 +191,23 @@ async function main() {
       }
     }
   }
-  if (target === current && mode === "dry-run") {
-    if (version !== current) process.exitCode = 1;
-    return;
-  }
+  if (target === current && version !== current) process.exitCode = 1;
+  return { target, metadata };
+}
+
+async function main() {
+  const mode = process.argv[2] ?? 'dry-run';
+  requireThat(['dry-run', 'pull-request'].includes(mode), 'Expected dry-run or pull-request');
+  const artifact = process.argv[3] && resolve(process.argv[3]);
+  const base = git('rev-parse', 'HEAD').trim();
+  const manifests = Object.fromEntries(trackedManifests().map(path => [path, json(path)]));
+  const current = pins(manifests);
+  const baselineLock = parseLock(read('bun.lock'));
+  checkLock(baselineLock, manifests, current);
+  const { target, metadata } = mode === 'pull-request'
+    ? { target: current, metadata: {} }
+    : await discover(current, manifests);
+  if (mode === 'dry-run' && target === current) return;
   const scratch = mkdtempSync(join(tmpdir(), 'pi-upgrade-'));
   console.log(`Scratch checkout: ${scratch}`);
   const archive = join(scratch, 'source.tar');
@@ -221,7 +226,7 @@ async function main() {
   const lockfile = read(lockPath);
   const lock = parseLock(lockfile);
   checkLockTransition(baselineLock, lock);
-  checkLock(lock, expected, target, target === latest ? metadata : {});
+  checkLock(lock, expected, target, metadata);
   run('bun', ['install', '--frozen-lockfile', '--ignore-scripts', '--registry', registry], scratch);
   requireThat(read(lockPath) === lockfile, 'Frozen install changed the lock');
   installed(scratch, target, migration.patches);

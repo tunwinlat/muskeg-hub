@@ -32,7 +32,7 @@ jobs:
           bun-version: '1.3.10'
           no-cache: true
       - name: Updater regression tests
-        run: bun test ./scripts/pi-updater/verify.test.mjs
+        run: bun test ./scripts/pi-updater/verify.test.mjs ./scripts/pi-updater/publish.test.mjs
       - name: Rehearse candidate
         id: verify
         env:
@@ -84,5 +84,6 @@ jobs:
           path: ${{ runner.temp }}/pi-candidate
       - name: Validate candidate data and open draft
         env:
+          PI_SDK_UPDATER_PUBLISH: ${{ vars.PI_SDK_UPDATER_PUBLISH }}
           GH_TOKEN: ${{ github.token }}
         run: node scripts/pi-updater/publish.mjs "$RUNNER_TEMP/pi-candidate/candidate.json"

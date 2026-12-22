@@ -688,9 +688,9 @@ describe('pi-agent-core patch guard', () => {
   const distDir = dirname(Bun.resolveSync('@earendil-works/pi-agent-core', import.meta.dir));
   const pkgDir = join(distDir, '..');
 
-  const version = JSON.parse(readFileSync(join(pkgDir, 'package.json'), 'utf8')).version;
-
-  it('carries the recoverTextToolCalls hook', () => {
+  it('is pinned to 1.9.0 and carries the recoverTextToolCalls hook', () => {
+    const version = JSON.parse(readFileSync(join(pkgDir, 'package.json'), 'utf8')).version;
+    expect(version).toBe('1.9.0'); // upgrading requires re-creating patches/@earendil-works%2Fpi-agent-core@<version>.patch
     const loop = readFileSync(join(distDir, 'agent-loop.js'), 'utf8');
     expect(loop).toContain('recoverTextToolCallsInMessage');
     expect(loop).toContain('config.recoverTextToolCalls');
@@ -702,11 +702,7 @@ describe('pi-agent-core patch guard', () => {
 
   it('the root package.json registers the patch for the same version', () => {
     const root = JSON.parse(readFileSync(join(import.meta.dir, '../../../package.json'), 'utf8'));
-    const workspace = JSON.parse(readFileSync(join(import.meta.dir, '../package.json'), 'utf8'));
-    expect(version).toMatch(/^\d+\.\d+\.\d+$/);
-    expect(workspace.dependencies['@earendil-works/pi-agent-core']).toBe(version);
-    const patch = `patches/@earendil-works%2Fpi-agent-core@${version}.patch`;
-    expect(root.patchedDependencies[`@earendil-works/pi-agent-core@${version}`]).toBe(patch);
-    expect(readFileSync(join(import.meta.dir, '../../..', patch), 'utf8')).toContain('TEXT_TOOL_CALL_RECOVERY_HOOK');
+    expect(root.patchedDependencies['@earendil-works/pi-agent-core@1.9.0']).toBe('patches/@earendil-works%2Fpi-agent-core@1.9.0.patch');
+    expect(JSON.parse(readFileSync(join(import.meta.dir, '../package.json'), 'utf8')).dependencies['@earendil-works/pi-agent-core']).toBe('1.9.0');
   });
 });

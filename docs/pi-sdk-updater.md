@@ -1,6 +1,6 @@
 # Weekly Pi SDK updater
 
-The Pi SDK updater runs on Tuesdays at 15:23 UTC. A manual dispatch defaults to the same read-only checks. The native pull-request job uses read-only repository permissions and also verifies the pinned SDK if the registry is current or a patch needs maintainer attention. The workflow runs on GitHub-hosted Linux with Bun 1.3.10, matching Validate and Release.
+The Pi SDK updater runs on Tuesdays at 15:23 UTC. A manual dispatch defaults to the same read-only checks. The native pull-request job uses read-only repository permissions and verifies the committed SDK pins, independent of npm tag rollouts. The workflow runs on GitHub-hosted Linux with Bun 1.3.10, matching Validate and Release.
 
 The updater reads the official npm registry's `latest` tags for the three direct Pi SDK packages. All three tags must identify the same stable version. It validates exact internal Pi dependencies, SHA-512 integrity and engine compatibility against Node 22.19.0 and CI Bun. If the candidate is newer, it verifies the npm tarball bytes and checks that the existing patches apply unchanged. The install uses a scratch Git snapshot, a Bun-generated lock and a frozen install with lifecycle scripts disabled. It checks each installed Pi version and runtime patch markers, runs the dependency-resolution check and typecheck, builds the Pi subprocess with its portability guard, and exercises the bundled JSONL protocol, SDK steering, retries, tool-call recovery and shell cancellation.
 
@@ -42,4 +42,4 @@ bun scripts/pi-updater/verify.mjs dry-run "$TMPDIR/pi-candidate"
 bun scripts/pi-updater/verify.mjs pull-request
 ```
 
-The final command verifies the committed pins when a new candidate cannot be built. The verifier prints the scratch checkout path when it runs install and build checks. Standalone runs make no repository writes and need no GitHub or provider credentials.
+The final command verifies the committed pins. A dependency upgrade also needs to update the two fixed-version assertions in `packages/pi-agent-server/src/text-tool-call-recovery.test.ts` to derive the exact version from the SDK manifest. Keep the installed hook checks and require that the root manifest registers the versioned patch for that version. The candidate run executes the entire test file. The verifier prints the scratch checkout path when it runs install and build checks. Standalone runs make no repository writes and need no GitHub or provider credentials.

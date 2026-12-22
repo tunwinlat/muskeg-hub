@@ -16,7 +16,7 @@ async function publish() {
     && ['schedule', 'workflow_dispatch'].includes(process.env.GITHUB_EVENT_NAME),
   'Pi publication requires a schedule or dispatch on the canonical default branch');
   const event = json(process.env.GITHUB_EVENT_PATH);
-  requireThat(!event.repository.fork && event.repository.default_branch === baseBranch
+  requireThat(process.env.PI_SDK_UPDATER_PUBLISH === 'true' && !event.repository.fork && event.repository.default_branch === baseBranch
     && (process.env.GITHUB_EVENT_NAME === 'schedule' || event.inputs?.publish === 'true' || event.inputs?.publish === true),
   'Run lacks explicit publication authority');
 
@@ -34,6 +34,31 @@ async function publish() {
   const candidate = parseLock(lockfile);
   checkLockTransition(baseline, candidate);
   checkLock(candidate, { ...manifests, ...migration.manifests }, version);
+  for (let page = 1; ; page++) {
+    const pulls = api(`pulls?state=open&per_page=100&page=${page}`);
+    for (const pull of pulls) {
+      let possibleUpgrade = /(?:^|[^a-z])pi[- /_]+(?:sdk|upgrade|update|agent|ai)|automation\/pi-sdk/i.test(`${pull.title} ${pull.head.ref}`);
+      for (let filesPage = 1; !possibleUpgrade; filesPage++) {
+        const files = api(`pulls/${pull.number}/files?per_page=100&page=${filesPage}`);
+        possibleUpgrade = files.some(file => {
+          const paths = [file.filename, file.previous_filename].filter(Boolean);
+          return paths.some(path => /^patches\/@earendil-works%2Fpi-/.test(path)
+            || (path === 'bun.lock' || /(^|\/)package\.json$/.test(path))
+            && (!file.patch || /^[+-].*@earendil-works\/pi-/m.test(file.patch)));
+        });
+        if (files.length < 100) break;
+        if (filesPage === 30) possibleUpgrade = true; // REST truncates very large PR file lists.
+      }
+      if (possibleUpgrade) {
+        console.log(`Open PR #${pull.number} may already upgrade Pi. Keeping the candidate artifact for review.`);
+        return;
+      }
+    }
+    if (pulls.length < 100) break;
+  }
+
+  const head = () => api(`git/ref/heads/${baseBranch}`).object.sha;
+  requireThat(head() === base, 'Default branch advanced; rerun the updater against its current head');
   // Recheck the immutable tarball integrity of every new registry identity. No downloads are executed.
   const known = new Set(Object.values(baseline.packages).map(entry => JSON.stringify(entry)));
   for (const entry of Object.values(candidate.packages)) {
@@ -70,31 +95,7 @@ async function publish() {
     }
     known.add(JSON.stringify(entry));
   }
-  for (let page = 1; ; page++) {
-    const pulls = api(`pulls?state=open&per_page=100&page=${page}`);
-    for (const pull of pulls) {
-      let possibleUpgrade = /(?:^|[^a-z])pi[- /_]+(?:sdk|upgrade|update|agent|ai)|automation\/pi-sdk/i.test(`${pull.title} ${pull.head.ref}`);
-      for (let filesPage = 1; !possibleUpgrade; filesPage++) {
-        const files = api(`pulls/${pull.number}/files?per_page=100&page=${filesPage}`);
-        possibleUpgrade = files.some(file => {
-          const paths = [file.filename, file.previous_filename].filter(Boolean);
-          return paths.some(path => /^patches\/@earendil-works%2Fpi-/.test(path)
-            || (path === 'bun.lock' || /(^|\/)package\.json$/.test(path))
-            && (!file.patch || /^[+-].*@earendil-works\/pi-/m.test(file.patch)));
-        });
-        if (files.length < 100) break;
-        if (filesPage === 30) possibleUpgrade = true; // REST truncates very large PR file lists.
-      }
-      if (possibleUpgrade) {
-        console.log(`Open PR #${pull.number} may already upgrade Pi. Keeping the candidate artifact for review.`);
-        return;
-      }
-    }
-    if (pulls.length < 100) break;
-  }
-
-  const head = () => api(`git/ref/heads/${baseBranch}`).object.sha;
-  requireThat(head() === base, 'Default branch advanced; rerun the updater against its current head');
+  requireThat(head() === base, 'Default branch advanced during candidate verification; rerun the updater');
   const baseTree = api(`git/commits/${base}`).tree.sha;
   const blob = (path, bytes) => ({
     path, mode: '100644', type: 'blob',
