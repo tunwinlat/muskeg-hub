@@ -11,6 +11,27 @@ import type { LlmAuthType, LlmProviderType } from '../config/llm-connections.ts'
 import { SecureStorageBackend } from './backends/secure-storage.ts';
 import { debug } from '../utils/debug.ts';
 
+// Synchronous invalidation witness for connection-scoped, in-memory derived data.
+const llmCredentialRevisions = new Map<string, number>();
+const llmCredentialWrites = new Map<string, number>();
+export function getLlmCredentialRevision(slug: string): number {
+  return llmCredentialWrites.get(slug) ? -1 : (llmCredentialRevisions.get(slug) ?? 0);
+}
+function llmCredentialSlug(id: CredentialId): string | undefined {
+  return id.connectionSlug && ['llm_api_key', 'llm_oauth', 'llm_iam', 'llm_service_account'].includes(id.type) ? id.connectionSlug : undefined;
+}
+function beginLlmCredentialChange(id: CredentialId): void {
+  const slug = llmCredentialSlug(id);
+  if (slug) llmCredentialWrites.set(slug, (llmCredentialWrites.get(slug) ?? 0) + 1);
+}
+function noteLlmCredentialChange(id: CredentialId): void {
+  const slug = llmCredentialSlug(id);
+  if (!slug) return;
+  llmCredentialRevisions.set(slug, (llmCredentialRevisions.get(slug) ?? 0) + 1);
+  const pending = (llmCredentialWrites.get(slug) ?? 1) - 1;
+  if (pending) llmCredentialWrites.set(slug, pending); else llmCredentialWrites.delete(slug);
+}
+
 export class CredentialManager {
   private backends: CredentialBackend[] = [];
   private writeBackend: CredentialBackend | null = null;
@@ -137,7 +158,8 @@ export class CredentialManager {
       throw new Error('No writable credential backend available');
     }
 
-    await this.writeBackend.set(id, credential);
+    beginLlmCredentialChange(id);
+    try { await this.writeBackend.set(id, credential); } finally { noteLlmCredentialChange(id); }
     debug(`[CredentialManager] Saved ${id.type} to ${this.writeBackend.name}`);
   }
 
@@ -147,6 +169,7 @@ export class CredentialManager {
    */
   async delete(id: CredentialId): Promise<boolean> {
     await this.ensureInitialized();
+    beginLlmCredentialChange(id);
 
     let deleted = false;
     for (const backend of this.backends) {
@@ -160,11 +183,13 @@ export class CredentialManager {
       }
     }
 
+    noteLlmCredentialChange(id);
     return deleted;
   }
 
   deleteSync(id: CredentialId): boolean {
     this.ensureInitializedSync();
+    beginLlmCredentialChange(id);
 
     let deleted = false;
     for (const backend of this.backends) {
@@ -183,6 +208,7 @@ export class CredentialManager {
       }
     }
 
+    noteLlmCredentialChange(id);
     return deleted;
   }
 

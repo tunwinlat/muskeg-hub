@@ -45,7 +45,7 @@ export interface BackendRuntimeUpdate {
     baseUrl?: string;
     piAuthProvider?: string;
     customEndpoint?: CustomEndpointConfig;
-    customModels?: Array<string | { id: string; contextWindow?: number; supportsImages?: boolean }>;
+    customModels?: Array<string | { id: string; contextWindow?: number; supportsImages?: boolean; piRuntime?: { api: 'anthropic-messages'; maxTokens: number; supportsImages: boolean } }>;
     [key: string]: unknown;
   };
 }

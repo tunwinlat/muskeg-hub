@@ -154,6 +154,8 @@ export interface ModelDefinition {
   thinkingAlwaysOn?: boolean;
   /** The model accepts the `ultra` thinking level (above max). Defaults to false. */
   supportsUltraThinking?: boolean;
+  /** Validated provider metadata needed to register an otherwise unknown Pi model. */
+  piRuntime?: { api: 'anthropic-messages'; maxTokens: number; supportsImages: boolean };
 }
 
 // ============================================
