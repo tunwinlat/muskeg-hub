@@ -104,6 +104,8 @@ export interface SessionScopedToolCallbacks {
   updateProjectStateFn?: (
     input: import('@craft-agent/session-tools-core').ProjectStateUpdateInput
   ) => Promise<import('@craft-agent/session-tools-core').ProjectStateUpdateResult>;
+  /** Explicit coordination with directly linked project orchestrators. */
+  projectLinks?: import('@craft-agent/session-tools-core').SessionToolContext['projectLinks'];
   /**
    * Pages tools (list/get/create/update/write data/delete) — grouped in one
    * object because the six operations always ship together. Wired by

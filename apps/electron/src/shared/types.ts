@@ -854,6 +854,8 @@ export interface ElectronAPI {
   adoptRecoveredProjectOrchestrator(projectSlug: string, expectedOriginalId: string, targetId: string): Promise<import('@craft-agent/shared/projects/types').ProjectConfig>
   /** The project's STATE.md ledger (read-only). `markdown` is null when the project has none yet or it can't be read safely. Refetch on mount and after the orchestrator's turn; there is no change event. */
   getProjectState(workspaceId: string, projectIdOrSlug: string): Promise<{ markdown: string | null }>
+  getProjectLinks(workspaceId: string, projectId: string): Promise<import('@craft-agent/shared/projects/types').ProjectLinkState>
+  setProjectLink(workspaceId: string, projectId: string, otherProjectId: string, linked: boolean): Promise<import('@craft-agent/shared/projects/types').ProjectLinkState>
   onProjectsChanged(callback: (workspaceId: string, projects: unknown) => void): () => void
 
   // Pages (workspace-scoped mini dashboards)

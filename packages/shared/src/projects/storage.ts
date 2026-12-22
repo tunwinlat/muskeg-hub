@@ -345,7 +345,7 @@ export function createProject(
   const now = Date.now();
 
   const config: ProjectConfig = {
-    id: `proj_${randomUUID().slice(0, 8)}`,
+    id: `proj_${randomUUID()}`,
     slug,
     name: input.name,
     description: input.description,
