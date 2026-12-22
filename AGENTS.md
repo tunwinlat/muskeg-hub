@@ -158,6 +158,7 @@ means unknown and is fetched on selection, including for ordinary new sessions. 
 - `apps/electron/resources/docs/` and similar synced folders are **shipped app content** read by the
   in-app agent at runtime, not repo conventions. Edit them only when changing that product content.
 - [`CONTRIBUTING.md`](CONTRIBUTING.md): setup, branch naming, PR template.
+- [`docs/pi-sdk-updater.md`](docs/pi-sdk-updater.md): weekly Pi SDK checks, candidate handoff and draft PR publication.
 
 ## Branding
 
