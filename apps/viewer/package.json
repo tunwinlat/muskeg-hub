@@ -1,6 +1,6 @@
 {
   "name": "@craft-agent/viewer",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "license": "Apache-2.0",
   "description": "Web viewer for Muskeg Hub sessions - upload and share session transcripts",
   "private": true,

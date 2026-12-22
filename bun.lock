@@ -118,7 +118,7 @@
     },
     "apps/cli": {
       "name": "@craft-agent/cli",
-      "version": "1.0.3",
+      "version": "1.0.4",
       "bin": {
         "muskeg-cli": "src/index.ts",
         "craft-cli": "src/index.ts",
@@ -135,7 +135,7 @@
     },
     "apps/electron": {
       "name": "@craft-agent/electron",
-      "version": "1.0.3",
+      "version": "1.0.4",
       "dependencies": {
         "@craft-agent/core": "workspace:*",
         "@craft-agent/messaging-gateway": "workspace:*",
@@ -189,7 +189,7 @@
     },
     "apps/viewer": {
       "name": "@craft-agent/viewer",
-      "version": "1.0.3",
+      "version": "1.0.4",
       "dependencies": {
         "@craft-agent/core": "workspace:*",
         "@craft-agent/ui": "workspace:*",
@@ -217,7 +217,7 @@
     },
     "apps/webui": {
       "name": "@craft-agent/webui",
-      "version": "1.0.3",
+      "version": "1.0.4",
       "dependencies": {
         "@craft-agent/shared": "workspace:*",
         "@craft-agent/ui": "workspace:*",
@@ -232,7 +232,7 @@
     },
     "packages/core": {
       "name": "@craft-agent/core",
-      "version": "1.0.3",
+      "version": "1.0.4",
       "devDependencies": {
         "@types/uuid": "^11.0.0",
       },
@@ -243,7 +243,7 @@
     },
     "packages/messaging-gateway": {
       "name": "@craft-agent/messaging-gateway",
-      "version": "1.0.3",
+      "version": "1.0.4",
       "dependencies": {
         "@craft-agent/core": "workspace:*",
         "@craft-agent/messaging-whatsapp-worker": "workspace:*",
@@ -259,7 +259,7 @@
     },
     "packages/messaging-whatsapp-worker": {
       "name": "@craft-agent/messaging-whatsapp-worker",
-      "version": "1.0.3",
+      "version": "1.0.4",
       "dependencies": {
         "@whiskeysockets/baileys": "^6.7.0",
       },
@@ -270,7 +270,7 @@
     },
     "packages/pi-agent-server": {
       "name": "@craft-agent/pi-agent-server",
-      "version": "1.0.3",
+      "version": "1.0.4",
       "bin": {
         "pi-agent-server": "./dist/index.js",
       },
@@ -290,7 +290,7 @@
     },
     "packages/server": {
       "name": "@craft-agent/server",
-      "version": "1.0.3",
+      "version": "1.0.4",
       "bin": {
         "muskeg-server": "src/index.ts",
         "craft-server": "src/index.ts",
@@ -309,7 +309,7 @@
     },
     "packages/server-core": {
       "name": "@craft-agent/server-core",
-      "version": "1.0.3",
+      "version": "1.0.4",
       "dependencies": {
         "@craft-agent/core": "workspace:*",
         "@craft-agent/shared": "workspace:*",
@@ -345,7 +345,7 @@
     },
     "packages/session-tools-core": {
       "name": "@craft-agent/session-tools-core",
-      "version": "1.0.3",
+      "version": "1.0.4",
       "dependencies": {
         "beautiful-mermaid": "*",
         "gray-matter": "^4.0.3",
@@ -357,7 +357,7 @@
     },
     "packages/shared": {
       "name": "@craft-agent/shared",
-      "version": "1.0.3",
+      "version": "1.0.4",
       "dependencies": {
         "@craft-agent/core": "workspace:*",
         "@craft-agent/session-tools-core": "workspace:*",
@@ -388,7 +388,7 @@
     },
     "packages/ui": {
       "name": "@craft-agent/ui",
-      "version": "1.0.3",
+      "version": "1.0.4",
       "dependencies": {
         "@craft-agent/core": "workspace:*",
         "@craft-agent/shared": "workspace:*",

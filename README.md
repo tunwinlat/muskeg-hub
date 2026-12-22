@@ -11,7 +11,7 @@ Muskeg Hub is a community fork of [Craft Agents](https://github.com/craft-ai-age
 
 The name comes from muskeg, the northern Canadian peatland of black spruce, moss and open water. A few internal names still carry the upstream name, such as the `~/.craft-agent` data folder and the `CRAFT_*` environment variables (`MUSKEG_*` works as an alias). See [Names kept from upstream](#names-kept-from-upstream).
 
-The current version is 1.0.3. It includes changes from upstream 0.16.4, and Muskeg Hub versions are numbered independently. See [docs/releasing.md](docs/releasing.md) for how releases are made.
+The current version is 1.0.4. It includes changes from upstream 0.16.4, and Muskeg Hub versions are numbered independently. See [docs/releasing.md](docs/releasing.md) for how releases are made.
 
 ![A chat session with the session list on the left and the conversation and tool activity on the right](docs/images/chat-session.png)
 
