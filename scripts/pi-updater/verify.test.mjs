@@ -109,9 +109,6 @@ test('manual handoff applies to the exact base and preserves every registered Pi
   const root = mkdtempSync(join(tmpdir(), 'pi-handoff-test-'));
   const artifact = join(root, 'artifact');
   const base = git('rev-parse', 'HEAD').trim();
-  const archive = join(root, 'source.tar');
-  execFileSync('git', ['archive', '--output', archive, base]);
-  execFileSync('tar', ['-xf', archive, '-C', root]);
   const manifests = Object.fromEntries(trackedManifests().map(path => [path, json(path)]));
   const current = pins(manifests);
   const [major, minor, patch] = current.split('.').map(Number);
@@ -120,6 +117,9 @@ test('manual handoff applies to the exact base and preserves every registered Pi
   const registrations = manifests['package.json'].patchedDependencies;
   const paths = sdk.map(name => registrations[`${name}@${current}`]).filter(Boolean);
   expect(Object.keys(migration.patches).sort()).toEqual(paths.sort());
+  const archive = join(root, 'source.tar');
+  execFileSync('git', ['archive', '--output', archive, base, '--', 'bun.lock', ...Object.keys(migration.manifests), ...paths]);
+  execFileSync('tar', ['-xf', archive, '-C', root]);
   writeHandoff(artifact, base, future, read('bun.lock'), migration);
   execFileSync('git', ['apply', join(artifact, 'pi-sdk.patch')], { cwd: root });
   for (const path of paths) {
