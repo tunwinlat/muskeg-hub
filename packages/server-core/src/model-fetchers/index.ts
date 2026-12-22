@@ -43,7 +43,8 @@ export class ModelRefreshService {
   private timers = new Map<string, ReturnType<typeof setInterval>>()
   private timerIntervals = new Map<string, number>()
   private inFlight = new Map<string, Promise<ModelRefreshResult>>()
-  private piChoices = new Map<string, { scope: string; credentialRevision: number; models: ModelDefinition[] }>()
+  private piChoices = new Map<string, { scope: string; credentialRevision: number; models: ModelDefinition[]; source: 'cached' | 'bundled' }>()
+  private piWrites = new Map<string, Promise<void>>()
   private generations = new Map<string, number>()
 
   constructor(
@@ -91,7 +92,7 @@ export class ModelRefreshService {
       const bundled = getModelsForProviderType('pi', connection.piAuthProvider)
       if (!bundled.length) return { source: 'unavailable' }
       if ((this.generations.get(slug) ?? 0) !== generation || JSON.stringify(getLlmConnection(slug)) !== original) return { source: 'preserved' }
-      this.piChoices.set(slug, { scope: this.piScope(connection), credentialRevision, models: bundled })
+      this.piChoices.set(slug, { scope: this.piScope(connection), credentialRevision, models: bundled, source: 'bundled' })
       return { source: 'bundled' }
     }
     const cached = await loadPiCache(connection, credentials)
@@ -102,7 +103,9 @@ export class ModelRefreshService {
           (this.generations.get(slug) ?? 0) === generation && getLlmCredentialRevision(slug) === credentialRevision &&
           JSON.stringify(getLlmConnection(slug)) === original) {
         // Make validated offline choices available while the network request is pending.
-        this.piChoices.set(slug, { scope: this.piScope(connection), credentialRevision, models: cached })
+        const memory = this.piChoices.get(slug)
+        if (!memory || memory.source !== 'cached' || memory.scope !== this.piScope(connection) || memory.credentialRevision !== credentialRevision)
+          this.piChoices.set(slug, { scope: this.piScope(connection), credentialRevision, models: cached, source: 'cached' })
       }
     }
     let models: ModelDefinition[] | undefined
@@ -117,7 +120,9 @@ export class ModelRefreshService {
       handlerLog.warn(`Model refresh [${slug}]: provider fetch failed`)
     }
     if (source !== 'live') {
-      if (cached) { models = cached; source = 'cached' }
+      const memory = this.piChoices.get(slug)
+      if (memory?.source === 'cached' && memory.scope === this.piScope(connection) && memory.credentialRevision === credentialRevision) { models = memory.models; source = 'cached' }
+      else if (cached) { models = cached; source = 'cached' }
     }
     if (!models?.length) {
       models = getModelsForProviderType('pi', connection.piAuthProvider)
@@ -131,14 +136,23 @@ export class ModelRefreshService {
         JSON.stringify(credentials) !== JSON.stringify(currentCredentials)) return { source: 'preserved' }
     if (!models.length) return { source: 'unavailable' }
     if (source === 'live') {
-      try { await savePiCache(connection, credentials, models) } catch { handlerLog.warn(`Model refresh [${slug}]: cache write failed`) }
+      const previous = this.piWrites.get(slug) ?? Promise.resolve()
+      const write = previous.catch(() => {}).then(async () => {
+        if ((this.generations.get(slug) ?? 0) !== generation ||
+            getLlmCredentialRevision(slug) !== credentialRevision ||
+            JSON.stringify(getLlmConnection(slug)) !== original) return
+        await savePiCache(connection, credentials, models!)
+      })
+      this.piWrites.set(slug, write)
+      try { await write } catch { handlerLog.warn(`Model refresh [${slug}]: cache write failed`) }
+      finally { if (this.piWrites.get(slug) === write) this.piWrites.delete(slug) }
       let finalCredentials: ModelFetcherCredentials
       try { finalCredentials = await this.getCredentials(slug) } catch { return { source: 'preserved' } }
       if ((this.generations.get(slug) ?? 0) !== generation || JSON.stringify(getLlmConnection(slug)) !== original ||
           getLlmCredentialRevision(slug) !== credentialRevision ||
           JSON.stringify(finalCredentials) !== JSON.stringify(credentials)) return { source: 'preserved' }
     }
-    this.piChoices.set(slug, { scope: this.piScope(connection), credentialRevision, models })
+    this.piChoices.set(slug, { scope: this.piScope(connection), credentialRevision, models, source: source === 'bundled' ? 'bundled' : 'cached' })
     const userOwned = connection.modelSelectionMode === 'userDefined3Tier' && connection.piAuthProvider !== 'github-copilot'
     if (userOwned) return { source }
     if (source === 'bundled' && connection.authType === 'api_key' &&

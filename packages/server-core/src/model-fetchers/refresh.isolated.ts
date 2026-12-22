@@ -26,6 +26,37 @@ beforeEach(() => { connection = original(); credentials = { apiKey: 'test' }; ca
 const service = () => new ModelRefreshService({ pi: { fetchModels: () => fetchModels(), refreshIntervalMs: 0 }, anthropic: {} } as any, async () => ({ ...credentials }))
 
 describe('Pi refresh ownership and races', () => {
+  it('retains a live in-memory result when saving fails, but never labels bundled results cached', async () => {
+    const s = service()
+    saveModels = async () => { throw new Error('disk unavailable') }
+    expect(await s.refreshConnection('demo')).toEqual({ source: 'live' })
+    fetchModels = async () => ({ models: [], source: 'bundled' })
+    expect(await s.refreshConnection('demo')).toEqual({ source: 'cached' })
+    expect(s.getPiModelChoices('demo')).toEqual([model])
+    const fresh = service()
+    expect(await fresh.refreshConnection('demo')).toEqual({ source: 'bundled' })
+    expect(await fresh.refreshConnection('demo')).toEqual({ source: 'bundled' })
+  })
+  it('orders writes across deleted and recreated connection generations', async () => {
+    let finish!: () => void
+    let entered!: () => void
+    const started = new Promise<void>(resolve => { entered = resolve })
+    const newer = { ...model, id: 'pi/newer' }
+    let count = 0
+    saveModels = async models => {
+      if (++count === 1) { entered(); await new Promise<void>(resolve => { finish = resolve }) }
+      cache = models
+    }
+    const s = service(); const old = s.refreshConnection('demo')
+    await started
+    s.stopConnection('demo'); credentialRevision++; credentials.apiKey = 'new'
+    fetchModels = async () => ({ models: [newer], source: 'live' })
+    const current = s.refreshConnection('demo')
+    finish()
+    expect(await old).toEqual({ source: 'preserved' })
+    expect(await current).toEqual({ source: 'live' })
+    expect(cache).toEqual([newer])
+  })
   it('exposes refreshed choices while keeping the user-owned list and default', async () => {
     const s = service()
     expect(await s.refreshConnection('demo')).toEqual({ source: 'live' })
