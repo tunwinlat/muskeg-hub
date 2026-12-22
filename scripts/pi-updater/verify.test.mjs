@@ -3,7 +3,7 @@ import { expect, test } from 'bun:test';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { checkLockTransition, registry, sdk } from './common.mjs';
+import { changes, checkLock, checkLockTransition, git, json, pins, read, registry, sdk, trackedManifests } from './common.mjs';
 import { candidateVersion, checkPatch, validateMetadata, verifyInstalledPatch, writeHandoff } from './verify.mjs';
 
 const tagged = (...versions) => Object.fromEntries(sdk.map((name, index) => [
@@ -72,21 +72,60 @@ test('publication data cannot change workspace scripts or introduce external loc
   expect(() => checkLockTransition(before, after)).toThrow('workspace pin changes');
 });
 
-test("manual handoff applies to the exact base and preserves the patch bytes", () => {
-  const root = mkdtempSync(join(tmpdir(), "pi-handoff-test-"));
-  const artifact = join(root, "artifact");
-  execFileSync("git", ["archive", "--output", join(root, "source.tar"), "HEAD"]);
-  execFileSync("tar", ["-xf", join(root, "source.tar"), "-C", root]);
-  const base = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
-  const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-  const oldPath = Object.values(manifest.patchedDependencies).find(path => path.includes("pi-agent-core@"));
-  const newPath = oldPath.replace(/@[\d.]+\.patch$/, "@2.0.0.patch");
-  const lockfile = readFileSync(join(root, "bun.lock"), "utf8");
-  writeHandoff(artifact, base, "2.0.0", lockfile, {
-    manifests: { "package.json": { ...manifest, description: "Synthetic Pi handoff" } },
-    patches: { [oldPath]: { newPath } },
+test('patch migrations support the two-patch baseline and require the Pi AI patch from 1.11.0', () => {
+  const [ai, core, coding] = sdk;
+  const path = (name, version) => `patches/${name.replace('/', '%2F')}@${version}.patch`;
+  const fixture = (version, names) => ({
+    'package.json': {
+      patchedDependencies: {
+        'unrelated@1.0.0': 'patches/unrelated.patch',
+        ...Object.fromEntries(names.map(name => [`${name}@${version}`, path(name, version)])),
+      },
+    },
   });
-  execFileSync("git", ["apply", join(artifact, "pi-sdk.patch")], { cwd: root });
-  expect(readFileSync(join(root, newPath))).toEqual(execFileSync("git", ["show", base + ":" + oldPath]));
-  expect(JSON.parse(readFileSync(join(root, "package.json"), "utf8")).description).toBe("Synthetic Pi handoff");
+  for (const [from, to, names] of [['1.9.0', '1.9.1', [core, coding]], ['1.11.0', '1.12.0', sdk]]) {
+    const manifests = fixture(from, names);
+    const migration = changes(manifests, from, to);
+    expect(migration.manifests).toEqual(fixture(to, names));
+    expect(migration.patches).toEqual(Object.fromEntries(names.map(name => [
+      path(name, from), { name, newPath: path(name, to) },
+    ])));
+    expect(changes(manifests, from, from).manifests).toEqual({});
+  }
+  const missing = fixture('1.11.0', [core, coding]);
+  expect(() => changes(missing, '1.11.0', '1.12.0')).toThrow(`missing required Pi patch for ${ai}`);
+  const lock = {
+    workspaces: {},
+    packages: Object.fromEntries(sdk.map(name => [name, [`${name}@1.11.0`, '', {}, digest]])),
+    patchedDependencies: missing['package.json'].patchedDependencies,
+  };
+  expect(() => checkLock(lock, missing, '1.11.0')).toThrow(`missing required Pi patch for ${ai}`);
+  const stale = fixture('1.11.0', sdk);
+  stale['package.json'].patchedDependencies[`${ai}@1.9.0`] = path(ai, '1.9.0');
+  expect(() => changes(stale, '1.11.0', '1.12.0')).toThrow('unexpected Pi patch registration');
+});
+
+test('manual handoff applies to the exact base and preserves every registered Pi patch byte for byte', () => {
+  const root = mkdtempSync(join(tmpdir(), 'pi-handoff-test-'));
+  const artifact = join(root, 'artifact');
+  const base = git('rev-parse', 'HEAD').trim();
+  const archive = join(root, 'source.tar');
+  execFileSync('git', ['archive', '--output', archive, base]);
+  execFileSync('tar', ['-xf', archive, '-C', root]);
+  const manifests = Object.fromEntries(trackedManifests().map(path => [path, json(path)]));
+  const current = pins(manifests);
+  const [major, minor, patch] = current.split('.').map(Number);
+  const future = `${major}.${minor}.${patch + 1}`;
+  const migration = changes(manifests, current, future);
+  const registrations = manifests['package.json'].patchedDependencies;
+  const paths = sdk.map(name => registrations[`${name}@${current}`]).filter(Boolean);
+  expect(Object.keys(migration.patches).sort()).toEqual(paths.sort());
+  writeHandoff(artifact, base, future, read('bun.lock'), migration);
+  execFileSync('git', ['apply', join(artifact, 'pi-sdk.patch')], { cwd: root });
+  for (const path of paths) {
+    const newPath = path.replace(`@${current}.patch`, `@${future}.patch`);
+    expect(readFileSync(join(root, newPath))).toEqual(execFileSync('git', ['show', base + ':' + path]));
+    expect(() => readFileSync(join(root, path))).toThrow();
+  }
+  expect(json(join(root, 'package.json'))).toEqual(migration.manifests['package.json']);
 });

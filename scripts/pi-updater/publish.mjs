@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { lstatSync } from 'node:fs';
+import { lstatSync, readFileSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { changes, checkLock, checkLockTransition, compare, git, json, parseLock, pins, read, registry,
   requireThat, stable, trackedManifests } from './common.mjs';
@@ -104,7 +104,7 @@ async function publish() {
   const tree = Object.entries(migration.manifests).map(([path, manifest]) => blob(path, JSON.stringify(manifest, null, 2) + '\n'));
   tree.push(blob('bun.lock', lockfile));
   for (const [oldPath, { newPath }] of Object.entries(migration.patches)) {
-    tree.push({ path: oldPath, mode: '100644', type: 'blob', sha: null }, blob(newPath, read(oldPath)));
+    tree.push({ path: oldPath, mode: '100644', type: 'blob', sha: null }, blob(newPath, readFileSync(oldPath)));
   }
   const title = `chore: upgrade Pi SDK to ${version}`;
   const builtTree = api('git/trees', { base_tree: baseTree, tree }).sha;

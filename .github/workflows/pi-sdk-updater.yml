@@ -33,7 +33,7 @@ jobs:
           no-cache: true
       - name: Updater regression tests
         run: bun test ./scripts/pi-updater/verify.test.mjs ./scripts/pi-updater/publish.test.mjs
-      - name: Rehearse candidate
+      - name: Verify committed SDK or discover an upgrade
         id: verify
         env:
           EVENT: ${{ github.event_name }}

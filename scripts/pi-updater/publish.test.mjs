@@ -5,14 +5,19 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { changes, git, isPi, json, parseLock, pins, read, sections, trackedManifests } from './common.mjs';
 
-function run({ scenario, enabled = true, ref = 'refs/heads/main', staleArtifact = false }) {
+function run({ scenario, enabled = true, ref = 'refs/heads/main', staleArtifact = false, missingPatch = false }) {
   const dir = mkdtempSync(join(tmpdir(), 'pi-publish-test-'));
   const base = git('rev-parse', 'HEAD').trim();
   const manifests = Object.fromEntries(trackedManifests().map(path => [path, json(path)]));
   const from = pins(manifests);
-  const version = '999.0.0';
+  const [major, minor, patch] = from.split('.').map(Number);
+  const version = `${major}.${minor}.${patch + 1}`;
   const lock = parseLock(read('bun.lock'));
   lock.patchedDependencies = changes(manifests, from, version).manifests['package.json'].patchedDependencies;
+  if (missingPatch) {
+    const patchKey = Object.keys(lock.patchedDependencies).find(key => isPi(key));
+    delete lock.patchedDependencies[patchKey];
+  }
   for (const workspace of Object.values(lock.workspaces)) {
     for (const section of sections) {
       for (const name of Object.keys(workspace[section] ?? {})) {
@@ -104,4 +109,11 @@ test('refuses off-default publication and a disabled repository before touching 
     expect(result.stderr).toMatch(/publication authority|canonical default branch/);
     expect(requests).toHaveLength(0);
   }
+});
+
+test('refuses a candidate lock that drops a registered Pi patch before touching GitHub', () => {
+  const { result, requests } = run({ missingPatch: true });
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain('Lock patch entries differ');
+  expect(requests).toHaveLength(0);
 });

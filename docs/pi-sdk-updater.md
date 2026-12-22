@@ -2,7 +2,9 @@
 
 The Pi SDK updater runs on Tuesdays at 15:23 UTC. A manual dispatch defaults to the same read-only checks. The native pull-request job uses read-only repository permissions and verifies the committed SDK pins, independent of npm tag rollouts. The workflow runs on GitHub-hosted Linux with Bun 1.3.10, matching Validate and Release.
 
-The updater reads the official npm registry's `latest` tags for the three direct Pi SDK packages. All three tags must identify the same stable version. It validates exact internal Pi dependencies, SHA-512 integrity and engine compatibility against Node 22.19.0 and CI Bun. If the candidate is newer, it verifies the npm tarball bytes and checks that the existing patches apply unchanged. The install uses a scratch Git snapshot, a Bun-generated lock and a frozen install with lifecycle scripts disabled. It checks each installed Pi version and runtime patch markers, runs the dependency-resolution check and typecheck, builds the Pi subprocess with its portability guard, and exercises the bundled JSONL protocol, SDK steering, retries, tool-call recovery and shell cancellation.
+The updater reads the official npm registry's `latest` tags for the three direct Pi SDK packages. All three tags must identify the same stable version. It validates exact internal Pi dependencies, SHA-512 integrity and engine compatibility against Node 22.19.0 and CI Bun. If the candidate is newer, it verifies the npm tarball bytes and checks that every registered Pi patch applies unchanged. It moves each patch registration and its file to the new version together, preserving the file bytes in both manual handoff and optional publication.
+
+The `pi-agent-core` tool-call recovery patch and the `pi-coding-agent` shell cancellation patch are required on both 1.9.0 and 1.11.0. From 1.11.0 onward, the `pi-ai` provider auth patch is required as well. Missing, stale or relocated Pi patch registrations block verification. The install uses a scratch Git snapshot, a Bun-generated lock and a frozen install with lifecycle scripts disabled. It checks the installed SDK versions and runtime markers for each registered patch, runs the dependency-resolution check and typecheck, builds the Pi subprocess with its portability guard, and exercises the bundled JSONL protocol, SDK steering, retries, tool-call recovery, shell cancellation and default model selection.
 
 ## Read the run summary
 
@@ -37,9 +39,9 @@ Use a clean committed Git checkout, Bun 1.3.10 on Linux, Git and tar. Choose a s
 
 ```sh
 export TMPDIR=/path/to/writable/scratch
-bun test ./scripts/pi-updater/verify.test.mjs
+bun test ./scripts/pi-updater/verify.test.mjs ./scripts/pi-updater/publish.test.mjs
 bun scripts/pi-updater/verify.mjs dry-run "$TMPDIR/pi-candidate"
 bun scripts/pi-updater/verify.mjs pull-request
 ```
 
-The final command verifies the committed pins. A dependency upgrade also needs to update the two fixed-version assertions in `packages/pi-agent-server/src/text-tool-call-recovery.test.ts` to derive the exact version from the SDK manifest. Keep the installed hook checks and require that the root manifest registers the versioned patch for that version. The candidate run executes the entire test file. The verifier prints the scratch checkout path when it runs install and build checks. Standalone runs make no repository writes and need no GitHub or provider credentials.
+The final command verifies the committed pins. The tool-call recovery test reads the expected version from the Pi agent workspace manifest, checks the root registration for that version and verifies the installed recovery hook. The candidate run executes the entire test file. The verifier prints the scratch checkout path when it runs install and build checks. Standalone runs make no repository writes and need no GitHub or provider credentials.

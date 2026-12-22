@@ -80,6 +80,12 @@ function run(command, args, cwd) {
 }
 
 const installedMarkers = {
+  [sdk[0]]: {
+    'dist/models.js': ['async checkProviderAuth(provider, credential, signal) {\n'
+      + '        // Match resolveProviderAuth: an unsupported stored credential blocks ambient auth.\n'
+      + '        if (credential && credential.type !== "api_key" && credential.type !== "oauth")\n'
+      + '            return undefined;'],
+  },
   [sdk[1]]: {
     "dist/agent-loop.js": ["export const TEXT_TOOL_CALL_RECOVERY_HOOK = 1;", "recoverTextToolCallsInMessage(finalMessage, context, config);"],
     "dist/agent.js": ["recoverTextToolCalls: this.recoverTextToolCalls"],
@@ -241,6 +247,7 @@ async function main() {
     'packages/pi-agent-server/src/text-tool-call-recovery.test.ts',
     'packages/pi-agent-server/src/git-lock-cancellation.test.ts',
     'packages/shared/src/agent/__tests__/pi-retry-sdk-integration.test.ts',
+    'packages/shared/src/config/__tests__/llm-connections.test.ts',
   ]) run('bun', ['test', './' + file], scratch);
   report(`Pi SDK ${target} passed frozen install, installed patch checks, focused tests, typecheck and the Pi subprocess portability build.`);
   if (artifact && target !== current) {

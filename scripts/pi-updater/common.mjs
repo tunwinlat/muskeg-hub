@@ -40,6 +40,24 @@ export function pins(manifests) {
 }
 
 const patchPath = (name, version) => `patches/${name.replace('/', '%2F')}@${version}.patch`;
+
+function registeredPiPatches(manifest, version) {
+  const registered = {};
+  for (const [key, path] of Object.entries(manifest.patchedDependencies ?? {})) {
+    if (!isPi(key)) continue;
+    const name = key.slice(0, key.lastIndexOf('@'));
+    requireThat(sdk.includes(name) && key === `${name}@${version}` && path === patchPath(name, version),
+      `Review the unexpected Pi patch registration ${key} (${path})`);
+    registered[name] = path;
+  }
+  for (const name of sdk) {
+    // The Pi AI auth fix was introduced with the 1.11.0 upgrade.
+    if (name === sdk[0] && compare(version, '1.11.0') < 0) continue;
+    requireThat(Object.hasOwn(registered, name), `Review the missing required Pi patch for ${name}@${version}`);
+  }
+  return registered;
+}
+
 export function changes(manifests, from, to) {
   const changed = {};
   const patches = {};
@@ -51,13 +69,12 @@ export function changes(manifests, from, to) {
       }
     }
     if (path === 'package.json') {
-      for (const name of sdk.slice(1)) {
-        const oldPath = patchPath(name, from);
+      for (const [name, oldPath] of Object.entries(registeredPiPatches(manifest, from))) {
         const newPath = patchPath(name, to);
-        requireThat(copy.patchedDependencies?.[`${name}@${from}`] === oldPath,
-          `Review the missing or relocated Pi patch for ${name}`);
-        delete copy.patchedDependencies[`${name}@${from}`];
-        copy.patchedDependencies[`${name}@${to}`] = newPath;
+        if (oldPath !== newPath) {
+          delete copy.patchedDependencies[`${name}@${from}`];
+          copy.patchedDependencies[`${name}@${to}`] = newPath;
+        }
         patches[oldPath] = { name, newPath };
       }
     }
@@ -98,7 +115,9 @@ export function checkLock(lock, manifests, version, metadata = {}) {
       }
     }
   }
-  requireThat(isDeepStrictEqual(lock.patchedDependencies, manifests['package.json'].patchedDependencies),
+  const root = manifests['package.json'];
+  registeredPiPatches(root, version);
+  requireThat(isDeepStrictEqual(lock.patchedDependencies, root.patchedDependencies),
     'Lock patch entries differ from the root manifest');
 }
 
