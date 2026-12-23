@@ -4,7 +4,12 @@ This file accumulates release notes for the next unreleased version. PRs that ad
 
 ## Features
 
+- Choose **Refresh Models** in AI settings to update a Pi connection’s model choices on desktop or in the Web UI. Your saved tiers and default model stay in place.
+
 ## Improvements
+
+- Direct Anthropic and OpenAI API key connections now refresh model availability automatically. Pi can use new Anthropic models when the provider supplies compatible capabilities. OpenAI choices are limited to models supported by the bundled SDK. If discovery fails, Pi can use cached or bundled choices.
+- Updated the bundled Pi SDK from 1.9.0 to 1.11.0.
 
 ## Bug Fixes
 
