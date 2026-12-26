@@ -11,6 +11,7 @@ import { createReceipt } from './native-receipt.mjs'
 const env = process.env
 const baselineRevision = '7bbc34f80982bb229d19999e0d60781e3a39a282'
 const integratedRevision = '0424f2111230a6ea6f596ed23398544ae3102269'
+const attachmentRevision = 'a364e6264eeef63d2260a0b92b1fdbb3518bda39'
 const names = ['NATIVE_QA_APP_EXE', 'NATIVE_QA_PRODUCT_DIR', 'NATIVE_QA_EVIDENCE_DIR', 'NATIVE_QA_TOPOLOGY', 'NATIVE_QA_PRODUCT_SHA', 'NATIVE_QA_ARTIFACT_SHA256']
 for (const name of names) if (!env[name]) throw new Error(`Missing ${name}`)
 const expectedTopology = process.platform === 'win32' ? 'embedded-local-windows' : process.platform === 'darwin' ? 'embedded-local-macos' : null
@@ -27,7 +28,15 @@ const project = join(root, 'project')
 for (const dir of [workspaceDir, profile, project]) mkdirSync(dir, { recursive: true })
 const workspace = { id: 'native-fixture', slug: 'native-fixture', name: 'Native Fixture', rootPath: workspaceDir, createdAt: Date.now(), updatedAt: Date.now() }
 writeFileSync(join(workspaceDir, 'config.json'), JSON.stringify(workspace))
-writeFileSync(join(configDir, 'config.json'), JSON.stringify({ workspaces: [workspace], activeWorkspaceId: workspace.id, activeSessionId: null, llmConnections: [] }))
+const workspaces = [workspace]
+if (env.NATIVE_QA_PRODUCT_SHA === attachmentRevision) {
+  const otherDir = join(configDir, 'workspaces', 'native-fixture-second')
+  mkdirSync(otherDir, { recursive: true })
+  const other = { id: 'native-fixture-second', slug: 'native-fixture-second', name: 'Native Fixture Second', rootPath: otherDir, createdAt: Date.now(), updatedAt: Date.now() }
+  writeFileSync(join(otherDir, 'config.json'), JSON.stringify(other))
+  workspaces.push(other)
+}
+writeFileSync(join(configDir, 'config.json'), JSON.stringify({ workspaces, activeWorkspaceId: workspace.id, activeSessionId: null, llmConnections: [] }))
 
 const listener = createServer()
 listener.listen(0, '127.0.0.1')
@@ -50,7 +59,8 @@ try {
   // Status is read first; login is never called unless the same provider reported
   // unsupported. This prevents starting vendor authorization on a newer artifact.
   const base = env.NATIVE_QA_PRODUCT_SHA === baselineRevision
-  const integrated = env.NATIVE_QA_PRODUCT_SHA === integratedRevision
+  const attachedContract = env.NATIVE_QA_PRODUCT_SHA === attachmentRevision
+  const integrated = env.NATIVE_QA_PRODUCT_SHA === integratedRevision || attachedContract
   const onboarding = `(async () => {
     const visible = e => !!e && e.getClientRects().length > 0;
     const button = label => [...document.querySelectorAll('button')].find(e => visible(e) && e.textContent.trim() === label);
@@ -62,7 +72,7 @@ try {
       const transport = await window.electronAPI.getTransportConnectionState();
       const shell = visible(switcher) && switcher.textContent.includes('Native Fixture');
       const attached = transport.status === 'connected' && transport.mode === 'local' && transport.nativeSetupWorkspaceId === 'native-fixture' && !!transport.nativeSetupAttachment;
-      if (shell && (!${integrated} || attached)) return { ready: true, started, skipped, shell, attached };
+      if (shell && (!${attachedContract} || attached)) return { ready: true, started, skipped, shell, attached };
       await new Promise(r => setTimeout(r, 250));
     }
     const switcher = [...document.querySelectorAll('[data-workspace-switcher="topbar"], [aria-label="Select Workspace"]')].find(visible);
@@ -78,25 +88,28 @@ try {
     const transport = await a.getTransportConnectionState(); const workspaces = await a.getWorkspaces();
     const fixture = workspaces.some(w => w.id === 'native-fixture' && !w.remoteServer);
     const capability = a.isChannelAvailable('nativeAgent:setup'); const statuses = {};
-    if (transport.mode === 'local' && transport.status === 'connected' && fixture && capability && (${base} || ${integrated})) {
+    const attached = transport.nativeSetupWorkspaceId === 'native-fixture' && !!transport.nativeSetupAttachment;
+    if (transport.mode === 'local' && transport.status === 'connected' && fixture && capability && (!${attachedContract} || attached) && (${base} || ${integrated})) {
       for (const provider of ['muse','antigravity']) {
-        const status = await a.setupNativeAgent(provider, 'status');
+        const setup = (action) => ${attachedContract} ? a.setupNativeAgent(provider, action, transport.nativeSetupAttachment) : a.setupNativeAgent(provider, action);
+        const status = await setup('status');
         const narrow = result => ({ state: result?.state ?? null, runtime: result?.runtime ? { kind: result.runtime.kind, blockedReason: result.runtime.blockedReason ?? null, canInstall: result.runtime.canInstall, canUpdate: result.runtime.canUpdate, operation: result.runtime.operation?.phase ?? null } : null });
         statuses[provider] = { status: narrow(status) };
-        if (status?.state === 'unsupported') statuses[provider].login = narrow(await a.setupNativeAgent(provider, 'login'));
+        if (status?.state === 'unsupported') statuses[provider].login = narrow(await setup('login'));
         if (${integrated}) {
-          statuses[provider].management = narrow(await a.setupNativeAgent(provider, 'operationStatus'));
-          statuses[provider].cancel = narrow(await a.setupNativeAgent(provider, 'cancelOperation'));
-          try { await a.setupNativeAgent(provider, 'not-an-action'); statuses[provider].invalidRejected = false } catch { statuses[provider].invalidRejected = true }
+          statuses[provider].management = narrow(await setup('operationStatus'));
+          statuses[provider].cancel = narrow(await setup('cancelOperation'));
+          try { await setup('not-an-action'); statuses[provider].invalidRejected = false } catch { statuses[provider].invalidRejected = true }
         }
       }
     }
-    return { mode: transport.mode, status: transport.status, fixture, capability, statuses };
+    return { mode: transport.mode, status: transport.status, fixture, capability, attached, statuses };
   })()`
   const raw = execFileSync(process.execPath, [cdp, String(port), 'eval', expression], { encoding: 'utf8', timeout: 120000 })
   const data = JSON.parse(raw.trim())
   record('local-topology', data.mode === 'local' && data.status === 'connected' && data.fixture, 'Local connected transport and fixture workspace observed through preload', 'Local connected transport or fixture workspace not observed')
   record('setup-capability', data.capability === true, 'Settings setup channel is advertised through preload', 'Settings setup channel unavailable')
+  if (attachedContract) record('setup-workspace-attachment', data.attached === true, 'Local setup attachment names the fixture workspace', 'Fixture workspace setup attachment unavailable')
   for (const provider of ['muse', 'antigravity']) for (const action of ['status', 'login']) {
     const id = `${provider}-${action}-refusal`
     if (!base && !integrated) { receipt.record(id, 'not-run', 'Product revision is outside the verified probe contract'); failed = true; continue }
@@ -144,6 +157,30 @@ try {
     const result = JSON.parse(execFileSync(process.execPath, [cdp, String(port), 'eval', ui], { encoding: 'utf8', timeout: 90000 }).trim())
     diagnostics.push({ phase: provider === 'Meta Muse Code' ? 'settings-muse' : 'settings-antigravity', ...result })
     record(`settings-${provider === 'Meta Muse Code' ? 'muse' : 'antigravity'}-gated-ui`, result.stage === 'dialog' && result.local && result.unsupported && !result.signIn && !result.install, 'Settings dialog names local host and presents the unsupported remote option without install or login', `Settings dialog did not show the expected gated controls (${result.stage})`)
+  }
+  if (attachedContract) {
+    const switching = `(async () => {
+      const a = window.electronAPI;
+      const initial = await a.getTransportConnectionState();
+      const wait = async f => { for (let i = 0; i < 120; i++) { const value = await f(); if (value) return value; await new Promise(r => setTimeout(r, 250)); } return null };
+      const switcher = [...document.querySelectorAll('[data-workspace-switcher="topbar"], [aria-label="Select Workspace"]')].find(e => e.getClientRects().length > 0);
+      if (!switcher || !initial.nativeSetupAttachment || initial.nativeSetupWorkspaceId !== 'native-fixture') return { stage: 'initial-attachment-missing' };
+      switcher.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerType: 'mouse' }));
+      const item = await wait(() => [...document.querySelectorAll('[role=menuitem]')].find(e => e.textContent.includes('Native Fixture Second')));
+      if (!item) return { stage: 'workspace-menu-missing' };
+      item.click();
+      const second = await wait(async () => { const state = await a.getTransportConnectionState(); return state.status === 'connected' && state.nativeSetupWorkspaceId === 'native-fixture-second' && state.nativeSetupAttachment && state.nativeSetupAttachment !== initial.nativeSetupAttachment ? state : null });
+      if (!second) return { stage: 'second-attachment-missing' };
+      const stale = async fn => { try { await fn(); return false } catch (e) { return e?.code === 'STALE_WORKSPACE_ATTACHMENT' } };
+      const staleStatus = await stale(() => a.setupNativeAgent('muse', 'status', initial.nativeSetupAttachment));
+      const staleCancel = await stale(() => a.setupNativeAgent('muse', 'cancel', initial.nativeSetupAttachment));
+      const staleSave = await stale(() => a.saveNativeAgentConnection({ slug: 'fixture', name: 'Fixture', providerType: 'muse', authType: 'none', models: [], createdAt: 1 }, initial.nativeSetupAttachment));
+      const current = await a.setupNativeAgent('muse', 'status', second.nativeSetupAttachment);
+      return { stage: 'switched', staleStatus, staleCancel, staleSave, currentUnsupported: current?.state === 'unsupported' };
+    })()`
+    const result = JSON.parse(execFileSync(process.execPath, [cdp, String(port), 'eval', switching], { encoding: 'utf8', timeout: 90000 }).trim())
+    diagnostics.push({ phase: 'workspace-switch', ...result })
+    record('workspace-switch-attachment', result.stage === 'switched' && result.staleStatus && result.staleCancel && result.staleSave && result.currentUnsupported, 'Workspace switch rotates the attachment; stale status, cancel and save are refused and current status reaches the new local workspace', `Workspace attachment check failed (${result.stage})`)
   }
 } catch {
   receipt.record('probe-completion', 'fail', 'Startup, local IPC or probe execution failed; inspect runner diagnostics locally')
