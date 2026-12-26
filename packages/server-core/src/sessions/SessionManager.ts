@@ -8234,6 +8234,9 @@ export class SessionManager implements ISessionManager {
      */
     rpcContext?: { callerClientId?: string; authorizeAdmission?: () => void; authorizeDispatch?: () => void },
   ): Promise<void> {
+    if (options?.delivery !== undefined && options.delivery !== 'queue' && options.delivery !== 'steer') {
+      throw new Error('Invalid message delivery preference')
+    }
     // A chat that is being replaced as its project's orchestrator takes no new turn (a message from the
     // app, a messaging channel or another session): it could start a delegation the switch would miss
     if (this.replacingOrchestrators.has(sessionId)) {
@@ -8528,9 +8531,11 @@ export class SessionManager implements ISessionManager {
       // it corrects the running work and should be steered in (steerQueuedIfDecided). Recording
       // first keeps send order and leaves the queue the single source of truth.
       const reportsAhead = managed.messageQueue.some(entry => entry.reportQueuedAt !== undefined)
-      const decideDelivery = !reportsAhead && canSteerTextPayload(attachments, storedAttachments, options)
+      const decideDelivery = options?.delivery === undefined && !reportsAhead && canSteerTextPayload(attachments, storedAttachments, options)
         && this.decisionFeatureActive('midTurnMessages')
-      const behavior = decideDelivery ? 'queue' : configured
+      // Until providers can distinguish rejected steers from ambiguous post-dispatch failures,
+      // both explicit preferences use the non-interrupting queue. Legacy sends are unchanged.
+      const behavior = options?.delivery !== undefined || decideDelivery ? 'queue' : configured
 
       // Create user message for UI
       const userMessage: Message = {

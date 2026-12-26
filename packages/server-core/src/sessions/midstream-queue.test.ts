@@ -165,6 +165,24 @@ describe('mid-stream queue runtime invariants', () => {
     expect(replay.mock.calls[0]!.slice(1, 7)).toEqual([managed.id, 'inspect image', attachments, storedAttachments, options, managed.messages[0]!.id])
   })
 
+  it('queues explicit delivery preferences without interrupting or consulting the decision model', async () => {
+    spyOn(backendFactory, 'resolveSessionConnection').mockReturnValue({ providerType: 'pi', midStreamBehavior: 'steer' } as any)
+    const managed = buildSession('explicit-delivery')
+    managed.isProcessing = true
+    const redirect = mock(() => true)
+    managed.agent = { redirect, canSteerNow: () => true } as any
+    ;(sm as any).decisionFeatureActive = () => true
+    ;(sm as any).persistSession = () => {}
+    ;(sm as any).flushSession = async () => {}
+    for (const delivery of ['queue', 'steer'] as const) {
+      expect(await sm.admitMessage(managed.id, delivery, undefined, undefined, { delivery })).toMatchObject({ outcome: 'queued' })
+    }
+    expect(redirect).not.toHaveBeenCalled()
+    expect(managed.messageQueue.map(entry => entry.message)).toEqual(['queue', 'steer'])
+    expect(managed.wasInterrupted).not.toBe(true)
+    await expect(sm.sendMessage(managed.id, 'invalid', undefined, undefined, { delivery: 'bad' } as any)).rejects.toThrow('Invalid message delivery preference')
+  })
+
   it('marks Accept & Compact ready only after a manual compaction success and preserves the fresh snapshot', async () => {
     const managed = buildSession('manual-compact-ready')
     managed.isProcessing = true

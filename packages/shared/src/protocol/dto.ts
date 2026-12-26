@@ -531,6 +531,8 @@ export type SessionEvent =
   | { type: 'working_directory_error'; sessionId: string; error: string }
 
 export interface SendMessageOptions {
+  /** Delivery preference during an active turn. Explicit steer currently falls back to queue. */
+  delivery?: 'queue' | 'steer'
   /** Limit this send to public sessions, even if the connection has unlocked Private. */
   publicSessionOnly?: boolean
   skillSlugs?: string[]
