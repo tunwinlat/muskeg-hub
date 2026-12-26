@@ -39,7 +39,7 @@ export const SESSION_PERSISTENT_FIELDS = [
   // Config
   'enabledSourceSlugs', 'permissionMode', 'previousPermissionMode', 'workingDirectory',
   // Model/Connection
-  'model', 'llmConnection', 'connectionLocked', 'thinkingLevel',
+  'model', 'llmConnection', 'nativeProvider', 'connectionLocked', 'thinkingLevel',
   // Media models picked in the chat's media picker, per role
   'mediaSelection',
   // In the workspace's Private list
@@ -184,6 +184,8 @@ export interface SessionConfig {
   model?: string;
   /** LLM connection slug for this session (locked after first message) */
   llmConnection?: string;
+  /** Host provider selected for this chat, even before a provider session ID exists. */
+  nativeProvider?: 'antigravity' | 'muse';
   /** Whether the connection is locked (cannot be changed after first agent creation) */
   connectionLocked?: boolean;
   /** Thinking level for this session ('off', 'think', 'max') */
@@ -359,6 +361,7 @@ export interface SessionHeader {
   model?: string;
   /** LLM connection slug for this session (locked after first message) */
   llmConnection?: string;
+  nativeProvider?: 'antigravity' | 'muse';
   /** Whether the connection is locked (cannot be changed after first agent creation) */
   connectionLocked?: boolean;
   /** Thinking level for this session ('off', 'think', 'max') */
@@ -505,6 +508,7 @@ export interface SessionMetadata {
   model?: string;
   /** LLM connection slug for this session (locked after first message) */
   llmConnection?: string;
+  nativeProvider?: 'antigravity' | 'muse';
   /** Whether the connection is locked (cannot be changed after first agent creation) */
   connectionLocked?: boolean;
   /** Thinking level for this session ('off', 'think', 'max') */

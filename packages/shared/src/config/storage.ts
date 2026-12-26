@@ -1876,6 +1876,7 @@ function backfillAllConnectionModels(config: StoredConfig): boolean {
   if (!config.llmConnections) return false;
   let changed = false;
   for (const connection of config.llmConnections) {
+    if (connection.providerType === 'antigravity' || connection.providerType === 'muse') continue;
     if (connection.providerType === 'codex') {
       if (normalizeNativeCodexModels(connection)) changed = true;
       continue;
@@ -2926,6 +2927,8 @@ export function addLlmConnection(connection: LlmConnection): boolean {
 
   // Add connection with timestamp
   const next = { ...connection, createdAt: connection.createdAt || Date.now() };
+  if ((next.providerType === 'antigravity' || next.providerType === 'muse') &&
+    (next.authType !== 'none' || next.baseUrl !== undefined || next.customEndpoint !== undefined || next.piAuthProvider !== undefined)) return false;
   if (next.providerType === 'codex') {
     if (getNativeCodexConnectionError(next)) return false;
     normalizeNativeCodexModels(next);
@@ -2961,7 +2964,7 @@ export function updateLlmConnection(slug: string, updates: Partial<Omit<LlmConne
   const existing = connections[index]!;
   // A native connection is always a new slug, never a conversion of a Pi/Claude connection.
   if (updates.providerType !== undefined && updates.providerType !== existing.providerType
-    && (updates.providerType === 'codex' || existing.providerType === 'codex')) return false;
+    && (['codex', 'antigravity', 'muse'].includes(updates.providerType) || ['codex', 'antigravity', 'muse'].includes(existing.providerType))) return false;
   const toModelIds = (models?: Array<{ id: string } | string>): string[] =>
     (models ?? []).map(m => typeof m === 'string' ? m : m.id);
 
@@ -3004,6 +3007,8 @@ export function updateLlmConnection(slug: string, updates: Partial<Omit<LlmConne
   };
 
   const updated = connections[index]!;
+  if ((updated.providerType === 'antigravity' || updated.providerType === 'muse') &&
+    (updated.authType !== 'none' || updated.baseUrl !== undefined || updated.customEndpoint !== undefined || updated.piAuthProvider !== undefined)) return false;
   if (updated.providerType === 'codex') {
     if (getNativeCodexConnectionError(updated)) return false;
     normalizeNativeCodexModels(updated);

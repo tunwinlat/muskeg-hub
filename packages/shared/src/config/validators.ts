@@ -75,7 +75,7 @@ const WorkspaceSchema = z.object({
 // --- LLM Connection schema for config validation ---
 
 const LlmProviderTypeSchema = z.enum([
-  'anthropic', 'openai', 'openai_compat', 'pi', 'pi_compat', 'copilot', 'codex',
+  'anthropic', 'openai', 'openai_compat', 'pi', 'pi_compat', 'copilot', 'codex', 'antigravity', 'muse',
   // Legacy values kept for config parsing tolerance (migrated at runtime):
   'anthropic_compat', 'bedrock', 'vertex',
 ]);
@@ -125,6 +125,12 @@ const LlmConnectionSchema = z.object({
   createdAt: z.number(),
   // Allow additional legacy fields (codexPath, awsRegion, gcpProjectId, etc.)
 }).passthrough().superRefine((connection, ctx) => {
+  if (connection.providerType === 'antigravity' || connection.providerType === 'muse') {
+    if (connection.authType !== 'none' || connection.baseUrl !== undefined || connection.customEndpoint !== undefined || connection.piAuthProvider !== undefined) {
+      ctx.addIssue({ code: 'custom', message: 'Native agents require their host-managed account without a custom endpoint.' });
+    }
+    return;
+  }
   if (connection.providerType !== 'codex') return;
   const error = getNativeCodexConnectionError(connection);
   if (error) ctx.addIssue({ code: 'custom', message: error });

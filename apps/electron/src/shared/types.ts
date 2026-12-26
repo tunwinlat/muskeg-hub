@@ -533,6 +533,10 @@ export interface ElectronAPI {
   // Native Codex (ChatGPT sign-in for the bundled Codex runtime)
   startCodexOAuth(): Promise<{ success: boolean; error?: string; connectionSlug?: string }>
   cancelCodexOAuth(): Promise<{ success: boolean }>
+  setupNativeAgent(
+    provider: import('@craft-agent/shared/agent/native').NativeProvider,
+    action: 'status' | 'login' | 'poll' | 'cancel',
+  ): Promise<import('@craft-agent/shared/agent/native').NativeStatus>
   logoutCodex(): Promise<{ success: boolean; error?: string }>
   onCodexDeviceCode(callback: (data: { userCode: string; verificationUri: string }) => void): () => void
 

@@ -142,7 +142,8 @@ export class WindowManager {
     }
 
     void shell.openExternal(url).catch((error) => {
-      windowLog.warn(`[url-safety] Failed to open external URL from ${context}: ${error instanceof Error ? error.message : String(error)}`)
+      // Browser-launch errors can contain the full verification URL.
+      windowLog.warn(`[url-safety] Failed to open external URL from ${context}: ${error instanceof Error ? error.name : 'Unknown error'}`)
     })
   }
 

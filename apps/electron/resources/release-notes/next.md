@@ -6,6 +6,8 @@ This file accumulates release notes for the next unreleased version. PRs that ad
 
 - **Linked projects** — Connect projects in the same workspace so their orchestrators can coordinate work across repositories. Link or unlink from either project while both orchestrators are idle. Switching providers keeps the links intact.
 
+- **Antigravity and Muse Code preview** — Connect an installed CLI from desktop or Web UI on a trusted Linux workspace host with Bubblewrap. Choose a model and use Execute mode in a standard chat. Private sessions are unavailable.
+
 ## Improvements
 
 - **Queued prompt delivery** — Queued prompts run in order after the active turn finishes. Pressing Stop returns pending prompts to the composer and keeps them out of the queue after a restart. — `f70cf6ff3`

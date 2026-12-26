@@ -1,0 +1,29 @@
+# Antigravity and Muse Code preview
+
+Use a trusted, single-user Linux workspace host. Desktop and Web UI run the provider on the workspace host. A Windows client can connect to a Linux workspace. Local Windows and macOS hosts cannot run these agents yet.
+
+## Before connecting
+
+- Install the vendor CLI yourself under `~/.local/bin`, `/usr/local/bin` or `/usr/bin`. Use the account that runs the Hub server. Hub does not download or update these programs.
+- The host needs `/usr/bin/bwrap` and working unprivileged user namespaces. Select a dedicated project directory outside the Hub profile. Use Execute mode in an ordinary chat. Private sessions are blocked. Leave attachments and team or project tools on a supported provider.
+- The vendor account belongs to the OS user. Other workspaces and clients of this server may use the same login. Keep the host, installed CLI, vendor configuration, plugins and workspace trusted. Use a separate OS account for a separate identity.
+- Vendor sessions and files can persist outside Hub. Review the vendor’s retention settings before sharing prompts or files.
+
+## Connect
+
+Open **Settings → AI** and choose the provider. Check the host before starting login.
+
+- [Google Antigravity](https://antigravity.google/docs/ide/extensions/acp/) needs `agy acp` with ACP v1. Use the Google browser flow on the host when offered. On a headless host run `agy acp --login` in a terminal there, then check again.
+- [Meta Muse Code](https://dev.meta.ai/docs/muse-code) needs `muse serve` with the experimental [account API](https://meta-models.github.io/muse-code-sdk/next/generated/msp/methods/account-loginstart/). Follow the verification link and enter the short-lived code only on the provider’s website. If prompted, use `muse login` on the host and check again. A version without account status or model discovery cannot confirm readiness.
+
+Select a model returned by the provider and save. Setup does not submit a billable chat prompt. A provider can still deny access to a particular model. Removing the connection stops Hub’s active provider operations. Use the vendor’s own account controls to sign out of the CLI itself.
+
+## Scope of protection
+
+Setup uses the installed CLI in a temporary working directory. An agent turn runs in a fresh Linux mount and process namespace with access to the selected project, system runtime files, the vendor profile and the network. The profile can contain credentials and hooks. Treat native tool execution as trusted code with those privileges. Network access and the shared vendor profile make this unsuitable for multiple tenants. Do not expose the host to untrusted users.
+
+Hub only offers one-time approvals for recognized requests. Antigravity can request a relative single-file read or edit. Muse can request a relative single-file read. Unknown requests and persistent permission grants are refused. A vendor can still run its built-in tools within the mounted directories under its own rules.
+
+## Acceptance checks
+
+Use a disposable OS profile. Verify missing runtime, failed sign-in, cancellation, unsupported host, model discovery, one streamed response, one denied tool request, session recovery after restart and disconnect during a turn. Confirm changes of provider preserve project links and cannot reuse another vendor’s session. Run real provider prompts only with an authorized account and budget. Verify provider-side revocation and journal retention before considering Private support.

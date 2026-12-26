@@ -1,0 +1,113 @@
+import type { AgentEvent } from '@craft-agent/core/types';
+import type { FileAttachment } from '../../utils/files.ts';
+import type { LLMQueryRequest, LLMQueryResult } from '../llm-tool.ts';
+import type { PermissionMode } from '../mode-manager.ts';
+import { BaseAgent } from '../base-agent.ts';
+import { EventQueue } from './event-queue.ts';
+import type { AbortReason, BackendConfig } from './types.ts';
+import { nativeTurn } from './native/service.ts';
+import type { NativeProvider } from './native/types.ts';
+
+/** Host-managed provider. IDs are namespaced because the session header is shared by backends. */
+export class NativeAgent extends BaseAgent {
+  protected backendName: string;
+  private controller: AbortController | null = null;
+  private nativeSessionId?: string;
+  private closed = false;
+  private pending = new Map<string, (allowed: boolean) => void>();
+
+  constructor(config: BackendConfig, private readonly nativeProvider: NativeProvider, private readonly turn = nativeTurn) {
+    super(config, '');
+    this.backendName = nativeProvider;
+    this._supportsBranching = false;
+    const stored = config.session?.sdkSessionId;
+    const prefix = `${nativeProvider}:`;
+    if (stored?.startsWith(prefix)) this.nativeSessionId = stored.slice(prefix.length) || undefined;
+  }
+
+  protected async *chatImpl(message: string, attachments?: FileAttachment[]): AsyncGenerator<AgentEvent> {
+    if (this.closed || this.controller || this.getPermissionMode() !== 'allow-all' || attachments?.length) {
+      yield { type: 'error', message: 'Native agent requires Execute mode and does not support attachments.' };
+      yield { type: 'complete' };
+      return;
+    }
+    const controller = new AbortController();
+    this.controller = controller;
+    const queue = new EventQueue();
+    const launch = async () => {
+      const privateFolders = await this.config.getPrivateToolFolders?.();
+      controller.signal.throwIfAborted();
+      return this.turn(this.nativeProvider, {
+        privateFolders,
+        cwd: this.workingDirectory, model: this._model, prompt: message,
+        sessionId: this.nativeSessionId, signal: controller.signal, permissionMode: 'allow-all',
+        approve: async (tool, input) => {
+          const prompt = this.onPermissionRequest;
+          if (!prompt || controller.signal.aborted || this.pending.size > 0 || !tool || !Object.keys(input).length) return false;
+          const details = JSON.stringify(input);
+          if (details.length > 4096) return false;
+          const requestId = crypto.randomUUID();
+          return new Promise<boolean>(resolve => {
+            const deny = () => finish(false);
+            const finish = (allowed: boolean) => {
+              this.pending.delete(requestId);
+              controller.signal.removeEventListener('abort', deny);
+              resolve(allowed && !controller.signal.aborted && this.getPermissionMode() === 'allow-all');
+            };
+            controller.signal.addEventListener('abort', deny, { once: true });
+            this.pending.set(requestId, finish);
+            try {
+              prompt({ requestId, toolName: tool, description: details, canRemember: false });
+            } catch { deny(); }
+          });
+        },
+        onSession: id => {
+          if (!id || controller.signal.aborted) return;
+          this.nativeSessionId = id;
+          this.config.onSdkSessionIdUpdate?.(`${this.nativeProvider}:${id}`);
+        },
+        onEvent: event => { if (!controller.signal.aborted) queue.enqueue(event); },
+      });
+    };
+    void launch().catch(() => {
+      if (!controller.signal.aborted) queue.enqueue({ type: 'error', message: 'Native agent failed. Check host setup and sign-in.' });
+    }).finally(() => {
+      queue.enqueue({ type: 'complete' });
+      queue.complete();
+    });
+    try { yield* queue.drain(); } finally { controller.abort(); this.controller = null; }
+  }
+
+  setPermissionMode(mode: PermissionMode): void {
+    if (mode !== 'allow-all') this.controller?.abort();
+    super.setPermissionMode(mode);
+  }
+  cyclePermissionMode(): PermissionMode {
+    this.controller?.abort();
+    return super.cyclePermissionMode();
+  }
+  async abort(): Promise<void> { this.controller?.abort(); }
+  forceAbort(_reason: AbortReason): void { this.controller?.abort(); }
+  isProcessing(): boolean { return this.controller !== null; }
+  override setSessionId(id: string | null): void {
+    this.controller?.abort();
+    const prefix = this.nativeProvider + ':';
+    this.nativeSessionId = id?.startsWith(prefix) ? id.slice(prefix.length) || undefined : undefined;
+  }
+  override clearHistory(): void {
+    this.setSessionId(null);
+    this.config.onSdkSessionIdCleared?.();
+    super.clearHistory();
+  }
+  override setWorkspace(workspace: BackendConfig['workspace']): void {
+    this.setSessionId(null);
+    super.setWorkspace(workspace);
+  }
+  override getSessionId(): string | null { return this.nativeSessionId ? `${this.nativeProvider}:${this.nativeSessionId}` : null; }
+  respondToPermission(requestId: string, allowed: boolean, alwaysAllow = false): void {
+    this.pending.get(requestId)?.(allowed && !alwaysAllow);
+  }
+  async runMiniCompletion(): Promise<null> { return null; }
+  async queryLlm(_request: LLMQueryRequest): Promise<LLMQueryResult> { throw new Error('Native agent does not support utility queries'); }
+  destroy(): void { this.closed = true; this.controller?.abort(); super.destroy(); }
+}

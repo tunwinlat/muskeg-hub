@@ -1,4 +1,5 @@
 import { bindRecoveryCandidate } from './sdk-recovery-binding'
+import { nativeWorkingDirectory } from './native-working-directory'
 import type { EventSink, RpcServer } from '@craft-agent/server-core/transport'
 import type { PrivateSessionRef } from './private-access'
 import { isPrivateSession, CodedError } from '@craft-agent/shared/protocol'
@@ -20,6 +21,7 @@ import {
   resolveSessionConnection,
   createBackendFromConnection,
   resolveBackendContext,
+  resolveModelForProvider,
   createBackendFromResolvedContext,
   cleanupSourceRuntimeArtifacts,
   providerTypeToAgentProvider,
@@ -891,6 +893,7 @@ export interface ManagedSession {
   llmConnection?: string
   // Whether the connection is locked (cannot be changed after first agent creation)
   connectionLocked?: boolean
+  nativeProvider?: 'antigravity' | 'muse'
   // Thinking level for this session ('off', 'think', 'max')
   thinkingLevel?: ThinkingLevel
   // Media models picked in the chat's media picker, per role (always used for that role)
@@ -1293,15 +1296,20 @@ export function createManagedSession(
   return managed
 }
 
-/**
- * Resolve supportsBranching for a managed session.
- * Prefers the live agent instance; falls back to true for all backends.
- */
+function boundNativeProvider(managed: Pick<ManagedSession, 'nativeProvider' | 'sdkSessionId'>): ManagedSession['nativeProvider'] {
+  if (managed.sdkSessionId?.startsWith('antigravity:')) return 'antigravity'
+  if (managed.sdkSessionId?.startsWith('muse:')) return 'muse'
+  return managed.nativeProvider
+}
+
+/** Resolve branching support without loading connection settings for every cold session. */
 function resolveSupportsBranching(managed: ManagedSession): boolean {
   // If agent is live, use its instance property (authoritative)
   if (managed.agent) {
     return managed.agent.supportsBranching
   }
+
+  if (boundNativeProvider(managed)) return false
 
   return true // default: branching enabled for all backends (Codex forks its thread)
 }
@@ -1327,7 +1335,7 @@ function sameBoundPr(
  * Uses pickSessionFields() for persistent fields so new fields propagate automatically.
  */
 function managedToSession(m: ManagedSession, overrides?: Partial<Session>): Session {
-  const { recoveredFrom: _recoveredFrom, ...visibleFields } = pickSessionFields(m)
+  const { recoveredFrom: _recoveredFrom, nativeProvider: _nativeProvider, ...visibleFields } = pickSessionFields(m)
   return {
     ...visibleFields,
     isRecovered: !!m.recoveredFrom,
@@ -3198,7 +3206,7 @@ export class SessionManager implements ISessionManager {
    * If agent is null (session hasn't sent any messages), skip - fresh build happens on next message.
    */
   private async reloadSessionSources(managed: ManagedSession): Promise<void> {
-    if (!managed.agent) return  // No agent = nothing to update (fresh build on next message)
+    if (!managed.agent || boundNativeProvider(managed)) return
 
     const workspaceRootPath = managed.workspace.rootPath
     sessionLog.info(`Reloading sources for session ${managed.id}`)
@@ -3391,7 +3399,7 @@ export class SessionManager implements ISessionManager {
       if (labelTree) managed.labels = this.canonicalLabels(workspaceRootPath, managed.labels, labelTree)
 
       // Migration: clear orphaned llmConnection references (e.g., after connection was deleted)
-      if (managed.llmConnection) {
+      if (managed.llmConnection && !boundNativeProvider(managed)) {
         const conn = resolveSessionConnection(managed.llmConnection, undefined)
         if (!conn) {
           sessionLog.warn(`Session ${meta.id} has orphaned llmConnection "${managed.llmConnection}", clearing`)
@@ -4598,6 +4606,9 @@ export class SessionManager implements ISessionManager {
         throw new Error(ORCHESTRATOR_BRANCH_ERROR)
       }
 
+      if (boundNativeProvider(sourceManaged ?? sourceSession) || targetProviderType === 'antigravity' || targetProviderType === 'muse') {
+        throw new Error('Native agents do not support branching.')
+      }
       const sourceBackendContext = resolveBackendContext({
         sessionConnectionSlug: sourceManaged?.llmConnection || sourceSession.llmConnection,
         workspaceDefaultConnectionSlug: wsConfig?.defaults?.defaultLlmConnection,
@@ -4605,6 +4616,9 @@ export class SessionManager implements ISessionManager {
       })
       const sourceProviderType = sourceBackendContext.connection?.providerType
         ?? sourceBackendContext.provider
+      if (sourceProviderType === 'antigravity' || sourceProviderType === 'muse') {
+        throw new Error('Native agents do not support branching.')
+      }
       const sourcePiAuthProvider = sourceBackendContext.connection?.piAuthProvider
       if ((sourceProviderType === 'codex') !== (targetProviderType === 'codex')) {
         throw new Error('Branching between Native Codex and another provider is not supported.')
@@ -4746,6 +4760,9 @@ export class SessionManager implements ISessionManager {
     })
     const isPrivate = options?.isPrivate === true || inheritsPrivacy() || validatedBranch?.sourceSession.isPrivate === true
       || (!!options?.taskSlug && isTaskPrivate(workspaceRootPath, options.taskSlug))
+    if (isPrivate && (targetBackendContext.provider === 'antigravity' || targetBackendContext.provider === 'muse')) {
+      throw new Error('Native agents cannot run in Private sessions.')
+    }
     if (isPrivate && !loadWorkspaceConfig(workspaceRootPath)?.privateSessions) {
       throw new Error('Private sessions are not enabled for this workspace. Turn them on in Workspace settings.')
     }
@@ -4869,7 +4886,9 @@ export class SessionManager implements ISessionManager {
         workingDirectory: resolvedWorkingDir,
         model: resolvedModel,
         // A native session must not turn into a Pi/Claude session if the default is changed again.
-        llmConnection: resolvedContext.provider === 'codex' ? resolvedContext.connection?.slug : options?.llmConnection,
+        llmConnection: resolvedContext.provider === 'codex' || resolvedContext.provider === 'antigravity' || resolvedContext.provider === 'muse'
+          ? resolvedContext.connection?.slug : options?.llmConnection,
+        nativeProvider: resolvedContext.provider === 'antigravity' || resolvedContext.provider === 'muse' ? resolvedContext.provider : undefined,
         thinkingLevel: defaultThinkingLevel,
         // Coding mode: branch source → caller → workspace default. Stored only when on, so default sessions stay unchanged.
         codingMode: (validatedBranch ? branchSourceCodingMode : options?.codingMode ?? wsConfig?.defaults?.codingMode) || undefined,
@@ -5114,12 +5133,20 @@ export class SessionManager implements ISessionManager {
 
     if (!managed.agent) return
 
+    this.assertNativeConnectionAvailable(managed)
     const workspaceConfig = loadWorkspaceConfig(managed.workspace.rootPath)
     const backendContext = resolveBackendContext({
       sessionConnectionSlug: managed.llmConnection,
       workspaceDefaultConnectionSlug: workspaceConfig?.defaults?.defaultLlmConnection,
       managedModel: managed.model,
     })
+    if ((backendContext.provider === 'antigravity' || backendContext.provider === 'muse') &&
+      (this.recoveryPrivacyInFlight.has(managed.id) || managed.team || managed.delegation || this.orchestratorProjectOf(managed))) {
+      throw new Error('Native agents are unavailable for this session.')
+    }
+    if (isPrivateSession(managed) && (backendContext.provider === 'antigravity' || backendContext.provider === 'muse')) {
+      throw new Error('Native agents cannot run in Private sessions.')
+    }
     const connection = backendContext.connection
     const sigInput = {
       connection,
@@ -5232,6 +5259,13 @@ export class SessionManager implements ISessionManager {
     }
   }
 
+  private assertNativeConnectionAvailable(managed: ManagedSession): void {
+    const provider = boundNativeProvider(managed)
+    if (provider && (!managed.llmConnection || getLlmConnection(managed.llmConnection)?.providerType !== provider)) {
+      throw new Error('The native agent connection for this session is unavailable.')
+    }
+  }
+
   /**
    * Get or create agent for a session (lazy loading)
    * Creates the appropriate backend agent based on LLM connection.
@@ -5246,6 +5280,7 @@ export class SessionManager implements ISessionManager {
     // Refresh runtime config in-place when the connection has drifted since
     // the agent was created. May null out `managed.agent` if the in-place
     // refresh fails, in which case the create branch below rebuilds it.
+    this.assertNativeConnectionAvailable(managed)
     await this.tryRefreshAgentRuntime(managed, 'send-path refresh')
 
     const workspaceConfig = loadWorkspaceConfig(managed.workspace.rootPath)
@@ -5254,6 +5289,14 @@ export class SessionManager implements ISessionManager {
       workspaceDefaultConnectionSlug: workspaceConfig?.defaults?.defaultLlmConnection,
       managedModel: managed.model,
     })
+    this.assertNativeConnectionAvailable(managed)
+    if ((backendContext.provider === 'antigravity' || backendContext.provider === 'muse') &&
+      (this.recoveryPrivacyInFlight.has(managed.id) || managed.team || managed.delegation || this.orchestratorProjectOf(managed))) {
+      throw new Error('Native agents are unavailable for this session.')
+    }
+    if (isPrivateSession(managed) && (backendContext.provider === 'antigravity' || backendContext.provider === 'muse')) {
+      throw new Error('Native agents cannot run in Private sessions.')
+    }
     const connection = backendContext.connection
     const sigInput = {
       connection,
@@ -5271,6 +5314,7 @@ export class SessionManager implements ISessionManager {
       // This ensures the session always uses the same provider
       if (connection && !managed.connectionLocked) {
         managed.llmConnection = connection.slug
+        if (backendContext.provider === 'antigravity' || backendContext.provider === 'muse') managed.nativeProvider = backendContext.provider
         managed.connectionLocked = true
         sessionLog.info(`Locked session ${managed.id} to connection "${connection.slug}"`)
         this.persistSession(managed)
@@ -5310,8 +5354,9 @@ export class SessionManager implements ISessionManager {
       // ============================================================
 
       const sessionPath = getSessionStoragePath(managed.workspace.rootPath, managed.id)
-      const enabledSlugs = managed.enabledSourceSlugs || []
-      const allSources = loadAllSources(managed.workspace.rootPath)
+      const nativeHost = provider === 'antigravity' || provider === 'muse'
+      const enabledSlugs = nativeHost ? [] : managed.enabledSourceSlugs || []
+      const allSources = nativeHost ? [] : loadAllSources(managed.workspace.rootPath)
       const enabledSources = allSources.filter(s =>
         enabledSlugs.includes(s.config.slug) && isSourceUsable(s)
       )
@@ -5319,16 +5364,17 @@ export class SessionManager implements ISessionManager {
       // Build server configs for enabled sources
       const { mcpServers, apiServers } = await buildServersFromSources(enabledSources, sessionPath, managed.tokenRefreshManager)
 
-      // Create centralized MCP client pool (all backends use it)
-      managed.mcpPool = new McpClientPool({ debug: (msg) => sessionLog.debug(msg), workspaceRootPath: managed.workspace.rootPath, sessionPath })
+      // Host-managed agents run without a Hub source bridge.
+      const pool = nativeHost ? undefined : new McpClientPool({ debug: (msg) => sessionLog.debug(msg), workspaceRootPath: managed.workspace.rootPath, sessionPath })
+      managed.mcpPool = pool
 
       // Backends that run as external subprocesses need an HTTP pool server
       let poolServerUrl: string | undefined
-      if (backendContext.capabilities.needsHttpPoolServer) {
-        managed.poolServer = new McpPoolServer(managed.mcpPool, { debug: (msg) => sessionLog.debug(msg) })
-        managed.mcpPool.onToolsChanged = () => managed.poolServer?.notifyToolsChanged()
+      if (pool && backendContext.capabilities.needsHttpPoolServer) {
+        managed.poolServer = new McpPoolServer(pool, { debug: (msg) => sessionLog.debug(msg) })
+        pool.onToolsChanged = () => managed.poolServer?.notifyToolsChanged()
         poolServerUrl = await managed.poolServer.start()
-        await managed.mcpPool.sync(mcpServers) // Ensure pool has tools before SDK connects
+        await pool.sync(mcpServers) // Ensure pool has tools before SDK connects
       }
 
       // Per-session env overrides
@@ -6849,7 +6895,19 @@ export class SessionManager implements ISessionManager {
         throw new Error(`LLM connection "${connectionSlug}" not found`)
       }
 
+      if ((connection.providerType === 'antigravity' || connection.providerType === 'muse') &&
+        (isPrivateSession(managed) || this.recoveryPrivacyInFlight.has(managed.id) || managed.team || managed.delegation || this.orchestratorProjectOf(managed))) {
+        throw new Error('Native agents are unavailable for this session.')
+      }
+
+      const previousNative = boundNativeProvider(managed)
+      const nativeProvider = connection.providerType === 'antigravity' || connection.providerType === 'muse' ? connection.providerType : undefined
+      const previousModel = managed.model
       managed.llmConnection = connectionSlug
+      managed.nativeProvider = nativeProvider
+      if (nativeProvider || previousNative) {
+        managed.model = resolveModelForProvider(providerTypeToAgentProvider(connection.providerType), undefined, connection) || undefined
+      }
       if (connection.providerType === 'codex' && !managed.model?.startsWith('codex/')) {
         managed.model = connection.defaultModel?.startsWith('codex/') ? connection.defaultModel : NATIVE_CODEX_MODEL_ID
       }
@@ -6865,6 +6923,9 @@ export class SessionManager implements ISessionManager {
         connectionSlug,
         supportsBranching: this.sessionSupportsBranching(managed),
       }, managed.workspace.id)
+      if ((nativeProvider || previousNative) && managed.model !== previousModel) {
+        this.sendEvent({ type: 'session_model_changed', sessionId, model: managed.model ?? null }, managed.workspace.id)
+      }
     })
   }
 
@@ -7389,6 +7450,7 @@ export class SessionManager implements ISessionManager {
     if (!managed) {
       throw new Error(`Session not found: ${sessionId}`)
     }
+    if (sourceSlugs.length && boundNativeProvider(managed)) throw new Error('Native agents do not support workspace sources.')
 
     const workspaceRootPath = managed.workspace.rootPath
     sessionLog.info(`Setting sources for session ${sessionId}:`, sourceSlugs)
@@ -7412,7 +7474,7 @@ export class SessionManager implements ISessionManager {
     this.workers.onUserSetSources(managed, sourceSlugs)
 
     // If agent exists, build and apply servers immediately
-    if (managed.agent) {
+    if (managed.agent && !boundNativeProvider(managed)) {
       const sources = getSourcesBySlugs(workspaceRootPath, sourceSlugs)
       // Pass session path so large API responses can be saved to session folder
       const sessionPath = getSessionStoragePath(workspaceRootPath, sessionId)
@@ -7805,9 +7867,25 @@ export class SessionManager implements ISessionManager {
    * confusing "bash shell runs from a different directory" warning when the user
    * changes the working directory before their first message.
    */
+  private resolveNativeWorkingDirectory(managed: ManagedSession, path: string | undefined): string {
+    const workspaceRoot = managed.workspace.rootPath
+    const workspaceDirectory = loadWorkspaceConfig(workspaceRoot)?.defaults?.workingDirectory
+    const project = managed.projectId ? loadProjectById(workspaceRoot, managed.projectId) : undefined
+    if (managed.projectId && !project) throw new Error('Native agent project is unavailable.')
+    const projectDirectory = project?.config.workingDirectory
+    return nativeWorkingDirectory(path, [workspaceDirectory, projectDirectory])
+  }
+
   updateWorkingDirectory(sessionId: string, path: string): void {
     const managed = this.sessions.get(sessionId)
     if (managed) {
+      const provider = resolveBackendContext({ sessionConnectionSlug: managed.llmConnection,
+        workspaceDefaultConnectionSlug: loadWorkspaceConfig(managed.workspace.rootPath)?.defaults?.defaultLlmConnection,
+        managedModel: managed.model }).provider
+      if (provider === 'antigravity' || provider === 'muse') {
+        if (managed.isProcessing || managed.agent?.isProcessing()) throw new Error('Cannot change a native agent working directory during a turn.')
+        path = this.resolveNativeWorkingDirectory(managed, path)
+      }
       const validation = isValidWorkingDirectory(path)
       if (!validation.valid) {
         sessionLog.warn(`Session ${sessionId}: rejected working directory "${path}" — ${validation.reason}`)
@@ -7864,11 +7942,26 @@ export class SessionManager implements ISessionManager {
     if (managed) {
       // Also update connection if provided and not already locked
       if (connection && !managed.connectionLocked) {
-        managed.llmConnection = connection
+        const target = getLlmConnection(connection)
+        if (model && (target?.providerType === 'antigravity' || target?.providerType === 'muse') &&
+          resolveModelForProvider(target.providerType, model, target) !== model) {
+          throw new Error('Choose a model from the active native agent connection.')
+        }
+        if (managed.llmConnection !== connection && (boundNativeProvider(managed) || target?.providerType === 'antigravity' || target?.providerType === 'muse')) {
+          await this.setSessionConnection(sessionId, connection)
+        } else {
+          managed.llmConnection = connection
+        }
       }
+      this.assertNativeConnectionAvailable(managed)
       const wsConfig = loadWorkspaceConfig(managed.workspace.rootPath)
       const sessionConn = resolveSessionConnection(managed.llmConnection, wsConfig?.defaults?.defaultLlmConnection)
       if (sessionConn?.providerType === 'codex' && !model?.startsWith('codex/')) model = NATIVE_CODEX_MODEL_ID
+      if (sessionConn?.providerType === 'antigravity' || sessionConn?.providerType === 'muse') {
+        const selected = resolveModelForProvider(sessionConn.providerType, model ?? undefined, sessionConn)
+        if (!selected || (model && selected !== model)) throw new Error('Choose a model from the active native agent connection.')
+        model = selected
+      }
       managed.model = model ?? undefined
       // Persist to disk (include connection if it was updated)
       const updates: { model?: string; llmConnection?: string } = { model: model ?? undefined }
@@ -8332,7 +8425,8 @@ export class SessionManager implements ISessionManager {
   private async setUpTurnAgent(managed: ManagedSession, sendSpan: ReturnType<typeof perf.span>): Promise<AgentInstance> {
     const sessionId = managed.id
     const workspaceRootPath = managed.workspace.rootPath
-    const enabledSlugs = managed.enabledSourceSlugs ?? []
+    const nativeHost = !!boundNativeProvider(managed)
+    const enabledSlugs = nativeHost ? [] : managed.enabledSourceSlugs ?? []
     const hasSources = enabledSlugs.length > 0
 
     // Load enabled sources up-front so we can refresh tokens BEFORE getOrCreateAgent
@@ -8360,7 +8454,7 @@ export class SessionManager implements ISessionManager {
     sendSpan.mark('agent.ready')
 
     // Always set all sources for context (even if none are enabled), including built-ins
-    const allSources = loadAllSources(workspaceRootPath)
+    const allSources = boundNativeProvider(managed) ? [] : loadAllSources(workspaceRootPath)
     agent.setAllSources(allSources)
     sendSpan.mark('sources.loaded')
 
@@ -8756,7 +8850,7 @@ export class SessionManager implements ISessionManager {
     // Pre-enable sources required by invoked skills (Issue #249)
     // This eliminates the two-turn penalty where the agent discovers missing sources at runtime.
     // Uses targeted loadSkillBySlug() instead of loadAllSkills() to avoid O(N) filesystem scans.
-    if (options?.skillSlugs?.length) this.preEnableSkillSources(managed, options.skillSlugs)
+    if (options?.skillSlugs?.length && !boundNativeProvider(managed)) this.preEnableSkillSources(managed, options.skillSlugs)
 
     // Decision-model checks for this turn run while the agent is set up below.
     const preTurnDecisions = teamReport ? undefined : this.startPreTurnDecisions(managed, message, options, { activationResend, authRetry: _isAuthRetry, attachments })
@@ -8807,6 +8901,10 @@ export class SessionManager implements ISessionManager {
         workspaceDefaultConnectionSlug: loadWorkspaceConfig(workspaceRootPath)?.defaults?.defaultLlmConnection,
         managedModel: managed.model,
       })
+      const isNativeTurn = messageBackendContext.provider === 'antigravity' || messageBackendContext.provider === 'muse'
+      if (isNativeTurn && (attachments?.length || storedAttachments?.length)) {
+        throw new Error('Native agents do not support attachments.')
+      }
       const modelInputAttachments = filterAttachmentsForModelInput(
         attachments,
         messageBackendContext.connection,
@@ -8848,6 +8946,14 @@ export class SessionManager implements ISessionManager {
         sendSpan.end()
         if (!superseded) this.onProcessingStopped(sessionId, 'interrupted')
         return
+      }
+      this.assertNativeConnectionAvailable(managed)
+      if (isNativeTurn) {
+        if (isPrivateSession(managed) || this.recoveryPrivacyInFlight.has(managed.id) || managed.team || managed.delegation || this.orchestratorProjectOf(managed)) {
+          throw new Error('Native agents are unavailable for this session.')
+        }
+        if (agent.getPermissionMode() !== 'allow-all') throw new Error('Native agents require Execute mode.')
+        agent.updateWorkingDirectory(this.resolveNativeWorkingDirectory(managed, managed.workingDirectory))
       }
       if (suggestionHint) turnContext.push(suggestionHint)
       if (routingHint) turnContext.push(routingHint)
@@ -10645,6 +10751,15 @@ export class SessionManager implements ISessionManager {
     const changed = [...family].filter(session =>
       !!session.isPrivate !== isPrivate || this.pendingPrivateWrites.has(session),
     )
+    if (isPrivate && changed.some(session => {
+      if (boundNativeProvider(session)) return true
+      const provider = resolveBackendContext({
+        sessionConnectionSlug: session.llmConnection,
+        workspaceDefaultConnectionSlug: loadWorkspaceConfig(session.workspace.rootPath)?.defaults?.defaultLlmConnection,
+        managedModel: session.model,
+      }).provider
+      return provider === 'antigravity' || provider === 'muse'
+    })) throw new Error('Native agent sessions cannot be made Private.')
     if (isPrivate && changed.length) {
       const directory = this.projectLinkDirectory(root.workspace.rootPath)
       const inbox = readProjectLinkInbox(directory)
@@ -13771,6 +13886,7 @@ export class SessionManager implements ISessionManager {
     workspace: ManagedSession['workspace'],
     options: { id: string; llmConnection?: string; model?: string; managed?: ManagedSession },
   ): AgentInstance {
+    if (options.managed) this.assertNativeConnectionAvailable(options.managed)
     const workspaceRootPath = workspace.rootPath
     const wsConfig = loadWorkspaceConfig(workspaceRootPath)
     const backendContext = resolveBackendContext({
@@ -14118,6 +14234,7 @@ export class SessionManager implements ISessionManager {
       workingDirectory: header.workingDirectory,
       model: header.model,
       llmConnection: header.llmConnection,
+      nativeProvider: header.nativeProvider,
       connectionLocked: header.connectionLocked,
       thinkingLevel: header.thinkingLevel,
       // Keeps the SDK session (and its pinned prompt/tool profile) when not forked, so the mode travels with it
@@ -14164,6 +14281,7 @@ export class SessionManager implements ISessionManager {
         }
         storedSession.sdkSessionId = undefined
         storedSession.llmConnection = undefined
+        storedSession.nativeProvider = undefined
         storedSession.connectionLocked = false
       }
       // Clear thinking level so the session inherits the workspace default
@@ -14185,7 +14303,7 @@ export class SessionManager implements ISessionManager {
     }
 
     // Check LLM connection compatibility for move mode (fork already cleared above)
-    if (mode === 'move' && storedSession.llmConnection) {
+    if (mode === 'move' && storedSession.llmConnection && !boundNativeProvider(storedSession)) {
       sessionLog.info(`[import] Checking LLM connection: "${storedSession.llmConnection}"`)
       const conn = resolveSessionConnection(storedSession.llmConnection, undefined)
       if (!conn) {
