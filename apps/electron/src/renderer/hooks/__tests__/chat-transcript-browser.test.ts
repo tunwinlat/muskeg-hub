@@ -18,8 +18,10 @@ test.skipIf(!chromium)('restored chat follows transcript authority changes in Ch
     expect(build.success, build.logs.join('\n')).toBe(true)
     const page = join(directory, 'index.html')
     await Bun.write(page, '<!doctype html><div id="root"></div><pre id="result"></pre><script type="module" src="./chat-transcript-browser.js"></script>')
+    // GitHub's Linux VM restricts Chromium's sandbox. This process loads only the local fixture.
+    const sandboxArgs = process.platform === 'linux' && process.env.GITHUB_ACTIONS === 'true' ? ['--no-sandbox'] : []
     const browser = Bun.spawnSync({
-      cmd: [chromium!, '--headless', '--disable-gpu', '--no-first-run', '--allow-file-access-from-files',
+      cmd: [chromium!, ...sandboxArgs, '--headless', '--disable-gpu', '--no-first-run', '--allow-file-access-from-files',
         `--user-data-dir=${join(directory, 'profile')}`, '--virtual-time-budget=2000', '--dump-dom', pathToFileURL(page).href],
       timeout: 12_000,
     })
