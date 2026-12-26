@@ -9,7 +9,7 @@ permissions:
 
 env:
   # Pin a reviewed product commit and qualify it as baseline or integrated.
-  PRODUCT_SHA: a364e6264eeef63d2260a0b92b1fdbb3518bda39
+  PRODUCT_SHA: 1a95147d550814456538b0171219ab9f317ab3ae
   CANDIDATE_KIND: integrated
 
 jobs:
