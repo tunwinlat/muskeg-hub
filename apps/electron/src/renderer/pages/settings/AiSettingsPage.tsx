@@ -53,11 +53,14 @@ import {
 } from '@/components/settings'
 import { settingsUI } from '@/components/settings/SettingsUIConstants'
 import { useOnboarding } from '@/hooks/useOnboarding'
+import { useTransportConnectionState } from '@/hooks/useTransportConnectionState'
 import { RtkUpdateDialog, type RtkStatusInfo } from '@/components/RtkUpdateDialog'
 import { useWorkspaceIcon } from '@/hooks/useWorkspaceIcon'
 import { OnboardingWizard, type ApiSetupMethod } from '@/components/onboarding'
 import { RenameDialog } from '@/components/ui/rename-dialog'
 import { MediaModelsDialog } from '@/components/settings/MediaModelsDialog'
+import { NativeAgentSetupDialog, nativeAgentNames } from '@/components/settings/NativeAgentSetupDialog'
+import type { NativeProvider } from '@craft-agent/shared/agent/native'
 import { useAppShellContext, WORKSPACE_SETTINGS_CHANGED_EVENT } from '@/context/AppShellContext'
 import { RichTextInput, type RichTextInputHandle } from '@/components/ui/rich-text-input'
 import { InlineMentionMenu, useInlineMention, type MentionItem } from '@/components/ui/mention-menu'
@@ -74,6 +77,10 @@ import { getDuplicateAnthropicConnectionSlugs } from './anthropic-connection-ide
 
 /** Checks with an outcome after which a feature that changed nothing is pointed out. */
 const DECISION_NO_CHANGE_MIN_CHECKS = 30
+
+function isNativeHostProvider(value: unknown): value is NativeProvider {
+  return value === 'antigravity' || value === 'muse'
+}
 
 /**
  * Compact token count: 1234 → "1.2K", 1234567 → "1.2M". Used by the RTK
@@ -305,6 +312,10 @@ function ConnectionRow({ connection, isLastConnection, onRenameClick, onDelete, 
     const isSubscription = connection.authType === 'oauth'
     switch (provider) {
       case 'codex': parts.push('ChatGPT Codex'); break
+      case 'antigravity':
+      case 'muse':
+        parts.push(nativeAgentNames[provider])
+        break
       case 'anthropic': parts.push(isSubscription ? 'Anthropic Subscription' : 'Anthropic API'); break
       case 'pi': {
         // Show upstream provider name for API key connections (e.g. "Google AI Studio")
@@ -483,7 +494,7 @@ function ConnectionRow({ connection, isLastConnection, onRenameClick, onDelete, 
             disabled={isLastConnection}
           >
             <Trash2 className="h-3.5 w-3.5" />
-            <span>{t("common.delete")}</span>
+            <span>{t(isNativeHostProvider(connection.providerType) ? 'nativeAgent.disconnect' : 'common.delete')}</span>
           </StyledDropdownMenuItem>
         </StyledDropdownMenuContent>
       </DropdownMenu>
@@ -938,6 +949,21 @@ function ChatStartersSection({ workspaceId, onSettingsChange }: ChatStartersSect
 export default function AiSettingsPage() {
   const { t } = useTranslation()
   const { llmConnections, refreshLlmConnections, activeWorkspaceId } = useAppShellContext()
+  const transport = useTransportConnectionState()
+  const nativeSetupAvailable = !!activeWorkspaceId && transport?.status === 'connected' &&
+    window.electronAPI.isChannelAvailable(RPC_CHANNELS.nativeAgent.SETUP)
+  const [nativeSetupTarget, setNativeSetupTarget] = useState<{
+    workspaceId: string
+    hostUrl: string
+    provider: NativeProvider
+    connection?: LlmConnectionWithStatus
+  }>()
+  const openNativeSetup = (provider: NativeProvider, connection?: LlmConnectionWithStatus) => {
+    if (activeWorkspaceId && transport && nativeSetupAvailable) {
+      setNativeSetupTarget({ workspaceId: activeWorkspaceId, hostUrl: transport.url, provider, connection })
+    }
+  }
+  useEffect(() => { setNativeSetupTarget(undefined) }, [activeWorkspaceId, transport?.status, transport?.url])
 
   // API Setup overlay state
   const [showApiSetup, setShowApiSetup] = useState(false)
@@ -1765,12 +1791,17 @@ export default function AiSettingsPage() {
                 connection={conn}
                 isLastConnection={false}
                 onRenameClick={() => handleRenameClick(conn)}
-                onDelete={() => handleDeleteConnection(conn.slug)}
+                onDelete={() => {
+                  if (isNativeHostProvider(conn.providerType) && !window.confirm(t('nativeAgent.disconnectConfirm'))) return
+                  void handleDeleteConnection(conn.slug)
+                }}
                 onSetDefault={() => handleSetDefaultConnection(conn.slug)}
                 onValidate={() => handleValidateConnection(conn.slug)}
                 onReauthenticate={() => handleReauthenticateConnection(conn)}
                 onSignOutCodex={() => { void handleSignOutCodex(conn.slug) }}
-                onEdit={() => handleEditConnection(conn)}
+                onEdit={() => isNativeHostProvider(conn.providerType)
+                  ? openNativeSetup(conn.providerType, conn)
+                  : handleEditConnection(conn)}
                 onSetMidStreamBehavior={(behavior) => handleSetMidStreamBehavior(conn, behavior)}
                 onEditMedia={canHostMediaModels(conn) ? () => setMediaDialogSlug(conn.slug) : undefined}
                 isDefaultMedia={defaultMediaSlug === conn.slug}
@@ -1782,9 +1813,32 @@ export default function AiSettingsPage() {
           )}
         </SettingsCard>
         <div className="pt-0">
-          <Button variant="secondary" size="md" onClick={() => openApiSetup()}>
-            {t("settings.ai.addConnection")}
-          </Button>
+          {nativeSetupAvailable ? (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="secondary" size="md">{t('settings.ai.addConnection')}</Button>
+              </DropdownMenuTrigger>
+              <StyledDropdownMenuContent align="start">
+                <StyledDropdownMenuItem onSelect={() => { requestAnimationFrame(() => openApiSetup()) }}>
+                  {t('nativeAgent.otherConnection')}
+                </StyledDropdownMenuItem>
+                {(Object.keys(nativeAgentNames) as NativeProvider[]).map(provider => (
+                  <StyledDropdownMenuItem key={provider} onSelect={() => {
+                    requestAnimationFrame(() => openNativeSetup(
+                      provider,
+                      llmConnections.find(connection => connection.providerType === provider),
+                    ))
+                  }}>
+                    {nativeAgentNames[provider]}
+                  </StyledDropdownMenuItem>
+                ))}
+              </StyledDropdownMenuContent>
+            </DropdownMenu>
+          ) : (
+            <Button variant="secondary" size="md" onClick={() => openApiSetup()}>
+              {t("settings.ai.addConnection")}
+            </Button>
+          )}
         </div>
       </SettingsSection>
 
@@ -2108,6 +2162,18 @@ export default function AiSettingsPage() {
         </SettingsSection>
       )}
 
+      {nativeSetupAvailable && transport && nativeSetupTarget &&
+        nativeSetupTarget.workspaceId === activeWorkspaceId && nativeSetupTarget.hostUrl === transport.url && (
+        <NativeAgentSetupDialog
+          key={nativeSetupTarget.provider}
+          provider={nativeSetupTarget.provider}
+          host={transport.mode === 'remote' ? new URL(transport.url).host : t('nativeAgent.thisComputer')}
+          remote={transport.mode === 'remote'}
+          connection={nativeSetupTarget.connection}
+          close={() => setNativeSetupTarget(undefined)}
+          onSaved={() => { refreshLlmConnections?.() }}
+        />
+      )}
       {/* API Setup Fullscreen Overlay */}
       <FullscreenOverlayBase
         isOpen={showApiSetup}

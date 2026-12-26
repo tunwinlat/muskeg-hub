@@ -27,6 +27,8 @@ import type {
 import { ClaudeAgent } from '../claude-agent.ts';
 import { PiAgent } from '../pi-agent.ts';
 import { NativeCodexAgent } from '../native-codex-agent.ts';
+import { NativeAgent } from './native-agent.ts';
+import { nativeSetup } from './native/service.ts';
 import {
   getLlmConnection,
   getDefaultLlmConnection,
@@ -69,6 +71,8 @@ const DRIVER_REGISTRY: Record<AgentProvider, ProviderDriver> = {
   anthropic: anthropicDriver,
   pi: piDriver,
   codex: codexDriver,
+  antigravity: { provider: 'antigravity', buildRuntime: () => ({}) },
+  muse: { provider: 'muse', buildRuntime: () => ({}) },
 };
 
 function getProviderDriver(provider: AgentProvider): ProviderDriver {
@@ -157,6 +161,13 @@ export function createBackend(config: BackendConfig): AgentBackend {
       return new NativeCodexAgent({ ...config, providerType: 'codex', authType: 'none', model });
     }
 
+    case 'antigravity':
+    case 'muse':
+      if (config.authType !== 'none' || config.providerType !== config.provider) {
+        throw new Error('Native agents require their host-managed account.');
+      }
+      return new NativeAgent(config, config.provider);
+
     default:
       throw new Error(`Unknown provider: ${config.provider}`);
   }
@@ -184,6 +195,10 @@ export function createBackendFromResolvedContext(args: {
   if (context.provider === 'codex' && context.connection) {
     const error = getNativeCodexConnectionError(context.connection);
     if (error) throw new Error(error);
+  }
+  if ((context.provider === 'antigravity' || context.provider === 'muse') && context.connection &&
+    (context.connection.authType !== 'none' || context.connection.baseUrl !== undefined || context.connection.customEndpoint !== undefined || context.connection.piAuthProvider !== undefined)) {
+    throw new Error('Native agents require their host-managed account without a custom endpoint.');
   }
 
   const buildArgs = {
@@ -243,7 +258,7 @@ export function resolveBackendHostTooling(args: {
  * @returns Array of provider identifiers that have working implementations
  */
 export function getAvailableProviders(): AgentProvider[] {
-  return getNativeCodexUnavailableReason() ? ['anthropic', 'pi'] : ['anthropic', 'pi', 'codex'];
+  return getNativeCodexUnavailableReason() ? ['anthropic', 'pi', 'antigravity', 'muse'] : ['anthropic', 'pi', 'codex', 'antigravity', 'muse'];
 }
 
 /**
@@ -284,11 +299,14 @@ export function providerTypeToAgentProvider(providerType: LlmProviderType): Agen
 
     case 'codex':
       return 'codex';
+    case 'antigravity':
+    case 'muse':
+      return providerType;
 
     default:
       // Exhaustive check
       const _exhaustive: never = providerType;
-      return 'anthropic';
+      throw new Error(`Unknown LLM provider type: ${String(_exhaustive)}`);
   }
 }
 
@@ -394,7 +412,7 @@ export function resolveBackendContext(args: {
     ? providerTypeToAgentProvider(connection.providerType || 'anthropic')
     : 'anthropic';
 
-  const authType = connection?.providerType === 'codex'
+  const authType = connection && ['codex', 'antigravity', 'muse'].includes(connection.providerType)
     ? connection.authType
     : connection ? connectionAuthTypeToBackendAuthType(connection.authType) : undefined;
 
@@ -420,6 +438,7 @@ export function resolveSetupTestConnectionHint(args: {
   customEndpoint?: CustomEndpointConfig;
 }): Pick<LlmConnection, 'providerType' | 'piAuthProvider' | 'customEndpoint'> {
   if (args.provider === 'codex') return { providerType: 'codex' };
+  if (args.provider === 'antigravity' || args.provider === 'muse') return { providerType: args.provider };
   if (args.provider === 'pi') {
     if (args.customEndpoint && args.baseUrl?.trim()) {
       return {
@@ -487,6 +506,13 @@ export async function validateStoredBackendConnection(args: {
     }
 
     if (connection.providerType === 'codex') return validateNativeCodexConnection(connection);
+    if (connection.providerType === 'antigravity' || connection.providerType === 'muse') {
+      if (connection.authType !== 'none' || connection.baseUrl !== undefined || connection.customEndpoint !== undefined || connection.piAuthProvider !== undefined) {
+        return { success: false, error: 'Native agents require their host-managed account without a custom endpoint.' };
+      }
+      const status = await nativeSetup(connection.providerType, 'status', `connection-validation:${args.slug}`);
+      return status.state === 'connected' ? { success: true } : { success: false, error: `Native agent status: ${status.state}` };
+    }
 
     const credentialManager = getCredentialManager();
     const hasCredentials = await credentialManager.hasLlmCredentials(
@@ -583,11 +609,15 @@ export function createBackendFromConnection(
     const error = getNativeCodexConnectionError(connection);
     if (error) throw new Error(error);
   }
+  if ((connection.providerType === 'antigravity' || connection.providerType === 'muse') &&
+    (connection.authType !== 'none' || connection.baseUrl !== undefined || connection.customEndpoint !== undefined || connection.piAuthProvider !== undefined)) {
+    throw new Error('Native agents require their host-managed account without a custom endpoint.');
+  }
 
   const context: ResolvedBackendContext = {
     connection,
     provider: providerTypeToAgentProvider(connection.providerType || 'anthropic'),
-    authType: connectionAuthTypeToBackendAuthType(connection.authType),
+    authType: ['codex', 'antigravity', 'muse'].includes(connection.providerType) ? connection.authType : connectionAuthTypeToBackendAuthType(connection.authType),
     resolvedModel: resolveModelForProvider(
       providerTypeToAgentProvider(connection.providerType || 'anthropic'),
       baseConfig.model,
@@ -627,6 +657,8 @@ export const BACKEND_CAPABILITIES: Record<AgentProvider, {
   anthropic: { needsHttpPoolServer: false },
   pi: { needsHttpPoolServer: false },
   codex: { needsHttpPoolServer: false },
+  antigravity: { needsHttpPoolServer: false },
+  muse: { needsHttpPoolServer: false },
 };
 
 // ============================================================
@@ -645,6 +677,8 @@ export function getDefaultAuthType(provider: AgentProvider): LlmAuthType | undef
     case 'anthropic': return undefined;
     case 'pi':        return 'api_key';
     case 'codex':     return 'none';
+    case 'antigravity':
+    case 'muse':      return 'none';
     default:          return undefined;
   }
 }
@@ -674,6 +708,11 @@ export function resolveModelForProvider(
     // Session choice, else the connection default, else the account default alias.
     const pick = [managedModel, connection?.defaultModel].find(id => !!id && id.startsWith('codex/'));
     return pick ?? NATIVE_CODEX_MODEL_ID;
+  }
+
+  if (provider === 'antigravity' || provider === 'muse') {
+    const models = connection?.models?.map(model => typeof model === 'string' ? model : model.id) ?? [];
+    return (managedModel && models.includes(managedModel) ? managedModel : undefined) || connection?.defaultModel || models[0] || '';
   }
 
   // Cross-provider guard: if the model belongs to a different provider, fall back
@@ -747,8 +786,10 @@ export async function testBackendConnection(args: {
   allowEmptyApiKey?: boolean;
   connection?: Pick<LlmConnection, 'providerType' | 'piAuthProvider' | 'customEndpoint'>;
 }): Promise<ConnectionTestResult> {
-  if (args.provider === 'codex' || args.connection?.providerType === 'codex') {
-    return { success: false, error: 'Native Codex does not support API key connection tests.' };
+  if (args.provider === 'codex' || args.provider === 'antigravity' || args.provider === 'muse' || args.connection?.providerType === 'codex' || args.connection?.providerType === 'antigravity' || args.connection?.providerType === 'muse') {
+    return { success: false, error: args.provider === 'codex' || args.connection?.providerType === 'codex'
+      ? 'Native Codex does not support API key connection tests.'
+      : 'Host-managed native agents do not support API key connection tests.' };
   }
   const trimmedKey = args.apiKey.trim();
   if (!trimmedKey && !args.allowEmptyApiKey) {
@@ -913,5 +954,8 @@ export async function validateConnection(
 
     case 'codex':
       return validateNativeCodexConnection(connection);
+    case 'antigravity':
+    case 'muse':
+      return { success: false, error: 'Use native agent setup to check this connection.' };
   }
 }

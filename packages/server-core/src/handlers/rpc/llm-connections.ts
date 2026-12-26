@@ -20,6 +20,8 @@ import { CLIENT_OPEN_EXTERNAL } from '@craft-agent/server-core/transport'
 import { loadStoredConfig, saveConfig, MediaApiSchema } from '@craft-agent/shared/config'
 import { discoverMediaModels, invalidateMediaToolCaches, mediaApiFor, mediaPathOverrideError, MEDIA_ROLES, type MediaApiConfig, type MediaModelDefinition } from '@craft-agent/shared/media'
 import { NATIVE_CODEX_CONNECTION_SLUG, prepareNativeCodexConnection } from '../../domain/native-codex-connection'
+import { disconnectNative, nativeSetup, type NativeProvider } from '@craft-agent/shared/agent/native'
+import { createNativeSetupHandler } from './native-agent-setup'
 import {
   cancelNativeCodexSignIn, getCachedNativeCodexAccountStatus, getNativeCodexAccountStatus, signInNativeCodex, signOutNativeCodex,
   type NativeCodexAccountStatus,
@@ -27,6 +29,10 @@ import {
 
 /** Shown when the Native Codex runtime is ready but no ChatGPT account is signed in. */
 export const NATIVE_CODEX_SIGNED_OUT_ERROR = 'Not signed in to ChatGPT. Sign in again to use Codex.'
+
+function isNativeHostProvider(provider: unknown): provider is NativeProvider {
+  return provider === 'antigravity' || provider === 'muse'
+}
 
 /**
  * Native Codex connection status: local readiness first (routing, runtime), then the runtime's own
@@ -52,6 +58,7 @@ async function nativeCodexConnectionStatus(
 let copilotOAuthAbort: AbortController | null = null
 
 export const HANDLED_CHANNELS = [
+  RPC_CHANNELS.nativeAgent.SETUP,
   RPC_CHANNELS.llmConnections.LIST,
   RPC_CHANNELS.llmConnections.LIST_WITH_STATUS,
   RPC_CHANNELS.llmConnections.GET,
@@ -111,6 +118,14 @@ export function parseMediaApi(value: unknown, baseUrl: string | undefined): { me
 
 export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerDeps): void {
   const { sessionManager } = deps
+  const setupOwner = (clientId: string, workspaceId: string) => JSON.stringify([clientId, workspaceId])
+  server.handle(RPC_CHANNELS.nativeAgent.SETUP, createNativeSetupHandler({
+    workspaceExists: id => {
+      try { return getWorkspaceOrThrow(id).id === id } catch { return false }
+    },
+    setup: (provider, action, owner) =>
+      nativeSetup(provider, action, setupOwner(owner.clientId, owner.workspaceId)),
+  }))
 
   // The RPC can ship separately from the discovery service. Older service
   // implementations refresh stored models but cannot confirm a source or list choices.
@@ -142,6 +157,9 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
       // Ensure connection exists in config
       let connection = getLlmConnection(setup.slug)
       let isNewConnection = false
+      if (isNativeHostProvider(connection?.providerType)) {
+        return { success: false, error: 'Native agent setup is managed by the workspace host.' }
+      }
       if (connection?.providerType === 'codex') {
         return { success: false, error: 'Native Codex setup is managed by the host.' }
       }
@@ -544,6 +562,10 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
     const defaultSlug = getDefaultLlmConnection()
 
     return Promise.all(connections.map(async (conn): Promise<LlmConnectionWithStatus> => {
+      if (isNativeHostProvider(conn.providerType)) {
+        const result = await nativeSetup(conn.providerType, 'status', 'connection-list')
+        return { ...conn, isAuthenticated: result.state === 'connected', isDefault: conn.slug === defaultSlug }
+      }
       if (conn.providerType === 'codex') {
         // The runtime keeps its own account (not the Craft vault): readiness plus its sign-in status.
         const { success, error } = await nativeCodexConnectionStatus(conn)
@@ -566,7 +588,8 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
 
   // Get stored API key for an LLM connection (masked — for edit form display only)
   server.handle(RPC_CHANNELS.llmConnections.GET_API_KEY, async (_ctx, slug: string): Promise<string | null> => {
-    if (getLlmConnection(slug)?.providerType === 'codex') return null
+    const provider = getLlmConnection(slug)?.providerType
+    if (provider === 'codex' || isNativeHostProvider(provider)) return null
     const manager = getCredentialManager()
     const key = await manager.getLlmApiKey(slug)
     if (!key) return null
@@ -576,10 +599,31 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
 
   // Save (create or update) an LLM connection
   // If connection.slug exists and is found, updates it; otherwise creates new
-  server.handle(RPC_CHANNELS.llmConnections.SAVE, async (_ctx, connection: LlmConnection): Promise<{ success: boolean; error?: string }> => {
+  server.handle(RPC_CHANNELS.llmConnections.SAVE, async (ctx, connection: LlmConnection): Promise<{ success: boolean; error?: string }> => {
     try {
       // Check if this is an update or create
       const existing = getLlmConnection(connection.slug)
+      if (isNativeHostProvider(connection.providerType)) {
+        if (!ctx.workspaceId || getWorkspaceOrThrow(ctx.workspaceId).id !== ctx.workspaceId ||
+          connection.authType !== 'none' || connection.baseUrl !== undefined ||
+          connection.customEndpoint !== undefined || connection.piAuthProvider !== undefined ||
+          (existing && existing.providerType !== connection.providerType)) {
+          return { success: false, error: 'Invalid native agent connection.' }
+        }
+        const modelIds = (models: LlmConnection['models']) => models?.map(model => typeof model === 'string' ? model : model.id) ?? []
+        const selected = modelIds(connection.models)
+        if (!existing || existing.defaultModel !== connection.defaultModel ||
+          JSON.stringify(selected) !== JSON.stringify(modelIds(existing.models))) {
+          const status = await nativeSetup(connection.providerType, 'status', setupOwner(ctx.clientId, ctx.workspaceId))
+          const available = new Set(status.models?.map(model => model.id))
+          if (status.state !== 'connected' || !connection.defaultModel || !selected.includes(connection.defaultModel) ||
+            selected.some(model => !available.has(model))) {
+            return { success: false, error: 'Verify the native account and select an available model.' }
+          }
+        }
+      } else if (isNativeHostProvider(existing?.providerType)) {
+        return { success: false, error: 'A native agent connection cannot change providers.' }
+      }
       if (existing) {
         // Update existing connection (can't change slug). Media models and their API change only through
         // SET_MEDIA: a client with a stale connection cache resends the whole object, and must not write
@@ -623,16 +667,21 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
   })
 
   // Delete an LLM connection (at least one connection must remain)
-  server.handle(RPC_CHANNELS.llmConnections.DELETE, async (_ctx, slug: string): Promise<{ success: boolean; error?: string }> => {
+  server.handle(RPC_CHANNELS.llmConnections.DELETE, async (ctx, slug: string): Promise<{ success: boolean; error?: string }> => {
     try {
       const connection = getLlmConnection(slug)
       if (!connection) {
         return { success: false, error: 'Connection not found' }
       }
+      if (isNativeHostProvider(connection.providerType) &&
+        (!ctx.workspaceId || getWorkspaceOrThrow(ctx.workspaceId).id !== ctx.workspaceId)) {
+        return { success: false, error: 'An attached workspace is required.' }
+      }
       const wasDefault = getDefaultLlmConnection() === slug
       // deleteLlmConnection handles the "at least one must remain" check
       const success = deleteLlmConnection(slug)
       if (success) {
+        if (isNativeHostProvider(connection.providerType)) disconnectNative(connection.providerType)
         // Stop any periodic model refresh timer for this connection
         getModelRefreshService().stopConnection(slug)
         // Also delete associated credentials
@@ -647,8 +696,15 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
   })
 
   // Test an LLM connection (validate credentials and connectivity with actual API call)
-  server.handle(RPC_CHANNELS.llmConnections.TEST, async (_ctx, slug: string): Promise<{ success: boolean; error?: string }> => {
+  server.handle(RPC_CHANNELS.llmConnections.TEST, async (ctx, slug: string): Promise<{ success: boolean; error?: string }> => {
     try {
+      const provider = getLlmConnection(slug)?.providerType
+      if (isNativeHostProvider(provider)) {
+        const status = await nativeSetup(provider, 'status', setupOwner(ctx.clientId, ctx.workspaceId ?? ''))
+        return status.state === 'connected'
+          ? { success: true }
+          : { success: false, error: 'Check the native agent sign-in and requirements on the workspace host.' }
+      }
       const result = await validateStoredBackendConnection({
         slug,
         hostRuntime: buildBackendHostRuntimeContext(deps.platform),

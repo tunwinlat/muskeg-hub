@@ -1,0 +1,155 @@
+import { rmdirSync } from 'node:fs'
+import { antigravity } from './antigravity.ts'
+import { muse } from './muse.ts'
+import { MissingRuntime, UnsupportedHost, retire, startNative, supportsIsolation } from './process.ts'
+import { NativeTransport } from './transport.ts'
+import type { NativeAdapter, NativeProvider, NativeRpc, NativeStatus, NativeTurn } from './types.ts'
+export type * from './types.ts'
+
+const adapters: Record<NativeProvider, NativeAdapter> = { antigravity, muse }
+const active = new Map<NativeProvider, Set<AbortController>>()
+interface Login {
+  owner: string
+  controller: AbortController
+  status: NativeStatus
+  expiry?: ReturnType<typeof setTimeout>
+}
+// The settings list can render repeatedly. Never cache a device challenge.
+const verified = new Map<NativeProvider, { until: number; status: NativeStatus }>()
+const logins = new Map<NativeProvider, Login>()
+
+function stopLogin(provider: NativeProvider) {
+  const login = logins.get(provider)
+  logins.delete(provider)
+  clearTimeout(login?.expiry)
+  login?.controller.abort()
+}
+
+export function disconnectNative(provider: NativeProvider) {
+  verified.delete(provider)
+  stopLogin(provider)
+  for (const op of active.get(provider) ?? []) op.abort()
+}
+
+async function run<T>(provider: NativeProvider, controller: AbortController, cwd: string | undefined,
+  fn: (rpc: NativeRpc) => Promise<T>, privateFolders?: readonly string[]): Promise<T> {
+  const { signal } = controller
+  signal.throwIfAborted()
+  const host = startNative(provider, cwd, privateFolders)
+  const rpc = new NativeTransport(host.child, host.cwd)
+  const ops = active.get(provider) ?? new Set<AbortController>()
+  active.set(provider, ops)
+  ops.add(controller)
+  let shutdown: ReturnType<typeof setTimeout> | undefined
+  const abort = () => {
+    // Give the adapter's AbortSignal listener a bounded chance to flush
+    // session/cancel or turn/interrupt before terminating the process.
+    if (cwd) shutdown = setTimeout(() => rpc.close(), 250)
+    else rpc.close()
+  }
+  signal.addEventListener('abort', abort, { once: true })
+  const timeout = setTimeout(() => controller.abort(), cwd ? 3_600_000 : 600_000)
+  try {
+    return await Promise.race([fn(rpc), rpc.closed.then(reason => { throw reason })])
+  } finally {
+    clearTimeout(shutdown)
+    clearTimeout(timeout)
+    signal.removeEventListener('abort', abort)
+    ops.delete(controller)
+    rpc.close()
+    if (!cwd) host.child.once('close', () => {
+      try { rmdirSync(host.cwd) } catch { /* Never recursively remove provider files. */ }
+    })
+    retire(host.child)
+  }
+}
+
+function failure(error: unknown): NativeStatus {
+  if (error instanceof MissingRuntime) return { state: 'missing' }
+  if (error instanceof UnsupportedHost) return { state: 'unsupported' }
+  return { state: 'error' }
+}
+
+export async function nativeSetup(provider: NativeProvider, action: 'status' | 'login' | 'poll' | 'cancel' | 'disconnect',
+  owner: string): Promise<NativeStatus> {
+  if (!Object.hasOwn(adapters, provider) || !owner) return { state: 'error' }
+  if (action === 'disconnect') {
+    disconnectNative(provider)
+    return { state: 'cancelled' }
+  }
+  if (!supportsIsolation()) return { state: 'unsupported' }
+  const cached = verified.get(provider)
+  if (action === 'status' && owner === 'connection-list' && cached && cached.until > Date.now()) return cached.status
+  const previous = logins.get(provider)
+  if (previous && previous.owner !== owner) return { state: 'error' }
+  if (action === 'cancel') {
+    stopLogin(provider)
+    return { state: 'cancelled' }
+  }
+  if (action === 'poll') {
+    if (!previous) return { state: 'expired' }
+    if (previous.status.state !== 'pending') stopLogin(provider)
+    return previous.status
+  }
+  if (previous?.status.state === 'pending') return previous.status
+  stopLogin(provider)
+  const controller = new AbortController()
+  const adapter = adapters[provider]
+  if (action === 'status') {
+    const limit = setTimeout(() => controller.abort(), 30_000)
+    try {
+      const status = await run(provider, controller, undefined, rpc => adapter.status(rpc))
+      if (controller.signal.aborted) return { state: 'cancelled' }
+      if (status.state === 'connected') {
+        verified.set(provider, { until: Date.now() + 30_000, status: { state: 'connected', models: status.models } })
+      } else {
+        verified.delete(provider)
+        if (status.state === 'signed-out' || status.state === 'expired') disconnectNative(provider)
+      }
+      return status
+    }
+    catch (error) { verified.delete(provider); return failure(error) }
+    finally { clearTimeout(limit) }
+  }
+  if (action !== 'login' || active.get(provider)?.size) return { state: 'error' }
+  verified.delete(provider)
+  const login: Login = { owner, controller, status: { state: 'pending' } }
+  logins.set(provider, login)
+  login.expiry = setTimeout(() => {
+    if (logins.get(provider) === login) stopLogin(provider)
+  }, 600_000)
+  login.expiry.unref()
+  const update = (status: NativeStatus) => {
+    if (logins.get(provider) === login && !controller.signal.aborted) login.status = status
+  }
+  // Never silently replace an authenticated account shared with the vendor CLI.
+  void run(provider, controller, undefined, rpc => adapter.status(rpc)).then(status =>
+    status.state === 'signed-out' || status.state === 'expired'
+      ? run(provider, controller, undefined, rpc => adapter.login(rpc, update))
+      : status
+  ).then(update, error => update(failure(error)))
+  return login.status
+}
+
+export async function nativeTurn(provider: NativeProvider, turn: NativeTurn) {
+  if (!supportsIsolation() || !Object.hasOwn(adapters, provider) || turn.permissionMode !== 'allow-all' ||
+    !turn.cwd || logins.get(provider)?.status.state === 'pending') throw new Error('Native agent turn unavailable')
+  const controller = new AbortController()
+  const abort = () => controller.abort()
+  turn.signal.throwIfAborted()
+  turn.signal.addEventListener('abort', abort, { once: true })
+  try {
+    await run(provider, controller, turn.cwd, rpc => adapters[provider].turn(rpc, {
+      ...turn, signal: controller.signal,
+      onEvent: event => { if (!controller.signal.aborted) turn.onEvent(event) },
+      onSession: id => { if (!controller.signal.aborted) turn.onSession(id) },
+    }), turn.privateFolders)
+  } catch (error) {
+    if (error instanceof MissingRuntime) throw new Error('Install the native agent on the workspace host')
+    if (error instanceof UnsupportedHost) throw new Error('Cannot isolate this native agent workspace')
+    throw new Error(controller.signal.aborted ? 'Native agent cancelled' : 'Native agent failed. Check host setup and sign-in.')
+  } finally {
+    turn.signal.removeEventListener('abort', abort)
+    controller.abort()
+  }
+}

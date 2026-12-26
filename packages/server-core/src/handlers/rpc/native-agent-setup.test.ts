@@ -1,0 +1,94 @@
+import { describe, expect, it, mock, spyOn } from 'bun:test'
+import * as config from '@craft-agent/shared/config'
+import * as native from '@craft-agent/shared/agent/native'
+import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
+import type { HandlerFn, RequestContext, RpcServer } from '@craft-agent/server-core/transport'
+import type { HandlerDeps } from '../handler-deps'
+import { registerLlmConnectionsHandlers } from './llm-connections'
+import { createNativeSetupHandler } from './native-agent-setup'
+
+describe('native setup request boundary', () => {
+  it('derives the owner from the attached client and workspace', async () => {
+    const setup = mock(async (..._args: unknown[]) => ({ state: 'pending' as const }))
+    const handler = createNativeSetupHandler({ workspaceExists: id => id === 'ws', setup })
+    expect(await handler({ clientId: 'client', workspaceId: 'ws', webContentsId: null }, 'muse', 'login')).toEqual({ state: 'pending' })
+    expect(setup).toHaveBeenCalledWith('muse', 'login', { clientId: 'client', workspaceId: 'ws' })
+  })
+
+  it('rejects missing workspaces, invalid actions, and extra caller-supplied arguments', async () => {
+    const setup = mock(async () => ({ state: 'error' as const }))
+    const handler = createNativeSetupHandler({ workspaceExists: id => id === 'ws', setup })
+    const ctx = { clientId: 'client', workspaceId: 'ws', webContentsId: null }
+    await expect(handler({ ...ctx, workspaceId: null }, 'muse', 'status')).rejects.toThrow()
+    await expect(handler({ ...ctx, workspaceId: 'unknown' }, 'muse', 'status')).rejects.toThrow()
+    await expect(handler(ctx, 'muse', 'logout')).rejects.toThrow()
+    await expect(handler(ctx, 'muse', 'disconnect')).rejects.toThrow()
+    await expect(handler(ctx, 'other', 'status')).rejects.toThrow()
+    await expect(handler(ctx, 'muse', 'login', { clientId: 'other' })).rejects.toThrow()
+    expect(setup).not.toHaveBeenCalled()
+  })
+
+  it('returns only a Meta device challenge from the verified HTTPS origin', async () => {
+    const ctx = { clientId: 'client', workspaceId: 'ws', webContentsId: null }
+    const challenge = { state: 'pending' as const, url: 'https://auth.meta.com/oauth/device/example', code: 'ABCD' }
+    const setup = mock(async (_provider: native.NativeProvider, action: string) =>
+      action === 'cancel' ? { state: 'cancelled' as const } : challenge)
+    const handler = createNativeSetupHandler({ workspaceExists: () => true, setup })
+    expect(await handler(ctx, 'muse', 'poll')).toEqual(challenge)
+    expect(await handler(ctx, 'antigravity', 'poll')).toEqual({ state: 'signed-out', terminalLogin: true })
+    expect(setup).toHaveBeenCalledWith('antigravity', 'cancel', { clientId: 'client', workspaceId: 'ws' })
+    for (const url of ['http://auth.meta.com', 'https://auth.meta.com.example.org', 'https://user@auth.meta.com', 'https://auth.meta.com:8443']) {
+      challenge.url = url
+      expect(await handler(ctx, 'muse', 'poll')).toEqual({ state: 'signed-out', terminalLogin: true })
+    }
+  })
+
+  it('registers setup and admits saving only verified models on the attached host', async () => {
+    const ctx: RequestContext = { clientId: 'client', workspaceId: 'ws', webContentsId: null }
+    const draft: config.LlmConnection = {
+      slug: 'muse', name: 'Meta Muse Code', providerType: 'muse', authType: 'none',
+      models: ['verified-model'], defaultModel: 'verified-model', createdAt: 1,
+    }
+    const handlers = new Map<string, HandlerFn>()
+    const server: RpcServer = {
+      handle(channel, handler) { handlers.set(channel, handler) },
+      push() {},
+      async invokeClient() { return undefined },
+      hasClientCapability() { return false },
+      findClientsWithCapability() { return [] },
+    }
+    const deps = {
+      sessionManager: { refreshConnectionRuntime: async () => {} },
+      platform: {},
+    } as unknown as HandlerDeps
+    const readConnection = spyOn(config, 'getLlmConnection').mockReturnValue(null)
+    const spies = [
+      spyOn(config, 'getWorkspaceByNameOrId').mockReturnValue({ id: 'ws' } as config.Workspace),
+      spyOn(config, 'getDefaultLlmConnection').mockReturnValue('other'),
+      readConnection,
+    ]
+    const save = spyOn(config, 'addLlmConnection').mockReturnValue(true)
+    const setup = spyOn(native, 'nativeSetup').mockResolvedValue({ state: 'signed-out' })
+    try {
+      registerLlmConnectionsHandlers(server, deps)
+      await expect(handlers.get(RPC_CHANNELS.nativeAgent.SETUP)!(ctx, 'muse', 'status'))
+        .resolves.toEqual({ state: 'signed-out' })
+      expect(setup).toHaveBeenCalledWith('muse', 'status', JSON.stringify(['client', 'ws']))
+      const saveConnection = handlers.get(RPC_CHANNELS.llmConnections.SAVE)!
+      await expect(saveConnection(ctx, draft)).resolves.toMatchObject({ success: false })
+      setup.mockResolvedValue({ state: 'connected', models: [{ id: 'verified-model', name: 'Verified' }] })
+      await expect(saveConnection(ctx, { ...draft, defaultModel: 'unknown' })).resolves.toMatchObject({ success: false })
+      await expect(saveConnection(ctx, { ...draft, baseUrl: 'https://example.org' })).resolves.toMatchObject({ success: false })
+      expect(save).not.toHaveBeenCalled()
+      await expect(saveConnection(ctx, draft)).resolves.toEqual({ success: true })
+      expect(save).toHaveBeenCalledWith(draft)
+      readConnection.mockReturnValue(draft)
+      await expect(handlers.get(RPC_CHANNELS.llmConnections.DELETE)!({ ...ctx, workspaceId: null }, draft.slug))
+        .resolves.toEqual({ success: false, error: 'An attached workspace is required.' })
+    } finally {
+      setup.mockRestore()
+      save.mockRestore()
+      for (const spy of spies) spy.mockRestore()
+    }
+  })
+})

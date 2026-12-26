@@ -313,3 +313,7 @@ A backend that invents a narrower envelope is guaranteed to drift over time
 ## Source of truth
 - Package exports: `packages/shared/src/index.ts` and subpath export entries.
 - Agent exports: `packages/shared/src/agent/index.ts`
+
+## Native agent hosts
+
+Antigravity and Muse Code use the host CLI through the bounded stdio transport in `src/agent/backend/native/`. Keep login challenges out of logs and history, check host isolation before dispatch, and test fake CLI flows with a fresh HOME before Bun starts. See [Native agent setup](../../docs/native-agents.md).

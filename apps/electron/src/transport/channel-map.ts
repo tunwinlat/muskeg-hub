@@ -28,6 +28,7 @@ export const CHANNEL_MAP = {
   startCodexOAuth: invoke(RPC_CHANNELS.codex.START_OAUTH),
   cancelCodexOAuth: invoke(RPC_CHANNELS.codex.CANCEL_OAUTH),
   logoutCodex: invoke(RPC_CHANNELS.codex.LOGOUT),
+  setupNativeAgent: invoke(RPC_CHANNELS.nativeAgent.SETUP),
   onCodexDeviceCode: listener(RPC_CHANNELS.codex.DEVICE_CODE),
   getProviderUsage: invoke(RPC_CHANNELS.sessions.GET_PROVIDER_USAGE),
   markAllSessionsRead: invoke(RPC_CHANNELS.sessions.MARK_ALL_READ),

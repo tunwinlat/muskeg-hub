@@ -57,7 +57,9 @@ export type LlmProviderType =
   | 'anthropic'
   | 'pi'
   | 'pi_compat'
-  | 'codex';
+  | 'codex'
+  | 'antigravity'
+  | 'muse';
 
 /**
  * @deprecated Use LlmProviderType instead. Kept for migration compatibility.
@@ -563,7 +565,7 @@ export function isPiProvider(providerType: LlmProviderType): boolean {
  *   downside to defaulting to immediate steering.
  */
 export function defaultMidStreamBehavior(providerType: LlmProviderType): MidStreamBehavior {
-  return providerType === 'anthropic' ? 'queue' : 'steer';
+  return providerType === 'anthropic' || providerType === 'antigravity' || providerType === 'muse' ? 'queue' : 'steer';
 }
 
 /**
@@ -577,6 +579,7 @@ export function defaultMidStreamBehavior(providerType: LlmProviderType): MidStre
 export function resolveMidStreamBehavior(
   connection: Pick<LlmConnection, 'midStreamBehavior' | 'providerType'>,
 ): MidStreamBehavior {
+  if (connection.providerType === 'antigravity' || connection.providerType === 'muse') return 'queue';
   if (connection.midStreamBehavior === 'steer' || connection.midStreamBehavior === 'queue') {
     return connection.midStreamBehavior;
   }
@@ -640,7 +643,7 @@ export function modelSupportsImages(
   connection: Pick<LlmConnection, 'providerType' | 'models' | 'customEndpoint'>,
   modelId: string,
 ): boolean {
-  if (connection.providerType === 'codex') return false;
+  if (connection.providerType === 'codex' || connection.providerType === 'antigravity' || connection.providerType === 'muse') return false;
   if (!isCompatProvider(connection.providerType)) return true;
 
   const entry = connection.models?.find(m =>
@@ -673,6 +676,7 @@ export function getModelsForProviderType(providerType: LlmProviderType, piAuthPr
   }
 
   if (providerType === 'codex') return NATIVE_CODEX_MODELS;
+  if (providerType === 'antigravity' || providerType === 'muse') return [];
 
   // Anthropic uses Claude models with bare Anthropic IDs.
   return ANTHROPIC_MODELS;
@@ -886,6 +890,8 @@ export function isValidProviderAuthCombination(
     pi: ['api_key', 'oauth', 'iam_credentials', 'environment', 'none'],
     pi_compat: ['api_key_with_endpoint', 'none'],
     codex: ['none'],
+    antigravity: ['none'],
+    muse: ['none'],
   };
 
   return validCombinations[providerType]?.includes(authType) ?? false;

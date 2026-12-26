@@ -30,6 +30,8 @@ import type { LlmProviderType, LlmConnection } from './llm-connections';
 export type FetchableProvider = Exclude<LlmProviderType,
   | 'pi_compat'
   | 'codex'
+  | 'antigravity'
+  | 'muse'
 >;
 
 /**

@@ -217,7 +217,8 @@ describe('getAvailableProviders', () => {
 
     expect(providers).toContain('anthropic');
     expect(providers).toContain('pi');
-    expect(providers).toHaveLength(2);
+    expect(providers).toContain('antigravity');
+    expect(providers).toContain('muse');
   });
 });
 
@@ -268,6 +269,20 @@ describe('connectionAuthTypeToBackendAuthType (legacy)', () => {
 });
 
 describe('providerTypeToAgentProvider', () => {
+  it('routes host-managed providers to their own backends', () => {
+    for (const provider of ['antigravity', 'muse'] as const) {
+      expect(providerTypeToAgentProvider(provider)).toBe(provider);
+      expect(isValidProviderAuthCombination(provider, 'none')).toBe(true);
+      expect(isValidProviderAuthCombination(provider, 'api_key')).toBe(false);
+      expect(() => createBackend(createTestConfig({ provider, providerType: provider, authType: 'api_key' }))).toThrow();
+      const backend = createBackend(createTestConfig({ provider, providerType: provider, authType: 'none' }));
+      expect(backend.supportsBranching).toBe(false);
+      backend.destroy();
+    }
+  });
+  it('refuses unknown persisted provider types instead of routing them to Claude', () => {
+    expect(() => providerTypeToAgentProvider('unrecognized' as never)).toThrow('Unknown LLM provider type');
+  });
   describe('Anthropic SDK providers', () => {
     it('should map anthropic to anthropic', () => {
       expect(providerTypeToAgentProvider('anthropic')).toBe('anthropic');

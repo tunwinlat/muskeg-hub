@@ -1,4 +1,5 @@
 import { bindRecoveryCandidate } from './sdk-recovery-binding'
+import { nativeWorkingDirectory } from './native-working-directory'
 import type { EventSink, RpcServer } from '@craft-agent/server-core/transport'
 import type { PrivateSessionRef } from './private-access'
 import { isPrivateSession, CodedError } from '@craft-agent/shared/protocol'
@@ -1302,6 +1303,8 @@ function resolveSupportsBranching(managed: ManagedSession): boolean {
   if (managed.agent) {
     return managed.agent.supportsBranching
   }
+
+  if (managed.sdkSessionId?.startsWith('antigravity:') || managed.sdkSessionId?.startsWith('muse:')) return false
 
   return true // default: branching enabled for all backends (Codex forks its thread)
 }
@@ -4602,6 +4605,9 @@ export class SessionManager implements ISessionManager {
       })
       const sourceProviderType = sourceBackendContext.connection?.providerType
         ?? sourceBackendContext.provider
+      if (sourceProviderType === 'antigravity' || sourceProviderType === 'muse' || targetProviderType === 'antigravity' || targetProviderType === 'muse') {
+        throw new Error('Native agents do not support branching.')
+      }
       const sourcePiAuthProvider = sourceBackendContext.connection?.piAuthProvider
       if ((sourceProviderType === 'codex') !== (targetProviderType === 'codex')) {
         throw new Error('Branching between Native Codex and another provider is not supported.')
@@ -4743,6 +4749,9 @@ export class SessionManager implements ISessionManager {
     })
     const isPrivate = options?.isPrivate === true || inheritsPrivacy() || validatedBranch?.sourceSession.isPrivate === true
       || (!!options?.taskSlug && isTaskPrivate(workspaceRootPath, options.taskSlug))
+    if (isPrivate && (targetBackendContext.provider === 'antigravity' || targetBackendContext.provider === 'muse')) {
+      throw new Error('Native agents cannot run in Private sessions.')
+    }
     if (isPrivate && !loadWorkspaceConfig(workspaceRootPath)?.privateSessions) {
       throw new Error('Private sessions are not enabled for this workspace. Turn them on in Workspace settings.')
     }
@@ -5117,6 +5126,13 @@ export class SessionManager implements ISessionManager {
       workspaceDefaultConnectionSlug: workspaceConfig?.defaults?.defaultLlmConnection,
       managedModel: managed.model,
     })
+    if ((backendContext.provider === 'antigravity' || backendContext.provider === 'muse') &&
+      (this.recoveryPrivacyInFlight.has(managed.id) || managed.team || managed.delegation || this.orchestratorProjectOf(managed))) {
+      throw new Error('Native agents are unavailable for this session.')
+    }
+    if (isPrivateSession(managed) && (backendContext.provider === 'antigravity' || backendContext.provider === 'muse')) {
+      throw new Error('Native agents cannot run in Private sessions.')
+    }
     const connection = backendContext.connection
     const sigInput = {
       connection,
@@ -5251,6 +5267,18 @@ export class SessionManager implements ISessionManager {
       workspaceDefaultConnectionSlug: workspaceConfig?.defaults?.defaultLlmConnection,
       managedModel: managed.model,
     })
+    const nativeResumeProvider = managed.sdkSessionId?.startsWith('antigravity:') ? 'antigravity'
+      : managed.sdkSessionId?.startsWith('muse:') ? 'muse' : undefined
+    if (nativeResumeProvider && nativeResumeProvider !== backendContext.provider) {
+      throw new Error('The native agent connection for this session is unavailable.')
+    }
+    if ((backendContext.provider === 'antigravity' || backendContext.provider === 'muse') &&
+      (this.recoveryPrivacyInFlight.has(managed.id) || managed.team || managed.delegation || this.orchestratorProjectOf(managed))) {
+      throw new Error('Native agents are unavailable for this session.')
+    }
+    if (isPrivateSession(managed) && (backendContext.provider === 'antigravity' || backendContext.provider === 'muse')) {
+      throw new Error('Native agents cannot run in Private sessions.')
+    }
     const connection = backendContext.connection
     const sigInput = {
       connection,
@@ -6846,6 +6874,11 @@ export class SessionManager implements ISessionManager {
         throw new Error(`LLM connection "${connectionSlug}" not found`)
       }
 
+      if ((connection.providerType === 'antigravity' || connection.providerType === 'muse') &&
+        (isPrivateSession(managed) || this.recoveryPrivacyInFlight.has(managed.id) || managed.team || managed.delegation || this.orchestratorProjectOf(managed))) {
+        throw new Error('Native agents are unavailable for this session.')
+      }
+
       managed.llmConnection = connectionSlug
       if (connection.providerType === 'codex' && !managed.model?.startsWith('codex/')) {
         managed.model = connection.defaultModel?.startsWith('codex/') ? connection.defaultModel : NATIVE_CODEX_MODEL_ID
@@ -7799,9 +7832,25 @@ export class SessionManager implements ISessionManager {
    * confusing "bash shell runs from a different directory" warning when the user
    * changes the working directory before their first message.
    */
+  private resolveNativeWorkingDirectory(managed: ManagedSession, path: string | undefined): string {
+    const workspaceRoot = managed.workspace.rootPath
+    const workspaceDirectory = loadWorkspaceConfig(workspaceRoot)?.defaults?.workingDirectory
+    const project = managed.projectId ? loadProjectById(workspaceRoot, managed.projectId) : undefined
+    if (managed.projectId && !project) throw new Error('Native agent project is unavailable.')
+    const projectDirectory = project?.config.workingDirectory
+    return nativeWorkingDirectory(path, [workspaceDirectory, projectDirectory])
+  }
+
   updateWorkingDirectory(sessionId: string, path: string): void {
     const managed = this.sessions.get(sessionId)
     if (managed) {
+      const provider = resolveBackendContext({ sessionConnectionSlug: managed.llmConnection,
+        workspaceDefaultConnectionSlug: loadWorkspaceConfig(managed.workspace.rootPath)?.defaults?.defaultLlmConnection,
+        managedModel: managed.model }).provider
+      if (provider === 'antigravity' || provider === 'muse') {
+        if (managed.isProcessing || managed.agent?.isProcessing()) throw new Error('Cannot change a native agent working directory during a turn.')
+        path = this.resolveNativeWorkingDirectory(managed, path)
+      }
       const validation = isValidWorkingDirectory(path)
       if (!validation.valid) {
         sessionLog.warn(`Session ${sessionId}: rejected working directory "${path}" — ${validation.reason}`)
@@ -8888,6 +8937,13 @@ export class SessionManager implements ISessionManager {
       }
       sendSpan.mark('chat.starting')
       rpcContext?.authorizeDispatch?.()
+      if ((messageBackendContext.provider === 'antigravity' || messageBackendContext.provider === 'muse') &&
+        (isPrivateSession(managed) || this.recoveryPrivacyInFlight.has(managed.id) || managed.team || managed.delegation || this.orchestratorProjectOf(managed))) {
+        throw new Error('Native agents are unavailable for this session.')
+      }
+      if (messageBackendContext.provider === 'antigravity' || messageBackendContext.provider === 'muse') {
+        agent.updateWorkingDirectory(this.resolveNativeWorkingDirectory(managed, managed.workingDirectory))
+      }
       const chatIterator = agent.chat(message, modelInputAttachments.attachments, Object.keys(chatOptions).length > 0 ? chatOptions : undefined)
       sessionLog.info('Got chat iterator, starting iteration...')
 
@@ -10602,6 +10658,15 @@ export class SessionManager implements ISessionManager {
     const changed = [...family].filter(session =>
       !!session.isPrivate !== isPrivate || this.pendingPrivateWrites.has(session),
     )
+    if (isPrivate && changed.some(session => {
+      if (session.sdkSessionId?.startsWith('antigravity:') || session.sdkSessionId?.startsWith('muse:')) return true
+      const provider = resolveBackendContext({
+        sessionConnectionSlug: session.llmConnection,
+        workspaceDefaultConnectionSlug: loadWorkspaceConfig(session.workspace.rootPath)?.defaults?.defaultLlmConnection,
+        managedModel: session.model,
+      }).provider
+      return provider === 'antigravity' || provider === 'muse'
+    })) throw new Error('Native agent sessions cannot be made Private.')
     if (isPrivate && changed.length) {
       const directory = this.projectLinkDirectory(root.workspace.rootPath)
       const inbox = readProjectLinkInbox(directory)

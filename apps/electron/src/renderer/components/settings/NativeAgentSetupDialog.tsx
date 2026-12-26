@@ -1,0 +1,165 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import type { NativeProvider, NativeStatus } from '@craft-agent/shared/agent/native'
+import type { LlmConnectionWithStatus } from '../../../shared/types'
+import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { useRegisterModal } from '@/context/ModalContext'
+import { connectionSavePayload } from '@/lib/connection-save'
+
+export const nativeAgentNames: Record<NativeProvider, string> = {
+  antigravity: 'Google Antigravity',
+  muse: 'Meta Muse Code',
+}
+
+const providerHelp: Record<NativeProvider, { install: string; terminal: string }> = {
+  antigravity: { install: 'https://antigravity.google/docs/ide/extensions/acp/', terminal: 'agy acp --login' },
+  muse: { install: 'https://dev.meta.ai/docs/muse-code', terminal: 'muse login' },
+}
+
+function verificationUrl(value?: string): string | undefined {
+  if (!value) return
+  try {
+    const url = new URL(value)
+    if (url.origin === 'https://auth.meta.com' && !url.username && !url.password) return url.href
+  } catch { /* A malformed challenge cannot be opened. */ }
+}
+
+export function NativeAgentSetupDialog({ provider, host, remote, connection, close, onSaved }: {
+  provider: NativeProvider
+  host: string
+  remote: boolean
+  connection?: LlmConnectionWithStatus
+  close: () => void
+  onSaved: () => void
+}) {
+  const { t } = useTranslation()
+  const [status, setStatus] = useState<NativeStatus>()
+  const [busy, setBusy] = useState(false)
+  const [saveError, setSaveError] = useState(false)
+  const [model, setModel] = useState(connection?.defaultModel ?? '')
+  const requestId = useRef(0)
+  const loginRequested = useRef(false)
+  const request = useCallback(async (action: 'status' | 'login' | 'poll' | 'cancel') => {
+    const id = ++requestId.current
+    if (action === 'login') loginRequested.current = true
+    if (action !== 'poll') setBusy(true)
+    try {
+      const result = await window.electronAPI.setupNativeAgent(provider, action)
+      if (id !== requestId.current) return
+      setStatus(result)
+      if (result.state !== 'pending') loginRequested.current = false
+      setModel(current => result.models?.some(item => item.id === current)
+        ? current
+        : result.models?.[0]?.id ?? current)
+    } catch {
+      if (id === requestId.current) setStatus({ state: 'error' })
+    } finally {
+      if (id === requestId.current) setBusy(false)
+    }
+  }, [provider])
+
+  useEffect(() => {
+    void request('status')
+    return () => { requestId.current++ }
+  }, [request])
+
+  useEffect(() => {
+    if (status?.state !== 'pending' || busy) return
+    const poll = setTimeout(() => { void request('poll') }, 1500)
+    return () => clearTimeout(poll)
+  }, [request, status, busy])
+
+  const dismiss = () => {
+    if (loginRequested.current) void window.electronAPI.setupNativeAgent(provider, 'cancel').catch(() => {})
+    close()
+  }
+  useRegisterModal(true, dismiss)
+
+  const save = async () => {
+    if (busy || status?.state !== 'connected' || !status.models?.some(item => item.id === model)) return
+    const id = ++requestId.current
+    setBusy(true)
+    setSaveError(false)
+    try {
+      const result = await window.electronAPI.saveLlmConnection(connectionSavePayload({
+        ...connection,
+        slug: connection?.slug ?? provider,
+        name: connection?.name ?? nativeAgentNames[provider],
+        createdAt: connection?.createdAt ?? Date.now(),
+        providerType: provider,
+        authType: 'none' as const,
+        models: status.models.map(item => item.id),
+        defaultModel: model,
+      }))
+      if (id !== requestId.current) return
+      if (!result.success) setSaveError(true)
+      else { onSaved(); close() }
+    } catch {
+      if (id === requestId.current) setSaveError(true)
+    } finally {
+      if (id === requestId.current) setBusy(false)
+    }
+  }
+
+  const challenge = provider === 'muse' && status?.state === 'pending' && verificationUrl(status.url)
+  const needsLogin = status?.state === 'signed-out' || status?.state === 'expired'
+  const terminalLogin = status?.terminalLogin || (needsLogin && remote && provider === 'antigravity')
+  const canLogin = needsLogin && !terminalLogin
+  return (
+    <Dialog open onOpenChange={open => { if (!open) dismiss() }}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>{nativeAgentNames[provider]}</DialogTitle>
+          <DialogDescription>{t('nativeAgent.host', { host })}</DialogDescription>
+        </DialogHeader>
+        <p className="text-sm text-muted-foreground">{t('nativeAgent.accountScope')}</p>
+        <p className="text-sm text-muted-foreground">{t('nativeAgent.modeRequirement')}</p>
+        <p role="status" className="text-sm">{t(`nativeAgent.status.${status?.state ?? 'checking'}`)}</p>
+        {(status?.state === 'missing' || status?.state === 'outdated') && (
+          <Button asChild variant="secondary">
+            <a href={providerHelp[provider].install} target="_blank" rel="noreferrer">{t('nativeAgent.install')}</a>
+          </Button>
+        )}
+        {terminalLogin && (
+          <p className="text-sm">{t('nativeAgent.terminalLogin')} <code>{providerHelp[provider].terminal}</code></p>
+        )}
+        {challenge && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Button asChild variant="secondary">
+              <a href={challenge} target="_blank" rel="noreferrer">{t('nativeAgent.openVerification')}</a>
+            </Button>
+            {status.code && <code className="select-all text-sm">{status.code}</code>}
+          </div>
+        )}
+        {status?.state === 'connected' && (status.models?.length ? (
+          <label className="grid gap-1 text-sm">
+            {t('settings.ai.model')}
+            <select value={model} onChange={event => setModel(event.target.value)} className="rounded-md border bg-background p-2">
+              {status.models.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+            </select>
+          </label>
+        ) : <p role="status" className="text-sm">{t('nativeAgent.noModels')}</p>)}
+        {saveError && <p role="alert" className="text-sm text-destructive">{t('nativeAgent.saveFailed')}</p>}
+        <DialogFooter>
+          <Button variant="ghost" onClick={dismiss}>{t('common.close')}</Button>
+          {status?.state === 'pending' ? (
+            <Button variant="secondary" disabled={busy} onClick={() => { void request('cancel') }}>{t('common.cancel')}</Button>
+          ) : (
+            <Button variant="secondary" disabled={busy} onClick={() => { void request('status') }}>{t('nativeAgent.checkAgain')}</Button>
+          )}
+          {canLogin && (
+            <Button disabled={busy} onClick={() => { void request('login') }}>
+              {t(provider === 'antigravity' ? 'nativeAgent.signInGoogle' : 'nativeAgent.signIn')}
+            </Button>
+          )}
+          {status?.state === 'connected' && (
+            <Button disabled={busy || !status.models?.some(item => item.id === model)} onClick={() => { void save() }}>
+              {t('common.save')}
+            </Button>
+          )}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
