@@ -1,0 +1,80 @@
+// Synthetic Windows isolation probe. Not a provider launcher and not wired into Hub.
+// Build with MSVC: cl /std:c++17 /EHsc /W4 /WX /DUNICODE /D_UNICODE appcontainer-probe.cpp userenv.lib advapi32.lib
+#define _WIN32_WINNT 0x0A00
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <userenv.h>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+static int child() {
+  HANDLE token = nullptr;
+  if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return 21;
+  DWORD appContainer = 0, length = 0;
+  BOOL ok = GetTokenInformation(token, TokenIsAppContainer, &appContainer, sizeof(appContainer), &length);
+  CloseHandle(token);
+  if (!ok || appContainer != 1) return 22;
+  BOOL inJob = FALSE;
+  if (!IsProcessInJob(GetCurrentProcess(), nullptr, &inJob) || !inJob) return 23;
+  return 0;
+}
+
+int wmain(int argc, wchar_t** argv) {
+  if (argc == 2 && std::wstring(argv[1]) == L"--child") return child();
+  if (argc != 1) return 2;
+
+  // The probe owns a unique disposable profile; it never reuses an existing SID.
+  const std::wstring name = L"Muskeg.Probe." + std::to_wstring(GetCurrentProcessId()) + L"." + std::to_wstring(GetTickCount64());
+  PSID sid = nullptr;
+  HRESULT hr = CreateAppContainerProfile(name.c_str(), name.c_str(), L"Isolation probe", nullptr, 0, &sid);
+  if (FAILED(hr)) { std::fwprintf(stderr, L"CreateAppContainerProfile: 0x%08lx\n", static_cast<unsigned long>(hr)); return 3; }
+  int result = 4;
+  HANDLE job = CreateJobObjectW(nullptr, nullptr);
+  LPPROC_THREAD_ATTRIBUTE_LIST attrs = nullptr;
+  PROCESS_INFORMATION pi{};
+  if (job) {
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if (SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) {
+      SIZE_T size = 0;
+      InitializeProcThreadAttributeList(nullptr, 2, 0, &size);
+      std::vector<unsigned char> storage(size);
+      attrs = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
+      if (InitializeProcThreadAttributeList(attrs, 2, 0, &size)) {
+        SECURITY_CAPABILITIES capabilities{};
+        capabilities.AppContainerSid = sid;
+        HANDLE jobs[] = { job };
+        if (UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &capabilities, sizeof(capabilities), nullptr, nullptr) &&
+            UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, jobs, sizeof(jobs), nullptr, nullptr)) {
+          wchar_t executable[32768];
+          DWORD count = GetModuleFileNameW(nullptr, executable, 32768);
+          if (count && count < 32768) {
+            std::wstring command = L"\"" + std::wstring(executable) + L"\" --child";
+            STARTUPINFOEXW startup{};
+            startup.StartupInfo.cb = sizeof(startup);
+            startup.lpAttributeList = attrs;
+            wchar_t emptyEnvironment[] = { L'\0', L'\0' };
+            if (CreateProcessW(executable, command.data(), nullptr, nullptr, FALSE,
+                EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+                emptyEnvironment, nullptr, &startup.StartupInfo, &pi)) {
+              if (WaitForSingleObject(pi.hProcess, 10000) == WAIT_OBJECT_0) {
+                DWORD exitCode = 0;
+                if (GetExitCodeProcess(pi.hProcess, &exitCode)) result = static_cast<int>(exitCode);
+              } else result = 5;
+              CloseHandle(pi.hThread);
+              CloseHandle(pi.hProcess);
+            }
+          }
+        }
+        DeleteProcThreadAttributeList(attrs);
+      }
+    }
+    // Closing the job also terminates a timed-out child.
+    CloseHandle(job);
+  }
+  if (result != 0) std::fwprintf(stderr, L"AppContainer probe failed (%d), Win32 error %lu\n", result, GetLastError());
+  FreeSid(sid);
+  if (FAILED(DeleteAppContainerProfile(name.c_str()))) return 6;
+  return result;
+}
