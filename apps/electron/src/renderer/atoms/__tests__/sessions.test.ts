@@ -146,6 +146,40 @@ describe('session message loading atoms', () => {
     expect(result?.messages).toHaveLength(2)
   })
 
+  it('matches a newly assigned server ID during an in-flight load without duplication', async () => {
+    const store = createStore()
+    const id = 'canonical-during-load'
+    const pending = { ...msg('local'), isPending: true, isQueued: true, timestamp: 100 }
+    const initial = makeSession({ id, isProcessing: true, messages: [pending] })
+    let resolve!: (session: Session) => void
+    globalThis.window = { electronAPI: { getSessionMessages: () => new Promise<Session>(r => { resolve = r }) } } as unknown as typeof window
+    store.set(sessionAtomFamily(id), initial)
+    const request = store.set(ensureSessionMessagesLoadedAtom, id)
+    const message = { ...msg('server'), timestamp: 200 }
+    const processing = handleUserMessage({ session: initial, streaming: null } as any, {
+      type: 'user_message', sessionId: id, message, status: 'processing', optimisticMessageId: 'local',
+    } as any)
+    store.set(sessionAtomFamily(id), processing.state.session)
+    resolve(makeSession({ id, isProcessing: true, messages: [{ ...message, isQueued: true, timestamp: 100 }] }))
+    const result = await request
+    expect(result?.messages).toHaveLength(1)
+    expect(result?.messages[0]).toMatchObject({ id: 'local', serverMessageId: 'server', isQueued: false, timestamp: 200 })
+  })
+
+  it('does not resurrect a removed queue when no live messages remain', async () => {
+    const store = createStore()
+    const id = 'empty-after-stop'
+    const queued = { ...msg('local'), serverMessageId: 'server', isQueued: true }
+    const initial = makeSession({ id, isProcessing: true, messages: [queued] })
+    let resolve!: (session: Session) => void
+    globalThis.window = { electronAPI: { getSessionMessages: () => new Promise<Session>(r => { resolve = r }) } } as unknown as typeof window
+    store.set(sessionAtomFamily(id), initial)
+    const request = store.set(ensureSessionMessagesLoadedAtom, id)
+    store.set(sessionAtomFamily(id), makeSession({ id, isProcessing: false, messages: [] }))
+    resolve(makeSession({ id, isProcessing: true, messages: [{ ...queued, id: 'server' }] }))
+    expect((await request)?.messages).toEqual([])
+  })
+
   it('restores the other browser prompt even when tool events arrived before first open', async () => {
     const store = createStore()
     const id = 'other-device'
