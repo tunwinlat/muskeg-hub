@@ -18,42 +18,18 @@ require_path() {
     fi
 }
 
-# Sync secrets from 1Password if CLI is available
-if command -v op &> /dev/null; then
-    echo "1Password CLI detected, syncing secrets..."
-    cd "$ROOT_DIR"
-    if bun run sync-secrets 2>/dev/null; then
-        echo "Secrets synced from 1Password"
-    else
-        echo "Warning: Failed to sync secrets from 1Password (continuing with existing .env if present)"
-    fi
-fi
-
-# Load environment variables from .env
-if [ -f "$ROOT_DIR/.env" ]; then
-    set -a
-    source "$ROOT_DIR/.env"
-    set +a
-fi
-
 # Parse arguments
 ARCH="arm64"
-UPLOAD=false
-UPLOAD_LATEST=false
-UPLOAD_SCRIPT=false
+PREPARE_ONLY=false
 
 show_help() {
     cat << EOF
-Usage: build-dmg.sh [arm64|x64]
+Usage: build-dmg.sh [arm64|x64] [--prepare-only]
 
 Arguments:
   arm64|x64    Target architecture (default: arm64)
 
-Environment variables (from .env or environment):
-  APPLE_SIGNING_IDENTITY    - Code signing identity
-  APPLE_ID                  - Apple ID for notarization
-  APPLE_TEAM_ID             - Apple Team ID
-  APPLE_APP_SPECIFIC_PASSWORD - App-specific password
+  --prepare-only  Stage build inputs for the protected signing step
 
 The upstream --upload/--latest/--script options are disabled in Muskeg Hub.
 EOF
@@ -63,6 +39,7 @@ EOF
 while [[ $# -gt 0 ]]; do
     case $1 in
         arm64|x64)     ARCH="$1"; shift ;;
+        --prepare-only) PREPARE_ONLY=true; shift ;;
         --upload|--latest|--script)
             # Uploading went to upstream's release bucket via scripts/upload.ts, which this
             # fork does not ship. Publish by attaching release/ artifacts to a GitHub release.
@@ -83,10 +60,6 @@ done
 BUN_VERSION="bun-v1.3.9"  # Pinned version for reproducible builds
 
 echo "=== Building Muskeg Hub DMG (${ARCH}) using electron-builder ==="
-if [ "$UPLOAD" = true ]; then
-    echo "Will upload to S3 after build"
-fi
-
 # 1. Clean previous build artifacts
 echo "Cleaning previous builds..."
 rm -rf "$ELECTRON_DIR/vendor"
@@ -216,36 +189,15 @@ bun run electron:build
 echo "Packaging app with electron-builder..."
 cd "$ELECTRON_DIR"
 
-# Set up environment for electron-builder
-export CSC_IDENTITY_AUTO_DISCOVERY=true
-
-# Build electron-builder arguments
-# --publish never: builds never touch GitHub (docs/releasing.md). macOS updates stay disabled.
-BUILDER_ARGS="--mac --${ARCH} --publish never"
-
-# Add code signing if identity is available
-if [ -n "$APPLE_SIGNING_IDENTITY" ]; then
-    # Strip "Developer ID Application: " prefix if present (electron-builder adds it automatically)
-    CSC_NAME_CLEAN="${APPLE_SIGNING_IDENTITY#Developer ID Application: }"
-    echo "Using signing identity: $CSC_NAME_CLEAN"
-    export CSC_NAME="$CSC_NAME_CLEAN"
+if [ "$PREPARE_ONLY" = true ]; then
+    exit 0
 fi
 
-# Add notarization if all credentials are available
-if [ -n "$APPLE_ID" ] && [ -n "$APPLE_TEAM_ID" ] && [ -n "$APPLE_APP_SPECIFIC_PASSWORD" ]; then
-    echo "Notarization enabled"
-    export APPLE_ID="$APPLE_ID"
-    export APPLE_TEAM_ID="$APPLE_TEAM_ID"
-    export APPLE_APP_SPECIFIC_PASSWORD="$APPLE_APP_SPECIFIC_PASSWORD"
-
-    # Enable notarization in electron-builder by setting env vars
-    # The electron-builder.yml has notarize section commented out,
-    # but we can enable it via environment
-    export NOTARIZE=true
-fi
-
-# Run electron-builder
-npx electron-builder $BUILDER_ARGS
+# The local and workflow dry-run path always uses ad hoc signatures.
+env -u CSC_LINK -u CSC_KEY_PASSWORD -u CSC_NAME \
+    CSC_IDENTITY_AUTO_DISCOVERY=false ../../node_modules/.bin/electron-builder \
+    --mac "--${ARCH}" --publish never -c.mac.identity=- -c.mac.hardenedRuntime=false \
+    -c.mac.notarize=false -c.dmg.sign=false
 
 # 8. Verify the DMG was built
 # electron-builder.yml uses artifactName to output: Muskeg-Hub-${arch}.dmg
@@ -259,7 +211,7 @@ if [ ! -f "$DMG_PATH" ]; then
     exit 1
 fi
 
-# 8a. No Sentry DSN may be baked into the packaged app (a local .env overrides the shell).
+# 8a. No Sentry DSN may be baked into the packaged app.
 #     Set MUSKEG_ALLOW_SENTRY=1 to allow one on purpose. See scripts/check-bundle-telemetry.ts.
 echo "Checking the packaged app for a baked-in Sentry DSN..."
 APP_BUNDLE=$(find "$ELECTRON_DIR/release" -maxdepth 2 -type d -name "*.app" | head -1)
