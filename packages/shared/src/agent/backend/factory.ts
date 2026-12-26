@@ -712,7 +712,7 @@ export function resolveModelForProvider(
 
   if (provider === 'antigravity' || provider === 'muse') {
     const models = connection?.models?.map(model => typeof model === 'string' ? model : model.id) ?? [];
-    return (managedModel && models.includes(managedModel) ? managedModel : undefined) || connection?.defaultModel || models[0] || '';
+    return [managedModel, connection?.defaultModel].find(id => id && models.includes(id)) ?? models[0] ?? '';
   }
 
   // Cross-provider guard: if the model belongs to a different provider, fall back

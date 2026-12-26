@@ -66,7 +66,7 @@ export class NativeAgent extends BaseAgent {
           this.nativeSessionId = id;
           this.config.onSdkSessionIdUpdate?.(`${this.nativeProvider}:${id}`);
         },
-        onEvent: event => queue.enqueue(event),
+        onEvent: event => { if (!controller.signal.aborted) queue.enqueue(event); },
       });
     };
     void launch().catch(() => {

@@ -71,6 +71,27 @@ describe('native agent', () => {
     agent.destroy();
   });
 
+  it('denies a pending approval and ignores a late response after cancellation', async () => {
+    const prompted = Promise.withResolvers<string>();
+    const decision = Promise.withResolvers<boolean>();
+    const agent = new NativeAgent(config(), 'antigravity', async (_provider, turn) => {
+      decision.resolve(await turn.approve('read', { path: 'example' }));
+    });
+    agent.onPermissionRequest = request => prompted.resolve(request.requestId);
+    agent.setPermissionMode('allow-all');
+    const stream = agent.chat('hello');
+    const next = stream.next();
+    const requestId = await prompted.promise;
+
+    await agent.abort();
+    agent.respondToPermission(requestId, true);
+
+    expect(await decision.promise).toBe(false);
+    await next;
+    await stream.return(undefined);
+    agent.destroy();
+  });
+
   it('resumes only its own provider and surfaces service failure', async () => {
     let resumed: string | undefined;
     const agent = new NativeAgent(config('muse:existing'), 'muse', async (_provider, turn) => {
