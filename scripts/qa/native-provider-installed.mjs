@@ -12,7 +12,7 @@ const env = process.env
 const baselineRevision = '7bbc34f80982bb229d19999e0d60781e3a39a282'
 const integratedRevision = '0424f2111230a6ea6f596ed23398544ae3102269'
 const attachmentRevision = 'a364e6264eeef63d2260a0b92b1fdbb3518bda39'
-const latestAttachmentRevision = '1a95147d550814456538b0171219ab9f317ab3ae'
+const latestAttachmentRevision = 'a8086c37db0038f14ae87e53e4aed5ed20ca64a9'
 const names = ['NATIVE_QA_APP_EXE', 'NATIVE_QA_PRODUCT_DIR', 'NATIVE_QA_EVIDENCE_DIR', 'NATIVE_QA_TOPOLOGY', 'NATIVE_QA_PRODUCT_SHA', 'NATIVE_QA_ARTIFACT_SHA256']
 for (const name of names) if (!env[name]) throw new Error(`Missing ${name}`)
 const expectedTopology = process.platform === 'win32' ? 'embedded-local-windows' : process.platform === 'darwin' ? 'embedded-local-macos' : null
@@ -187,12 +187,17 @@ try {
       const staleStatus = await stale(() => a.setupNativeAgent('muse', 'status', initial.nativeSetupAttachment));
       const staleCancel = await stale(() => a.setupNativeAgent('muse', 'cancel', initial.nativeSetupAttachment));
       const staleSave = await stale(() => a.saveNativeAgentConnection({ slug: 'fixture', name: 'Fixture', providerType: 'muse', authType: 'none', models: [], createdAt: 1 }, initial.nativeSetupAttachment));
+      // The stale four-argument code submission must be refused by the desktop
+      // route guard. This is a synthetic value on a gated local host, not an
+      // authorization flow or evidence of a remote Linux handoff.
+      const staleCode = ${env.NATIVE_QA_PRODUCT_SHA === latestAttachmentRevision} ? await stale(() => a.setupNativeAgent('antigravity', 'submitLoginCode', initial.nativeSetupAttachment, 'synthetic-code')) : 'not-run';
       const current = await a.setupNativeAgent('muse', 'status', second.nativeSetupAttachment);
-      return { stage: 'switched', staleStatus, staleCancel, staleSave, currentUnsupported: current?.state === 'unsupported' };
+      return { stage: 'switched', staleStatus, staleCancel, staleSave, staleCode, currentUnsupported: current?.state === 'unsupported' };
     })()`
     const result = JSON.parse(execFileSync(process.execPath, [cdp, String(port), 'eval', switching], { encoding: 'utf8', timeout: 90000 }).trim())
     diagnostics.push({ phase: 'workspace-switch', ...result })
     record('workspace-switch-attachment', result.stage === 'switched' && [result.staleStatus, result.staleCancel, result.staleSave].every(value => value === 'rejected-expected-code') && result.currentUnsupported, 'Workspace switch rotates the attachment; stale status, cancel and save are refused with the expected code and current status reaches the new local workspace', `Workspace attachment check failed (${result.stage})`)
+    if (env.NATIVE_QA_PRODUCT_SHA === latestAttachmentRevision) record('stale-code-submission', result.stage === 'switched' && result.staleCode === 'rejected-expected-code', 'Synthetic stale code submission rejected with the expected attachment code on the local host', `Synthetic stale code rejection not confirmed (${result.stage})`)
   }
 } catch {
   receipt.record('probe-completion', 'fail', 'Startup, local IPC or probe execution failed; inspect runner diagnostics locally')
