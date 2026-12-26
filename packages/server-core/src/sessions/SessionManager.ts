@@ -3206,7 +3206,7 @@ export class SessionManager implements ISessionManager {
    * If agent is null (session hasn't sent any messages), skip - fresh build happens on next message.
    */
   private async reloadSessionSources(managed: ManagedSession): Promise<void> {
-    if (!managed.agent) return  // No agent = nothing to update (fresh build on next message)
+    if (!managed.agent || boundNativeProvider(managed)) return
 
     const workspaceRootPath = managed.workspace.rootPath
     sessionLog.info(`Reloading sources for session ${managed.id}`)
@@ -4603,6 +4603,9 @@ export class SessionManager implements ISessionManager {
         throw new Error(ORCHESTRATOR_BRANCH_ERROR)
       }
 
+      if (boundNativeProvider(sourceManaged ?? sourceSession) || targetProviderType === 'antigravity' || targetProviderType === 'muse') {
+        throw new Error('Native agents do not support branching.')
+      }
       const sourceBackendContext = resolveBackendContext({
         sessionConnectionSlug: sourceManaged?.llmConnection || sourceSession.llmConnection,
         workspaceDefaultConnectionSlug: wsConfig?.defaults?.defaultLlmConnection,
@@ -4610,7 +4613,7 @@ export class SessionManager implements ISessionManager {
       })
       const sourceProviderType = sourceBackendContext.connection?.providerType
         ?? sourceBackendContext.provider
-      if (sourceProviderType === 'antigravity' || sourceProviderType === 'muse' || targetProviderType === 'antigravity' || targetProviderType === 'muse') {
+      if (sourceProviderType === 'antigravity' || sourceProviderType === 'muse') {
         throw new Error('Native agents do not support branching.')
       }
       const sourcePiAuthProvider = sourceBackendContext.connection?.piAuthProvider
@@ -5348,8 +5351,9 @@ export class SessionManager implements ISessionManager {
       // ============================================================
 
       const sessionPath = getSessionStoragePath(managed.workspace.rootPath, managed.id)
-      const enabledSlugs = managed.enabledSourceSlugs || []
-      const allSources = loadAllSources(managed.workspace.rootPath)
+      const nativeHost = provider === 'antigravity' || provider === 'muse'
+      const enabledSlugs = nativeHost ? [] : managed.enabledSourceSlugs || []
+      const allSources = nativeHost ? [] : loadAllSources(managed.workspace.rootPath)
       const enabledSources = allSources.filter(s =>
         enabledSlugs.includes(s.config.slug) && isSourceUsable(s)
       )
@@ -5357,16 +5361,17 @@ export class SessionManager implements ISessionManager {
       // Build server configs for enabled sources
       const { mcpServers, apiServers } = await buildServersFromSources(enabledSources, sessionPath, managed.tokenRefreshManager)
 
-      // Create centralized MCP client pool (all backends use it)
-      managed.mcpPool = new McpClientPool({ debug: (msg) => sessionLog.debug(msg), workspaceRootPath: managed.workspace.rootPath, sessionPath })
+      // Host-managed agents run without a Hub source bridge.
+      const pool = nativeHost ? undefined : new McpClientPool({ debug: (msg) => sessionLog.debug(msg), workspaceRootPath: managed.workspace.rootPath, sessionPath })
+      managed.mcpPool = pool
 
       // Backends that run as external subprocesses need an HTTP pool server
       let poolServerUrl: string | undefined
-      if (backendContext.capabilities.needsHttpPoolServer) {
-        managed.poolServer = new McpPoolServer(managed.mcpPool, { debug: (msg) => sessionLog.debug(msg) })
-        managed.mcpPool.onToolsChanged = () => managed.poolServer?.notifyToolsChanged()
+      if (pool && backendContext.capabilities.needsHttpPoolServer) {
+        managed.poolServer = new McpPoolServer(pool, { debug: (msg) => sessionLog.debug(msg) })
+        pool.onToolsChanged = () => managed.poolServer?.notifyToolsChanged()
         poolServerUrl = await managed.poolServer.start()
-        await managed.mcpPool.sync(mcpServers) // Ensure pool has tools before SDK connects
+        await pool.sync(mcpServers) // Ensure pool has tools before SDK connects
       }
 
       // Per-session env overrides
@@ -7442,6 +7447,7 @@ export class SessionManager implements ISessionManager {
     if (!managed) {
       throw new Error(`Session not found: ${sessionId}`)
     }
+    if (sourceSlugs.length && boundNativeProvider(managed)) throw new Error('Native agents do not support workspace sources.')
 
     const workspaceRootPath = managed.workspace.rootPath
     sessionLog.info(`Setting sources for session ${sessionId}:`, sourceSlugs)
@@ -7465,7 +7471,7 @@ export class SessionManager implements ISessionManager {
     this.workers.onUserSetSources(managed, sourceSlugs)
 
     // If agent exists, build and apply servers immediately
-    if (managed.agent) {
+    if (managed.agent && !boundNativeProvider(managed)) {
       const sources = getSourcesBySlugs(workspaceRootPath, sourceSlugs)
       // Pass session path so large API responses can be saved to session folder
       const sessionPath = getSessionStoragePath(workspaceRootPath, sessionId)
@@ -8413,7 +8419,8 @@ export class SessionManager implements ISessionManager {
   private async setUpTurnAgent(managed: ManagedSession, sendSpan: ReturnType<typeof perf.span>): Promise<AgentInstance> {
     const sessionId = managed.id
     const workspaceRootPath = managed.workspace.rootPath
-    const enabledSlugs = managed.enabledSourceSlugs ?? []
+    const nativeHost = !!boundNativeProvider(managed)
+    const enabledSlugs = nativeHost ? [] : managed.enabledSourceSlugs ?? []
     const hasSources = enabledSlugs.length > 0
 
     // Load enabled sources up-front so we can refresh tokens BEFORE getOrCreateAgent
@@ -8441,7 +8448,7 @@ export class SessionManager implements ISessionManager {
     sendSpan.mark('agent.ready')
 
     // Always set all sources for context (even if none are enabled), including built-ins
-    const allSources = loadAllSources(workspaceRootPath)
+    const allSources = boundNativeProvider(managed) ? [] : loadAllSources(workspaceRootPath)
     agent.setAllSources(allSources)
     sendSpan.mark('sources.loaded')
 
@@ -8835,7 +8842,7 @@ export class SessionManager implements ISessionManager {
     // Pre-enable sources required by invoked skills (Issue #249)
     // This eliminates the two-turn penalty where the agent discovers missing sources at runtime.
     // Uses targeted loadSkillBySlug() instead of loadAllSkills() to avoid O(N) filesystem scans.
-    if (options?.skillSlugs?.length) this.preEnableSkillSources(managed, options.skillSlugs)
+    if (options?.skillSlugs?.length && !boundNativeProvider(managed)) this.preEnableSkillSources(managed, options.skillSlugs)
 
     // Decision-model checks for this turn run while the agent is set up below.
     const preTurnDecisions = teamReport ? undefined : this.startPreTurnDecisions(managed, message, options, { activationResend, authRetry: _isAuthRetry, attachments })

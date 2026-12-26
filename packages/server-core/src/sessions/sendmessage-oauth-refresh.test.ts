@@ -94,6 +94,25 @@ describe('sendMessage OAuth refresh ordering (#710)', () => {
     expect(calls).toContain('refresh.getSourcesNeedingRefresh')
   })
 
+  it('native sessions do not refresh inherited workspace source credentials', async () => {
+    const managed = buildSession('native-oauth')
+    managed.nativeProvider = 'muse'
+    managed.enabledSourceSlugs = ['test-oauth-mcp']
+    writeOAuthSource('test-oauth-mcp', true)
+    let refreshed = false
+    managed.tokenRefreshManager!.getSourcesNeedingRefresh = async () => {
+      refreshed = true
+      return []
+    }
+    const stop = new Error('test stops before agent creation')
+    const manager = sm as any
+    manager.getOrCreateAgent = async () => { throw stop }
+
+    await expect(manager.setUpTurnAgent(managed, {})).rejects.toThrow(stop.message)
+    expect(refreshed).toBe(false)
+    await expect(sm.setSessionSources(managed.id, ['another-source'])).rejects.toThrow('do not support workspace sources')
+  })
+
   it('failed refresh: source excluded from usable set via in-memory mutation', async () => {
     // Change 3 mirrors markSourceNeedsReauth's disk write to source.config in
     // memory. After a failed refresh, isSourceUsable() must return false so

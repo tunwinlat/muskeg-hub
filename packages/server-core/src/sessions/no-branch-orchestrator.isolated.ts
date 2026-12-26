@@ -93,6 +93,19 @@ it('still branches an ordinary chat and a standard-mode project main chat', asyn
   expect(projectBranch).toMatchObject({ projectId: project.id, supportsBranching: true })
 })
 
+it('refuses to branch a cold native chat after its original connection disappears', async () => {
+  const h = harness('native-connection-missing')
+  const { id, messageId, managed } = await h.chat()
+  managed.sdkSessionId = 'muse:provider-session'
+  managed.llmConnection = 'deleted-native-connection'
+
+  expect(h.supportsBranching(id)).toBe(false)
+  const before = h.sessionDirs()
+  await expect(h.manager.createSession(h.workspace.id, { branchFromSessionId: id, branchFromMessageId: messageId }))
+    .rejects.toThrow('Native agents do not support branching')
+  expect(h.sessionDirs()).toEqual(before)
+})
+
 it('keeps the orchestrator unbranchable only while its project is in orchestration mode, and tells clients when the role changes', async () => {
   const h = harness('role')
   const project = createProject(h.workspace.rootPath, { name: 'Roles' })
