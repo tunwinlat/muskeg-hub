@@ -94,7 +94,8 @@ jobs:
           # Permit AppContainer read/execute only inside this disposable fixture directory.
           if ($env:PROBE_NAME -ne "abrupt-host-probe") {
             icacls.exe $env:PROBE_SCRATCH /grant '*S-1-15-2-1:(OI)(CI)(RX)'
-          if ($LASTEXITCODE -ne 0) { throw 'Could not grant access to the synthetic executable.' }
+            if ($LASTEXITCODE -ne 0) { throw 'Could not grant access to the synthetic executable.' }
+          }
 
           function Invoke-Probe([string]$label, [string[]]$arguments) {
             $start = @{
