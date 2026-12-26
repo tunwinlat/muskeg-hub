@@ -112,7 +112,7 @@ refusal; the native smoke does not wait six hours for a periodic tick. This is n
 For a future explicitly authorized updater candidate, use separate signed predecessor and
 candidate builds per architecture, the same Developer ID team and a private isolated feed; never
 publish them as a public release. Verify both DMG/ZIP pairs with
-`MACOS_SIGNING_TEAM_ID=<team-id> bash apps/electron/scripts/macos-distribution.sh verify <arm64|x64> <artifact-dir>`.
+`MACOS_SIGNING_TEAM_ID=<team-id> MACOS_EXPECTED_VERSION=<trusted-release-version> bash apps/electron/scripts/macos-distribution.sh verify <arm64|x64> <artifact-dir>`.
 Record signatures, notarization, versions, SHA-256 and feed manifest hashes. On matching native
 Macs, seed a disposable predecessor with `node scripts/release/verify/cdp.mjs <port> seed <seed.json> <test-home>`,
 perform the actual in-app update, then run `node scripts/release/verify/cdp.mjs <port> assert-seed <seed.json>`

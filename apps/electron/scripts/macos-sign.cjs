@@ -3,11 +3,22 @@ const { execFileSync } = require('node:child_process')
 const { sign } = require('app-builder-lib/out/codeSign/macCodeSign')
 
 module.exports = async function signMac(options) {
-  if (!options.identity || !options.keychain) {
-    throw new Error('Protected signing requires an imported Developer ID identity')
+  if (!options.identity || !process.env.CSC_KEYCHAIN || options.keychain !== process.env.CSC_KEYCHAIN) {
+    throw new Error('Protected signing requires an identity in the release signing keychain')
   }
   const team = process.env.MACOS_SIGNING_TEAM_ID || ''
   if (!/^[A-Z0-9]{10}$/.test(team)) throw new Error('Missing expected signing Team ID')
+  const expectedVersion = process.env.MACOS_EXPECTED_VERSION || ''
+  if (!/^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/.test(expectedVersion) || expectedVersion.trim() !== expectedVersion) {
+    throw new Error('Missing expected release version')
+  }
+  const version = execFileSync('/usr/bin/plutil', [
+    '-extract', 'CFBundleShortVersionString', 'raw', '-expect', 'string', '-n', '-o', '-',
+    path.join(options.app, 'Contents/Info.plist'),
+  ], { encoding: 'utf8' })
+  if (version !== expectedVersion) {
+    throw new Error('App version does not match MACOS_EXPECTED_VERSION')
+  }
 
   const claude = path.join(
     options.app,

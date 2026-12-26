@@ -20,6 +20,8 @@ case "$action" in
     verify) [[ $# == 3 ]] || fail "usage: verify <arch> <release-dir>" ;;
     *) fail "expected sign or verify" ;;
 esac
+expected_version=${MACOS_EXPECTED_VERSION:-}
+[[ "$expected_version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || fail "expected a stable X.Y.Z MACOS_EXPECTED_VERSION"
 [[ ${MACOS_SIGNING_TEAM_ID:-} =~ ^[A-Z0-9]{10}$ ]] || fail "expected a valid MACOS_SIGNING_TEAM_ID"
 if [[ "$action" == sign ]]; then
     for name in CSC_LINK CSC_KEY_PASSWORD APPLE_API_KEY_BASE64 APPLE_API_KEY_ID APPLE_API_ISSUER; do
@@ -31,19 +33,43 @@ if [[ "$action" == sign ]]; then
     [[ "$APPLE_API_KEY_BASE64" =~ ^[A-Za-z0-9+/]+={0,2}$ ]] || fail "expected a base64 Apple API key"
     [[ "$APPLE_API_KEY_ID" =~ ^[A-Za-z0-9]+$ ]] || fail "invalid Apple API key ID"
     [[ "$APPLE_API_ISSUER" =~ ^[0-9a-fA-F-]{36}$ ]] || fail "invalid Apple API issuer"
+    export -n CSC_LINK CSC_KEY_PASSWORD APPLE_API_KEY_BASE64
 fi
 [[ $(uname -s) == Darwin && $(uname -m) == "$machine" ]] || fail "requires native $machine macOS"
 umask 077
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/muskeg-sign.XXXXXXXX")
 mountpoint="$scratch/mount"
-mounted=false
+credentials="$scratch/credentials"
+keychain=
+attach_attempted=false
+cleanup_credentials() {
+    local result=0
+    if [[ -n "$keychain" && -f "$keychain" ]] &&
+        ! security delete-keychain "$keychain" >/dev/null 2>&1; then
+        security lock-keychain "$keychain" >/dev/null 2>&1 || true
+        result=1
+    fi
+    rm -rf -- "$credentials" || result=1
+    return "$result"
+}
+
 cleanup() {
     local result=$?
     trap - EXIT
-    if "$mounted"; then
-        hdiutil detach "$mountpoint" >/dev/null || exit 1
+    if ! cleanup_credentials; then
+        echo "macOS distribution: signing credential cleanup failed" >&2
+        result=1
     fi
-    rm -rf -- "$scratch"
+    if "$attach_attempted" && ! hdiutil detach "$mountpoint" >/dev/null &&
+        ! hdiutil detach -force "$mountpoint" >/dev/null; then
+        # An unsuccessful attach may still have mounted the image. Remove only
+        # known siblings until the mount is confirmed detached.
+        rm -rf -- "$scratch/zip" "$scratch/binaries" "$scratch/notary.json" "$scratch/app-version" || true
+        rmdir "$mountpoint" "$scratch" 2>/dev/null || true
+        echo "macOS distribution: disk image detach failed" >&2
+        exit 1
+    fi
+    rm -rf -- "$scratch" || result=1
     exit "$result"
 }
 trap cleanup EXIT
@@ -56,6 +82,10 @@ verify_app() {
     [[ -d "$app" && ! -L "$app" ]] || fail "app bundle missing"
     codesign --verify --deep --strict "$app"
     codesign --verify --strict --test-requirement="identifier \"ca.pocotech.muskeg-hub\" and $requirement" "$app"
+    plutil -extract CFBundleShortVersionString raw -expect string -n -o - "$app/Contents/Info.plist" > "$scratch/app-version" ||
+        fail "missing or invalid CFBundleShortVersionString"
+    printf '%s' "$expected_version" | cmp -s - "$scratch/app-version" ||
+        fail "app version does not match MACOS_EXPECTED_VERSION"
     details=$(codesign -dv --verbose=4 "$app" 2>&1)
     [[ "$details" == *"(runtime)"* && "$details" == *"Timestamp="* ]] || fail "app needs hardened runtime and a secure timestamp"
     [[ $(lipo -archs "$app/Contents/MacOS/Muskeg Hub") == "$machine" ]] || fail "incorrect app architecture"
@@ -77,9 +107,28 @@ verify_app() {
 electron_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 if [[ "$action" == sign ]]; then
     release_dir="$electron_dir/release"
-    app_key="$scratch/AuthKey.p8"
+    [[ ! -e "$electron_dir/electron-builder.env" && ! -L "$electron_dir/electron-builder.env" ]] ||
+        fail "protected signing requires a clean electron-builder environment"
+    mkdir "$credentials"
+    keychain="$credentials/signing.keychain-db"
+    app_key="$credentials/AuthKey.p8"
+    certificate="$credentials/identity.p12"
+    printf '%s' "$CSC_LINK" | base64 -D > "$certificate"
     printf '%s' "$APPLE_API_KEY_BASE64" | base64 -D > "$app_key"
-    openssl pkey -in "$app_key" -noout
+    openssl pkey -in "$app_key" -passin pass: -noout
+    keychain_password=$(openssl rand -base64 32)
+    # app-builder-lib 26.18.1 selects CSC_KEYCHAIN when CSC_LINK is absent.
+    # Own the import so every step is covered by our trap. macOS registers
+    # and removes this one keychain on create/delete.
+    security create-keychain -p "$keychain_password" "$keychain" >/dev/null 2>&1 || fail "cannot create signing keychain"
+    security unlock-keychain -p "$keychain_password" "$keychain" >/dev/null 2>&1 || fail "cannot unlock signing keychain"
+    security import "$certificate" -k "$keychain" -f pkcs12 -T /usr/bin/codesign -P "$CSC_KEY_PASSWORD" \
+        >/dev/null 2>&1 || fail "cannot import signing certificate"
+    security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" \
+        >/dev/null 2>&1 || fail "cannot set signing key permissions"
+    rm -f -- "$certificate"
+    unset CSC_LINK CSC_KEY_PASSWORD keychain_password
+    export CSC_KEYCHAIN="$keychain"
     export APPLE_API_KEY="$app_key"
     unset APPLE_API_KEY_BASE64 APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID APPLE_KEYCHAIN APPLE_KEYCHAIN_PROFILE CSC_NAME
     (
@@ -90,14 +139,17 @@ if [[ "$action" == sign ]]; then
             -c.mac.entitlementsInherit=build/entitlements.mac.inherit.plist \
             -c.mac.sign="$electron_dir/scripts/macos-sign.cjs"
     )
-    unset CSC_LINK CSC_KEY_PASSWORD
+    security delete-keychain "$keychain" >/dev/null 2>&1 || fail "cannot delete signing keychain"
+    keychain=
+    unset CSC_KEYCHAIN
     dmg="$release_dir/Muskeg-Hub-$arch.dmg"
     codesign --verify --strict --test-requirement="$requirement" "$dmg"
     xcrun notarytool submit "$dmg" --key "$app_key" --key-id "$APPLE_API_KEY_ID" \
         --issuer "$APPLE_API_ISSUER" --wait --output-format json > "$scratch/notary.json"
-    [[ $(/usr/bin/plutil -extract status raw -o - "$scratch/notary.json") == Accepted ]] || fail "Apple did not accept the DMG"
+    [[ $(plutil -extract status raw -o - "$scratch/notary.json") == Accepted ]] || fail "Apple did not accept the DMG"
     xcrun stapler staple "$dmg"
     unset APPLE_API_KEY APPLE_API_KEY_ID APPLE_API_ISSUER
+    cleanup_credentials || fail "signing credential cleanup failed"
 else
     release_dir=$3
 fi
@@ -109,8 +161,8 @@ codesign --verify --strict --test-requirement="$requirement" "$dmg"
 xcrun stapler validate "$dmg"
 spctl --assess --type open --context context:primary-signature --verbose=2 "$dmg"
 mkdir "$mountpoint" "$scratch/zip"
+attach_attempted=true
 hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$mountpoint" >/dev/null
-mounted=true
 python3 "$electron_dir/scripts/check-macos-zip.py" "$zip"
 ditto -x -k "$zip" "$scratch/zip"
 verify_app "$mountpoint/Muskeg Hub.app"
