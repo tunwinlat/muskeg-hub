@@ -11,6 +11,9 @@ export type * from './types.ts'
 
 const adapters: Record<NativeProvider, NativeAdapter> = { antigravity, muse }
 const active = new Map<NativeProvider, Set<AbortController>>()
+// A killed setup process can take time to close its pipes. Do not admit a new
+// setup or turn until the old child has actually closed, even after the wait bound.
+const draining = new Map<NativeProvider, Set<object>>()
 interface Login {
   owner: string
   controller: AbortController
@@ -35,7 +38,7 @@ export function disconnectNative(provider: NativeProvider) {
 }
 
 async function run<T>(provider: NativeProvider, controller: AbortController, cwd: string | undefined,
-  fn: (rpc: NativeRpc) => Promise<T>, privateFolders?: readonly string[]): Promise<T> {
+  fn: (rpc: NativeRpc) => Promise<T>, privateFolders?: readonly string[], loginSetup = false): Promise<T> {
   const { signal } = controller
   signal.throwIfAborted()
   const release = nativeRuntimeAdmission.enterProcess(provider)
@@ -44,6 +47,12 @@ async function run<T>(provider: NativeProvider, controller: AbortController, cwd
   try { host = startNative(provider, cwd, privateFolders) }
   catch (error) { release(); throw error }
   host.child.once('close', release)
+  let childClosed = false
+  const closed = new Promise<void>(resolve => host.child.once('close', () => {
+    childClosed = true
+    draining.get(provider)?.delete(host.child)
+    resolve()
+  }))
   const rpc = new NativeTransport(host.child, host.cwd)
   const ops = active.get(provider) ?? new Set<AbortController>()
   active.set(provider, ops)
@@ -52,23 +61,37 @@ async function run<T>(provider: NativeProvider, controller: AbortController, cwd
   const abort = () => {
     // Give the adapter's AbortSignal listener a bounded chance to flush
     // session/cancel or turn/interrupt before terminating the process.
-    if (cwd) shutdown = setTimeout(() => rpc.close(), 250)
+    // Muse gets time to send its bounded account/loginCancel request.
+    if (cwd || loginSetup) shutdown = setTimeout(() => rpc.close(), loginSetup ? 2_500 : 250)
     else rpc.close()
   }
   signal.addEventListener('abort', abort, { once: true })
-  const timeout = setTimeout(() => controller.abort(), cwd ? 3_600_000 : 600_000)
+  // The login record owns the overall deadline and publishes "expired" before aborting.
+  const timeout = loginSetup ? undefined : setTimeout(() => controller.abort(), cwd ? 3_600_000 : 600_000)
   try {
     return await Promise.race([fn(rpc), rpc.closed.then(reason => { throw reason })])
   } finally {
     clearTimeout(shutdown)
     clearTimeout(timeout)
     signal.removeEventListener('abort', abort)
-    ops.delete(controller)
     rpc.close()
-    if (!cwd) host.child.once('close', () => {
-      try { rmdirSync(host.cwd) } catch { /* Never recursively remove provider files. */ }
-    })
+    if (!cwd) {
+      const clean = () => { try { rmdirSync(host.cwd) } catch { /* Never recursively remove provider files. */ } }
+      if (childClosed) clean()
+      else host.child.once('close', clean)
+    }
+    if (!cwd && !childClosed) {
+      const pending = draining.get(provider) ?? new Set<object>()
+      draining.set(provider, pending)
+      pending.add(host.child)
+    }
     retire(host.child)
+    if (!cwd && !childClosed) {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      await Promise.race([closed, new Promise<void>(resolve => { timer = setTimeout(resolve, 2_500) })])
+      clearTimeout(timer)
+    }
+    ops.delete(controller)
   }
 }
 
@@ -138,7 +161,8 @@ export async function nativeSetup(provider: NativeProvider, action: 'status' | '
     if (previous.status.state !== 'pending') stopLogin(provider)
     return previous.status
   }
-  if (previous?.status.state === 'pending') return previous.status
+  if (previous?.status.state === 'pending' && !previous.controller.signal.aborted) return previous.status
+  if (draining.get(provider)?.size || [...(active.get(provider) ?? [])].some(op => op.signal.aborted)) return { state: 'error' }
   stopLogin(provider)
   const controller = new AbortController()
   const adapter = adapters[provider]
@@ -163,7 +187,10 @@ export async function nativeSetup(provider: NativeProvider, action: 'status' | '
   const login: Login = { owner, controller, status: { state: 'pending' } }
   logins.set(provider, login)
   login.expiry = setTimeout(() => {
-    if (logins.get(provider) === login) stopLogin(provider)
+    if (logins.get(provider) === login && login.status.state === 'pending') {
+      login.status = { state: 'expired' }
+      controller.abort()
+    }
   }, 600_000)
   login.expiry.unref()
   const update = (status: NativeStatus) => {
@@ -172,7 +199,7 @@ export async function nativeSetup(provider: NativeProvider, action: 'status' | '
   // Never silently replace an authenticated account shared with the vendor CLI.
   void run(provider, controller, undefined, rpc => adapter.status(rpc)).then(status =>
     status.state === 'signed-out' || status.state === 'expired'
-      ? run(provider, controller, undefined, rpc => adapter.login(rpc, update))
+      ? (draining.get(provider)?.size ? { state: 'error' as const } : run(provider, controller, undefined, rpc => adapter.login(rpc, update, controller.signal), undefined, provider === 'muse'))
       : status
   ).then(update, error => update(failure(error)))
   return login.status
@@ -180,7 +207,8 @@ export async function nativeSetup(provider: NativeProvider, action: 'status' | '
 
 export async function nativeTurn(provider: NativeProvider, turn: NativeTurn) {
   if (!supportsIsolation() || !Object.hasOwn(adapters, provider) || turn.permissionMode !== 'allow-all' ||
-    !turn.cwd || logins.get(provider)?.status.state === 'pending') throw new Error('Native agent turn unavailable')
+    !turn.cwd || logins.get(provider)?.status.state === 'pending' || draining.get(provider)?.size ||
+    [...(active.get(provider) ?? [])].some(op => op.signal.aborted)) throw new Error('Native agent turn unavailable')
   const controller = new AbortController()
   const abort = () => controller.abort()
   turn.signal.throwIfAborted()

@@ -45,6 +45,6 @@ export interface NativeRpc {
 }
 export interface NativeAdapter {
   status(rpc: NativeRpc): Promise<NativeStatus>
-  login(rpc: NativeRpc, show: (challenge: NativeStatus) => void): Promise<NativeStatus>
+  login(rpc: NativeRpc, show: (challenge: NativeStatus) => void, signal?: AbortSignal): Promise<NativeStatus>
   turn(rpc: NativeRpc, turn: NativeTurn): Promise<void>
 }

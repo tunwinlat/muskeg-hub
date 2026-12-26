@@ -53,9 +53,18 @@ export const muse: NativeAdapter = {
     }
   },
 
-  async login(rpc, show) {
+  async login(rpc, show, signal) {
     let pending = false
     let finished = false
+    let abort!: () => void
+    const aborted = new Promise<'aborted'>(resolve => { abort = () => resolve('aborted') })
+    if (signal?.aborted) return { state: 'cancelled' }
+    signal?.addEventListener('abort', abort, { once: true })
+    const step = async <T>(operation: Promise<T>): Promise<T> => {
+      const result = await Promise.race([operation, aborted])
+      if (result === 'aborted') throw new Error('Login cancelled')
+      return result as T
+    }
     let resolveCompletion!: (outcome: unknown) => void
     const completion = new Promise<unknown>(resolve => { resolveCompletion = resolve })
     rpc.onNotification((method, params) => {
@@ -63,11 +72,11 @@ export const muse: NativeAdapter = {
     })
     void rpc.closed?.then(() => resolveCompletion('cancelled'))
     try {
-      if (!await initialize(rpc)) return { state: 'outdated' }
-      const current = await readStatus(rpc)
+      if (!await step(initialize(rpc))) return { state: 'outdated' }
+      const current = await step(readStatus(rpc))
       if (current.state !== 'signed-out') return current
       pending = true
-      const challenge = await rpc.request<{ verificationUrl?: unknown; userCode?: unknown }>('account/loginStart', { type: 'deviceCode' })
+      const challenge = await step(rpc.request<{ verificationUrl?: unknown; userCode?: unknown }>('account/loginStart', { type: 'deviceCode' }))
       if (typeof challenge?.verificationUrl !== 'string' || challenge.verificationUrl.length > 2048 ||
         typeof challenge.userCode !== 'string' || !challenge.userCode.trim() || !/^[\x20-\x7e]{1,64}$/.test(challenge.userCode)) return { state: 'error' }
       let url: URL
@@ -75,17 +84,20 @@ export const muse: NativeAdapter = {
       if (url.protocol !== 'https:' || url.hostname !== 'auth.meta.com' || url.port || url.username || url.password || url.hash) return { state: 'error' }
       show({ state: 'pending', url: challenge.verificationUrl, code: challenge.userCode })
       let timer: ReturnType<typeof setTimeout> | undefined
-      const outcome = await Promise.race([completion, new Promise<'timeout'>(resolve => { timer = setTimeout(() => resolve('timeout'), 600_000) })]).finally(() => clearTimeout(timer))
-      finished = outcome !== 'timeout'
-      if (outcome === 'granted') return await readStatus(rpc)
+      const outcome = await Promise.race([completion, aborted, new Promise<'timeout'>(resolve => { timer = setTimeout(() => resolve('timeout'), 600_000) })]).finally(() => clearTimeout(timer))
+      finished = outcome !== 'timeout' && outcome !== 'aborted'
+      if (outcome === 'aborted') return { state: 'cancelled' }
+      if (outcome === 'granted') return await step(readStatus(rpc))
       if (outcome === 'cancelled') return { state: 'cancelled' }
       if (outcome === 'expired' || outcome === 'timeout') return { state: 'expired' }
       return { state: 'error' }
     } catch (error) {
+      if (signal?.aborted) return { state: 'cancelled' }
       if (unsupported(error)) return fallback
       return { state: 'error' }
     } finally {
-      if (pending && !finished) await rpc.request('account/loginCancel', {}, 2_000).catch(() => {})
+      signal?.removeEventListener('abort', abort)
+      if (pending && !finished) await rpc.request('account/loginCancel', undefined, 2_000).catch(() => {})
     }
   },
 

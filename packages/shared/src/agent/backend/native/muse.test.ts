@@ -75,6 +75,23 @@ describe('Muse MSP adapter', () => {
     expect(await muse.login(fixture({ outcome: 'granted', modelError: true }).rpc, () => {})).toEqual({ state: 'error' })
     expect(await muse.login(fixture({ outcome: 'denied' }).rpc, () => {})).toEqual({ state: 'error' })
   })
+  test('abort during loginStart sends a parameterless cancel without showing a challenge', async () => {
+    const base = fixture().rpc
+    const controller = new AbortController()
+    let started!: () => void
+    const startedPromise = new Promise<void>(resolve => { started = resolve })
+    let cancelled = false
+    const rpc: NativeRpc = { ...base, async request<T>(method: string, params: unknown): Promise<T> {
+      if (method === 'account/loginStart') { started(); return await new Promise<T>(() => {}) }
+      if (method === 'account/loginCancel') { expect(params).toBeUndefined(); cancelled = true; return {} as T }
+      return base.request<T>(method, params)
+    } }
+    const result = muse.login(rpc, () => { throw new Error('unexpected challenge') }, controller.signal)
+    await startedPromise
+    controller.abort()
+    expect(await result).toEqual({ state: 'cancelled' })
+    expect(cancelled).toBe(true)
+  })
   test('non Execute turns fail before any provider RPC', async () => {
     const { rpc, calls } = fixture()
     for (const permissionMode of ['safe', 'ask', 'guarded'] as const) {
