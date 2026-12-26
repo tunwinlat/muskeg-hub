@@ -137,6 +137,8 @@ export interface Session {
   isArchived?: boolean
   archivedAt?: number
   supportsBranching?: boolean
+  /** Server understands explicit delivery: 'queue'; absence means unknown or unsupported. */
+  supportsMessageDeliveryQueue?: true
   /** Workspace-scoped project id this session is bound to (undefined = unbound) */
   projectId?: string
   /** Parent session id — when set, this session is a subtask of the parent (undefined = top-level task) */
