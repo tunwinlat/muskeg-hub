@@ -105,9 +105,11 @@ The commands below are preparation or observation, not evidence that the app beh
 
 ## Signed predecessor-to-candidate rehearsal
 
-Mac auto-update is currently disabled. Verify that an installed signed app reports updates
-unsupported with `node scripts/release/verify/cdp.mjs <port> update-info`; this is not an update
-test. For a future explicitly authorized updater candidate, use separate signed predecessor and
+Mac auto-update is currently disabled. The installed smoke uses a clean environment without an
+update kill switch, checks the platform refusal through renderer IPC before and after an explicit
+check on both launches, and inspects the updater log. The isolated updater suite covers scheduler
+refusal; the native smoke does not wait six hours for a periodic tick. This is not an update test.
+For a future explicitly authorized updater candidate, use separate signed predecessor and
 candidate builds per architecture, the same Developer ID team and a private isolated feed; never
 publish them as a public release. Verify both DMG/ZIP pairs with
 `MACOS_SIGNING_TEAM_ID=<team-id> bash apps/electron/scripts/macos-distribution.sh verify <arm64|x64> <artifact-dir>`.

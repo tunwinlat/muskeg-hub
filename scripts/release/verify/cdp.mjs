@@ -11,6 +11,7 @@
 //   version                           print the running app version
 //   codex-runtime <ready|unavailable> validate the installed runtime with a signed-out profile
 //   update-info                       print getUpdateInfo() as JSON
+//   assert-mac-update-gate            verify platform refusal before and after an explicit check
 //   wait-update-ready <ver> <seconds> wait until the update to <ver> is downloaded (state "ready")
 //   install-update                    "Restart to update" (installUpdate -> quitAndInstall)
 //   seed <out.json>                   create settings, a workspace, a session and markers; record them
@@ -302,6 +303,17 @@ async function main() {
           return await a.testLlmConnection(slug)
         `))
         check('installed Native Codex account read', status.success === false && status.error === expected, JSON.stringify(status))
+        break
+      }
+      case 'assert-mac-update-gate': {
+        const before = await c.eval(api('return await a.getUpdateInfo()'))
+        if (before?.updatesSupported !== false || before?.unsupportedReason !== 'platform') {
+          throw new Error(`Refusing update check: unexpected platform gate ${JSON.stringify(before)}`)
+        }
+        const after = await c.eval(api('return await a.checkForUpdates()'))
+        for (const [label, info] of [['initial', before], ['explicit check', after]]) {
+          check('macOS update gate ' + label, info?.updatesSupported === false && info?.unsupportedReason === 'platform' && info?.available === false && info?.downloadState === 'idle' && info?.checking === false && info?.latestVersion == null && info?.lastCheckedAt == null, JSON.stringify(info))
+        }
         break
       }
       case 'update-info':

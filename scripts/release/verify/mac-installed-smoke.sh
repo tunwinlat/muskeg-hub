@@ -51,13 +51,14 @@ launch() {
   local run=$1
   # env -i prevents inherited provider credentials and runtime overrides from entering the app.
   env -i HOME="$evidence/home" TMPDIR="$evidence/temp" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
-    CRAFT_CONFIG_DIR="$evidence/config" MUSKEG_DISABLE_UPDATES=1 \
+    CRAFT_CONFIG_DIR="$evidence/config" \
     "$exe" "--user-data-dir=$evidence/profile" "--remote-debugging-port=$port" \
     > "$evidence/app-$run.stdout.log" 2> "$evidence/app-$run.stderr.log" &
   pid=$!
   "$node_path" "$helper" "$port" wait-ready 120 | tee "$evidence/ready-$run.log"
 }
 launch first
+"$node_path" "$helper" "$port" assert-mac-update-gate | tee "$evidence/update-gate-first.log"
 "$node_path" "$helper" "$port" version | tee "$evidence/version.log"
 "$node_path" "$(dirname "$0")/mac-file-smoke.mjs" "$port" "$evidence/home" | tee "$evidence/file-smoke.log"
 "$node_path" "$helper" "$port" codex-runtime ready | tee "$evidence/codex.log"
@@ -68,6 +69,14 @@ kill "$pid"
 wait "$pid" || true
 pid=''
 launch restart
+"$node_path" "$helper" "$port" assert-mac-update-gate | tee "$evidence/update-gate-restart.log"
 "$node_path" "$helper" "$port" assert-seed "$evidence/seed.json" | tee "$evidence/seed-restart.log"
 "$node_path" "$(dirname "$0")/mac-workspace-smoke.mjs" "$port" verify "$evidence/seed.json" | tee "$evidence/workspace-restart.log"
 "$node_path" "$(dirname "$0")/mac-chat-loopback.mjs" "$port" verify "$evidence/seed.json" "$evidence/chat-receipt.json" | tee "$evidence/chat-restart.log"
+
+# The dedicated updater log records the actual gate selected at launch.
+update_log="$evidence/config/logs/auto-update.log"
+grep -q "In-app updates unsupported (platform:" "$update_log"
+if grep -Eq "In-app updates enabled|electron-updater configured|Checking for updates on launch" "$update_log"; then
+  echo "Unexpected updater activity" >&2; exit 1
+fi
