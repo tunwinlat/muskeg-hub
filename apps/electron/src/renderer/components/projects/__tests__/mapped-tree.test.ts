@@ -558,7 +558,7 @@ describe('Team Activity sessions represented by normal Map cards', () => {
     const memberHistory = buildDelegationRows(before.id, sessions)
     expect(mappedActivityRows(build(sessions), memberHistory, new Set(), NOW).map(({ session, depth }) => [session.id, depth]))
       .toEqual([[nested.id, 0]])
-    const completed = { ...nested, delegation: { ...nested.delegation, status: 'delivered' as const } }
+    const completed = worker(nested.id, before.id, 'helper', 'delivered', NOW)
     const updated = [active, before, current, completed, idle]
     const tree = build(updated)
     const history = buildDelegationRows(ORCH.id, updated)
