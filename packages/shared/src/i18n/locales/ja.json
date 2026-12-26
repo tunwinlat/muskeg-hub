@@ -1024,7 +1024,7 @@
   "nativeAgent.runtime.phase.failed": "インストールに失敗しました。再試行してください。",
   "nativeAgent.runtime.phase.verifying": "検証中…",
   "nativeAgent.runtime.remoteLoginUnavailable": "設定から Antigravity にログインするにはローカルホストが必要です。",
-  "nativeAgent.runtime.terms": "インストール前に提供元の利用規約をご確認ください",
+  "nativeAgent.runtime.terms": "提供元の利用規約をご確認ください",
   "nativeAgent.runtime.unavailable": "この操作は利用できません。対応するリモートワークスペースに接続してください。",
   "nativeAgent.runtime.unknown": "ホストの機能を取得できません。対応するリモートワークスペースに接続してください。",
   "nativeAgent.runtime.update": "更新",

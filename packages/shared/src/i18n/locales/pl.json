@@ -1046,7 +1046,7 @@
   "nativeAgent.runtime.phase.failed": "Instalacja nie powiodła się. Spróbuj ponownie.",
   "nativeAgent.runtime.phase.verifying": "Weryfikowanie…",
   "nativeAgent.runtime.remoteLoginUnavailable": "Logowanie do Antigravity z ustawień wymaga lokalnego hosta.",
-  "nativeAgent.runtime.terms": "Przed instalacją zapoznaj się z warunkami dostawcy",
+  "nativeAgent.runtime.terms": "Zapoznaj się z warunkami dostawcy",
   "nativeAgent.runtime.unavailable": "Operacja niedostępna. Połącz się z obsługiwanym zdalnym obszarem roboczym.",
   "nativeAgent.runtime.unknown": "Funkcje hosta są niedostępne. Połącz się z obsługiwanym zdalnym obszarem roboczym.",
   "nativeAgent.runtime.update": "Aktualizuj",

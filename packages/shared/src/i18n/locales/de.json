@@ -1024,7 +1024,7 @@
   "nativeAgent.runtime.phase.failed": "Installation fehlgeschlagen. Erneut versuchen.",
   "nativeAgent.runtime.phase.verifying": "Wird überprüft…",
   "nativeAgent.runtime.remoteLoginUnavailable": "Die Antigravity-Anmeldung über die Einstellungen erfordert einen lokalen Host.",
-  "nativeAgent.runtime.terms": "Vor der Installation die Nutzungsbedingungen des Anbieters lesen",
+  "nativeAgent.runtime.terms": "Nutzungsbedingungen des Anbieters lesen",
   "nativeAgent.runtime.unavailable": "Aktion nicht verfügbar. Mit einem unterstützten Remote-Arbeitsbereich verbinden.",
   "nativeAgent.runtime.unknown": "Hostfunktionen nicht verfügbar. Mit einem unterstützten Remote-Arbeitsbereich verbinden.",
   "nativeAgent.runtime.update": "Aktualisieren",

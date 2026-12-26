@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { NativeProvider } from '@craft-agent/shared/agent/native'
+import type { NativeProvider, NativeStatus } from '@craft-agent/shared/agent/native'
 import type { LlmConnectionWithStatus } from '../../../shared/types'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { useRegisterModal } from '@/context/ModalContext'
 import { connectionSavePayload } from '@/lib/connection-save'
-import { runtimeView, type SetupStatus, type SetupAction } from './native-runtime-view'
+import { mergeSetupReply, runtimeView, type SetupAction } from './native-runtime-view'
 
 export const nativeAgentNames: Record<NativeProvider, string> = {
   antigravity: 'Google Antigravity',
@@ -35,27 +35,26 @@ export function NativeAgentSetupDialog({ provider, host, remote, connection, clo
   onSaved: () => void
 }) {
   const { t } = useTranslation()
-  const [status, setStatus] = useState<SetupStatus>()
+  const [status, setStatus] = useState<NativeStatus>()
   const [busy, setBusy] = useState(false)
   const [saveError, setSaveError] = useState(false)
   const [model, setModel] = useState(connection?.defaultModel ?? '')
   const requestId = useRef(0)
-  const loginRequested = useRef(false)
+  const terminalSeen = useRef<string>()
   const request = useCallback(async (action: SetupAction) => {
     const id = ++requestId.current
-    if (action === 'login') loginRequested.current = true
+    if (action === 'install' || action === 'update') terminalSeen.current = undefined
     const polling = action === 'poll' || action === 'operationStatus'
     if (!polling) setBusy(true)
     try {
       const result = await window.electronAPI.setupNativeAgent(provider, action)
       if (id !== requestId.current) return
-      setStatus(previous => ({ ...result, runtime: result.runtime ?? previous?.runtime }))
-      if (result.state !== 'pending') loginRequested.current = false
+      setStatus(previous => mergeSetupReply(previous, result, action))
       setModel(current => result.models?.some(item => item.id === current)
         ? current
         : result.models?.[0]?.id ?? current)
     } catch {
-      if (id === requestId.current) setStatus({ state: 'error' })
+      if (id === requestId.current) setStatus(previous => ({ state: 'error', runtime: previous?.runtime }))
     } finally {
       if (id === requestId.current) setBusy(false)
     }
@@ -79,8 +78,18 @@ export function NativeAgentSetupDialog({ provider, host, remote, connection, clo
     return () => clearTimeout(poll)
   }, [request, runtime.active, busy, status])
 
+  useEffect(() => {
+    const operation = status?.runtime?.operation
+    if (!operation || runtime.active) { terminalSeen.current = undefined; return }
+    const key = `${operation.action}:${operation.phase}`
+    if (terminalSeen.current === key) return
+    terminalSeen.current = key
+    void request('status')
+  }, [request, runtime.active, status?.runtime?.operation])
+
   const dismiss = () => {
-    if (loginRequested.current) void window.electronAPI.setupNativeAgent(provider, 'cancel').catch(() => {})
+    // The workspace route may have switched before React unmounts this dialog.
+    requestId.current++
     close()
   }
   useRegisterModal(true, dismiss)
@@ -113,7 +122,7 @@ export function NativeAgentSetupDialog({ provider, host, remote, connection, clo
 
   const challenge = provider === 'muse' && status?.state === 'pending' && verificationUrl(status.url)
   const needsLogin = status?.state === 'signed-out' || status?.state === 'expired'
-  const terminalLogin = status?.terminalLogin || (needsLogin && remote && provider === 'antigravity')
+  const terminalLogin = needsLogin && (status?.terminalLogin || (remote && provider === 'antigravity'))
   const canLogin = needsLogin && !terminalLogin && !runtime.active && status?.runtime?.blockedReason !== 'host-policy'
   return (
     <Dialog open onOpenChange={open => { if (!open) dismiss() }}>
@@ -129,7 +138,7 @@ export function NativeAgentSetupDialog({ provider, host, remote, connection, clo
           {status?.runtime?.installedVersion && <p>{t('nativeAgent.runtime.installedVersion', { version: status.runtime.installedVersion })}</p>}
           {status?.runtime?.availableVersion && <p>{t('nativeAgent.runtime.availableVersion', { version: status.runtime.availableVersion })}</p>}
           {runtime.phase && <p>{t(`nativeAgent.runtime.phase.${runtime.phase}`)}</p>}
-          {runtime.blocked && runtime.kind !== 'external' && (
+          {runtime.blocked && (runtime.kind !== 'external' || status?.runtime?.blockedReason === 'host-policy') && (
             <p>{t(status?.runtime?.blockedReason === 'host-policy'
               ? 'nativeAgent.runtime.hostPolicy' : 'nativeAgent.runtime.unavailable')}</p>
           )}
@@ -140,7 +149,7 @@ export function NativeAgentSetupDialog({ provider, host, remote, connection, clo
             <a href={providerHelp[provider].install} target="_blank" rel="noreferrer">{t('nativeAgent.install')}</a>
           </Button>
         )}
-        {runtime.action === 'install' && (
+        {runtime.action && (
           <p className="text-sm">
             <a className="underline" href={providerHelp[provider].terms} target="_blank" rel="noreferrer">
               {t('nativeAgent.runtime.terms')}

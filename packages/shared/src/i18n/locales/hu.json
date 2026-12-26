@@ -1024,7 +1024,7 @@
   "nativeAgent.runtime.phase.failed": "A telepítés sikertelen. Próbáld újra.",
   "nativeAgent.runtime.phase.verifying": "Ellenőrzés…",
   "nativeAgent.runtime.remoteLoginUnavailable": "Az Antigravity bejelentkezéséhez a Beállításokban helyi gazdagép szükséges.",
-  "nativeAgent.runtime.terms": "Telepítés előtt tekintse át a szolgáltató feltételeit",
+  "nativeAgent.runtime.terms": "Tekintse át a szolgáltató feltételeit",
   "nativeAgent.runtime.unavailable": "A művelet nem érhető el. Csatlakozz támogatott távoli munkaterülethez.",
   "nativeAgent.runtime.unknown": "A gép képességei nem érhetők el. Csatlakozz támogatott távoli munkaterülethez.",
   "nativeAgent.runtime.update": "Frissítés",

@@ -1,16 +1,26 @@
-import type { NativeManagementAction, NativeRuntimeStatus, NativeStatus } from '@craft-agent/shared/agent/native'
+import type { NativeRuntimeStatus, NativeStatus } from '@craft-agent/shared/agent/native'
+import type { ElectronAPI } from '../../../shared/types'
 
-export type SetupAction = 'status' | 'login' | 'poll' | 'cancel' | NativeManagementAction
-export type Runtime = Omit<NativeRuntimeStatus, 'operation'> & {
-  operation?: { action: 'install' | 'update'; phase: string; reason?: string }
+export type SetupAction = Parameters<ElectronAPI['setupNativeAgent']>[1]
+
+export function mergeSetupReply(current: NativeStatus | undefined, result: NativeStatus, action: SetupAction): NativeStatus {
+  if (['install', 'update', 'operationStatus', 'cancelOperation'].includes(action)) {
+    if (!result.runtime) return { ...(current ?? { state: 'error' }), state: 'error', runtime: current?.runtime && { ...current.runtime, operation: undefined } }
+    return { ...(current ?? { state: 'missing' }), runtime: result.runtime }
+  }
+  const previousOperation = current?.runtime?.operation
+  const keepTerminal = action === 'status' && previousOperation && !runtimeView(current?.runtime).active
+  const nextRuntime = result.runtime ?? current?.runtime
+  return { ...result, runtime: keepTerminal && nextRuntime
+    ? { ...nextRuntime, operation: nextRuntime.operation ?? previousOperation }
+    : nextRuntime }
 }
-export type SetupStatus = NativeStatus
 
 const phases = ['downloading', 'verifying', 'checking', 'activating', 'complete', 'cancelled', 'failed'] as const
 type Phase = typeof phases[number]
 
 /** Treat absent or unrecognized host data conservatively, without displaying server output. */
-export function runtimeView(runtime?: Runtime): {
+export function runtimeView(runtime?: NativeRuntimeStatus): {
   kind: 'managed' | 'external' | 'missing' | 'unknown'
   phase?: Phase
   active: boolean
