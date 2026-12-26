@@ -41,6 +41,7 @@ let spawnFailed = false
 app.on('error', () => { spawnFailed = true })
 const cdp = join(env.NATIVE_QA_PRODUCT_DIR, 'scripts', 'release', 'verify', 'cdp.mjs')
 let failed = false
+const diagnostics = []
 const record = (id, ok, good, bad) => { receipt.record(id, ok ? 'pass' : 'fail', ok ? good : bad); if (!ok) failed = true }
 try {
   if (!existsSync(cdp)) throw new Error('CDP helper missing from product checkout')
@@ -50,8 +51,30 @@ try {
   // unsupported. This prevents starting vendor authorization on a newer artifact.
   const base = env.NATIVE_QA_PRODUCT_SHA === baselineRevision
   const integrated = env.NATIVE_QA_PRODUCT_SHA === integratedRevision
+  const onboarding = `(async () => {
+    const visible = e => !!e && e.getClientRects().length > 0;
+    const button = label => [...document.querySelectorAll('button')].find(e => visible(e) && e.textContent.trim() === label);
+    let skipped = false, started = false;
+    for (let i = 0; i < 240; i++) {
+      const start = button('Get Started'); if (start && !started && !start.disabled) { start.click(); started = true; }
+      const skip = button('Setup later'); if (skip && !skipped) { skip.click(); skipped = true; }
+      const switcher = [...document.querySelectorAll('[data-workspace-switcher="topbar"], [aria-label="Select Workspace"]')].find(visible);
+      const transport = await window.electronAPI.getTransportConnectionState();
+      const shell = visible(switcher) && switcher.textContent.includes('Native Fixture');
+      const attached = transport.status === 'connected' && transport.mode === 'local' && transport.nativeSetupWorkspaceId === 'native-fixture' && !!transport.nativeSetupAttachment;
+      if (shell && (!${integrated} || attached)) return { ready: true, started, skipped, shell, attached };
+      await new Promise(r => setTimeout(r, 250));
+    }
+    const switcher = [...document.querySelectorAll('[data-workspace-switcher="topbar"], [aria-label="Select Workspace"]')].find(visible);
+    const transport = await window.electronAPI.getTransportConnectionState();
+    return { ready: false, started, skipped, welcomeVisible: !!button('Get Started'), onboardingVisible: !!button('Setup later'), shell: visible(switcher), fixture: !!switcher?.textContent.includes('Native Fixture'), connected: transport.status === 'connected', local: transport.mode === 'local', attached: transport.nativeSetupWorkspaceId === 'native-fixture' && !!transport.nativeSetupAttachment };
+  })()`
+  const onboardingState = JSON.parse(execFileSync(process.execPath, [cdp, String(port), 'eval', onboarding], { encoding: 'utf8', timeout: 90000 }).trim())
+  diagnostics.push({ phase: 'onboarding', ...onboardingState })
+  record('onboarding-and-workspace-ready', onboardingState.ready === true && onboardingState.skipped === true, 'Setup later advanced to the fixture workspace', 'Onboarding or workspace attachment did not become ready')
+  if (!onboardingState.ready || !onboardingState.skipped) throw new Error('Fixture workspace did not become ready')
   const expression = `(async () => {
-    const a = window.electronAPI; await a.deferSetup();
+    const a = window.electronAPI;
     const transport = await a.getTransportConnectionState(); const workspaces = await a.getWorkspaces();
     const fixture = workspaces.some(w => w.id === 'native-fixture' && !w.remoteServer);
     const capability = a.isChannelAvailable('nativeAgent:setup'); const statuses = {};
@@ -94,24 +117,41 @@ try {
     // installation, sign-in or provider operation is triggered by these clicks.
     const ui = `(async () => {
       const wait = async f => { for (let i = 0; i < 60; i++) { const x = f(); if (x) return x; await new Promise(r => setTimeout(r, 250)); } return null };
+      const visible = e => !!e && e.getClientRects().length > 0;
+      // Only fixed labels, booleans and counts leave the renderer; never capture
+      // arbitrary DOM text, account details, URLs, challenge codes or screenshots.
+      const snapshot = () => ({
+        onboardingVisible: [...document.querySelectorAll('button')].some(e => visible(e) && e.textContent.trim() === 'Setup later'),
+        fixtureWorkspaceVisible: [...document.querySelectorAll('[data-workspace-switcher="topbar"], [aria-label="Select Workspace"]')].some(e => visible(e) && e.textContent.includes('Native Fixture')),
+        addConnectionVisible: [...document.querySelectorAll('button')].some(e => visible(e) && /^\\+?\\s*add connection$/i.test(e.textContent.trim())),
+        museOptionVisible: [...document.querySelectorAll('[role=menuitem]')].some(e => visible(e) && e.textContent.trim() === 'Meta Muse Code'),
+        antigravityOptionVisible: [...document.querySelectorAll('[role=menuitem]')].some(e => visible(e) && e.textContent.trim() === 'Google Antigravity'),
+        dialogCount: [...document.querySelectorAll('[role=dialog]')].filter(visible).length,
+        menuCount: [...document.querySelectorAll('[role=menu]')].filter(visible).length,
+      });
       await window.electronAPI.openInternalDeepLink('muskeghub://settings/ai?window=focused');
-      const add = await wait(() => [...document.querySelectorAll('button')].find(x => /^\\+?\\s*add connection$/i.test(x.textContent.trim())));
-      if (!add) return { stage: 'settings-unavailable' };
+      const add = await wait(() => [...document.querySelectorAll('button')].find(x => visible(x) && /^\\+?\\s*add connection$/i.test(x.textContent.trim())));
+      if (!add) return { stage: 'settings-unavailable', screen: snapshot() };
       add.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerType: 'mouse' }));
       const option = await wait(() => [...document.querySelectorAll('[role=menuitem]')].find(x => x.textContent.includes(${JSON.stringify(provider)})));
-      if (!option) return { stage: 'chooser-unavailable' };
+      if (!option) return { stage: 'chooser-unavailable', screen: snapshot() };
       option.click();
       const dialog = await wait(() => [...document.querySelectorAll('[role=dialog]')].find(x => x.textContent.includes(${JSON.stringify(provider)})));
-      if (!dialog) return { stage: 'dialog-unavailable' };
-      const result = { stage: 'dialog', local: dialog.textContent.includes('This computer'), unsupported: dialog.textContent.includes('Connect to a supported remote workspace'), signIn: [...dialog.querySelectorAll('button')].some(x => /sign in/i.test(x.textContent)), install: [...dialog.querySelectorAll('button')].some(x => /^install$/i.test(x.textContent.trim())) };
+      if (!dialog) return { stage: 'dialog-unavailable', screen: snapshot() };
+      const result = { stage: 'dialog', screen: snapshot(), local: dialog.textContent.includes('This computer'), unsupported: dialog.textContent.includes('Connect to a supported remote workspace'), signIn: [...dialog.querySelectorAll('button')].some(x => /sign in/i.test(x.textContent)), install: [...dialog.querySelectorAll('button')].some(x => /^install$/i.test(x.textContent.trim())) };
       [...dialog.querySelectorAll('button')].find(x => x.textContent.trim() === 'Close')?.click(); return result;
     })()`
     const result = JSON.parse(execFileSync(process.execPath, [cdp, String(port), 'eval', ui], { encoding: 'utf8', timeout: 90000 }).trim())
+    diagnostics.push({ phase: provider === 'Meta Muse Code' ? 'settings-muse' : 'settings-antigravity', ...result })
     record(`settings-${provider === 'Meta Muse Code' ? 'muse' : 'antigravity'}-gated-ui`, result.stage === 'dialog' && result.local && result.unsupported && !result.signIn && !result.install, 'Settings dialog names local host and presents the unsupported remote option without install or login', `Settings dialog did not show the expected gated controls (${result.stage})`)
   }
 } catch {
   receipt.record('probe-completion', 'fail', 'Startup, local IPC or probe execution failed; inspect runner diagnostics locally')
   failed = true
+  try {
+    const safeSnapshot = `(() => { const visible = e => !!e && e.getClientRects().length > 0; return { onboardingVisible: [...document.querySelectorAll('button')].some(e => visible(e) && e.textContent.trim() === 'Setup later'), workspaceSwitcherVisible: [...document.querySelectorAll('[data-workspace-switcher="topbar"], [aria-label="Select Workspace"]')].some(visible), addConnectionVisible: [...document.querySelectorAll('button')].some(e => visible(e) && /^\\+?\\s*add connection$/i.test(e.textContent.trim())), dialogCount: [...document.querySelectorAll('[role=dialog]')].filter(visible).length }; })()`
+    diagnostics.push({ phase: 'exception', screen: JSON.parse(execFileSync(process.execPath, [cdp, String(port), 'eval', safeSnapshot], { encoding: 'utf8', timeout: 40000 }).trim()) })
+  } catch { diagnostics.push({ phase: 'exception', screen: 'unavailable' }) }
 } finally {
   for (const id of ['windows-client-remote-linux', 'install-update-rollback', 'progress-cancel', 'reopen-profile', 'models-chat', 'containment-reads-writes', 'approval-denial', 'stop-disconnect-exit', 'descendant-teardown']) {
     receipt.record(id, 'not-run', 'Integrated fixture and packaged acceptance case not implemented')
@@ -121,5 +161,6 @@ try {
     else app.kill('SIGTERM')
   }
   receipt.save(join(env.NATIVE_QA_EVIDENCE_DIR, 'native-provider-receipt.json'))
+  writeFileSync(join(env.NATIVE_QA_EVIDENCE_DIR, 'native-provider-ui-diagnostics.json'), JSON.stringify(diagnostics, null, 2) + '\n', { flag: 'wx' })
 }
 process.exitCode = failed ? 1 : 0
