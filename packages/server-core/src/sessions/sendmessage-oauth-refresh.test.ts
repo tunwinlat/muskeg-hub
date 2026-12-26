@@ -95,7 +95,7 @@ describe('sendMessage OAuth refresh ordering (#710)', () => {
   })
 
   it('native sessions do not refresh inherited workspace source credentials', async () => {
-    const managed = buildSession('native-oauth')
+    const managed = buildSession('native-session-fixture')
     managed.nativeProvider = 'muse'
     managed.enabledSourceSlugs = ['test-oauth-mcp']
     writeOAuthSource('test-oauth-mcp', true)
