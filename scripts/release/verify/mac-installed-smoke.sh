@@ -41,7 +41,7 @@ exe="$app/Contents/MacOS/Muskeg Hub"
 [ -x "$exe" ] || exit 1
 file "$exe" > "$evidence/architecture.txt"
 native=$arch; [ "$arch" != x64 ] || native=x86_64
-lipo -verify_arch "$native" "$exe"
+lipo "$exe" -verify_arch "$native"
 "$node_path" "$(dirname "$0")/mac-pi-loopback.mjs" "$app" "$evidence/pi" | tee "$evidence/pi.log"
 if lsof -nP -iTCP:"$port" -sTCP:LISTEN | grep -q .; then
   echo 'CDP port already in use' >&2; exit 1

@@ -65,7 +65,7 @@ verify_app() {
         format=$(file -b "$binary")
         case "$format" in
             Mach-O*)
-                lipo -verify_arch "$machine" "$binary"
+                lipo "$binary" -verify_arch "$machine"
                 codesign --verify --strict --test-requirement="$requirement" "$binary"
                 ;;
         esac

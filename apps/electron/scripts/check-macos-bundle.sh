@@ -54,7 +54,7 @@ done
 while IFS= read -r -d "" binary; do
     description=$(file -b "$binary")
     [[ "$description" == Mach-O* ]] || continue
-    if ! lipo -verify_arch "$machine" "$binary"; then
+    if ! lipo "$binary" -verify_arch "$machine"; then
         echo "Wrong Mach-O architecture: $binary" >&2
         exit 1
     fi
