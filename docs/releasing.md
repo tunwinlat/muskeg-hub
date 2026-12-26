@@ -283,8 +283,12 @@ tag's run (section "Re-running" below). Concurrency is one run per ref, never ca
 
 ### Runners, permissions and pinning
 
-- GitHub-hosted runners only (`ubuntu-latest`, `windows-latest`, `macos-26` for Apple Silicon, and `macos-26-intel` for Intel). Every action, including
-  `actions/*`, is pinned to a full commit SHA with a `# vX.Y.Z` comment. No `actions/cache` and no
+- GitHub-hosted runners only (`ubuntu-latest`, `windows-latest`, `macos-15` for Apple Silicon,
+  and `macos-26-intel` for Intel). The Apple Silicon build and fresh-install verification use
+  the native macOS 15 image after repeated macOS 26 runner cancellations before jobs were assigned.
+  Automated Apple Silicon coverage is on macOS 15. macOS 26 on Apple Silicon remains a manual
+  check. Every action, including `actions/*`, is pinned to a full commit SHA with a `# vX.Y.Z`
+  comment. No `actions/cache` and no
   setup-action caches (cache poisoning); every run installs from scratch with
   `bun install --frozen-lockfile`. Bun `1.3.10` (same as `validate.yml`), Node.js 22.
 - Workflow-level `permissions: {}`. `gate`, `build`, `assemble`: `contents: read`.

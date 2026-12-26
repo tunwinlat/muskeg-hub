@@ -272,7 +272,7 @@ jobs:
       matrix:
         include:
           - arch: arm64
-            os: macos-26
+            os: macos-15
           - arch: x64
             os: macos-26-intel
     env:
