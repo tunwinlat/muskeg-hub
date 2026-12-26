@@ -38,16 +38,29 @@ exe="$app/Contents/MacOS/Muskeg Hub"
 file "$exe" > "$evidence/architecture.txt"
 native=$arch; [ "$arch" != x64 ] || native=x86_64
 lipo -verify_arch "$native" "$exe"
+"$node_path" "$(dirname "$0")/mac-pi-loopback.mjs" "$app" "$evidence/pi" | tee "$evidence/pi.log"
 if lsof -nP -iTCP:"$port" -sTCP:LISTEN | grep -q .; then
   echo 'CDP port already in use' >&2; exit 1
 fi
 helper="$(dirname "$0")/cdp.mjs"
-# env -i prevents inherited provider credentials and runtime overrides from entering the app.
-env -i HOME="$evidence/home" TMPDIR="$evidence/temp" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
-  CRAFT_CONFIG_DIR="$evidence/config" MUSKEG_DISABLE_UPDATES=1 \
-  "$exe" "--user-data-dir=$evidence/profile" "--remote-debugging-port=$port" \
-  > "$evidence/app.stdout.log" 2> "$evidence/app.stderr.log" &
-pid=$!
-"$node_path" "$helper" "$port" wait-ready 120 | tee "$evidence/ready.log"
+launch() {
+  local run=$1
+  # env -i prevents inherited provider credentials and runtime overrides from entering the app.
+  env -i HOME="$evidence/home" TMPDIR="$evidence/temp" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+    CRAFT_CONFIG_DIR="$evidence/config" MUSKEG_DISABLE_UPDATES=1 \
+    "$exe" "--user-data-dir=$evidence/profile" "--remote-debugging-port=$port" \
+    > "$evidence/app-$run.stdout.log" 2> "$evidence/app-$run.stderr.log" &
+  pid=$!
+  "$node_path" "$helper" "$port" wait-ready 120 | tee "$evidence/ready-$run.log"
+}
+launch first
 "$node_path" "$helper" "$port" version | tee "$evidence/version.log"
 "$node_path" "$helper" "$port" codex-runtime ready | tee "$evidence/codex.log"
+"$node_path" "$helper" "$port" seed "$evidence/seed.json" "$evidence/home" | tee "$evidence/seed.log"
+"$node_path" "$(dirname "$0")/mac-workspace-smoke.mjs" "$port" create "$evidence/seed.json" | tee "$evidence/workspace-create.log"
+kill "$pid"
+wait "$pid" || true
+pid=''
+launch restart
+"$node_path" "$helper" "$port" assert-seed "$evidence/seed.json" | tee "$evidence/seed-restart.log"
+"$node_path" "$(dirname "$0")/mac-workspace-smoke.mjs" "$port" verify "$evidence/seed.json" | tee "$evidence/workspace-restart.log"
