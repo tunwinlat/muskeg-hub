@@ -424,6 +424,12 @@ jobs:
           bash scripts/release/verify/mac-installed-smoke.sh \
             "apps/electron/release/Muskeg-Hub-$ARCH.dmg" "$ARCH" "$RUNNER_TEMP/mac-smoke" 9223
 
+      - name: Verify installed Mac remote workspace
+        run: |
+          node scripts/release/verify/mac-remote-smoke.mjs \
+            "$RUNNER_TEMP/mac-smoke/install/Muskeg Hub.app" "$GITHUB_WORKSPACE" \
+            "$RUNNER_TEMP/mac-remote-private" "$RUNNER_TEMP/mac-remote-result.json"
+
       - name: Upload Mac smoke evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -433,6 +439,7 @@ jobs:
             ${{ runner.temp }}/mac-smoke/*.log
             ${{ runner.temp }}/mac-smoke/*.sha256
             ${{ runner.temp }}/mac-smoke/*.txt
+            ${{ runner.temp }}/mac-remote-result.json
           if-no-files-found: warn
           retention-days: 14
 
