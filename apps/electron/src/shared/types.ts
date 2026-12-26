@@ -535,7 +535,7 @@ export interface ElectronAPI {
   cancelCodexOAuth(): Promise<{ success: boolean }>
   setupNativeAgent(
     provider: import('@craft-agent/shared/agent/native').NativeProvider,
-    action: 'status' | 'login' | 'poll' | 'cancel',
+    action: 'status' | 'login' | 'poll' | 'cancel' | import('@craft-agent/shared/agent/native').NativeManagementAction,
   ): Promise<import('@craft-agent/shared/agent/native').NativeStatus>
   logoutCodex(): Promise<{ success: boolean; error?: string }>
   onCodexDeviceCode(callback: (data: { userCode: string; verificationUri: string }) => void): () => void

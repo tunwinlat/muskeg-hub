@@ -1,16 +1,10 @@
-import type { NativeStatus } from '@craft-agent/shared/agent/native'
+import type { NativeManagementAction, NativeRuntimeStatus, NativeStatus } from '@craft-agent/shared/agent/native'
 
-export type SetupAction = 'status' | 'login' | 'poll' | 'cancel' | 'install' | 'update' | 'operationStatus' | 'cancelOperation'
-export type Runtime = {
-  kind: 'managed' | 'external' | 'missing'
-  installedVersion?: string
-  availableVersion?: string
-  canInstall: boolean
-  canUpdate: boolean
-  blockedReason?: string
+export type SetupAction = 'status' | 'login' | 'poll' | 'cancel' | NativeManagementAction
+export type Runtime = Omit<NativeRuntimeStatus, 'operation'> & {
   operation?: { action: 'install' | 'update'; phase: string; reason?: string }
 }
-export type SetupStatus = NativeStatus & { runtime?: Runtime }
+export type SetupStatus = NativeStatus
 
 const phases = ['downloading', 'verifying', 'checking', 'activating', 'complete', 'cancelled', 'failed'] as const
 type Phase = typeof phases[number]

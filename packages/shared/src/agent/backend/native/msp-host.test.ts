@@ -20,7 +20,7 @@ for line in sys.stdin:
   if m=='initialized': continue
   if m=='initialize': value=dict(experimentalApi=True)
   elif m=='account/read': value=dict(credentialRequired=True,state='accountLogin' if os.path.exists(auth) else 'loggedOut')
-  elif m=='account/loginStart': value=dict(userCode='EXAMPLE',verificationUrl='https://example.com/device')
+  elif m=='account/loginStart': value=dict(userCode='EXAMPLE',verificationUrl='https://auth.meta.com/device')
   elif m=='model/list': value=dict(models=[dict(modelId='mock',displayLabel='Mock')])
   elif m=='session/start':
     assert os.path.exists(auth)

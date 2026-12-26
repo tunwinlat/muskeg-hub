@@ -13,9 +13,9 @@ export const nativeAgentNames: Record<NativeProvider, string> = {
   muse: 'Meta Muse Code',
 }
 
-const providerHelp: Record<NativeProvider, { install: string }> = {
-  antigravity: { install: 'https://antigravity.google/docs/ide/extensions/acp/' },
-  muse: { install: 'https://dev.meta.ai/docs/muse-code' },
+const providerHelp: Record<NativeProvider, { install: string; terms: string }> = {
+  antigravity: { install: 'https://antigravity.google/docs/ide/extensions/acp/', terms: 'https://antigravity.google/terms/' },
+  muse: { install: 'https://dev.meta.ai/docs/muse-code', terms: 'https://dev.meta.ai/legal/terms-of-service' },
 }
 
 function verificationUrl(value?: string): string | undefined {
@@ -26,9 +26,10 @@ function verificationUrl(value?: string): string | undefined {
   } catch { /* A malformed challenge cannot be opened. */ }
 }
 
-export function NativeAgentSetupDialog({ provider, host, connection, close, onSaved }: {
+export function NativeAgentSetupDialog({ provider, host, remote, connection, close, onSaved }: {
   provider: NativeProvider
   host: string
+  remote: boolean
   connection?: LlmConnectionWithStatus
   close: () => void
   onSaved: () => void
@@ -43,13 +44,12 @@ export function NativeAgentSetupDialog({ provider, host, connection, close, onSa
   const request = useCallback(async (action: SetupAction) => {
     const id = ++requestId.current
     if (action === 'login') loginRequested.current = true
-    if (action !== 'poll') setBusy(true)
+    const polling = action === 'poll' || action === 'operationStatus'
+    if (!polling) setBusy(true)
     try {
-      // The additive management actions are supplied by newer workspace hosts.
-      const setup = window.electronAPI.setupNativeAgent as (provider: NativeProvider, action: SetupAction) => Promise<SetupStatus>
-      const result = await setup(provider, action)
+      const result = await window.electronAPI.setupNativeAgent(provider, action)
       if (id !== requestId.current) return
-      setStatus(result)
+      setStatus(previous => ({ ...result, runtime: result.runtime ?? previous?.runtime }))
       if (result.state !== 'pending') loginRequested.current = false
       setModel(current => result.models?.some(item => item.id === current)
         ? current
@@ -113,7 +113,7 @@ export function NativeAgentSetupDialog({ provider, host, connection, close, onSa
 
   const challenge = provider === 'muse' && status?.state === 'pending' && verificationUrl(status.url)
   const needsLogin = status?.state === 'signed-out' || status?.state === 'expired'
-  const terminalLogin = status?.terminalLogin
+  const terminalLogin = status?.terminalLogin || (needsLogin && remote && provider === 'antigravity')
   const canLogin = needsLogin && !terminalLogin && !runtime.active
   return (
     <Dialog open onOpenChange={open => { if (!open) dismiss() }}>
@@ -129,7 +129,10 @@ export function NativeAgentSetupDialog({ provider, host, connection, close, onSa
           {status?.runtime?.installedVersion && <p>{t('nativeAgent.runtime.installedVersion', { version: status.runtime.installedVersion })}</p>}
           {status?.runtime?.availableVersion && <p>{t('nativeAgent.runtime.availableVersion', { version: status.runtime.availableVersion })}</p>}
           {runtime.phase && <p>{t(`nativeAgent.runtime.phase.${runtime.phase}`)}</p>}
-          {runtime.blocked && <p>{t('nativeAgent.runtime.unavailable')}</p>}
+          {runtime.blocked && runtime.kind !== 'external' && (
+            <p>{t(status?.runtime?.blockedReason === 'host-policy'
+              ? 'nativeAgent.runtime.hostPolicy' : 'nativeAgent.runtime.unavailable')}</p>
+          )}
         </div>
         <p role="status" className="text-sm">{t(`nativeAgent.status.${status?.state ?? 'checking'}`)}</p>
         {!status?.runtime && (status?.state === 'missing' || status?.state === 'outdated') && (
@@ -137,8 +140,16 @@ export function NativeAgentSetupDialog({ provider, host, connection, close, onSa
             <a href={providerHelp[provider].install} target="_blank" rel="noreferrer">{t('nativeAgent.install')}</a>
           </Button>
         )}
-        {terminalLogin && (
-          <p className="text-sm">{t('nativeAgent.runtime.unavailable')}</p>
+        {runtime.action === 'install' && (
+          <p className="text-sm">
+            <a className="underline" href={providerHelp[provider].terms} target="_blank" rel="noreferrer">
+              {t('nativeAgent.runtime.terms')}
+            </a>
+          </p>
+        )}
+        {terminalLogin && status?.state !== 'pending' && (
+          <p className="text-sm">{t(remote && provider === 'antigravity'
+            ? 'nativeAgent.runtime.remoteLoginUnavailable' : 'nativeAgent.runtime.unavailable')}</p>
         )}
         {challenge && (
           <div className="flex flex-wrap items-center gap-2">
@@ -164,7 +175,7 @@ export function NativeAgentSetupDialog({ provider, host, connection, close, onSa
           ) : runtime.action && (
             <Button disabled={busy || status?.state === 'pending'} onClick={() => { void request(runtime.action!) }}>{t(`nativeAgent.runtime.${runtime.action}`)}</Button>
           )}
-          {status?.state === 'pending' ? (
+          {status?.state === 'pending' && !runtime.active ? (
             <Button variant="secondary" disabled={busy} onClick={() => { void request('cancel') }}>{t('common.cancel')}</Button>
           ) : (
             <Button variant="secondary" disabled={busy || runtime.active} onClick={() => { void request('status') }}>{t('nativeAgent.checkAgain')}</Button>
