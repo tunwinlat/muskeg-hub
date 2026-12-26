@@ -18,15 +18,24 @@ jobs:
         include:
           - probe: appcontainer-probe
             blob: 314cad13b47d276d6fd243876364593c95166214
+            libraries: userenv.lib advapi32.lib
           - probe: job-tree-probe
             blob: 2253a18a6728966fa9e4bb7df781b1103874424a
+            libraries: userenv.lib advapi32.lib
+          - probe: filesystem-probe
+            blob: d6dd0f9e776a454e986035f3aadad8c9cb7bb763
+            libraries: userenv.lib advapi32.lib
+          - probe: abrupt-host-probe
+            blob: a4945345f2333c86e687b930c901a0acafb93072
+            libraries: ""
     defaults:
       run:
         shell: pwsh
     env:
-      PROBE_REVISION: 5bf022e63fe8d7000649c86042f55452f01e2f3f
+      PROBE_REVISION: 3ba7c85bccf2efaefe7746fc32998ec21e2dc79a
       PROBE_NAME: ${{ matrix.probe }}
       PROBE_BLOB: ${{ matrix.blob }}
+      PROBE_LIBRARIES: ${{ matrix.libraries }}
       PROBE_SOURCE: packages/shared/src/agent/backend/native/windows/${{ matrix.probe }}.cpp
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -58,7 +67,7 @@ jobs:
             'if errorlevel 1 exit /b %errorlevel%'
             'echo MSVC toolset: %VCToolsVersion%'
             'echo Windows SDK: %WindowsSDKVersion%'
-            'cl /std:c++17 /EHsc /W4 /WX /DUNICODE /D_UNICODE %PROBE_NAME%.cpp userenv.lib advapi32.lib'
+            'cl /std:c++17 /EHsc /W4 /WX /DUNICODE /D_UNICODE %PROBE_NAME%.cpp %PROBE_LIBRARIES%'
             'exit /b %errorlevel%'
           ) | Set-Content -LiteralPath $batch -Encoding ascii
           Push-Location $scratch
@@ -83,7 +92,8 @@ jobs:
           }
 
           # Permit AppContainer read/execute only inside this disposable fixture directory.
-          icacls.exe $env:PROBE_SCRATCH /grant '*S-1-15-2-1:(OI)(CI)(RX)'
+          if ($env:PROBE_NAME -ne "abrupt-host-probe") {
+            icacls.exe $env:PROBE_SCRATCH /grant '*S-1-15-2-1:(OI)(CI)(RX)'
           if ($LASTEXITCODE -ne 0) { throw 'Could not grant access to the synthetic executable.' }
 
           function Invoke-Probe([string]$label, [string[]]$arguments) {
