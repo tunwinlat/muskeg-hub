@@ -401,6 +401,7 @@ jobs:
       - name: Sign and notarize final Mac artifacts
         if: github.event_name == 'push'
         env:
+          MACOS_EXPECTED_VERSION: ${{ needs.gate.outputs.version }}
           MACOS_SIGNING_ENABLED: ${{ secrets.MACOS_SIGNING_ENABLED }}
           MACOS_SIGNING_TEAM_ID: ${{ secrets.MACOS_SIGNING_TEAM_ID }}
           CSC_LINK: ${{ secrets.CSC_LINK }}
@@ -546,18 +547,27 @@ jobs:
           name: build-linux-x64
           path: assets
 
-      - name: Download both Mac builds
+      # Keep stable artifact names so a failed-job retry can reuse the successful Mac build.
+      - name: Download the Apple Silicon build
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: build-macos-*
-          merge-multiple: true
-          path: assets
+          name: build-macos-arm64
+          path: mac-stage/arm64
+          skip-decompress: true
+
+      - name: Download the Intel build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: build-macos-x64
+          path: mac-stage/x64
+          skip-decompress: true
 
       - name: Verify manifests, write SHA256SUMS, check the asset set
         id: assemble
         run: |
           set -euo pipefail
           bun run --silent release:check "$TAG" --manifest assets/latest.yml --manifest assets/latest-linux.yml > /dev/null
+          python3 scripts/release/stage-macos-assets.py mac-stage assets
           bun scripts/release/macos-manifest.ts write assets "${TAG#v}"
           mapfile -t payloads < <(grep -vxF SHA256SUMS scripts/release/assets.txt)
           (cd assets && sha256sum "${payloads[@]}" > SHA256SUMS)

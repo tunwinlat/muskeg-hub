@@ -320,8 +320,11 @@ tag's run (section "Re-running" below). Concurrency is one run per ref, never ca
    `macos-signing`. Both paths validate packaged Mach-O files, the embedded feed, and the
    installed DMG on each architecture. Release evidence records deployment targets. The
    GitHub runner OS versions do not establish a minimum supported macOS version.
-3. **assemble** (ubuntu): downloads the Windows, Linux, and both Mac artifacts. It checks the
-   Windows and Linux manifests and generates `latest-mac.yml` from the final ZIPs. It writes
+3. **assemble** (ubuntu): downloads the Windows and Linux artifacts and stages each Mac archive
+   by its exact build artifact name. It verifies that each Mac archive contains exactly its own
+   nonempty DMG and ZIP before extraction. Stable names let failed-job retries reuse the successful
+   architecture's build. It checks the Windows and Linux manifests and generates
+   `latest-mac.yml` from the final ZIPs. It writes
    `SHA256SUMS` and requires the exact inventory in `scripts/release/assets.txt`. It uploads
    the `release-assets` artifact and sends the checksum file's own digest to publish and
    public verification. A dry run ends after assembly with its test-only Mac artifacts.
@@ -748,7 +751,17 @@ because GitHub's Windows runners are Windows Server images without SmartScreen.
 ### What a run does
 
 `release-verify.yml` is `workflow_dispatch` only. It has `contents: read` and uses the token
-for release metadata and downloads. The installed app runs without the token.
+for release metadata and downloads. The Mac job also has `attestations: read`. The installed
+app runs without the token.
+
+In `platforms=macos` mode, the native runners require the selected tag to be the stable Latest
+release. Each checks the GitHub release asset digest and the tagged release workflow's Sigstore
+provenance for `SHA256SUMS`. The job checks the downloaded Mac manifest, both ZIPs and its own
+DMG against the API digests and authenticated checksum entries. It checks `latest-mac.yml` against
+both ZIPs' exact names, sizes and SHA-512 digests and the target version. It then verifies the
+selected DMG and ZIP's distribution signatures, notarization and app version before the fresh
+install smoke test. Missing metadata, provenance or inconsistent bytes fail verification before
+the app is launched.
 
 The update preflight checks that `from_tag` (`vX.Y.Z`) and `to_version` (`X.Y.Z`) are stable
 published releases, the base version is older, and the target is GitHub Latest. Set
