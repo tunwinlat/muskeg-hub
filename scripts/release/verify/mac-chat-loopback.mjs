@@ -26,8 +26,10 @@ export function makeProvider() {
       state.requests++
       let body
       try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { state.unexpected++; res.writeHead(400).end(); return }
+      // The app prepends session context to the actual prompt before dispatch.
+      const hasPrompt = value => typeof value === 'string' && (value === prompt || value.endsWith(`\n\n${prompt}`))
       if (!Array.isArray(body.messages) || !body.messages.some(message => message.role === 'user' &&
-        (message.content === prompt || (Array.isArray(message.content) && message.content.some(part => part.type === 'text' && part.text === prompt))))) {
+        (hasPrompt(message.content) || (Array.isArray(message.content) && message.content.some(part => part.type === 'text' && hasPrompt(part.text)))))) {
         state.unexpected++; res.writeHead(400).end(); return
       }
       state.matchedPrompt++

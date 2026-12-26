@@ -22,7 +22,7 @@ test('loopback fixture sends a partial chunk before the final chunk and rejects 
     assert.ok(rest.includes('[DONE]'))
     assert.equal((await fetch(`${base}/unexpected`)).status, 404)
     assert.equal((await fetch(`${base}/v1/chat/completions`, { method: 'POST', body: '{}' })).status, 400)
-    const structured = await fetch(`${base}/v1/chat/completions`, { method: 'POST', body: JSON.stringify({ messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }] }) })
+    const structured = await fetch(`${base}/v1/chat/completions`, { method: 'POST', body: JSON.stringify({ messages: [{ role: 'user', content: [{ type: 'text', text: `synthetic session context\n\n${prompt}` }] }] }) })
     await structured.text()
     assert.deepEqual(state, { requests: 3, unexpected: 2, matchedPrompt: 2 })
   } finally {
