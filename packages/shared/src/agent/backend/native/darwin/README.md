@@ -15,17 +15,48 @@ Apple deprecates `sandbox-exec` and `sandbox_init`, and its developer support sa
 the custom profile language is undocumented for third parties.
 [Apple Developer Technical Support](https://developer.apple.com/forums/thread/661939)
 
-Investigate a separately signed App Sandbox broker with a contained vendor
-process and standard-I/O transport. Apple documents inheritance for a packaged,
-signed helper. Inheritance carries static entitlements; claims acquired by an
-app after launch, such as a user-selected workspace, require explicit access
-transfer or mediation. Prove the exact workspace grant reaches the vendor and
-its tools without granting the host home or other Hub data. Keep vendor
-artifacts intact and verify that the official signing identity, package layout
-and loader requirements work with the broker. If that requires a differently
-signed helper, obtain a vendor-supported distribution path first.
-[Embedding a command-line tool](https://developer.apple.com/documentation/xcode/embedding-a-helper-tool-in-a-sandboxed-app)
-[Sandbox entitlement inheritance](https://developer.apple.com/library/archive/documentation/Miscellaneous/Reference/EntitlementKeyReference/Chapters/EnablingAppSandbox.html)
+A separately signed App Sandbox broker can launch a compatible, unmodified
+command-line image with inherited static restrictions outside the Mac App Store.
+Check the exact vendor images and their helper launch chain first. A child with
+an App Sandbox entitlement that requests a fresh sandbox can fail at exec.
+Preserve the vendor signature, quarantine and package layout. Verify designated
+requirements and loader dependencies on each architecture. Stage executable
+images in the broker's permitted container. A user-selected workspace grant
+does not confer execution rights for arbitrary programs stored there.
+[Apple DTS on child process inheritance](https://developer.apple.com/forums/thread/747499)
+[Apple's file access and bookmark API](https://developer.apple.com/documentation/security/accessing-files-from-the-macos-app-sandbox)
+
+Three requirements block activation on both architectures:
+
+- **Workspace grant.** A user-selected folder is a dynamic grant. Setting the
+  child's working directory and passing stdio pipes does not transfer that grant.
+  Apple's bookmark handoff requires the receiving process to use the
+  security-scoped URL. This integration has no vendor protocol to accept that
+  grant and convey it to arbitrary tool descendants. An authenticated XPC broker
+  could receive the bookmark and mediate operations, but that would require a
+  vendor tool interface covering every workspace operation, including delegated
+  shell execution. A staged workspace copy would change existing turn semantics.
+  [Sandbox entitlement inheritance](https://developer.apple.com/library/archive/documentation/Miscellaneous/Reference/EntitlementKeyReference/Chapters/EnablingAppSandbox.html)
+  [Apple's file access and bookmark API](https://developer.apple.com/documentation/security/accessing-files-from-the-macos-app-sandbox)
+- **Credential scope.** A broker cannot lend its data protection Keychain access
+  groups to a vendor executable. The vendor's signed, provisioned access groups
+  control that path. File-based items instead rely on their own ACLs. Establish
+  each vendor's supported credential location, the privileges needed for
+  sign-in and turns, and whether spawned tools share a readable vendor profile.
+  A temporary HOME alone is insufficient evidence of Keychain isolation.
+  [Apple's macOS Keychain technical note](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains)
+- **Lifetime.** Stdio pipes support the provider protocol and close independently
+  of tool lifetime. Retiring the direct CLI cannot account for descendants that
+  detach or keep pipe descriptors. The documented launchd process-group cleanup
+  covers members of that group. A valid boundary must either keep descendants
+  within its lifetime or prevent independent tool execution and broker it.
+  [Apple's launchd.plist manual](https://github.com/apple-oss-distributions/launchd/blob/main/man/launchd.plist.5)
+
+Ask both vendors for a supported way to grant workspace access and broker all
+tool launches under a revocable lifetime, plus their credential requirements for
+the exact Darwin artifacts. A separate disposable VM can provide a guest lifetime
+and a guest credential context, but it would be a different execution target
+with separate workspace-sharing and packaging requirements.
 
 ## Acceptance baseline
 
@@ -71,5 +102,6 @@ sessions only, following the current Linux turn admission rules.
 
 The regression test in this directory uses stand-in executables and overrides
 the platform and architecture in an isolated process. It verifies refusal
-through the shared launcher and service. The native macOS containment,
-credential, descendant and packaged checks above remain pending.
+through the shared launcher, setup and turn service, installer admission, and
+both installer probes. The native macOS containment, credential, descendant and
+packaged checks above remain pending.

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 for (const arch of ['arm64', 'x64']) {
-  test.skipIf(process.platform === 'win32')(`Darwin ${arch} refuses setup and turns before starting an installed CLI`, () => {
+  test.skipIf(process.platform === 'win32')(`Darwin ${arch} refuses setup, installer probes and turns before starting a CLI`, () => {
     const home = mkdtempSync(join(tmpdir(), 'native-darwin-'))
     try {
       const bin = join(home, '.local', 'bin')
@@ -22,16 +22,26 @@ for (const arch of ['arm64', 'x64']) {
         import { join } from 'node:path'
         Object.defineProperty(process, 'platform', { value: 'darwin' })
         Object.defineProperty(process, 'arch', { value: ${JSON.stringify(arch)} })
-        const { findRuntime, startNative, supportsIsolation, UnsupportedHost } =
+        const { findRuntime, probeManagedNative, startManagedProbe, startNative, supportsIsolation, UnsupportedHost } =
           await import(${JSON.stringify(new URL('../process.ts', import.meta.url).href)})
-        const { nativeSetup, nativeTurn } =
+        const { nativeSetup, nativeSetupRuntime, nativeTurn } =
           await import(${JSON.stringify(new URL('../service.ts', import.meta.url).href)})
         assert.equal(supportsIsolation(), false)
         for (const [provider, executable] of [['antigravity', 'agy'], ['muse', 'muse']]) {
-          assert.equal(findRuntime(provider, process.env.HOME),
-            realpathSync(join(process.env.HOME, '.local', 'bin', executable)))
+          const binary = realpathSync(join(process.env.HOME, '.local', 'bin', executable))
+          assert.equal(findRuntime(provider, process.env.HOME), binary)
           assert.throws(() => startNative(provider), UnsupportedHost)
           assert.throws(() => startNative(provider, process.env.NATIVE_WORKSPACE), UnsupportedHost)
+          assert.throws(() => startManagedProbe(provider, binary), UnsupportedHost)
+          await assert.rejects(probeManagedNative(binary, { version: '1.0.0' }, new AbortController().signal),
+            UnsupportedHost)
+          for (const action of ['status', 'install', 'update']) {
+            const runtime = nativeSetupRuntime(provider, action, 'fixture', true)
+            assert.equal(runtime.blockedReason, 'unsupported-isolation')
+            assert.equal(runtime.canInstall, false)
+            assert.equal(runtime.canUpdate, false)
+            assert.equal(runtime.operation, undefined)
+          }
           for (const action of ['status', 'login', 'poll']) {
             assert.deepEqual(await nativeSetup(provider, action, 'fixture'), { state: 'unsupported' })
           }
