@@ -12,6 +12,7 @@ const env = process.env
 const baselineRevision = '7bbc34f80982bb229d19999e0d60781e3a39a282'
 const integratedRevision = '0424f2111230a6ea6f596ed23398544ae3102269'
 const attachmentRevision = 'a364e6264eeef63d2260a0b92b1fdbb3518bda39'
+const latestAttachmentRevision = '1a95147d550814456538b0171219ab9f317ab3ae'
 const names = ['NATIVE_QA_APP_EXE', 'NATIVE_QA_PRODUCT_DIR', 'NATIVE_QA_EVIDENCE_DIR', 'NATIVE_QA_TOPOLOGY', 'NATIVE_QA_PRODUCT_SHA', 'NATIVE_QA_ARTIFACT_SHA256']
 for (const name of names) if (!env[name]) throw new Error(`Missing ${name}`)
 const expectedTopology = process.platform === 'win32' ? 'embedded-local-windows' : process.platform === 'darwin' ? 'embedded-local-macos' : null
@@ -29,7 +30,7 @@ for (const dir of [workspaceDir, profile, project]) mkdirSync(dir, { recursive: 
 const workspace = { id: 'native-fixture', slug: 'native-fixture', name: 'Native Fixture', rootPath: workspaceDir, createdAt: Date.now(), updatedAt: Date.now() }
 writeFileSync(join(workspaceDir, 'config.json'), JSON.stringify(workspace))
 const workspaces = [workspace]
-if (env.NATIVE_QA_PRODUCT_SHA === attachmentRevision) {
+if ([attachmentRevision, latestAttachmentRevision].includes(env.NATIVE_QA_PRODUCT_SHA)) {
   const otherDir = join(configDir, 'workspaces', 'native-fixture-second')
   mkdirSync(otherDir, { recursive: true })
   const other = { id: 'native-fixture-second', slug: 'native-fixture-second', name: 'Native Fixture Second', rootPath: otherDir, createdAt: Date.now(), updatedAt: Date.now() }
@@ -59,7 +60,7 @@ try {
   // Status is read first; login is never called unless the same provider reported
   // unsupported. This prevents starting vendor authorization on a newer artifact.
   const base = env.NATIVE_QA_PRODUCT_SHA === baselineRevision
-  const attachedContract = env.NATIVE_QA_PRODUCT_SHA === attachmentRevision
+  const attachedContract = [attachmentRevision, latestAttachmentRevision].includes(env.NATIVE_QA_PRODUCT_SHA)
   const integrated = env.NATIVE_QA_PRODUCT_SHA === integratedRevision || attachedContract
   const onboarding = `(async () => {
     const visible = e => !!e && e.getClientRects().length > 0;
@@ -126,7 +127,7 @@ try {
     record(`${provider}-invalid-action`, values?.invalidRejected === true, 'Invalid management action rejected', 'Invalid action was not rejected')
   }
   if (integrated) for (const provider of ['Meta Muse Code', 'Google Antigravity']) {
-    // Navigate through the app's own deep link and open the Settings chooser. No
+    // Navigate through the visible Settings sidebar and open its AI page. No
     // installation, sign-in or provider operation is triggered by these clicks.
     const ui = `(async () => {
       const wait = async f => { for (let i = 0; i < 60; i++) { const x = f(); if (x) return x; await new Promise(r => setTimeout(r, 250)); } return null };
@@ -136,14 +137,24 @@ try {
       const snapshot = () => ({
         onboardingVisible: [...document.querySelectorAll('button')].some(e => visible(e) && e.textContent.trim() === 'Setup later'),
         fixtureWorkspaceVisible: [...document.querySelectorAll('[data-workspace-switcher="topbar"], [aria-label="Select Workspace"]')].some(e => visible(e) && e.textContent.includes('Native Fixture')),
+        settingsNavigationVisible: [...document.querySelectorAll('nav[aria-label="Main navigation"] button')].some(e => visible(e) && e.querySelector('span[title="Settings"]')),
+        settingsAiRowVisible: [...document.querySelectorAll('.settings-item [data-slot="entity-row-title"]')].some(e => visible(e) && e.textContent.trim() === 'AI'),
         addConnectionVisible: [...document.querySelectorAll('button')].some(e => visible(e) && /^\\+?\\s*add connection$/i.test(e.textContent.trim())),
         museOptionVisible: [...document.querySelectorAll('[role=menuitem]')].some(e => visible(e) && e.textContent.trim() === 'Meta Muse Code'),
         antigravityOptionVisible: [...document.querySelectorAll('[role=menuitem]')].some(e => visible(e) && e.textContent.trim() === 'Google Antigravity'),
         dialogCount: [...document.querySelectorAll('[role=dialog]')].filter(visible).length,
         menuCount: [...document.querySelectorAll('[role=menu]')].filter(visible).length,
       });
-      await window.electronAPI.openInternalDeepLink('muskeghub://settings/ai?window=focused');
-      const add = await wait(() => [...document.querySelectorAll('button')].find(x => visible(x) && /^\\+?\\s*add connection$/i.test(x.textContent.trim())));
+      const addButton = () => [...document.querySelectorAll('button')].find(x => visible(x) && /^\\+?\\s*add connection$/i.test(x.textContent.trim()));
+      if (!addButton()) {
+        const settings = await wait(() => [...document.querySelectorAll('nav[aria-label="Main navigation"] button')].find(e => visible(e) && e.querySelector('span[title="Settings"]')));
+        if (!settings) return { stage: 'settings-navigation-unavailable', screen: snapshot() };
+        settings.click();
+        const ai = await wait(() => [...document.querySelectorAll('.settings-item [data-slot="entity-row-title"]')].find(e => visible(e) && e.textContent.trim() === 'AI'));
+        if (!ai) return { stage: 'ai-row-unavailable', screen: snapshot() };
+        ai.closest('button')?.click();
+      }
+      const add = await wait(addButton);
       if (!add) return { stage: 'settings-unavailable', screen: snapshot() };
       add.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerType: 'mouse' }));
       const option = await wait(() => [...document.querySelectorAll('[role=menuitem]')].find(x => x.textContent.includes(${JSON.stringify(provider)})));
@@ -151,6 +162,7 @@ try {
       option.click();
       const dialog = await wait(() => [...document.querySelectorAll('[role=dialog]')].find(x => x.textContent.includes(${JSON.stringify(provider)})));
       if (!dialog) return { stage: 'dialog-unavailable', screen: snapshot() };
+      await wait(() => dialog.textContent.includes('Connect to a supported remote workspace'));
       const result = { stage: 'dialog', screen: snapshot(), local: dialog.textContent.includes('This computer'), unsupported: dialog.textContent.includes('Connect to a supported remote workspace'), signIn: [...dialog.querySelectorAll('button')].some(x => /sign in/i.test(x.textContent)), install: [...dialog.querySelectorAll('button')].some(x => /^install$/i.test(x.textContent.trim())) };
       [...dialog.querySelectorAll('button')].find(x => x.textContent.trim() === 'Close')?.click(); return result;
     })()`
@@ -171,7 +183,7 @@ try {
       item.click();
       const second = await wait(async () => { const state = await a.getTransportConnectionState(); return state.status === 'connected' && state.nativeSetupWorkspaceId === 'native-fixture-second' && state.nativeSetupAttachment && state.nativeSetupAttachment !== initial.nativeSetupAttachment ? state : null });
       if (!second) return { stage: 'second-attachment-missing' };
-      const stale = async fn => { try { await fn(); return false } catch (e) { return e?.code === 'STALE_WORKSPACE_ATTACHMENT' } };
+      const stale = async fn => { try { await fn(); return 'resolved' } catch (e) { if (e?.code === 'STALE_WORKSPACE_ATTACHMENT') return 'rejected-expected-code'; if (e?.message === 'Workspace connection changed. Reopen provider setup.') return 'rejected-stale-message-only'; return 'rejected-other' } };
       const staleStatus = await stale(() => a.setupNativeAgent('muse', 'status', initial.nativeSetupAttachment));
       const staleCancel = await stale(() => a.setupNativeAgent('muse', 'cancel', initial.nativeSetupAttachment));
       const staleSave = await stale(() => a.saveNativeAgentConnection({ slug: 'fixture', name: 'Fixture', providerType: 'muse', authType: 'none', models: [], createdAt: 1 }, initial.nativeSetupAttachment));
@@ -180,7 +192,7 @@ try {
     })()`
     const result = JSON.parse(execFileSync(process.execPath, [cdp, String(port), 'eval', switching], { encoding: 'utf8', timeout: 90000 }).trim())
     diagnostics.push({ phase: 'workspace-switch', ...result })
-    record('workspace-switch-attachment', result.stage === 'switched' && result.staleStatus && result.staleCancel && result.staleSave && result.currentUnsupported, 'Workspace switch rotates the attachment; stale status, cancel and save are refused and current status reaches the new local workspace', `Workspace attachment check failed (${result.stage})`)
+    record('workspace-switch-attachment', result.stage === 'switched' && [result.staleStatus, result.staleCancel, result.staleSave].every(value => value === 'rejected-expected-code') && result.currentUnsupported, 'Workspace switch rotates the attachment; stale status, cancel and save are refused with the expected code and current status reaches the new local workspace', `Workspace attachment check failed (${result.stage})`)
   }
 } catch {
   receipt.record('probe-completion', 'fail', 'Startup, local IPC or probe execution failed; inspect runner diagnostics locally')
