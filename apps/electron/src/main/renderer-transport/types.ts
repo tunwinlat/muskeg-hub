@@ -8,6 +8,7 @@ import type { TransportConnectionState } from '@craft-agent/server-core/transpor
 
 /** The connection surface the renderer's API needs, held in main. */
 export interface TransportClient extends RpcClient {
+  invokeInNativeSetupAttachment?(attachment: string, channel: string, ...args: unknown[]): Promise<unknown>
   isChannelAvailable(channel: string): boolean
   getConnectionState(): TransportConnectionState
   onConnectionStateChanged(callback: (state: TransportConnectionState) => void): () => void

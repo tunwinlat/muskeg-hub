@@ -15,6 +15,7 @@ import {
 } from '../../shared/renderer-transport'
 import { RPC_INVOKE_CHANNELS, RPC_KNOWN_CHANNELS, RPC_LISTEN_CHANNELS } from './channel-allowlist'
 import { createHostOAuth, type HostOAuth } from './oauth'
+import { invokeAttachedNativeSetup, needsNativeSetupAttachment } from '../../transport/native-setup-attachment'
 import type { TransportHandle, TransportLogger, WebContentsLike } from './types'
 
 export interface HostOptions {
@@ -108,7 +109,11 @@ export class RendererTransportHost {
       return failure(new Error(`Channel not allowed: ${String(channel).slice(0, 120)}`), 'CHANNEL_NOT_ALLOWED')
     }
     try {
-      return { ok: true, value: await this.handle.client.invoke(channel, ...args) }
+      const client = this.handle.client
+      const value = needsNativeSetupAttachment(channel, args)
+        ? await invokeAttachedNativeSetup(client, channel, args)
+        : await client.invoke(channel, ...args)
+      return { ok: true, value }
     } catch (err) {
       return failure(err)
     }

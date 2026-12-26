@@ -181,6 +181,9 @@ export interface TransportConnectionState {
   lastClose?: TransportCloseInfo
   /** Largest message the connected server accepts (from handshake_ack); absent for older servers */
   maxMessageBytes?: number
+  /** Opaque identity of the currently connected workspace attachment for native setup. */
+  nativeSetupAttachment?: string
+  nativeSetupWorkspaceId?: string
   updatedAt: number
 }
 
@@ -536,6 +539,7 @@ export interface ElectronAPI {
   setupNativeAgent(
     provider: import('@craft-agent/shared/agent/native').NativeProvider,
     action: 'status' | 'login' | 'poll' | 'cancel' | import('@craft-agent/shared/agent/native').NativeManagementAction,
+    attachment: string,
   ): Promise<import('@craft-agent/shared/agent/native').NativeStatus>
   logoutCodex(): Promise<{ success: boolean; error?: string }>
   onCodexDeviceCode(callback: (data: { userCode: string; verificationUri: string }) => void): () => void
@@ -823,6 +827,7 @@ export interface ElectronAPI {
   listLlmConnectionsWithStatus(): Promise<LlmConnectionWithStatus[]>
   getLlmConnection(slug: string): Promise<LlmConnection | null>
   getLlmConnectionApiKey(slug: string): Promise<string | null>
+  saveNativeAgentConnection(connection: LlmConnection, attachment: string): Promise<{ success: boolean; error?: string }>
   saveLlmConnection(connection: LlmConnection): Promise<{ success: boolean; error?: string }>
   deleteLlmConnection(slug: string): Promise<{ success: boolean; error?: string }>
   testLlmConnection(slug: string): Promise<{ success: boolean; error?: string }>
