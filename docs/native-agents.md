@@ -6,7 +6,7 @@ Use a trusted, single-user Linux workspace host. Desktop and Web UI run the prov
 
 - Settings can manage pinned official Linux x64 CLI versions when host management is authorized. Hub stores its downloads and verified runtime generations under the Hub profile's `native-runtimes` directory. It keeps the active version if download, verification, or startup checks fail.
 - Existing vendor CLIs under `~/.local/bin`, `/usr/local/bin` or `/usr/bin` remain external installations. Update them using the vendor's own tooling.
-- To enable remote runtime management on a trusted single-user server, set `MUSKEG_NATIVE_AGENT_MANAGEMENT_WORKSPACE` to the workspace ID in the host service's environment. Requests from that authenticated workspace can install or update the host-wide runtime. The trusted local desktop window can manage its own local host.
+- To enable remote runtime management on a trusted single-user server, set `MUSKEG_NATIVE_AGENT_MANAGEMENT_WORKSPACE` to the workspace ID in the host service's environment. Requests from that authenticated workspace can install or update the host-wide runtime and start Muse device sign-in. The trusted local desktop window can manage its own local host.
 - The host needs `/usr/bin/bwrap` and working unprivileged user namespaces. Select a dedicated project directory outside the Hub profile. Use Execute mode in an ordinary chat. Private sessions are blocked. Leave attachments and team or project tools on a supported provider.
 - The vendor account belongs to the OS user. Other workspaces and clients of this server may use the same login. Keep the host, installed CLI, vendor configuration, plugins and workspace trusted. Use a separate OS account for a separate identity.
 - Vendor sessions and files can persist outside Hub. Review the vendor’s retention settings before sharing prompts or files.
@@ -21,8 +21,8 @@ Review the [Google Antigravity terms](https://antigravity.google/terms/) or [Met
 
 Open **Settings → AI** and choose the provider. Check the host before starting login.
 
-- [Google Antigravity](https://antigravity.google/docs/ide/extensions/acp/) needs `agy acp` with ACP v1. Use the Google browser flow on the host when offered. On a headless host run `agy acp --login` in a terminal there, then check again.
-- [Meta Muse Code](https://dev.meta.ai/docs/muse-code) needs `muse serve` with the experimental [account API](https://meta-models.github.io/muse-code-sdk/next/generated/msp/methods/account-loginstart/). Follow the verification link and enter the short-lived code only on the provider’s website. If prompted, use `muse login` on the host and check again. A version without account status or model discovery cannot confirm readiness.
+- [Google Antigravity](https://antigravity.google/docs/ide/extensions/acp/) needs `agy acp` with ACP v1. Use the Google browser flow from the local desktop when offered. Remote Settings sign-in is unavailable for Antigravity. A remote workspace can use an account already authenticated by the host's Antigravity CLI.
+- [Meta Muse Code](https://dev.meta.ai/docs/muse-code) needs `muse serve` with the experimental [account API](https://meta-models.github.io/muse-code-sdk/next/generated/msp/methods/account-loginstart/). Follow the verification link and enter the short-lived code only on the provider’s website. Settings requires a build that supports the device flow, account status and model discovery.
 
 Select a model returned by the provider and save. Setup does not submit a billable chat prompt. A provider can still deny access to a particular model. Removing the connection stops Hub’s active provider operations. Use the vendor’s own account controls to sign out of the CLI itself.
 

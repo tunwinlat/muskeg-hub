@@ -13,7 +13,7 @@ import { getModelRefreshService } from '@craft-agent/server-core/model-fetchers'
 import type { ModelDefinition } from '@craft-agent/shared/config/models'
 import { parseTestConnectionError, createBuiltInConnection, validateModelList, piAuthProviderDisplayName, validateSetupTestInput, setupTestRequiresApiKey, resolveCustomEndpointSetup, resolveSetupTestApiKey, maskApiKey, isMaskedApiKey, storeSetupOAuthToken, deleteConnectionCredentials, releaseLegacyClaudeSlot } from '@craft-agent/server-core/domain'
 import { getWorkspaceOrThrow, buildBackendHostRuntimeContext } from '@craft-agent/server-core/handlers'
-import { pushTyped, type RpcServer } from '@craft-agent/server-core/transport'
+import { pushTyped, type RequestContext, type RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handler-deps'
 import { randomUUID } from 'node:crypto'
 import { CLIENT_OPEN_EXTERNAL } from '@craft-agent/server-core/transport'
@@ -119,21 +119,25 @@ export function parseMediaApi(value: unknown, baseUrl: string | undefined): { me
 export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerDeps): void {
   const { sessionManager } = deps
   const setupOwner = (clientId: string, workspaceId: string) => JSON.stringify([clientId, workspaceId])
+  const localNativeSetupConnection = (ctx: RequestContext, workspaceId: string) =>
+    !ctx.authenticatedByCookie && ctx.webContentsId !== null &&
+    deps.ownsLocalNativeSetupConnection?.(ctx.webContentsId, ctx.clientId, workspaceId) === true
+  const authorizedNativeSetupWorkspace = (ctx: RequestContext, workspaceId: string) => {
+    // Headless RPC authentication grants workspace access. Host mutation also
+    // needs the operator to designate the management workspace.
+    const managementWorkspace = process.env.CRAFT_NATIVE_AGENT_MANAGEMENT_WORKSPACE ??
+      process.env.MUSKEG_NATIVE_AGENT_MANAGEMENT_WORKSPACE
+    return localNativeSetupConnection(ctx, workspaceId) || managementWorkspace === workspaceId
+  }
   server.handle(RPC_CHANNELS.nativeAgent.SETUP, createNativeSetupHandler({
     workspaceExists: id => {
       try { return getWorkspaceOrThrow(id).id === id } catch { return false }
     },
-    runtime: (provider, action, ctx, owner) => {
-      const window = ctx.webContentsId
-      const localMainWindow = !ctx.authenticatedByCookie && window !== null &&
-        deps.ownsLocalNativeSetupConnection?.(window, ctx.clientId, owner.workspaceId) === true
-      // Headless RPC authentication grants workspace access. Host mutation
-      // additionally needs the operator to designate the management workspace.
-      const managementWorkspace = process.env.CRAFT_NATIVE_AGENT_MANAGEMENT_WORKSPACE ??
-        process.env.MUSKEG_NATIVE_AGENT_MANAGEMENT_WORKSPACE
-      const authorized = localMainWindow || managementWorkspace === owner.workspaceId
-      return nativeSetupRuntime(provider, action, setupOwner(owner.clientId, owner.workspaceId), authorized)
-    },
+    runtime: (provider, action, ctx, owner) => nativeSetupRuntime(provider, action,
+      setupOwner(owner.clientId, owner.workspaceId), authorizedNativeSetupWorkspace(ctx, owner.workspaceId)),
+    canLogin: (provider, ctx, owner) => provider === 'antigravity'
+      ? localNativeSetupConnection(ctx, owner.workspaceId)
+      : authorizedNativeSetupWorkspace(ctx, owner.workspaceId),
     setup: (provider, action, owner) =>
       nativeSetup(provider, action, setupOwner(owner.clientId, owner.workspaceId)),
   }))

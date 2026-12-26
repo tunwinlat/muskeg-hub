@@ -24,6 +24,7 @@ export function createNativeSetupHandler(deps: {
   workspaceExists: (id: string) => boolean
   runtime?: (provider: NativeProvider, action: 'status' | NativeManagementAction, ctx: RequestContext,
     owner: NativeSetupOwner) => NativeRuntimeStatus
+  canLogin?: (provider: NativeProvider, ctx: RequestContext, owner: NativeSetupOwner) => boolean
   setup: (provider: NativeProvider, action: NativeSetupAction, owner: NativeSetupOwner) => Promise<NativeStatus>
 }) {
   return async (ctx: RequestContext, ...args: unknown[]): Promise<NativeStatus> => {
@@ -46,6 +47,9 @@ export function createNativeSetupHandler(deps: {
       }
       return { state: phase === 'failed' ? 'error' : phase === 'cancelled' ? 'cancelled' :
         phase ? 'pending' : runtime.kind === 'missing' ? 'missing' : 'unsupported', runtime }
+    }
+    if (action === 'login' && deps.canLogin && !deps.canLogin(provider, ctx, owner)) {
+      return { state: 'signed-out', terminalLogin: true, runtime: deps.runtime?.(provider, 'status', ctx, owner) }
     }
     const runtime = action === 'status' ? deps.runtime?.(provider, 'status', ctx, owner) : undefined
     const { url, code, ...status } = await deps.setup(provider, action, owner)

@@ -114,7 +114,7 @@ export function NativeAgentSetupDialog({ provider, host, remote, connection, clo
   const challenge = provider === 'muse' && status?.state === 'pending' && verificationUrl(status.url)
   const needsLogin = status?.state === 'signed-out' || status?.state === 'expired'
   const terminalLogin = status?.terminalLogin || (needsLogin && remote && provider === 'antigravity')
-  const canLogin = needsLogin && !terminalLogin && !runtime.active
+  const canLogin = needsLogin && !terminalLogin && !runtime.active && status?.runtime?.blockedReason !== 'host-policy'
   return (
     <Dialog open onOpenChange={open => { if (!open) dismiss() }}>
       <DialogContent>
