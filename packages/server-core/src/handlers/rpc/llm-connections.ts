@@ -20,7 +20,7 @@ import { CLIENT_OPEN_EXTERNAL } from '@craft-agent/server-core/transport'
 import { loadStoredConfig, saveConfig, MediaApiSchema } from '@craft-agent/shared/config'
 import { discoverMediaModels, invalidateMediaToolCaches, mediaApiFor, mediaPathOverrideError, MEDIA_ROLES, type MediaApiConfig, type MediaModelDefinition } from '@craft-agent/shared/media'
 import { NATIVE_CODEX_CONNECTION_SLUG, prepareNativeCodexConnection } from '../../domain/native-codex-connection'
-import { disconnectNative, nativeSetup, type NativeProvider } from '@craft-agent/shared/agent/native'
+import { disconnectNative, nativeSetup, nativeSetupRuntime, type NativeProvider } from '@craft-agent/shared/agent/native'
 import { createNativeSetupHandler } from './native-agent-setup'
 import {
   cancelNativeCodexSignIn, getCachedNativeCodexAccountStatus, getNativeCodexAccountStatus, signInNativeCodex, signOutNativeCodex,
@@ -122,6 +122,18 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
   server.handle(RPC_CHANNELS.nativeAgent.SETUP, createNativeSetupHandler({
     workspaceExists: id => {
       try { return getWorkspaceOrThrow(id).id === id } catch { return false }
+    },
+    runtime: (provider, action, ctx, owner) => {
+      const window = ctx.webContentsId
+      const localMainWindow = !ctx.authenticatedByCookie && window !== null &&
+        deps.windowManager?.getWorkspaceForWindow(window) === owner.workspaceId &&
+        deps.windowManager?.getClientIdForWindow?.(window) === ctx.clientId
+      // Headless RPC authentication grants workspace access. Host mutation
+      // additionally needs the operator to designate the management workspace.
+      const managementWorkspace = process.env.CRAFT_NATIVE_AGENT_MANAGEMENT_WORKSPACE ??
+        process.env.MUSKEG_NATIVE_AGENT_MANAGEMENT_WORKSPACE
+      const authorized = localMainWindow || managementWorkspace === owner.workspaceId
+      return nativeSetupRuntime(provider, action, setupOwner(owner.clientId, owner.workspaceId), authorized)
     },
     setup: (provider, action, owner) =>
       nativeSetup(provider, action, setupOwner(owner.clientId, owner.workspaceId)),

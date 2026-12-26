@@ -1,9 +1,12 @@
 import { rmdirSync } from 'node:fs'
 import { antigravity } from './antigravity.ts'
 import { muse } from './muse.ts'
-import { MissingRuntime, UnsupportedHost, retire, startNative, supportsIsolation } from './process.ts'
+import { findExternalRuntime, MissingRuntime, probeManagedNative, UnsupportedHost, retire, startManagedProbe, startNative, supportsIsolation } from './process.ts'
+import { nativeArtifact } from './artifact-catalog.ts'
+import { managedRuntimeStatus, manageNativeRuntime } from './managed-runtime.ts'
+import { nativeRuntimeAdmission } from './managed-runtime-lock.ts'
 import { NativeTransport } from './transport.ts'
-import type { NativeAdapter, NativeProvider, NativeRpc, NativeStatus, NativeTurn } from './types.ts'
+import type { NativeAdapter, NativeManagementAction, NativeProvider, NativeRpc, NativeStatus, NativeTurn } from './types.ts'
 export type * from './types.ts'
 
 const adapters: Record<NativeProvider, NativeAdapter> = { antigravity, muse }
@@ -35,7 +38,12 @@ async function run<T>(provider: NativeProvider, controller: AbortController, cwd
   fn: (rpc: NativeRpc) => Promise<T>, privateFolders?: readonly string[]): Promise<T> {
   const { signal } = controller
   signal.throwIfAborted()
-  const host = startNative(provider, cwd, privateFolders)
+  const release = nativeRuntimeAdmission.enterProcess(provider)
+  if (!release) throw new Error('Native runtime update in progress')
+  let host: ReturnType<typeof startNative>
+  try { host = startNative(provider, cwd, privateFolders) }
+  catch (error) { release(); throw error }
+  host.child.once('close', release)
   const rpc = new NativeTransport(host.child, host.cwd)
   const ops = active.get(provider) ?? new Set<AbortController>()
   active.set(provider, ops)
@@ -68,6 +76,45 @@ function failure(error: unknown): NativeStatus {
   if (error instanceof MissingRuntime) return { state: 'missing' }
   if (error instanceof UnsupportedHost) return { state: 'unsupported' }
   return { state: 'error' }
+}
+
+export function nativeSetupRuntime(
+  provider: NativeProvider, action: 'status' | NativeManagementAction, owner: string, authorized: boolean,
+) {
+  const host = {
+    artifact: nativeArtifact(provider),
+    isolation: process.platform === 'linux' && supportsIsolation(),
+    installedExternally: () => {
+      try { findExternalRuntime(provider); return true }
+      catch (error) { if (error instanceof MissingRuntime) return false; throw error }
+    },
+    probe: async (...[executable, artifact, signal]: Parameters<typeof probeManagedNative>) => {
+      await probeManagedNative(executable, artifact, signal)
+      const deadline = AbortSignal.any([signal, AbortSignal.timeout(20_000)])
+      deadline.throwIfAborted()
+      const child = startManagedProbe(provider, executable)
+      const closed = new Promise<void>(resolve => child.once('close', () => resolve()))
+      const rpc = new NativeTransport(child, '/tmp')
+      const cancel = () => { rpc.close(); retire(child) }
+      deadline.addEventListener('abort', cancel, { once: true })
+      try {
+        const status = await Promise.race([adapters[provider].status(rpc), rpc.closed.then(reason => { throw reason })])
+        deadline.throwIfAborted()
+        if (status.state !== 'signed-out' && status.state !== 'connected') throw new Error('Unsupported native runtime protocol')
+      } finally {
+        deadline.removeEventListener('abort', cancel)
+        cancel()
+        await closed
+      }
+    },
+  }
+  if (action === 'status') return managedRuntimeStatus(provider, owner, authorized, host)
+  if ((action === 'install' || action === 'update') && logins.get(provider)?.status.state === 'pending') {
+    return { ...managedRuntimeStatus(provider, owner, authorized, host), canInstall: false, canUpdate: false, blockedReason: 'runtime-busy' }
+  }
+  const runtime = manageNativeRuntime(provider, action, owner, authorized, host)
+  if (runtime.operation?.phase === 'downloading') verified.delete(provider)
+  return runtime
 }
 
 export async function nativeSetup(provider: NativeProvider, action: 'status' | 'login' | 'poll' | 'cancel' | 'disconnect',

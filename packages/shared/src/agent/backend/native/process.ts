@@ -1,10 +1,12 @@
-import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { execFile, spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { accessSync, constants, existsSync, mkdtempSync, realpathSync, statSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { currentProtectedReadPaths } from '../../core/current-protected-paths.ts'
 import { hasAliasedProtectedFiles } from '../../core/verified-read.ts'
 import { resolveConfigDir } from '../../../config/paths.ts'
+import { resolveManagedRuntime } from './managed-runtime.ts'
+import type { NativeArtifact } from './artifact-catalog.ts'
 import type { NativeProvider } from './types.ts'
 
 let isolationAvailable: boolean | undefined
@@ -24,7 +26,7 @@ export function supportsIsolation(): boolean {
 export class MissingRuntime extends Error {}
 export class UnsupportedHost extends Error {}
 
-export function findRuntime(provider: NativeProvider, home = homedir()) {
+export function findExternalRuntime(provider: NativeProvider, home = homedir()) {
   const name = provider === 'antigravity' ? 'agy' : 'muse'
   const windows = process.platform === 'win32'
   const roots = windows
@@ -42,8 +44,13 @@ export function findRuntime(provider: NativeProvider, home = homedir()) {
   throw new MissingRuntime()
 }
 
+export function findRuntime(provider: NativeProvider, home = homedir()) {
+  return resolveManagedRuntime(provider)?.path ?? findExternalRuntime(provider, home)
+}
+
 export function nativeEnvironment(source = process.env, home = homedir(), setup = false) {
-  const env: NodeJS.ProcessEnv = { HOME: home, PATH: '/usr/local/bin:/usr/bin:/bin', LANG: 'C.UTF-8' }
+  const env: NodeJS.ProcessEnv = { HOME: home, PATH: '/usr/local/bin:/usr/bin:/bin', LANG: 'C.UTF-8',
+    AGY_CLI_DISABLE_AUTO_UPDATE: 'true', MUSE_NO_AUTO_UPDATE: '1' }
   if (process.platform === 'win32') {
     const system = source.SystemRoot ?? 'C:\\Windows'
     Object.assign(env, { SystemRoot: system, PATH: join(system, 'System32'), USERPROFILE: home,
@@ -74,7 +81,8 @@ export function sandboxArgs(provider: NativeProvider, executable: string, worksp
     if (denied.some(secret => contains(path, secret) || contains(secret, path))) throw new UnsupportedHost()
   }
   validate(cwd)
-  validate(executable)
+  // Only the selected managed executable may cross the profile boundary, as a read-only file.
+  if (resolveManagedRuntime(provider)?.path !== executable) validate(executable)
   if ([home, '/usr', '/etc', '/dev', '/proc', '/sys', '/run', '/tmp'].some(root => contains(cwd, root)) ||
       ['/usr', '/etc', '/dev', '/proc', '/sys', '/run'].some(root => contains(root, cwd)) ||
       contains(cwd, executable)) throw new UnsupportedHost()
@@ -110,6 +118,32 @@ export function startNative(provider: NativeProvider, workspace?: string, privat
     setup ? args : [...sandboxArgs(provider, binary, cwd, homedir(), privateFolders), ...args],
     { cwd, env: nativeEnvironment(process.env, homedir(), setup), stdio: 'pipe', windowsHide: true })
   return { child, cwd }
+}
+
+// Keep installer smoke execution behind the host gate and out of the vendor's real profile.
+function managedProbeArgs(executable: string, command: string) {
+  if (!supportsIsolation() || process.platform !== 'linux') throw new UnsupportedHost()
+  const args = ['--die-with-parent', '--new-session', '--unshare-all', '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp']
+  for (const location of ['/usr', '/bin', '/lib', '/lib64', '/etc/ld.so.cache']) {
+    if (existsSync(location)) args.push('--ro-bind', location, location)
+  }
+  args.push('--ro-bind', executable, '/native-agent', '--chdir', '/tmp', '--', '/native-agent', command)
+  return args
+}
+
+export function startManagedProbe(provider: NativeProvider, executable: string) {
+  return spawn('/usr/bin/bwrap', managedProbeArgs(executable, provider === 'muse' ? 'serve' : 'acp'), {
+    env: nativeEnvironment({}, '/tmp'), stdio: 'pipe', windowsHide: true,
+  })
+}
+
+export async function probeManagedNative(executable: string, artifact: NativeArtifact, signal: AbortSignal) {
+  const args = managedProbeArgs(executable, '--version')
+  const output = await new Promise<string>((ok, fail) => {
+    execFile('/usr/bin/bwrap', args, { signal, timeout: 15_000, killSignal: 'SIGKILL', maxBuffer: 16_384,
+      env: nativeEnvironment({}, '/tmp') }, (error, stdout) => error ? fail(error) : ok(stdout))
+  })
+  if (!output.split(/\s+/).includes(artifact.version)) throw new Error('Unexpected native runtime version')
 }
 
 export function retire(child: ChildProcessWithoutNullStreams) {

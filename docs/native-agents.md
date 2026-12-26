@@ -4,10 +4,18 @@ Use a trusted, single-user Linux workspace host. Desktop and Web UI run the prov
 
 ## Before connecting
 
-- Install the vendor CLI yourself under `~/.local/bin`, `/usr/local/bin` or `/usr/bin`. Use the account that runs the Hub server. Hub does not download or update these programs.
+- Settings can manage pinned official Linux x64 CLI versions when host management is authorized. Hub stores its downloads and verified runtime generations under the Hub profile's `native-runtimes` directory. It keeps the active version if download, verification, or startup checks fail.
+- Existing vendor CLIs under `~/.local/bin`, `/usr/local/bin` or `/usr/bin` remain external installations. Update them using the vendor's own tooling.
+- To enable remote runtime management on a trusted single-user server, set `MUSKEG_NATIVE_AGENT_MANAGEMENT_WORKSPACE` to the workspace ID in the host service's environment. Requests from that authenticated workspace can install or update the host-wide runtime. The trusted local desktop window can manage its own local host.
 - The host needs `/usr/bin/bwrap` and working unprivileged user namespaces. Select a dedicated project directory outside the Hub profile. Use Execute mode in an ordinary chat. Private sessions are blocked. Leave attachments and team or project tools on a supported provider.
 - The vendor account belongs to the OS user. Other workspaces and clients of this server may use the same login. Keep the host, installed CLI, vendor configuration, plugins and workspace trusted. Use a separate OS account for a separate identity.
 - Vendor sessions and files can persist outside Hub. Review the vendor’s retention settings before sharing prompts or files.
+
+## Managed versions
+
+Hub uses a reviewed catalog of official versioned artifacts. Its updates become available when that catalog changes. Managed downloads use a pinned size and digest, validate the executable architecture, and check startup and protocol support inside an isolated Linux subprocess before activation. Vendor background updates are disabled during Hub launches. Windows and macOS entries supply version information while their managed startup gates are unavailable.
+
+Review the [Google Antigravity terms](https://antigravity.google/terms/) or [Meta Model API terms](https://dev.meta.ai/legal/terms-of-service) before installing.
 
 ## Connect
 

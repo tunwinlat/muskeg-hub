@@ -25,6 +25,8 @@ describe('native setup request boundary', () => {
     await expect(handler(ctx, 'muse', 'disconnect')).rejects.toThrow()
     await expect(handler(ctx, 'other', 'status')).rejects.toThrow()
     await expect(handler(ctx, 'muse', 'login', { clientId: 'other' })).rejects.toThrow()
+    await expect(handler(ctx, 'muse', 'install', { url: 'https://example.org' })).rejects.toThrow()
+    await expect(handler(ctx, 'muse', 'install')).resolves.toEqual({ state: 'unsupported' })
     expect(setup).not.toHaveBeenCalled()
   })
 
@@ -72,7 +74,7 @@ describe('native setup request boundary', () => {
     try {
       registerLlmConnectionsHandlers(server, deps)
       await expect(handlers.get(RPC_CHANNELS.nativeAgent.SETUP)!(ctx, 'muse', 'status'))
-        .resolves.toEqual({ state: 'signed-out' })
+        .resolves.toMatchObject({ state: 'signed-out', runtime: { canInstall: false, canUpdate: false } })
       expect(setup).toHaveBeenCalledWith('muse', 'status', JSON.stringify(['client', 'ws']))
       const saveConnection = handlers.get(RPC_CHANNELS.llmConnections.SAVE)!
       await expect(saveConnection(ctx, draft)).resolves.toMatchObject({ success: false })

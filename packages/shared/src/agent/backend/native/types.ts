@@ -1,12 +1,27 @@
 import type { AgentEvent } from '@craft-agent/core/types'
 
 export type NativeProvider = 'antigravity' | 'muse'
+export type NativeManagementAction = 'install' | 'update' | 'operationStatus' | 'cancelOperation'
+export interface NativeRuntimeStatus {
+  kind: 'managed' | 'external' | 'missing'
+  installedVersion?: string
+  availableVersion?: string
+  canInstall: boolean
+  canUpdate: boolean
+  blockedReason?: string
+  operation?: {
+    action: 'install' | 'update'
+    phase: 'downloading' | 'verifying' | 'checking' | 'activating' | 'complete' | 'cancelled' | 'failed'
+    reason?: string
+  }
+}
 export interface NativeStatus {
   state: 'unsupported' | 'missing' | 'outdated' | 'signed-out' | 'expired' | 'connected' | 'error' | 'cancelled' | 'pending'
   models?: Array<{ id: string; name: string }>
   url?: string
   code?: string
   terminalLogin?: boolean
+  runtime?: NativeRuntimeStatus
 }
 export interface NativeTurn {
   cwd: string
