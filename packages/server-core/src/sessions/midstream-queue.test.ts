@@ -183,6 +183,36 @@ describe('mid-stream queue runtime invariants', () => {
     await expect(sm.sendMessage(managed.id, 'invalid', undefined, undefined, { delivery: 'bad' } as any)).rejects.toThrow('Invalid message delivery preference')
   })
 
+  it('steers explicitly only when ready and never retries an uncertain delivery', async () => {
+    spyOn(backendFactory, 'resolveSessionConnection').mockReturnValue({ providerType: 'codex', midStreamBehavior: 'queue' } as any)
+    const managed = buildSession('native-explicit-steer')
+    managed.isProcessing = true
+    const redirect = mock(() => true)
+    const canSteerNow = mock(() => true)
+    managed.agent = { redirect, canSteerNow, supportsExplicitSteer: true, takePendingSteers: () => [] } as any
+    ;(sm as any).persistSession = () => {}
+    ;(sm as any).flushSession = async () => {}
+
+    const options = { delivery: 'steer' as const }
+    expect(await sm.admitMessage(managed.id, 'send now', undefined, undefined, options)).toMatchObject({ outcome: 'steered' })
+    const messageId = managed.messages[0]!.id
+    expect(redirect).toHaveBeenCalledWith('send now', { messageId, explicitSteer: true })
+    const uncertainty = { type: 'steer_undelivered', message: 'send now', messageId, deliveryUncertain: true }
+    await (sm as any).processEvent(managed, uncertainty)
+    await (sm as any).processEvent(managed, uncertainty)
+    expect(managed.messages.filter(message => message.role === 'info')).toHaveLength(1)
+    expect(managed.messages[0]?.isQueued).toBe(false)
+    expect(managed.messageQueue).toEqual([])
+
+    canSteerNow.mockReturnValue(false)
+    expect(await sm.admitMessage(managed.id, 'queue while not ready', undefined, undefined, options)).toMatchObject({ outcome: 'queued' })
+    canSteerNow.mockReturnValue(true)
+    expect(await sm.admitMessage(managed.id, 'queue behind the first', undefined, undefined, options)).toMatchObject({ outcome: 'queued' })
+    expect(redirect).toHaveBeenCalledTimes(1)
+    expect(managed.messageQueue.map(entry => entry.message)).toEqual(['queue while not ready', 'queue behind the first'])
+    expect(managed.wasInterrupted).not.toBe(true)
+  })
+
   it('marks Accept & Compact ready only after a manual compaction success and preserves the fresh snapshot', async () => {
     const managed = buildSession('manual-compact-ready')
     managed.isProcessing = true

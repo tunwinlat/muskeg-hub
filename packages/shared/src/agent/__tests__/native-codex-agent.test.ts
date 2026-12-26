@@ -107,6 +107,11 @@ createInterface({ input: process.stdin }).on('line', line => {
     done();
     return send({ id, error: { code: -32600, message: 'no active turn to steer' } });
   }
+  if (method === 'turn/steer' && msg.params.input[0].text.includes('LOSE_STEER_ACK')) {
+    // Codex consumed the input, but the acknowledgment did not reach the host.
+    send({ method: 'item/completed', params: { threadId: THREAD, turnId: TURN, item: { type: 'agentMessage', id: 'steer-result', phase: 'final_answer', text: 'steer consumed' } } });
+    return setTimeout(() => process.exit(1), 20);
+  }
   // 'unique-threads': every thread/start gets its own id (concurrent completions on one process).
   if (method === 'thread/start' && flag('unique-threads')) return send({ id, result: { thread: { id: 'thread-' + (++threadSeq) }, ...profile } });
   if (method === 'thread/start' || method === 'thread/resume') return send({ id, result: { thread: { id: THREAD }, ...profile } });
@@ -1936,18 +1941,51 @@ test('#18 L1: a failed turn/start in an auxiliary completion leaves no unhandled
   }
 });
 
-test('#18 L2: a steer Codex refuses because the turn ended is handed back before complete', async () => {
+test.each([undefined, true as const])('a stale turn refusal is handed back before complete (explicit=%s)', async explicitSteer => {
   const agent = agentFor();
   agent.setPermissionMode('allow-all');
   try {
     const events: Array<Record<string, any>> = [];
     const run = (async () => { for await (const e of agent.chat('WAIT_FOR_STEER')) events.push(e as never); })();
     await waitFor(() => agent.canSteerNow());
-    expect(agent.redirect('REFUSE: also do Y', { messageId: 'm2' })).toBe(true);
+    expect(agent.redirect('REFUSE: also do Y', { messageId: 'm2', explicitSteer })).toBe(true);
     await run;
     const undelivered = events.findIndex(e => e.type === 'steer_undelivered');
     expect(events[undelivered]).toEqual({ type: 'steer_undelivered', message: 'REFUSE: also do Y', messageId: 'm2' });
     expect(undelivered).toBeLessThan(events.findIndex(e => e.type === 'complete'));
+    expect(agent.takePendingSteers()).toEqual([]);
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('an explicit steer with a lost acknowledgment is returned as uncertain', async () => {
+  const agent = agentFor();
+  agent.setPermissionMode('allow-all');
+  try {
+    const run = collectEvents(agent.chat('WAIT_FOR_STEER'));
+    await waitFor(() => agent.canSteerNow());
+    expect(agent.redirect('LOSE_STEER_ACK', { messageId: 'm1', explicitSteer: true })).toBe(true);
+    const events = await run;
+    expect(events).toContainEqual({ type: 'steer_undelivered', message: 'LOSE_STEER_ACK', messageId: 'm1', deliveryUncertain: true });
+    expect(messages().filter(m => m.method === 'turn/steer')).toHaveLength(1);
+    expect(messages().filter(m => m.method === 'turn/start')).toHaveLength(1);
+    expect(agent.takePendingSteers()).toEqual([]);
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('Stop transfers an unacknowledged explicit steer without permitting replay', async () => {
+  const agent = agentFor();
+  agent.setPermissionMode('allow-all');
+  try {
+    const run = collectEvents(agent.chat('WAIT_FOR_STEER'));
+    await waitFor(() => agent.canSteerNow());
+    expect(agent.redirect('SLOW_STEER', { messageId: 'm1', explicitSteer: true })).toBe(true);
+    expect(agent.takePendingSteers()).toEqual([{ message: 'SLOW_STEER', messageId: 'm1', deliveryUncertain: true }]);
+    agent.forceAbort();
+    expect((await run).filter(event => event.type === 'steer_undelivered')).toEqual([]);
     expect(agent.takePendingSteers()).toEqual([]);
   } finally {
     agent.destroy();

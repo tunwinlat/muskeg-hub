@@ -157,9 +157,8 @@ interface ActiveTurn {
   resolve: () => void;
 }
 
-interface SteerInFlight {
-  message: string;
-  messageId?: string;
+interface SteerInFlight extends PendingSteer {
+  explicitSteer?: true;
   /** Codex answered the turn/steer request. */
   answered: boolean;
   /** Reported to the session as steer_undelivered (the turn was force-ended first). */
@@ -1761,7 +1760,7 @@ export class NativeCodexAgent extends BaseAgent {
     for (const steer of active.steers ?? []) {
       if (steer.answered || steer.reported || steer.transferred) continue;
       steer.reported = true;
-      active.events.enqueue({ type: 'steer_undelivered', message: steer.message, ...(steer.messageId && { messageId: steer.messageId }) });
+      active.events.enqueue({ type: 'steer_undelivered', ...this.pendingSteer(steer, !!steer.explicitSteer) });
     }
     const usage = active.mapper.usage;
     active.events.enqueue({ type: 'complete', ...(usage && { usage }) });
@@ -1850,10 +1849,20 @@ export class NativeCodexAgent extends BaseAgent {
     for (const steer of this.steerTurn?.steers ?? []) {
       if (steer.answered || steer.transferred) continue;
       steer.transferred = true;
-      taken.push({ message: steer.message, ...(steer.messageId && { messageId: steer.messageId }) });
+      taken.push(this.pendingSteer(steer, !!steer.explicitSteer));
     }
     return taken;
   }
+
+  private pendingSteer(steer: SteerInFlight, uncertain: boolean): PendingSteer {
+    return {
+      message: steer.message,
+      ...(steer.messageId && { messageId: steer.messageId }),
+      ...(uncertain && { deliveryUncertain: true }),
+    };
+  }
+
+  readonly supportsExplicitSteer = true;
 
   /** A turn is running in Codex and can take more input. */
   override canSteerNow(): boolean {
@@ -1870,7 +1879,7 @@ export class NativeCodexAgent extends BaseAgent {
   override redirect(message: string, options?: RedirectMetadata): boolean {
     const active = this.active;
     if (!this.canSteerNow() || !active?.turnId) {
-      if (this.isCompactionInFlight()) return false;
+      if (options?.explicitSteer || this.isCompactionInFlight()) return false;
       // Codex ended the turn; Craft completes it once pending steers are answered. Queue instead.
       if (active && !active.settled && active.codexEnded) return false;
       this.forceAbort(AbortReason.Redirect);
@@ -1878,7 +1887,7 @@ export class NativeCodexAgent extends BaseAgent {
     }
     const client = this.client!;
     active.steersInFlight = (active.steersInFlight ?? 0) + 1;
-    const steer: SteerInFlight = { message, ...(options?.messageId && { messageId: options.messageId }), answered: false, reported: false, transferred: false };
+    const steer: SteerInFlight = { message, ...options, answered: false, reported: false, transferred: false };
     (active.steers ??= []).push(steer);
     this.steerTurn = active;
     void client.request('turn/steer', {
@@ -1891,8 +1900,15 @@ export class NativeCodexAgent extends BaseAgent {
       this.debug(`Codex steer not delivered: ${error instanceof Error ? error.message : error}`);
       if (steer.reported || steer.transferred) return;
       steer.reported = true;
-      if (!active.settled) active.events.enqueue({ type: 'steer_undelivered', message, ...(options?.messageId && { messageId: options.messageId }) });
-      else this.undeliveredSteers.push({ message, ...(options?.messageId && { messageId: options.messageId }) });
+      // A transport failure can arrive after Codex consumed the input. Only
+      // a protocol refusal with known pre-dispatch semantics is safe to replay.
+      const refused = error instanceof CodexRpcError && (
+        error.code === -32601 || error.code === -32602 ||
+        (error.code === -32600 && /no active turn|expected turn id/i.test(error.serverMessage ?? ''))
+      );
+      const pending = this.pendingSteer(steer, !!steer.explicitSteer && !refused);
+      if (!active.settled) active.events.enqueue({ type: 'steer_undelivered', ...pending });
+      else this.undeliveredSteers.push(pending);
     }).finally(() => {
       steer.answered = true;
       active.steersInFlight = (active.steersInFlight ?? 1) - 1;

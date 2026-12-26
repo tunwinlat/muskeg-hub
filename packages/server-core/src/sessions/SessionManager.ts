@@ -1346,6 +1346,7 @@ function managedToSession(m: ManagedSession, overrides?: Partial<Session>): Sess
     sessionFolderPath: getSessionStoragePath(m.workspace.rootPath, m.id),
     supportsBranching: resolveSupportsBranching(m),
     supportsMessageDeliveryQueue: true,
+    supportsMessageDeliverySteer: true,
     // The source's session folder is named by its id
     branchFromSessionId: m.branchFromSessionPath ? basename(m.branchFromSessionPath) : undefined,
     // Server-side team bookkeeping, not for the renderer
@@ -1501,7 +1502,7 @@ export function canSteerTextPayload(
 ): boolean {
   if (attachments?.length || storedAttachments?.length) return false
   return !Object.entries(options ?? {}).some(([key, value]) => {
-    if (value === undefined || key === 'optimisticMessageId' || key === 'publicSessionOnly') return false
+    if (value === undefined || key === 'optimisticMessageId' || key === 'publicSessionOnly' || key === 'delivery') return false
     if ((key === 'skillSlugs' || key === 'badges') && Array.isArray(value) && !value.length) return false
     if (key === 'hidden' && value === false) return false
     // Unknown future options conservatively use the full-payload path.
@@ -8534,9 +8535,11 @@ export class SessionManager implements ISessionManager {
       const reportsAhead = managed.messageQueue.some(entry => entry.reportQueuedAt !== undefined)
       const decideDelivery = options?.delivery === undefined && !reportsAhead && canSteerTextPayload(attachments, storedAttachments, options)
         && this.decisionFeatureActive('midTurnMessages')
-      // Until providers can distinguish rejected steers from ambiguous post-dispatch failures,
-      // both explicit preferences use the non-interrupting queue. Legacy sends are unchanged.
-      const behavior = options?.delivery !== undefined || decideDelivery ? 'queue' : configured
+      const explicitSteer = options?.delivery === 'steer'
+      const agent = managed.agent
+      const behavior = explicitSteer && agent?.supportsExplicitSteer && agent.canSteerNow?.()
+        ? 'steer'
+        : options?.delivery !== undefined || decideDelivery ? 'queue' : configured
 
       // Create user message for UI
       const userMessage: Message = {
@@ -8553,7 +8556,6 @@ export class SessionManager implements ISessionManager {
       }
       managed.messages.push(userMessage)
 
-      const agent = managed.agent
       // Redirect is text-only. Any semantic options/attachments use the normal
       // host queue, without aborting the current turn or dropping the payload.
       const textOnly = canSteerTextPayload(attachments, storedAttachments, options)
@@ -8562,7 +8564,7 @@ export class SessionManager implements ISessionManager {
       const compactionInFlight = agent?.isCompactionInFlight?.() === true
       const attemptedSteer = !behindQueuedMessages && !reportsAhead && shouldAttemptMidStreamSteer(behavior, textOnly, agent)
       const steered = attemptedSteer && agent
-        ? agent.redirect(message, { messageId: userMessage.id })
+        ? agent.redirect(message, { messageId: userMessage.id, ...(explicitSteer && { explicitSteer: true }) })
         : false
       const payload: ManagedSession['messageQueue'][number] = { message, attachments, storedAttachments, options, messageId: userMessage.id, optimisticMessageId: options?.optimisticMessageId }
       if (steered && agent?.takePendingSteers) {
@@ -8571,7 +8573,7 @@ export class SessionManager implements ISessionManager {
       if (steered) (managed.turnSteers ??= []).push(message)
       sessionLog.info('mid-stream send', { sessionId, behavior, steered, textOnly, compactionInFlight, behindQueuedMessages, queueLengthBefore: managed.messageQueue.length })
 
-      const delivery = resolveMidStreamDeliveryOutcome(attemptedSteer ? 'steer' : 'queue', steered)
+      const delivery = resolveMidStreamDeliveryOutcome(attemptedSteer && !explicitSteer ? 'steer' : 'queue', steered)
       userMessage.isQueued = delivery.shouldQueue
 
       // Emit to UI — 'accepted' iff a steer succeeded; 'queued' otherwise
@@ -9419,11 +9421,23 @@ export class SessionManager implements ISessionManager {
   }
 
   /** Reconcile an accepted steer with its original bubble and full host payload. */
-  private recoverUndeliveredSteer(managed: ManagedSession, steer: { message: string; messageId?: string }): void {
+  private recoverUndeliveredSteer(managed: ManagedSession, steer: { message: string; messageId?: string; deliveryUncertain?: true }): void {
     const payload = steer.messageId ? managed.acceptedSteers?.get(steer.messageId) : { message: steer.message }
     // Identity-bearing events are idempotent, including trailing events after Stop.
     if (!payload) return
     if (steer.messageId) managed.acceptedSteers?.delete(steer.messageId)
+    if (steer.deliveryUncertain) {
+      const notice: Message = {
+        id: generateMessageId(),
+        role: 'info',
+        content: 'Could not confirm whether the active turn received your message. Automatic retry was skipped.',
+        timestamp: this.monotonic(),
+      }
+      managed.messages.push(notice)
+      this.sendEvent({ type: 'info', sessionId: managed.id, message: notice.content, level: 'warning', timestamp: notice.timestamp }, managed.workspace.id)
+      this.persistSession(managed)
+      return
+    }
     const existing = payload.messageId ? managed.messages.find(m => m.id === payload.messageId) : undefined
     if (existing) {
       existing.isQueued = true
