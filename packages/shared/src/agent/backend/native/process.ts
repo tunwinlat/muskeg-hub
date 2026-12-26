@@ -101,7 +101,7 @@ export function sandboxArgs(provider: NativeProvider, executable: string, worksp
 }
 
 export function startNative(provider: NativeProvider, workspace?: string, privateFolders?: readonly string[]) {
-  if (workspace !== undefined && (!isAbsolute(workspace) || !supportsIsolation())) throw new UnsupportedHost()
+  if (!supportsIsolation() || (workspace !== undefined && !isAbsolute(workspace))) throw new UnsupportedHost()
   const binary = findRuntime(provider)
   const args = provider === 'muse' ? ['serve'] : ['acp']
   const setup = workspace === undefined
