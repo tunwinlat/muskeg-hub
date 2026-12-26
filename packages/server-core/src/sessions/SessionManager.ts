@@ -12265,7 +12265,9 @@ export class SessionManager implements ISessionManager {
   /** A session's metadata without loading its messages (cheap, unlike getSession). */
   getSessionSnapshot(sessionId: string): Session | null {
     const managed = this.sessions.get(sessionId)
-    return managed ? this.toSession(managed) : null
+    // The disk header count can predate a turn started from another client.
+    if (!managed) return null
+    return this.toSession(managed, managed.messagesLoaded ? { messageCount: managed.messages.length } : undefined)
   }
 
   /** Agents have session identity, independent of the PIN state of any UI connection. */

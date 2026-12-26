@@ -80,6 +80,50 @@ describe('session message loading atoms', () => {
     }
   })
 
+  it('restores the other browser prompt even when tool events arrived before first open', async () => {
+    const store = createStore()
+    const id = 'other-device'
+    const tool = { ...msg('local-tool', 'tool'), toolUseId: 'call', content: 'running' }
+    const remote = makeSession({ id, isProcessing: true, messages: [
+      msg('history'), msg('phone-prompt'), { ...tool, id: 'remote-tool' },
+    ] })
+    globalThis.window = { electronAPI: { getSessionMessages: async () => remote } } as unknown as typeof window
+    store.set(sessionAtomFamily(id), makeSession({ id, isProcessing: true, messages: [tool] }))
+    const request = store.set(ensureSessionMessagesLoadedAtom, id)
+    const delta = { ...msg('live', 'assistant'), isStreaming: true }
+    store.set(sessionAtomFamily(id), makeSession({ id, isProcessing: true, messages: [tool, delta] }))
+    const result = await request
+    expect(result?.messages.map(m => m.content)).toEqual(remote.messages.map(m => m.content).concat(delta.content))
+    expect(result?.messages.at(-1)).toBe(delta)
+  })
+
+  it('keeps late live output and avoids duplicating the optimistic prompt during load', async () => {
+    const store = createStore()
+    const id = 'late-output'
+    const prompt = msg('prompt')
+    const live = { ...prompt, id: 'local', serverMessageId: prompt.id }
+    const delta = { ...msg('delta', 'assistant'), isStreaming: true }
+    const remote = makeSession({ id, isProcessing: true, messages: [msg('older'), prompt] })
+    globalThis.window = { electronAPI: { getSessionMessages: async () => remote } } as unknown as typeof window
+    store.set(sessionAtomFamily(id), makeSession({ id, isProcessing: true, messages: [live, delta] }))
+    const result = await store.set(ensureSessionMessagesLoadedAtom, id)
+    expect(result?.messages.map(m => m.id)).toEqual(['older', 'local', 'delta'])
+  })
+
+  it('stops a stale loading indicator when the server already finished', async () => {
+    const store = createStore()
+    const id = 'missed-completion'
+    const active = makeSession({ id, isProcessing: true, messages: [msg('partial')] })
+    store.set(sessionAtomFamily(id), active)
+    store.set(sessionMetaMapAtom, new Map([[id, active]]))
+    const complete = makeSession({ id, isProcessing: false, messages: [msg('prompt'), msg('reply', 'assistant')] })
+    globalThis.window = { electronAPI: { getSessionMessages: async () => complete } } as unknown as typeof window
+    const result = await store.set(ensureSessionMessagesLoadedAtom, id)
+    expect(result?.messages).toEqual(complete.messages)
+    expect(result?.isProcessing).toBe(false)
+    expect(store.get(sessionMetaMapAtom).get(id)?.isProcessing).toBe(false)
+  })
+
   it('replaceLoadedSessionAtom marks authoritative full sessions as loaded', () => {
     const store = createStore()
     const sessionId = 'session-1'

@@ -1,3 +1,4 @@
+import { mergeLiveTranscript } from '../lib/live-transcript'
 import { indexDelegations, type DelegationIndex, type DelegatedSession } from "../components/teams/chat/team-chat-helpers"
 /**
  * Per-Session State Management with Jotai
@@ -826,6 +827,7 @@ async function loadSessionMessages(
   // Check if already loading - return existing promise to deduplicate concurrent calls
   const existingPromise = sessionLoadingPromises.get(sessionId)
   if (existingPromise?.valid()) return existingPromise.promise
+  const sessionAtRequest = get(sessionAtomFamily(sessionId))
   const requestValid = captureSessionRequest(get, sessionId, true)
   const capturePrivateValid = captureSessionRequest(get, sessionId)
   const initiallyPrivate = get(sessionMetaMapAtom).get(sessionId)?.isPrivate === true
@@ -863,22 +865,20 @@ async function loadSessionMessages(
       && existingSession.messages.length > 0
       && (!loadedSession.messages || loadedSession.messages.length === 0)
 
+    const unchanged = existingSession?.messages === sessionAtRequest?.messages &&
+      existingSession?.isProcessing === sessionAtRequest?.isProcessing
+    const useServerStatus = unchanged && !preservedStaleMessages &&
+      typeof loadedSession.isProcessing === 'boolean' &&
+      !existingSession?.messages.some(m => m.role === 'user' && m.isPending)
     const mergedSession = existingSession
       ? {
           ...existingSession,
-          // CRITICAL: Don't clobber messages if session is actively streaming
-          // AND already has messages in the atom. Streaming events update the atom
-          // directly and may contain messages the IPC response doesn't know about
-          // (race window between IPC request and response).
-          // The `messages.length > 0` guard ensures Cmd+R reload works: after reload,
-          // the atom starts with messages=[] from getSessions(), so IPC response
-          // (which has full history from main process memory) must be used.
-          // Also guard against sleep/wake edge case: the server may return
-          // empty messages if the session subprocess hasn't finished lazy-loading.
+          isProcessing: useServerStatus ? loadedSession.isProcessing : existingSession.isProcessing,
+          // Off-screen events can populate a partial transcript before first open.
           messages: preservedStaleMessages
             ? existingSession.messages
-            : existingSession.isProcessing && existingSession.messages.length > 0
-              ? existingSession.messages
+            : !unchanged || (existingSession.isProcessing && !(useServerStatus && !loadedSession.isProcessing))
+              ? mergeLiveTranscript(loadedSession.messages, existingSession.messages)
               : loadedSession.messages,
           tokenUsage: loadedSession.tokenUsage ?? existingSession.tokenUsage,
           sessionFolderPath: loadedSession.sessionFolderPath ?? existingSession.sessionFolderPath,
@@ -891,7 +891,11 @@ async function loadSessionMessages(
       : loadedSession
     set(sessionAtomFamily(sessionId), mergedSession)
 
-    // Update only lastFinalMessageId in metadata (now computable from loaded messages).
+    if (useServerStatus && existingSession && existingSession.isProcessing !== loadedSession.isProcessing) {
+      set(updateSessionMetaAtom, sessionId, { isProcessing: loadedSession.isProcessing })
+    }
+
+    // Update lastFinalMessageId in metadata (now computable from loaded messages).
     // Don't replace the full meta entry — other fields are maintained through
     // optimistic updates and IPC events, and may be ahead of disk state.
     const existingMetaForPrivate = get(sessionMetaMapAtom).get(sessionId)
