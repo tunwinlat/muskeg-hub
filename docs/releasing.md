@@ -416,6 +416,18 @@ has the exact assets with provenance attestations, and its body equals
 - macOS tagged distribution requires Developer ID Application signing and Apple notarization for
   both architectures. Mac in-app updates stay disabled pending a signed upgrade rehearsal.
 
+### Mac command-line installer
+
+`scripts/install-app.sh` selects the exact ZIP for the hardware. An Intel Mac selects
+`Muskeg-Hub-x64.zip`. An Apple Silicon Mac selects `Muskeg-Hub-arm64.zip`, including from a
+terminal running under Rosetta. The script needs Apple Command Line Tools for architecture and
+stapled-ticket checks. It stages the candidate beside the current installation, verifies its
+release digest, Developer ID Application signature, bundle identity, stapled ticket and Gatekeeper
+assessment, then replaces the app. When the current app has a valid Developer ID Application
+signature for Muskeg Hub, the candidate must use the same Apple Team ID. First installs rely on
+the official GitHub release and Apple verification. Unsigned or unstapled downloads cannot be
+installed with this script.
+
 ### Protected Mac distribution setup
 
 The repository owner creates the `macos-signing` environment with required reviewers and a
