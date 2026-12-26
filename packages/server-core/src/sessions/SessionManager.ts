@@ -8848,6 +8848,10 @@ export class SessionManager implements ISessionManager {
         workspaceDefaultConnectionSlug: loadWorkspaceConfig(workspaceRootPath)?.defaults?.defaultLlmConnection,
         managedModel: managed.model,
       })
+      const isNativeTurn = messageBackendContext.provider === 'antigravity' || messageBackendContext.provider === 'muse'
+      if (isNativeTurn && (attachments?.length || storedAttachments?.length)) {
+        throw new Error('Native agents do not support attachments.')
+      }
       const modelInputAttachments = filterAttachmentsForModelInput(
         attachments,
         messageBackendContext.connection,
@@ -8884,6 +8888,13 @@ export class SessionManager implements ISessionManager {
         sendSpan.end()
         if (!superseded) this.onProcessingStopped(sessionId, 'interrupted')
         return
+      }
+      if (isNativeTurn) {
+        if (isPrivateSession(managed) || this.recoveryPrivacyInFlight.has(managed.id) || managed.team || managed.delegation || this.orchestratorProjectOf(managed)) {
+          throw new Error('Native agents are unavailable for this session.')
+        }
+        if (agent.getPermissionMode() !== 'allow-all') throw new Error('Native agents require Execute mode.')
+        agent.updateWorkingDirectory(this.resolveNativeWorkingDirectory(managed, managed.workingDirectory))
       }
       if (suggestionHint) turnContext.push(suggestionHint)
       if (routingHint) turnContext.push(routingHint)
@@ -8937,13 +8948,6 @@ export class SessionManager implements ISessionManager {
       }
       sendSpan.mark('chat.starting')
       rpcContext?.authorizeDispatch?.()
-      if ((messageBackendContext.provider === 'antigravity' || messageBackendContext.provider === 'muse') &&
-        (isPrivateSession(managed) || this.recoveryPrivacyInFlight.has(managed.id) || managed.team || managed.delegation || this.orchestratorProjectOf(managed))) {
-        throw new Error('Native agents are unavailable for this session.')
-      }
-      if (messageBackendContext.provider === 'antigravity' || messageBackendContext.provider === 'muse') {
-        agent.updateWorkingDirectory(this.resolveNativeWorkingDirectory(managed, managed.workingDirectory))
-      }
       const chatIterator = agent.chat(message, modelInputAttachments.attachments, Object.keys(chatOptions).length > 0 ? chatOptions : undefined)
       sessionLog.info('Got chat iterator, starting iteration...')
 

@@ -40,3 +40,31 @@ test('the linked project settings authorize its directory and a missing project 
   project.mockReturnValue(null)
   expect(() => manager.resolveNativeWorkingDirectory(managed, projectDir)).toThrow('project is unavailable')
 })
+
+test('native turns refuse attachments and restrictive modes before consuming project context', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'native-turn-admission-'))
+  const workspace = { id: 'test', slug: 'test', name: 'Test', rootPath: root, createdAt: 0 }
+  const managed = createManagedSession({ id: 'test', workingDirectory: root }, workspace, { messagesLoaded: true })
+  const manager = new SessionManager() as any
+  manager.sessions.set(managed.id, managed)
+  spyOn(backend, 'resolveBackendContext').mockReturnValue({ provider: 'muse' } as ReturnType<typeof backend.resolveBackendContext>)
+  const chat = mock()
+  const consumeProjectContext = mock()
+  const errors: string[] = []
+  manager.sendEvent = (event: { type: string; error?: string }) => {
+    if (event.type === 'error' && event.error) errors.push(event.error)
+  }
+  manager.setUpTurnAgent = async () => ({ getModel: () => 'test', getPermissionMode: () => 'ask', chat })
+  manager.takeProjectStateContext = consumeProjectContext
+  manager.decisionFeatureActive = () => false
+  manager.generateTitle = async () => {}
+
+  await manager.sendMessage(managed.id, 'with an image', [{
+    type: 'image', path: 'image.png', name: 'image.png', mimeType: 'image/png', size: 1,
+  }])
+  await manager.sendMessage(managed.id, 'without an image')
+
+  expect(errors).toEqual(['Native agents do not support attachments.', 'Native agents require Execute mode.'])
+  expect(consumeProjectContext).not.toHaveBeenCalled()
+  expect(chat).not.toHaveBeenCalled()
+})
