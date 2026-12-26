@@ -13,10 +13,13 @@ export function needsNativeSetupAttachment(channel: string, args: readonly unkno
 }
 
 export function invokeAttachedNativeSetup(client: NativeSetupTransport, channel: string, args: readonly unknown[]): Promise<unknown> {
-  const count = channel === RPC_CHANNELS.nativeAgent.SETUP ? 3 : 2
-  const attachment = args[count - 1]
+  const setup = channel === RPC_CHANNELS.nativeAgent.SETUP
+  const submitting = setup && args[1] === 'submitLoginCode'
+  const count = setup ? submitting ? 4 : 3 : 2
+  const attachment = args[setup ? 2 : 1]
   if (!client.invokeInNativeSetupAttachment || args.length !== count || typeof attachment !== 'string' || !attachment) {
     return Promise.reject(staleWorkspaceAttachment())
   }
-  return client.invokeInNativeSetupAttachment(attachment, channel, ...args.slice(0, -1))
+  const wireArgs = submitting ? [args[0], args[1], args[3]] : args.slice(0, -1)
+  return client.invokeInNativeSetupAttachment(attachment, channel, ...wireArgs)
 }

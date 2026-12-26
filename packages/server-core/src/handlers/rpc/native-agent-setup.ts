@@ -1,7 +1,7 @@
 import type { RequestContext } from '@craft-agent/server-core/transport'
-import type { NativeManagementAction, NativeProvider, NativeRuntimeStatus, NativeStatus } from '@craft-agent/shared/agent/native'
+import { isAntigravityAuthorizationUrl } from '@craft-agent/shared/protocol'
+import type { NativeAccountAction, NativeManagementAction, NativeProvider, NativeRuntimeStatus, NativeStatus } from '@craft-agent/shared/agent/native'
 
-type NativeSetupAction = 'status' | 'login' | 'poll' | 'cancel'
 const managementActions: ReadonlySet<unknown> = new Set(['install', 'update', 'operationStatus', 'cancelOperation'])
 
 function isManagementAction(action: unknown): action is NativeManagementAction {
@@ -25,37 +25,51 @@ export function createNativeSetupHandler(deps: {
   runtime?: (provider: NativeProvider, action: 'status' | NativeManagementAction, ctx: RequestContext,
     owner: NativeSetupOwner) => NativeRuntimeStatus
   canLogin?: (provider: NativeProvider, ctx: RequestContext, owner: NativeSetupOwner) => boolean
-  setup: (provider: NativeProvider, action: NativeSetupAction, owner: NativeSetupOwner) => Promise<NativeStatus>
+  remoteAntigravity?: (ctx: RequestContext, owner: NativeSetupOwner) => boolean
+  setup: (provider: NativeProvider, action: NativeAccountAction, owner: NativeSetupOwner,
+    options?: { remoteAntigravity: true; authorizationCode?: string }) => Promise<NativeStatus>
 }) {
   return async (ctx: RequestContext, ...args: unknown[]): Promise<NativeStatus> => {
     if (!ctx.clientId || !ctx.workspaceId || !deps.workspaceExists(ctx.workspaceId)) {
       throw new Error('An attached workspace is required')
     }
-    const [provider, action] = args
-    if (args.length !== 2 || (provider !== 'antigravity' && provider !== 'muse') ||
-      (action !== 'status' && action !== 'login' && action !== 'poll' && action !== 'cancel' && !isManagementAction(action))) {
+    const [provider, action, codeInput] = args
+    const submitting = action === 'submitLoginCode'
+    if ((provider !== 'antigravity' && provider !== 'muse') ||
+      (submitting
+        ? args.length !== 3 || provider !== 'antigravity' || typeof codeInput !== 'string' ||
+          codeInput.length > 8192 || !codeInput.trim() || /[\x00-\x1f\x7f]/.test(codeInput)
+        : args.length !== 2 ||
+          (action !== 'status' && action !== 'login' && action !== 'poll' && action !== 'cancel' && !isManagementAction(action)))) {
       throw new Error('Invalid native setup request')
     }
     const owner = { clientId: ctx.clientId, workspaceId: ctx.workspaceId }
+    const remoteAntigravity = provider === 'antigravity' && deps.remoteAntigravity?.(ctx, owner) === true
+    if (submitting && !remoteAntigravity) return { state: 'unsupported' }
+    const setup = (setupAction: NativeAccountAction) => remoteAntigravity
+      ? deps.setup(provider, setupAction, owner, { remoteAntigravity: true, authorizationCode: submitting ? codeInput as string : undefined })
+      : deps.setup(provider, setupAction, owner)
     if (isManagementAction(action)) {
       const runtime = deps.runtime?.(provider, action, ctx, owner)
       if (!runtime) return { state: 'unsupported' }
       const phase = runtime.operation?.phase
       if (phase === 'complete') {
-        const account = await deps.setup(provider, 'status', owner)
-        return { state: account.state, models: account.models, terminalLogin: account.terminalLogin, runtime }
+        const account = await setup('status')
+        return { state: account.state, models: account.models, terminalLogin: account.terminalLogin, remoteLogin: account.remoteLogin, runtime }
       }
       return { state: phase === 'failed' ? 'error' : phase === 'cancelled' ? 'cancelled' :
         phase ? 'pending' : runtime.kind === 'missing' ? 'missing' : 'unsupported', runtime }
     }
-    if (action === 'login' && deps.canLogin && !deps.canLogin(provider, ctx, owner)) {
+    if (action === 'login' && !remoteAntigravity && deps.canLogin && !deps.canLogin(provider, ctx, owner)) {
       return { state: 'signed-out', terminalLogin: true, runtime: deps.runtime?.(provider, 'status', ctx, owner) }
     }
     const runtime = action === 'status' ? deps.runtime?.(provider, 'status', ctx, owner) : undefined
-    const { url, code, ...status } = await deps.setup(provider, action, owner)
+    const { url, code, ...status } = await setup(action)
     if (status.state !== 'pending' || (!url && !code)) return runtime ? { ...status, runtime } : status
     if (provider === 'muse' && url && code && isMetaVerificationUrl(url)) return { ...status, url, code }
-    await deps.setup(provider, 'cancel', owner)
+    if (remoteAntigravity && status.remoteLogin === 'authorization-code' && status.awaitingCode && url && !code
+      && isAntigravityAuthorizationUrl(url)) return { ...status, url }
+    await setup('cancel')
     return { state: 'signed-out', terminalLogin: true }
   }
 }

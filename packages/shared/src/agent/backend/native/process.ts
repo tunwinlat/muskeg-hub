@@ -1,5 +1,5 @@
 import { execFile, spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { accessSync, constants, existsSync, mkdtempSync, realpathSync, statSync } from 'node:fs'
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmdirSync, statSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { currentProtectedReadPaths } from '../../core/current-protected-paths.ts'
@@ -120,6 +120,35 @@ export function startNative(provider: NativeProvider, workspace?: string, privat
     setup ? args : [...sandboxArgs(provider, binary, cwd, homedir(), privateFolders), ...args],
     { cwd, env: nativeEnvironment(process.env, homedir(), setup), stdio: 'pipe', windowsHide: true })
   return { child, cwd }
+}
+
+export function remoteAntigravityRuntime() {
+  if (process.platform !== 'linux' || process.arch !== 'x64' || !supportsIsolation()) return undefined
+  const runtime = resolveManagedRuntime('antigravity')
+  // The headless prompt and challenge shape were checked on the pinned 1.6.4 binary.
+  return runtime?.version === '1.6.4' ? runtime.path : undefined
+}
+
+export function startRemoteAntigravityLogin() {
+  const binary = remoteAntigravityRuntime()
+  if (!binary) throw new UnsupportedHost()
+  const home = homedir()
+  const profile = join(home, '.gemini')
+  try { mkdirSync(profile, { mode: 0o700 }) }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error }
+  const stat = lstatSync(profile)
+  if (!stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o022)) throw new UnsupportedHost()
+  const cwd = mkdtempSync(join(tmpdir(), 'antigravity-login-'))
+  try {
+    const args = sandboxArgs('antigravity', binary, cwd, home)
+    const child = spawn('/usr/bin/bwrap', [...args, 'login', '--no-browser'], {
+      cwd, env: nativeEnvironment({}, home), stdio: 'pipe', windowsHide: true,
+    })
+    return { child, cwd }
+  } catch (error) {
+    rmdirSync(cwd)
+    throw error
+  }
 }
 
 // Keep installer smoke execution behind the host gate and out of the vendor's real profile.

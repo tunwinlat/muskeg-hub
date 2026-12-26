@@ -14,6 +14,7 @@ import {
   RPC_CHANNELS,
   REQUEST_TIMEOUT_MS,
   SEQUENCE_ACK_INTERVAL_MS,
+  secureNativeAuthorizationTransport,
   isErrorCode,
   type ErrorCode,
   type MessageEnvelope,
@@ -205,6 +206,10 @@ export class WsRpcClient implements RpcClient {
   async invokeInNativeSetupAttachment(attachment: string, channel: string, ...args: unknown[]): Promise<any> {
     if (!attachment || this.getConnectionState().nativeSetupAttachment !== attachment) {
       throw staleWorkspaceAttachment()
+    }
+    if (channel === RPC_CHANNELS.nativeAgent.SETUP && args[1] === 'submitLoginCode' &&
+      !secureNativeAuthorizationTransport(this.url)) {
+      throw new Error('A secure workspace connection is required for the authorization code')
     }
     // No connect wait here. Validation and the physical socket send happen together.
     const request = this.sendRequest(this.ws, channel, args)

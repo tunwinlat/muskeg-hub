@@ -45,6 +45,35 @@ describe('native setup request boundary', () => {
     }
   })
 
+  it('accepts a remote Google challenge and code only on the authorized transport', async () => {
+    const ctx = { clientId: 'requester', workspaceId: 'authorized', webContentsId: null, tlsOrLoopback: true }
+    const params = new URLSearchParams({
+      client_id: 'fixture.apps.googleusercontent.com', redirect_uri: 'https://antigravity.google/oauth-callback',
+      response_type: 'code', code_challenge_method: 'S256', code_challenge: 'a'.repeat(43), state: 'synthetic-state',
+    })
+    const url = 'https://accounts.google.com/o/oauth2/auth?' + params
+    const setup = mock(async (..._args: unknown[]) => ({
+      state: 'pending' as const, remoteLogin: 'authorization-code' as const, awaitingCode: true, url,
+    }))
+    const handler = createNativeSetupHandler({
+      workspaceExists: () => true,
+      setup,
+      remoteAntigravity: (request, owner) => request.tlsOrLoopback === true && owner.workspaceId === 'authorized',
+    })
+    await expect(handler(ctx, 'antigravity', 'login')).resolves.toMatchObject({ url, awaitingCode: true })
+    setup.mockClear()
+    await expect(handler({ ...ctx, tlsOrLoopback: false }, 'antigravity', 'submitLoginCode', 'synthetic-code'))
+      .resolves.toEqual({ state: 'unsupported' })
+    await expect(handler({ ...ctx, workspaceId: 'other' }, 'antigravity', 'submitLoginCode', 'synthetic-code'))
+      .resolves.toEqual({ state: 'unsupported' })
+    await expect(handler(ctx, 'muse', 'submitLoginCode', 'synthetic-code')).rejects.toThrow('Invalid native setup request')
+    await expect(handler(ctx, 'antigravity', 'submitLoginCode', 'synthetic\ncode')).rejects.toThrow('Invalid native setup request')
+    expect(setup).not.toHaveBeenCalled()
+    await handler(ctx, 'antigravity', 'submitLoginCode', 'synthetic-code')
+    expect(setup).toHaveBeenCalledWith('antigravity', 'submitLoginCode', { clientId: 'requester', workspaceId: 'authorized' },
+      { remoteAntigravity: true, authorizationCode: 'synthetic-code' })
+  })
+
   it('requires a trusted local connection or the designated headless workspace for runtime mutation', async () => {
     const handlers = new Map<string, HandlerFn>()
     const server: RpcServer = {

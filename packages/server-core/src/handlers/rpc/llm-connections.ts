@@ -20,7 +20,7 @@ import { CLIENT_OPEN_EXTERNAL } from '@craft-agent/server-core/transport'
 import { loadStoredConfig, saveConfig, MediaApiSchema } from '@craft-agent/shared/config'
 import { discoverMediaModels, invalidateMediaToolCaches, mediaApiFor, mediaPathOverrideError, MEDIA_ROLES, type MediaApiConfig, type MediaModelDefinition } from '@craft-agent/shared/media'
 import { NATIVE_CODEX_CONNECTION_SLUG, prepareNativeCodexConnection } from '../../domain/native-codex-connection'
-import { disconnectNative, nativeSetup, nativeSetupRuntime, type NativeProvider } from '@craft-agent/shared/agent/native'
+import { disconnectNative, nativeSetup, nativeSetupRuntime, supportsRemoteAntigravityLogin, type NativeProvider } from '@craft-agent/shared/agent/native'
 import { createNativeSetupHandler } from './native-agent-setup'
 import {
   cancelNativeCodexSignIn, getCachedNativeCodexAccountStatus, getNativeCodexAccountStatus, signInNativeCodex, signOutNativeCodex,
@@ -138,8 +138,11 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
     canLogin: (provider, ctx, owner) => provider === 'antigravity'
       ? localNativeSetupConnection(ctx, owner.workspaceId)
       : authorizedNativeSetupWorkspace(ctx, owner.workspaceId),
-    setup: (provider, action, owner) =>
-      nativeSetup(provider, action, setupOwner(owner.clientId, owner.workspaceId)),
+    remoteAntigravity: (ctx, owner) => ctx.tlsOrLoopback === true && !localNativeSetupConnection(ctx, owner.workspaceId) &&
+      authorizedNativeSetupWorkspace(ctx, owner.workspaceId) && supportsRemoteAntigravityLogin(),
+    setup: (provider, action, owner, options) => options
+      ? nativeSetup(provider, action, setupOwner(owner.clientId, owner.workspaceId), options)
+      : nativeSetup(provider, action, setupOwner(owner.clientId, owner.workspaceId)),
   }))
 
   // The RPC can ship separately from the discovery service. Older service

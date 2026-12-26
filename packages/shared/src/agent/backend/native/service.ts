@@ -1,12 +1,15 @@
-import { rmdirSync } from 'node:fs'
+import { mkdtempSync, rmdirSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { antigravity } from './antigravity.ts'
+import { runAntigravityAuthorization } from './antigravity-authorization.ts'
 import { muse } from './muse.ts'
-import { findExternalRuntime, MissingRuntime, probeManagedNative, UnsupportedHost, retire, startManagedProbe, startNative, supportsIsolation } from './process.ts'
+import { findExternalRuntime, MissingRuntime, probeManagedNative, remoteAntigravityRuntime, UnsupportedHost, retire, startManagedProbe, startNative, startRemoteAntigravityLogin, supportsIsolation } from './process.ts'
 import { nativeArtifact } from './artifact-catalog.ts'
 import { managedRuntimeStatus, manageNativeRuntime } from './managed-runtime.ts'
 import { nativeRuntimeAdmission } from './managed-runtime-lock.ts'
 import { NativeTransport } from './transport.ts'
-import type { NativeAdapter, NativeManagementAction, NativeProvider, NativeRpc, NativeStatus, NativeTurn } from './types.ts'
+import type { NativeAdapter, NativeAccountAction, NativeManagementAction, NativeProvider, NativeRpc, NativeStatus, NativeTurn } from './types.ts'
 export type * from './types.ts'
 
 const adapters: Record<NativeProvider, NativeAdapter> = { antigravity, muse }
@@ -18,6 +21,7 @@ interface Login {
   owner: string
   controller: AbortController
   status: NativeStatus
+  submitCode?: (code: string) => boolean
   expiry?: ReturnType<typeof setTimeout>
 }
 // The settings list can render repeatedly. Never cache a device challenge.
@@ -27,6 +31,7 @@ const logins = new Map<NativeProvider, Login>()
 function stopLogin(provider: NativeProvider) {
   const login = logins.get(provider)
   logins.delete(provider)
+  if (login) login.submitCode = undefined
   clearTimeout(login?.expiry)
   login?.controller.abort()
 }
@@ -140,18 +145,73 @@ export function nativeSetupRuntime(
   return runtime
 }
 
-export async function nativeSetup(provider: NativeProvider, action: 'status' | 'login' | 'poll' | 'cancel' | 'disconnect',
-  owner: string): Promise<NativeStatus> {
+export function supportsRemoteAntigravityLogin(): boolean {
+  try { return !!remoteAntigravityRuntime() }
+  catch { return false }
+}
+
+async function remoteAntigravityLogin(login: Login): Promise<NativeStatus> {
+  const { controller } = login
+  const { signal } = controller
+  signal.throwIfAborted()
+  const release = nativeRuntimeAdmission.enterProcess('antigravity')
+  if (!release) return { state: 'error' }
+  let host: ReturnType<typeof startRemoteAntigravityLogin>
+  try { host = startRemoteAntigravityLogin() }
+  catch (error) { release(); throw error }
+
+  const running = active.get('antigravity') ?? new Set<AbortController>()
+  active.set('antigravity', running)
+  running.add(controller)
+  // Keep cancellation visible to setup and turns until Bubblewrap closes.
+  host.child.once('close', () => { running.delete(controller); release() })
+  let authenticated = false
+  try {
+    authenticated = await runAntigravityAuthorization(host.child, signal, (url, submit) => {
+      if (signal.aborted || logins.get('antigravity') !== login) return
+      login.submitCode = submit
+      login.status = { state: 'pending', remoteLogin: 'authorization-code', awaitingCode: true, url }
+    })
+  } finally {
+    login.submitCode = undefined
+    try { rmdirSync(host.cwd) } catch { /* Never recursively remove provider files. */ }
+  }
+  if (!authenticated || signal.aborted) return { state: 'error' }
+
+  // Check account and models through the same filesystem boundary as a native turn.
+  const checkDirectory = mkdtempSync(join(tmpdir(), 'antigravity-status-'))
+  try {
+    const status = await run('antigravity', controller, checkDirectory, rpc => antigravity.status(rpc))
+    return status.state === 'connected' ? status : { state: 'error' }
+  } finally {
+    try { rmdirSync(checkDirectory) } catch { /* Never recursively remove provider files. */ }
+  }
+}
+
+export async function nativeSetup(provider: NativeProvider, action: NativeAccountAction | 'disconnect',
+  owner: string, options?: { remoteAntigravity: true; authorizationCode?: string }): Promise<NativeStatus> {
   if (!Object.hasOwn(adapters, provider) || !owner) return { state: 'error' }
   if (action === 'disconnect') {
     disconnectNative(provider)
     return { state: 'cancelled' }
   }
   if (!supportsIsolation()) return { state: 'unsupported' }
+  const remoteLogin = provider === 'antigravity' && !!options?.remoteAntigravity && supportsRemoteAntigravityLogin()
   const cached = verified.get(provider)
   if (action === 'status' && owner === 'connection-list' && cached && cached.until > Date.now()) return cached.status
   const previous = logins.get(provider)
   if (previous && previous.owner !== owner) return { state: 'error' }
+  if (action === 'submitLoginCode') {
+    if (!remoteLogin || !options?.authorizationCode || !previous || previous.controller.signal.aborted) {
+      return { state: 'expired' }
+    }
+    if (!previous.submitCode?.(options.authorizationCode)) {
+      return previous.status
+    }
+    previous.submitCode = undefined
+    previous.status = { state: 'pending', remoteLogin: 'authorization-code' }
+    return previous.status
+  }
   if (action === 'cancel') {
     stopLogin(provider)
     return { state: 'cancelled' }
@@ -177,7 +237,8 @@ export async function nativeSetup(provider: NativeProvider, action: 'status' | '
         verified.delete(provider)
         if (status.state === 'signed-out' || status.state === 'expired') disconnectNative(provider)
       }
-      return status
+      return remoteLogin && (status.state === 'signed-out' || status.state === 'expired')
+        ? { ...status, remoteLogin: 'authorization-code', terminalLogin: undefined } : status
     }
     catch (error) { verified.delete(provider); return failure(error) }
     finally { clearTimeout(limit) }
@@ -189,6 +250,7 @@ export async function nativeSetup(provider: NativeProvider, action: 'status' | '
   login.expiry = setTimeout(() => {
     if (logins.get(provider) === login && login.status.state === 'pending') {
       login.status = { state: 'expired' }
+      login.submitCode = undefined
       controller.abort()
     }
   }, 600_000)
@@ -197,11 +259,12 @@ export async function nativeSetup(provider: NativeProvider, action: 'status' | '
     if (logins.get(provider) === login && !controller.signal.aborted) login.status = status
   }
   // Never silently replace an authenticated account shared with the vendor CLI.
-  void run(provider, controller, undefined, rpc => adapter.status(rpc)).then(status =>
-    status.state === 'signed-out' || status.state === 'expired'
-      ? (draining.get(provider)?.size ? { state: 'error' as const } : run(provider, controller, undefined, rpc => adapter.login(rpc, update, controller.signal), undefined, provider === 'muse'))
-      : status
-  ).then(update, error => update(failure(error)))
+  void run(provider, controller, undefined, rpc => adapter.status(rpc)).then(status => {
+    if (status.state !== 'signed-out' && status.state !== 'expired') return status
+    if (draining.get(provider)?.size) return { state: 'error' as const }
+    return remoteLogin ? remoteAntigravityLogin(login) :
+      run(provider, controller, undefined, rpc => adapter.login(rpc, update, controller.signal), undefined, provider === 'muse')
+  }).then(update, error => update(failure(error)))
   return login.status
 }
 

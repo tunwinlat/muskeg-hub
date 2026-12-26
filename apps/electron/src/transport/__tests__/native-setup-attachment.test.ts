@@ -73,6 +73,9 @@ test('one socket fences native setup and save during a workspace change and reco
     releasePoll.resolve()
     expect(await pendingPoll).toMatchObject(stale)
     await expect(invokeAttachedNativeSetup(client, setupChannel, ['muse', 'poll', first.attachment])).rejects.toMatchObject(stale)
+    await expect(invokeAttachedNativeSetup(client, setupChannel,
+      ['antigravity', 'submitLoginCode', first.attachment, 'synthetic-code'])).rejects.toMatchObject(stale)
+    await invokeAttachedNativeSetup(client, setupChannel, ['antigravity', 'submitLoginCode', second.attachment, 'synthetic-code'])
     await expect(invokeAttachedNativeSetup(client, saveChannel, [connection, second.attachment])).resolves.toEqual({ success: true })
 
     client.reconnectNow()
@@ -84,6 +87,7 @@ test('one socket fences native setup and save during a workspace change and reco
     await invokeAttachedNativeSetup(client, setupChannel, ['muse', 'status', reconnected.attachment])
     expect(received).toEqual([
       ['before', 'muse', 'poll'],
+      ['after', 'antigravity', 'submitLoginCode', 'synthetic-code'],
       ['after', connection],
       ['after', 'muse', 'status'],
     ])
