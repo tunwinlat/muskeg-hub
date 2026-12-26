@@ -9,9 +9,6 @@ export interface IWindowManager {
   /** Map a webContentsId to its owning workspace. */
   getWorkspaceForWindow(webContentsId: number): string | null
 
-  /** Resolve the main window's active local transport client. */
-  getClientIdForWindow?(webContentsId: number): string | undefined
-
   /** Move a window to a different workspace. Returns false if the window is not tracked. */
   updateWindowWorkspace(webContentsId: number, workspaceId: string): boolean
 

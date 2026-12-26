@@ -509,6 +509,10 @@ export class WsRpcClient implements RpcClient {
     })
   }
 
+  ownsConnection(clientId: string): boolean {
+    return this.isConnected && this.clientId === clientId
+  }
+
   get isConnected(): boolean {
     return this.connected
   }

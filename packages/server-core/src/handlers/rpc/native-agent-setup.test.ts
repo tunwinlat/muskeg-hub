@@ -45,6 +45,46 @@ describe('native setup request boundary', () => {
     }
   })
 
+  it('requires a trusted local connection or the designated headless workspace for runtime mutation', async () => {
+    const handlers = new Map<string, HandlerFn>()
+    const server: RpcServer = {
+      handle(channel, handler) { handlers.set(channel, handler) },
+      push() {},
+      async invokeClient() { return undefined },
+      hasClientCapability() { return false },
+      findClientsWithCapability() { return [] },
+    }
+    const workspace = spyOn(config, 'getWorkspaceByNameOrId').mockImplementation(id => ({ id } as config.Workspace))
+    const runtime = spyOn(native, 'nativeSetupRuntime').mockReturnValue({
+      kind: 'missing', canInstall: false, canUpdate: false,
+    })
+    const managementWorkspace = process.env.CRAFT_NATIVE_AGENT_MANAGEMENT_WORKSPACE
+    process.env.CRAFT_NATIVE_AGENT_MANAGEMENT_WORKSPACE = 'remote-management'
+    try {
+      registerLlmConnectionsHandlers(server, {
+        sessionManager: {},
+        platform: {},
+        ownsLocalNativeSetupConnection: (window: number, client: string, workspaceId: string) =>
+          window === 12 && client === 'renderer' && workspaceId === 'local',
+      } as unknown as HandlerDeps)
+      const setup = handlers.get(RPC_CHANNELS.nativeAgent.SETUP)!
+      const actualRenderer = { clientId: 'renderer', workspaceId: 'local', webContentsId: 12 }
+      await setup({ ...actualRenderer, clientId: 'spoofed' }, 'muse', 'install')
+      expect(runtime).toHaveBeenLastCalledWith('muse', 'install', '["spoofed","local"]', false)
+      await setup({ ...actualRenderer, authenticatedByCookie: true }, 'muse', 'install')
+      expect(runtime).toHaveBeenLastCalledWith('muse', 'install', '["renderer","local"]', false)
+      await setup(actualRenderer, 'muse', 'install')
+      expect(runtime).toHaveBeenLastCalledWith('muse', 'install', '["renderer","local"]', true)
+      await setup({ clientId: 'browser', workspaceId: 'remote-management', webContentsId: null, authenticatedByCookie: true }, 'muse', 'update')
+      expect(runtime).toHaveBeenLastCalledWith('muse', 'update', '["browser","remote-management"]', true)
+    } finally {
+      if (managementWorkspace === undefined) delete process.env.CRAFT_NATIVE_AGENT_MANAGEMENT_WORKSPACE
+      else process.env.CRAFT_NATIVE_AGENT_MANAGEMENT_WORKSPACE = managementWorkspace
+      runtime.mockRestore()
+      workspace.mockRestore()
+    }
+  })
+
   it('registers setup and admits saving only verified models on the attached host', async () => {
     const ctx: RequestContext = { clientId: 'client', workspaceId: 'ws', webContentsId: null }
     const draft: config.LlmConnection = {

@@ -83,6 +83,10 @@ export class RendererTransportHost {
     this.cleanups.push(this.handle.onAvailabilityMayChange(() => this.pushState(false)))
   }
 
+  ownsLocalConnection(clientId: string): boolean {
+    return !this.disposed && this.handle.ownsLocalConnection?.(clientId) === true
+  }
+
   /** What the preload needs to start. Never contains a token. */
   initInfo(): RendererTransportInit {
     this.announced = true

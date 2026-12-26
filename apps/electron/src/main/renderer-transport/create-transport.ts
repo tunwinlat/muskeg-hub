@@ -220,6 +220,7 @@ export function createTransport(webContentsId: number, deps: CreateTransportDeps
   return {
     client: routedClient,
     isClientOnly: false,
+    ownsLocalConnection: clientId => localClient.ownsConnection(clientId),
     onAvailabilityMayChange: (callback) => {
       // The workspace client's state comes through the routed client; LOCAL_ONLY channels
       // depend on the local client, which a remote workspace's state does not cover.

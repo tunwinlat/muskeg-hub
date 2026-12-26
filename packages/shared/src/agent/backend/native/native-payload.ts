@@ -8,6 +8,8 @@ import { createGunzip } from 'node:zlib'
 import { extract } from 'tar'
 import type { NativeArtifact } from './artifact-catalog.ts'
 
+export type NativePayloadFetch = (url: string, options: RequestInit) => Promise<Response>
+
 const MAX_TAR_BYTES = 1024 * 1024 * 1024
 
 export async function stageNativePayload(
@@ -15,7 +17,7 @@ export async function stageNativePayload(
   directory: string,
   signal: AbortSignal,
   onVerifying: () => void,
-  fetchPayload: typeof fetch = fetch,
+  fetchPayload: NativePayloadFetch = fetch,
 ): Promise<string> {
   const response = await fetchPayload(artifact.url, { redirect: 'error', signal })
   if (response.status !== 200 || !response.body) throw new Error('download')

@@ -4,7 +4,7 @@ import { basename, join, resolve } from 'node:path'
 import { resolveConfigDir } from '../../../config/paths.ts'
 import type { NativeArtifact } from './artifact-catalog.ts'
 import { nativeRuntimeAdmission } from './managed-runtime-lock.ts'
-import { stageNativePayload } from './native-payload.ts'
+import { stageNativePayload, type NativePayloadFetch } from './native-payload.ts'
 import type { NativeManagementAction, NativeProvider, NativeRuntimeStatus } from './types.ts'
 
 type OperationStatus = NonNullable<NativeRuntimeStatus['operation']>
@@ -12,7 +12,7 @@ type Operation = { owner: string; controller: AbortController; status: Operation
 type RuntimeHost = {
   isolation: boolean
   artifact?: NativeArtifact
-  fetchPayload?: typeof fetch
+  fetchPayload?: NativePayloadFetch
   installedExternally: () => boolean
   probe: (executable: string, artifact: NativeArtifact, signal: AbortSignal) => Promise<void>
 }

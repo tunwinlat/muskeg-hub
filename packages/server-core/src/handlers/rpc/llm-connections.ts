@@ -126,8 +126,7 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
     runtime: (provider, action, ctx, owner) => {
       const window = ctx.webContentsId
       const localMainWindow = !ctx.authenticatedByCookie && window !== null &&
-        deps.windowManager?.getWorkspaceForWindow(window) === owner.workspaceId &&
-        deps.windowManager?.getClientIdForWindow?.(window) === ctx.clientId
+        deps.ownsLocalNativeSetupConnection?.(window, ctx.clientId, owner.workspaceId) === true
       // Headless RPC authentication grants workspace access. Host mutation
       // additionally needs the operator to designate the management workspace.
       const managementWorkspace = process.env.CRAFT_NATIVE_AGENT_MANAGEMENT_WORKSPACE ??

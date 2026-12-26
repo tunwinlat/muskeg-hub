@@ -19,6 +19,7 @@ export interface TransportHandle {
   client: TransportClient
   /** True for a thin client of a remote server (CRAFT_SERVER_URL). */
   isClientOnly: boolean
+  ownsLocalConnection?(clientId: string): boolean
   /** Fires whenever a connection that can change `isChannelAvailable` changes state. */
   onAvailabilityMayChange(callback: () => void): () => void
   /** Disconnect every socket and drop every handler. */
