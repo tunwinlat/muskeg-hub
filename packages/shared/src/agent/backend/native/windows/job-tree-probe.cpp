@@ -16,6 +16,16 @@ struct Handle {
   Handle& operator=(const Handle&) = delete;
 };
 
+static bool checked(BOOL ok, const wchar_t* stage) {
+  if (!ok) { DWORD error = GetLastError(); std::fwprintf(stderr, L"%ls failed: %lu\n", stage, error); }
+  return ok != FALSE;
+}
+
+static DWORD remaining(ULONGLONG deadline) {
+  ULONGLONG now = GetTickCount64();
+  return now >= deadline ? 0 : static_cast<DWORD>(deadline - now);
+}
+
 static std::wstring executable() {
   wchar_t path[32768];
   DWORD n = GetModuleFileNameW(nullptr, path, 32768);
@@ -44,22 +54,23 @@ static int tree() {
 
 // 0: close job; 1: leader exits first; 2: explicit cancellation.
 static int run_case(PSID expectedSid, int mode) {
+  const ULONGLONG deadline = GetTickCount64() + 15000;
   Handle job(CreateJobObjectW(nullptr, nullptr));
-  if (!job.value) return 30;
+  if (!job.value) { DWORD error = GetLastError(); std::fwprintf(stderr, L"CreateJobObject failed: %lu\n", error); return 30; }
   JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
   limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-  if (!SetInformationJobObject(job.value, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) return 31;
+  if (!checked(SetInformationJobObject(job.value, JobObjectExtendedLimitInformation, &limits, sizeof(limits)), L"SetInformationJobObject")) return 31;
   SIZE_T size = 0;
   InitializeProcThreadAttributeList(nullptr, 2, 0, &size);
   std::vector<unsigned char> bytes(size);
   auto attrs = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(bytes.data());
-  if (!InitializeProcThreadAttributeList(attrs, 2, 0, &size)) return 32;
+  if (!checked(InitializeProcThreadAttributeList(attrs, 2, 0, &size), L"InitializeProcThreadAttributeList")) return 32;
   SECURITY_CAPABILITIES security{};
   security.AppContainerSid = expectedSid;
   HANDLE jobs[] = { job.value };
-  bool configured = UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
-    &security, sizeof(security), nullptr, nullptr) && UpdateProcThreadAttribute(attrs, 0,
-    PROC_THREAD_ATTRIBUTE_JOB_LIST, jobs, sizeof(jobs), nullptr, nullptr);
+  bool configured = checked(UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
+    &security, sizeof(security), nullptr, nullptr), L"UpdateProcThreadAttribute(security)") && checked(UpdateProcThreadAttribute(attrs, 0,
+    PROC_THREAD_ATTRIBUTE_JOB_LIST, jobs, sizeof(jobs), nullptr, nullptr), L"UpdateProcThreadAttribute(job)");
   const auto path = executable();
   const auto cwd = directory(path);
   auto cmd = L"\"" + path + L"\" --tree";
@@ -77,43 +88,69 @@ static int run_case(PSID expectedSid, int mode) {
   Handle process(pi.hProcess), thread(pi.hThread), token;
   BOOL inOwnedJob = FALSE;
   DWORD needed = 0;
-  if (!OpenProcessToken(process.value, TOKEN_QUERY, &token.value)) { TerminateJobObject(job.value, 1); return 34; }
+  if (!checked(OpenProcessToken(process.value, TOKEN_QUERY, &token.value), L"OpenProcessToken(child)")) {
+    TerminateProcess(process.value, 1); WaitForSingleObject(process.value, remaining(deadline)); return 34;
+  }
   GetTokenInformation(token.value, TokenAppContainerSid, nullptr, 0, &needed);
   std::vector<unsigned char> tokenData(needed);
-  if (!needed || !GetTokenInformation(token.value, TokenAppContainerSid, tokenData.data(), needed, &needed) ||
-      !reinterpret_cast<TOKEN_APPCONTAINER_INFORMATION*>(tokenData.data())->TokenAppContainer ||
-      !EqualSid(reinterpret_cast<TOKEN_APPCONTAINER_INFORMATION*>(tokenData.data())->TokenAppContainer, expectedSid) ||
-      !IsProcessInJob(process.value, job.value, &inOwnedJob) || !inOwnedJob || ResumeThread(thread.value) == DWORD(-1)) {
+  bool identity = needed && checked(GetTokenInformation(token.value, TokenAppContainerSid, tokenData.data(), needed, &needed), L"GetTokenInformation(AppContainerSid)");
+  if (identity) {
+    PSID actual = reinterpret_cast<TOKEN_APPCONTAINER_INFORMATION*>(tokenData.data())->TokenAppContainer;
+    identity = actual && EqualSid(actual, expectedSid);
+    if (!identity) std::fwprintf(stderr, L"AppContainer SID mismatch\n");
+  }
+  bool membership = identity && checked(IsProcessInJob(process.value, job.value, &inOwnedJob), L"IsProcessInJob(leader)") && inOwnedJob;
+  if (identity && !membership) std::fwprintf(stderr, L"leader not in owned job\n");
+  bool resumed = false;
+  if (membership) {
+    DWORD previous = ResumeThread(thread.value);
+    if (previous == DWORD(-1)) { DWORD error = GetLastError(); std::fwprintf(stderr, L"ResumeThread failed: %lu\n", error); }
+    else resumed = true;
+  }
+  if (!resumed) {
+    TerminateProcess(process.value, 1);
     TerminateJobObject(job.value, 1);
-    WaitForSingleObject(process.value, 10000);
+    WaitForSingleObject(process.value, remaining(deadline));
     return 35;
   }
   Handle descendant;
-  for (int attempt = 0; attempt < 100 && !descendant.value; ++attempt) {
+  while (remaining(deadline) && !descendant.value) {
     struct { JOBOBJECT_BASIC_PROCESS_ID_LIST list; ULONG_PTR extra[15]; } members{};
-    if (QueryInformationJobObject(job.value, JobObjectBasicProcessIdList, &members, sizeof(members), nullptr)) {
+    if (checked(QueryInformationJobObject(job.value, JobObjectBasicProcessIdList, &members, sizeof(members), nullptr), L"QueryInformationJobObject(process list)")) {
       for (DWORD i = 0; i < members.list.NumberOfProcessIdsInList; ++i) {
         DWORD id = static_cast<DWORD>(members.list.ProcessIdList[i]);
-        if (id != pi.dwProcessId) descendant.value = OpenProcess(SYNCHRONIZE, FALSE, id);
+        if (id != pi.dwProcessId) {
+          descendant.value = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, id);
+          if (!descendant.value) { DWORD error = GetLastError(); std::fwprintf(stderr, L"OpenProcess(descendant) failed: %lu\n", error); }
+        }
       }
     }
     if (!descendant.value) Sleep(100);
   }
-  if (!descendant.value) { TerminateJobObject(job.value, 1); WaitForSingleObject(process.value, 10000); return 36; }
-  if (mode == 1 && (!TerminateProcess(process.value, 7) || WaitForSingleObject(process.value, 10000) != WAIT_OBJECT_0)) {
+  if (!descendant.value) { std::fwprintf(stderr, L"descendant discovery timed out\n"); TerminateJobObject(job.value, 1); WaitForSingleObject(process.value, remaining(deadline)); return 36; }
+  BOOL descendantInJob = FALSE;
+  if (!checked(IsProcessInJob(descendant.value, job.value, &descendantInJob), L"IsProcessInJob(descendant)") ||
+      !descendantInJob || WaitForSingleObject(descendant.value, 0) != WAIT_TIMEOUT) {
+    std::fwprintf(stderr, L"descendant is not live in owned job\n"); TerminateJobObject(job.value, 1); return 41;
+  }
+  if (mode == 1 && (!checked(TerminateProcess(process.value, 7), L"TerminateProcess(leader)") || WaitForSingleObject(process.value, remaining(deadline)) != WAIT_OBJECT_0)) {
     TerminateJobObject(job.value, 1); return 37;
   }
+  DWORD exitCode = 0;
+  if (mode == 1 && (!checked(GetExitCodeProcess(process.value, &exitCode), L"GetExitCodeProcess(leader)") || exitCode != 7)) return 42;
   if (mode == 2) {
-    if (!TerminateJobObject(job.value, 8) || WaitForSingleObject(process.value, 10000) != WAIT_OBJECT_0 ||
-        WaitForSingleObject(descendant.value, 10000) != WAIT_OBJECT_0) return 39;
+    if (!checked(TerminateJobObject(job.value, 8), L"TerminateJobObject(cancel)") || WaitForSingleObject(process.value, remaining(deadline)) != WAIT_OBJECT_0 ||
+        WaitForSingleObject(descendant.value, remaining(deadline)) != WAIT_OBJECT_0) return 39;
+    if (!checked(GetExitCodeProcess(process.value, &exitCode), L"GetExitCodeProcess(cancel leader)") || exitCode != 8 ||
+        !checked(GetExitCodeProcess(descendant.value, &exitCode), L"GetExitCodeProcess(cancel descendant)") || exitCode != 8) return 43;
     JOBOBJECT_BASIC_ACCOUNTING_INFORMATION accounting{};
-    if (!QueryInformationJobObject(job.value, JobObjectBasicAccountingInformation, &accounting, sizeof(accounting), nullptr) ||
+    if (!checked(QueryInformationJobObject(job.value, JobObjectBasicAccountingInformation, &accounting, sizeof(accounting), nullptr), L"QueryInformationJobObject(accounting)") ||
         accounting.ActiveProcesses != 0) return 40;
   }
   CloseHandle(job.value);
   job.value = nullptr;
-  if (WaitForSingleObject(process.value, 10000) != WAIT_OBJECT_0 ||
-      WaitForSingleObject(descendant.value, 10000) != WAIT_OBJECT_0) return 38;
+  if (WaitForSingleObject(process.value, remaining(deadline)) != WAIT_OBJECT_0 ||
+      WaitForSingleObject(descendant.value, remaining(deadline)) != WAIT_OBJECT_0) return 38;
   return 0;
 }
 

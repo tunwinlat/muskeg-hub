@@ -8,6 +8,11 @@
 #include <string>
 #include <vector>
 
+static bool checked(BOOL ok, const wchar_t* stage) {
+  if (!ok) { DWORD error = GetLastError(); std::fwprintf(stderr, L"%ls failed: %lu\n", stage, error); }
+  return ok != FALSE;
+}
+
 static int child() {
   HANDLE token = nullptr;
   if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return 21;
@@ -24,6 +29,21 @@ int wmain(int argc, wchar_t** argv) {
   if (argc == 2 && std::wstring(argv[1]) == L"--child") return child();
   if (argc != 1) return 2;
 
+  SYSTEM_INFO info{};
+  GetNativeSystemInfo(&info);
+  DWORD session = 0;
+  if (!checked(ProcessIdToSessionId(GetCurrentProcessId(), &session), L"ProcessIdToSessionId")) return 7;
+  HANDLE hostToken = nullptr;
+  if (!checked(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &hostToken), L"OpenProcessToken(host)")) return 7;
+  TOKEN_ELEVATION elevation{};
+  DWORD tokenLength = 0;
+  BOOL gotElevation = GetTokenInformation(hostToken, TokenElevation, &elevation, sizeof(elevation), &tokenLength);
+  DWORD elevationError = gotElevation ? ERROR_SUCCESS : GetLastError();
+  CloseHandle(hostToken);
+  if (!gotElevation) { std::fwprintf(stderr, L"TokenElevation failed: %lu\n", elevationError); return 7; }
+  std::fwprintf(stderr, L"preflight architecture=%u session=%lu elevated=%lu\n",
+    static_cast<unsigned>(info.wProcessorArchitecture), session, elevation.TokenIsElevated);
+
   // The probe owns a unique disposable profile; it never reuses an existing SID.
   const std::wstring name = L"Muskeg.Probe." + std::to_wstring(GetCurrentProcessId()) + L"." + std::to_wstring(GetTickCount64());
   PSID sid = nullptr;
@@ -31,22 +51,23 @@ int wmain(int argc, wchar_t** argv) {
   if (FAILED(hr)) { std::fwprintf(stderr, L"CreateAppContainerProfile: 0x%08lx\n", static_cast<unsigned long>(hr)); return 3; }
   int result = 4;
   HANDLE job = CreateJobObjectW(nullptr, nullptr);
+  if (!job) { DWORD error = GetLastError(); std::fwprintf(stderr, L"CreateJobObject failed: %lu\n", error); }
   LPPROC_THREAD_ATTRIBUTE_LIST attrs = nullptr;
   PROCESS_INFORMATION pi{};
   if (job) {
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    if (SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) {
+    if (checked(SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits)), L"SetInformationJobObject")) {
       SIZE_T size = 0;
       InitializeProcThreadAttributeList(nullptr, 2, 0, &size);
       std::vector<unsigned char> storage(size);
       attrs = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
-      if (InitializeProcThreadAttributeList(attrs, 2, 0, &size)) {
+      if (checked(InitializeProcThreadAttributeList(attrs, 2, 0, &size), L"InitializeProcThreadAttributeList")) {
         SECURITY_CAPABILITIES capabilities{};
         capabilities.AppContainerSid = sid;
         HANDLE jobs[] = { job };
-        if (UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &capabilities, sizeof(capabilities), nullptr, nullptr) &&
-            UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, jobs, sizeof(jobs), nullptr, nullptr)) {
+        if (checked(UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &capabilities, sizeof(capabilities), nullptr, nullptr), L"UpdateProcThreadAttribute(security)") &&
+            checked(UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, jobs, sizeof(jobs), nullptr, nullptr), L"UpdateProcThreadAttribute(job)")) {
           wchar_t executable[32768];
           DWORD count = GetModuleFileNameW(nullptr, executable, 32768);
           if (count && count < 32768) {
@@ -55,17 +76,18 @@ int wmain(int argc, wchar_t** argv) {
             startup.StartupInfo.cb = sizeof(startup);
             startup.lpAttributeList = attrs;
             wchar_t emptyEnvironment[] = { L'\0', L'\0' };
-            if (CreateProcessW(executable, command.data(), nullptr, nullptr, FALSE,
+            if (checked(CreateProcessW(executable, command.data(), nullptr, nullptr, FALSE,
                 EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
-                emptyEnvironment, nullptr, &startup.StartupInfo, &pi)) {
-              if (WaitForSingleObject(pi.hProcess, 10000) == WAIT_OBJECT_0) {
+                emptyEnvironment, nullptr, &startup.StartupInfo, &pi), L"CreateProcessW")) {
+              DWORD waited = WaitForSingleObject(pi.hProcess, 10000);
+              if (waited == WAIT_OBJECT_0) {
                 DWORD exitCode = 0;
-                if (GetExitCodeProcess(pi.hProcess, &exitCode)) result = static_cast<int>(exitCode);
-              } else result = 5;
+                if (checked(GetExitCodeProcess(pi.hProcess, &exitCode), L"GetExitCodeProcess")) result = static_cast<int>(exitCode);
+              } else { DWORD error = waited == WAIT_FAILED ? GetLastError() : ERROR_SUCCESS; std::fwprintf(stderr, L"child wait: %lu error: %lu\n", waited, error); result = 5; }
               CloseHandle(pi.hThread);
               CloseHandle(pi.hProcess);
             }
-          }
+          } else { DWORD error = GetLastError(); std::fwprintf(stderr, L"GetModuleFileName failed or truncated: %lu\n", error); }
         }
         DeleteProcThreadAttributeList(attrs);
       }
@@ -73,8 +95,9 @@ int wmain(int argc, wchar_t** argv) {
     // Closing the job also terminates a timed-out child.
     CloseHandle(job);
   }
-  if (result != 0) std::fwprintf(stderr, L"AppContainer probe failed (%d), Win32 error %lu\n", result, GetLastError());
+  if (result != 0) std::fwprintf(stderr, L"AppContainer probe failed (%d)\n", result);
   FreeSid(sid);
-  if (FAILED(DeleteAppContainerProfile(name.c_str()))) return 6;
+  HRESULT cleanup = DeleteAppContainerProfile(name.c_str());
+  if (FAILED(cleanup)) { std::fwprintf(stderr, L"profile cleanup failed: 0x%08lx\n", static_cast<unsigned long>(cleanup)); return result ? result : 6; }
   return result;
 }
