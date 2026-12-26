@@ -183,6 +183,12 @@ export function attachSessionSelfManagementBindings(
     enumerable: true,
   });
 
+  Object.defineProperty(context, 'projectLinks', {
+    get: () => getSessionScopedToolCallbacks(sessionId)?.projectLinks,
+    configurable: true,
+    enumerable: true,
+  });
+
   Object.defineProperty(context, 'pages', {
     get() {
       return getSessionScopedToolCallbacks(sessionId)?.pages;

@@ -101,6 +101,9 @@ export type ErrorCode =
   | 'IMAGE_TOO_LARGE'
   /** A bounded preview cannot safely determine the image dimensions. */
   | 'IMAGE_PREVIEW_UNSUPPORTED'
+  | 'PROJECT_LINK_BUSY'
+  | 'PROJECT_LINK_UNAVAILABLE'
+  | 'PROJECT_LINK_INVALID'
 
 const KNOWN_ERROR_CODES: ReadonlySet<string> = new Set<ErrorCode>([
   'HANDLER_ERROR',
@@ -126,6 +129,9 @@ const KNOWN_ERROR_CODES: ReadonlySet<string> = new Set<ErrorCode>([
   'SDK_RECOVERY_UNSUPPORTED_LINEAGE',
   'IMAGE_TOO_LARGE',
   'IMAGE_PREVIEW_UNSUPPORTED',
+  'PROJECT_LINK_BUSY',
+  'PROJECT_LINK_UNAVAILABLE',
+  'PROJECT_LINK_INVALID',
 ])
 
 export function isErrorCode(value: unknown): value is ErrorCode {

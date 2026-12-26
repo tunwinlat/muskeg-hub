@@ -1,4 +1,4 @@
-import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
+import { CodedError, RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import { getWorkspaceByNameOrId } from '@craft-agent/shared/config'
 import { pushTyped, type RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handler-deps'
@@ -17,6 +17,8 @@ export const HANDLED_CHANNELS = [
   RPC_CHANNELS.projects.REPLACE_ORCHESTRATOR,
   RPC_CHANNELS.projects.ADOPT_RECOVERED_ORCHESTRATOR,
   RPC_CHANNELS.projects.GET_STATE,
+  RPC_CHANNELS.projects.GET_LINKS,
+  RPC_CHANNELS.projects.SET_LINK,
 ] as const
 
 export function registerProjectsHandlers(server: RpcServer, deps: HandlerDeps): void {
@@ -27,6 +29,34 @@ export function registerProjectsHandlers(server: RpcServer, deps: HandlerDeps): 
     const projects = loadWorkspaceProjects(workspaceRootPath)
     pushTyped(server, RPC_CHANNELS.projects.CHANGED, { to: 'workspace', workspaceId }, workspaceId, projects)
   }
+
+  function scopedWorkspace(ctx: import('@craft-agent/server-core/transport').RequestContext, requested: unknown) {
+    const current = ctx.workspaceId ?? (ctx.webContentsId != null ? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId) : undefined)
+    if (typeof requested !== 'string' || !current || requested !== current) throw new Error('Workspace unavailable')
+    const workspace = getWorkspaceByNameOrId(current)
+    if (!workspace || workspace.id !== current) throw new Error('Workspace unavailable')
+    return workspace
+  }
+
+  async function linkErrors<T>(run: () => Promise<T>): Promise<T> {
+    try { return await run() } catch (error) {
+      const message = error instanceof Error ? error.message : ''
+      if (message === 'PROJECT_LINK_BUSY' || message === 'PROJECT_LINK_UNAVAILABLE' || message === 'PROJECT_LINK_INVALID') throw new CodedError(message, message)
+      throw error
+    }
+  }
+
+  server.handle(RPC_CHANNELS.projects.GET_LINKS, async (ctx, workspaceId: string, projectId: string) => {
+    const workspace = scopedWorkspace(ctx, workspaceId)
+    return linkErrors(() => deps.sessionManager.getProjectLinks(workspace.id, projectId))
+  })
+
+  server.handle(RPC_CHANNELS.projects.SET_LINK, async (ctx, workspaceId: string, projectId: string, otherProjectId: string, linked: boolean) => {
+    const workspace = scopedWorkspace(ctx, workspaceId)
+    const result = await linkErrors(() => deps.sessionManager.setProjectLink(workspace.id, projectId, otherProjectId, linked))
+    await broadcastChanged(workspace.id, workspace.rootPath)
+    return result
+  })
 
   server.handle(RPC_CHANNELS.projects.ADOPT_RECOVERED_ORCHESTRATOR, async (ctx, projectSlug: string, expectedOriginalId: string, targetId: string) => {
     const workspaceId = ctx.workspaceId ?? (ctx.webContentsId != null ? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId) : undefined)
@@ -171,28 +201,32 @@ export function registerProjectsHandlers(server: RpcServer, deps: HandlerDeps): 
     const workspace = getWorkspaceByNameOrId(workspaceId)
     if (!workspace) throw new Error(`Workspace not found: ${workspaceId}`)
 
-    const { loadProject, deleteProject } = await import('@craft-agent/shared/projects')
-    const project = loadProject(workspace.rootPath, projectSlug)
-    if (!project) {
-      log.warn(`PROJECTS_DELETE: project ${projectSlug} not found`)
-      return
-    }
+    const release = deps.sessionManager.beginProjectLinkLifecycle(workspace.id)
+    try {
+      const { loadProject, deleteProject } = await import('@craft-agent/shared/projects')
+      const project = loadProject(workspace.rootPath, projectSlug)
+      if (!project) {
+        log.warn(`PROJECTS_DELETE: project ${projectSlug} not found`)
+        return
+      }
 
-    // Unbinding would flood the main list with team sessions and orphan work in progress
-    const running = deps.sessionManager.getRunningProjectDelegations?.(workspace.id, project.config.id) ?? []
-    if (running.length > 0) {
-      const { deleteBlockedByDelegationsMessage } = await import('../../sessions/orchestration')
-      throw new Error(deleteBlockedByDelegationsMessage(project.config.name, running))
-    }
+      // Unbinding would flood the main list with team sessions and orphan work in progress
+      const running = deps.sessionManager.getRunningProjectDelegations?.(workspace.id, project.config.id) ?? []
+      if (running.length > 0) {
+        const { deleteBlockedByDelegationsMessage } = await import('../../sessions/orchestration')
+        throw new Error(deleteBlockedByDelegationsMessage(project.config.name, running))
+      }
 
-    const { unbindProjectFromSessions } = await import('@craft-agent/shared/sessions')
-    const touched = await unbindProjectFromSessions(workspace.rootPath, project.config.id)
-    const { unbindProjectFromPages } = await import('@craft-agent/shared/pages')
-    const touchedPages = unbindProjectFromPages(workspace.rootPath, project.config.id)
-    const touchedAutomations = await unbindProjectFromAutomations(workspace.rootPath, project.config.id)
-    deleteProject(workspace.rootPath, projectSlug)
-    await broadcastChanged(workspaceId, workspace.rootPath)
-    log.info(`Deleted project ${projectSlug} (unbound ${touched} sessions, ${touchedPages} pages, ${touchedAutomations} automations)`)
+      const { unbindProjectFromSessions } = await import('@craft-agent/shared/sessions')
+      const touched = await unbindProjectFromSessions(workspace.rootPath, project.config.id)
+      const { unbindProjectFromPages } = await import('@craft-agent/shared/pages')
+      const touchedPages = unbindProjectFromPages(workspace.rootPath, project.config.id)
+      const touchedAutomations = await unbindProjectFromAutomations(workspace.rootPath, project.config.id)
+      deps.sessionManager.removeProjectLinks(workspace.id, project.config.id)
+      deleteProject(workspace.rootPath, projectSlug)
+      await broadcastChanged(workspaceId, workspace.rootPath)
+      log.info(`Deleted project ${projectSlug} (unbound ${touched} sessions, ${touchedPages} pages, ${touchedAutomations} automations)`)
+    } finally { release() }
   })
 
   // List assets in a project

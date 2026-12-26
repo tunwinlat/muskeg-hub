@@ -55,6 +55,21 @@ For long-running work managed through agent teams (see `teams.md`). The project 
 
 Choose orchestration only when the user asks for it ("orchestrate", "long-running", "manage with teams").
 
+## Linked projects
+
+Use a link when two projects in the same workspace need to coordinate work while keeping separate repositories. For example, a client and a service can agree on an API change. Each orchestrator can then implement and test its side in its own project.
+
+1. Put both projects in orchestration mode. Wait until both orchestrators are idle.
+2. Open either project's settings and choose the other project under **Linked projects**. Review the destination before linking.
+3. Ask the orchestrator to coordinate a specific change. State which interface details may be shared and what should remain local.
+4. To stop future coordination through the link, wait for both orchestrators to become idle and unlink from either side. Earlier messages remain in their conversations.
+
+Links work in both directions and survive provider changes. A project can have several links. Linking A to B and B to C leaves A and C unlinked.
+
+An orchestrator can wake one idle peer during a user turn. Other messages, including replies and messages to a busy peer, are recorded for a later user turn. This keeps a conversation between projects from running indefinitely. A delivery receipt does not establish that the other project has finished its work.
+
+**Privacy.** A link does not synchronize files, chat history, memory or credentials. Messages become part of the receiving conversation and may be processed by its provider. Existing workspace visibility and filesystem permissions still apply. Keep private implementation details out of messages to public-facing projects. Use public interface descriptions and synthetic examples. Linking never authorizes publishing information or changing repository visibility.
+
 ## Creating a Project From Chat: `create_project`
 
 Use `create_project` when the user asks you to create a project. It is available in normal sessions, not in Explore mode, and **not** from private sessions, team/member sessions (or sessions they started) or, for orchestration, automation runs and other unattended sessions. If you are in a private session, tell the user to create the project from the Projects page.

@@ -552,6 +552,11 @@ export interface SessionToolContext {
   //        write_page_data / delete_page)
   // ============================================================
 
+  /** Explicit coordination with directly linked project orchestrators. */
+  projectLinks?: {
+    list(): Promise<Array<{ projectId: string; name: string }>>;
+    send(projectId: string, message: string): Promise<{ delivery: string }>;
+  };
   /**
    * Pages tool callbacks — workspace-scoped mini dashboards. Grouped in one
    * object (unlike the flat session-management callbacks) because the six

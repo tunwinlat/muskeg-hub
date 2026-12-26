@@ -4,6 +4,8 @@ This file accumulates release notes for the next unreleased version. PRs that ad
 
 ## Features
 
+- **Linked projects** — Connect projects in the same workspace so their orchestrators can coordinate work across repositories. Link or unlink from either project while both orchestrators are idle. Switching providers keeps the links intact.
+
 ## Improvements
 
 ## Bug Fixes

@@ -464,6 +464,8 @@ export const CHANNEL_MAP = {
   replaceProjectOrchestrator: invoke(RPC_CHANNELS.projects.REPLACE_ORCHESTRATOR),
   adoptRecoveredProjectOrchestrator: invoke(RPC_CHANNELS.projects.ADOPT_RECOVERED_ORCHESTRATOR),
   getProjectState: invoke(RPC_CHANNELS.projects.GET_STATE),
+  getProjectLinks: invoke(RPC_CHANNELS.projects.GET_LINKS),
+  setProjectLink: invoke(RPC_CHANNELS.projects.SET_LINK),
   onProjectsChanged: listener(RPC_CHANNELS.projects.CHANGED),
 
   // Pages
