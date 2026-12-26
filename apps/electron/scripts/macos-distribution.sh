@@ -74,8 +74,8 @@ verify_app() {
     spctl --assess --type execute --verbose=2 "$app"
 }
 
+electron_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 if [[ "$action" == sign ]]; then
-    electron_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
     release_dir="$electron_dir/release"
     app_key="$scratch/AuthKey.p8"
     printf '%s' "$APPLE_API_KEY_BASE64" | base64 -D > "$app_key"
@@ -86,7 +86,7 @@ if [[ "$action" == sign ]]; then
         cd "$electron_dir"
         CSC_IDENTITY_AUTO_DISCOVERY=true ../../node_modules/.bin/electron-builder \
             --mac dmg zip "--$arch" --publish never -c.forceCodeSigning=true \
-            -c.mac.hardenedRuntime=true -c.mac.notarize=true -c.dmg.sign=true \
+            -c.mac.hardenedRuntime=true -c.mac.notarize=true -c.dmg.sign=true -c.dmg.writeUpdateInfo=false \
             -c.mac.entitlementsInherit=build/entitlements.mac.inherit.plist \
             -c.mac.sign="$electron_dir/scripts/macos-sign.cjs"
     )
@@ -111,6 +111,7 @@ spctl --assess --type open --context context:primary-signature --verbose=2 "$dmg
 mkdir "$mountpoint" "$scratch/zip"
 hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$mountpoint" >/dev/null
 mounted=true
+python3 "$electron_dir/scripts/check-macos-zip.py" "$zip"
 ditto -x -k "$zip" "$scratch/zip"
 verify_app "$mountpoint/Muskeg Hub.app"
 verify_app "$scratch/zip/Muskeg Hub.app"
