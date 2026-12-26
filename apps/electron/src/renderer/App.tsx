@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react'
+import { invalidateLiveTools } from './event-processor/live-tool-marker'
 import { useTranslation } from 'react-i18next'
 import { useTheme } from '@/hooks/useTheme'
 import { useSetAtom, useStore, useAtomValue, useAtom } from 'jotai'
@@ -36,6 +37,8 @@ import { navigate, routes } from './lib/navigate'
 import { attachmentFromContentRef, toDraftRef } from './lib/drafts'
 import { stripMarkdown } from './utils/text'
 import { coerceInputText } from './lib/input-text'
+import { reconcileQueueDuringLoad } from './lib/live-transcript'
+import { createVisibleSessionSync } from './lib/visible-session-sync'
 import { canRetireAbsentSession, chooseRecoveryWitness, createStaleReconnectRecovery, getSessionsToRefreshAfterStaleReconnect, recoverReconnectSessions, refreshSessionWithRetry, type SessionRefreshResult } from './lib/reconnect-recovery'
 import { formatSessionLoadFailure, shouldTreatSessionLoadFailureAsTransportFallback } from './lib/session-load'
 import { createKeyedBatcher } from './lib/project-move'
@@ -616,6 +619,7 @@ export default function App() {
 
   const refreshSessionFromServer = useCallback(async (sessionId: string, isCurrent: () => boolean = () => true, witnessId?: string): Promise<SessionRefreshResult> => {
     const request = captureRecoverySessionRequest(store.get, sessionId)
+    const messagesAtRequest = store.get(sessionAtomFamily(sessionId))?.messages ?? []
     const valid = () => request.valid() && isCurrent()
     try {
       const fresh = await window.electronAPI.getSessionMessages(sessionId, { recoveryAbsence: true, witnessId })
@@ -630,7 +634,7 @@ export default function App() {
       const preservedStaleMessages = !!prevSession && prevSession.messages.length > 0 && (!fresh.messages || fresh.messages.length === 0)
       const nextSession = preservedStaleMessages
         ? { ...fresh, messages: prevSession.messages }
-        : fresh
+        : { ...fresh, messages: reconcileQueueDuringLoad(fresh.messages, messagesAtRequest, prevSession?.messages ?? []) }
 
       clearStreamingState(sessionId)
       replaceLoadedSession(nextSession)
@@ -1301,6 +1305,32 @@ export default function App() {
     refreshPendingPermissions,
   ])
 
+  useEffect(() => {
+    if (!isWebUI || !sessionsLoaded) return
+    let disposed = false
+    const sync = createVisibleSessionSync(store, {
+      metadata: id => window.electronAPI.getSessionMetadata(id),
+      refresh: refreshSessionFromServer,
+      visible: () => !disposed && document.visibilityState === 'visible',
+    })
+    const resume = () => { void sync(true) }
+    const pageShow = (event: PageTransitionEvent) => { if (event.persisted) resume() }
+    // Cached chats can also become visible through in-app navigation.
+    const unsubscribe = store.sub(visibleSessionIdsAtom, resume)
+    const timer = window.setInterval(() => { void sync(false) }, 15_000)
+    document.addEventListener('visibilitychange', resume)
+    window.addEventListener('online', resume)
+    window.addEventListener('pageshow', pageShow)
+    return () => {
+      disposed = true
+      unsubscribe()
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', resume)
+      window.removeEventListener('online', resume)
+      window.removeEventListener('pageshow', pageShow)
+    }
+  }, [sessionsLoaded, store, refreshSessionFromServer])
+
   const [staleRecovery] = useState(createStaleReconnectRecovery)
 
   // Transport reconnect recovery — refresh session metadata plus active/processing
@@ -1308,6 +1338,7 @@ export default function App() {
   useEffect(() => {
     let disposed = false
     const cleanup = window.electronAPI.onReconnected(async (isStale: boolean) => {
+      invalidateLiveTools()
       const selectedSessionId = reconnectSelectedSessionRef.current
       const workspaceAtReconnect = store.get(windowWorkspaceGenerationAtom)
       const recovery = staleRecovery.begin(isStale, workspaceAtReconnect, store.get(sessionMetaMapAtom))

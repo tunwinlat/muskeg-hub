@@ -567,9 +567,9 @@ export function handleUserMessage(
   // Find existing message by ID match (backend ID, optimistic ID, or content+timestamp fallback)
   const existingIndex = session.messages.findIndex(m =>
     m.role === 'user' && (
-      m.id === message.id ||
+      m.id === message.id || m.serverMessageId === message.id ||
       (event.optimisticMessageId && m.id === event.optimisticMessageId) ||
-      (m.content === message.content && Math.abs(m.timestamp - message.timestamp) < 5000)
+      (!event.optimisticMessageId && m.isPending && m.content === message.content && Math.abs(m.timestamp - message.timestamp) < 5000)
     )
   )
 
@@ -593,19 +593,13 @@ export function handleUserMessage(
     //
     // A queued message is re-stamped by SessionManager when replay starts so it
     // sorts after the prior turn's final assistant response. Apply that canonical
-    // timestamp on the processing transition; otherwise the already-mounted
-    // optimistic bubble keeps its queue-time timestamp until the session reloads.
-    //
-    // We deliberately do NOT swap `m.id` to the backend's canonical id here.
-    // ChatDisplay's `getTurnKey` keys user-message bubbles by id, and a swap
-    // would unmount/remount the UserMessageBubble — wiping its local timer
-    // state and dropping the queued chip mid-flight. The canonical backend
-    // id is irrelevant to subsequent events: they all use
-    // `event.optimisticMessageId` for routing (see the findIndex above).
+    // timestamp on replay. Keep the optimistic id as the React key and
+    // retain the server id for future snapshots and replayed acknowledgements.
     updatedMessages = session.messages.map((m, i) => {
       if (i === existingIndex) {
         return {
           ...m,
+          serverMessageId: message.id,
           ...(status === 'processing' ? { timestamp: message.timestamp } : {}),
           isPending: false,
           isQueued: status === 'queued',

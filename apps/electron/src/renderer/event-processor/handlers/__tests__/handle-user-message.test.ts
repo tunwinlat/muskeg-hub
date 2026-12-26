@@ -31,6 +31,13 @@ function processingEvent(timestamp: number): UserMessageEvent {
 }
 
 describe('handleUserMessage queued replay', () => {
+  it('keeps identical prompts submitted from different clients', () => {
+    const state = makeState([{ ...processingEvent(200).message, id: 'other-client' }])
+    const event = processingEvent(300)
+    const result = handleUserMessage(state, event)
+    expect(result.state.session.messages.map(m => m.id)).toEqual(['other-client', event.message.id])
+  })
+
   it('applies the canonical replay timestamp without replacing the optimistic id', () => {
     const state = makeState([
       {

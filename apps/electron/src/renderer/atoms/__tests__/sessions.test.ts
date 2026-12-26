@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'bun:test'
 import { createStore } from 'jotai'
+import { handleInterrupted, handleUserMessage } from '../../event-processor/handlers/session'
 import type { Message, Session } from '../../../shared/types'
 import { buildDelegationRowsFromIndex } from '../../components/teams/chat/team-chat-helpers'
 import {
@@ -69,15 +70,158 @@ describe('incremental delegation index', () => {
 })
 
 describe('session message loading atoms', () => {
-  const originalWindow = globalThis.window
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
 
   afterEach(() => {
     if (originalWindow) {
-      globalThis.window = originalWindow
+      Object.defineProperty(globalThis, 'window', originalWindow)
     } else {
       // @ts-expect-error test cleanup for window shim
       delete globalThis.window
     }
+  })
+
+  it('keeps a processing event received after the transcript request started', async () => {
+    const store = createStore()
+    const id = 'queue-race'
+    const queued = { ...msg('server'), id: 'local', serverMessageId: 'server', timestamp: 100, isQueued: true }
+    let resolve!: (session: Session) => void
+    globalThis.window = { electronAPI: { getSessionMessages: () => new Promise<Session>(r => { resolve = r }) } } as unknown as typeof window
+    store.set(sessionAtomFamily(id), makeSession({ id, isProcessing: true, messages: [queued] }))
+    const request = store.set(ensureSessionMessagesLoadedAtom, id)
+    store.set(sessionAtomFamily(id), makeSession({ id, isProcessing: true, messages: [{ ...queued, isQueued: false, timestamp: 200 }] }))
+    resolve(makeSession({ id, isProcessing: true, messages: [{ ...queued, id: 'server', isQueued: true }] }))
+    const result = await request
+    expect(result?.messages[0]).toMatchObject({ id: 'local', serverMessageId: 'server', isQueued: false, timestamp: 200 })
+  })
+
+  it('uses server queue state when the local message did not change during the request', async () => {
+    const store = createStore()
+    const id = 'queue-snapshot'
+    const queued = { ...msg('server'), id: 'local', serverMessageId: 'server', isQueued: true }
+    const remote = makeSession({ id, isProcessing: true, messages: [{ ...queued, id: 'server', isQueued: false }] })
+    globalThis.window = { electronAPI: { getSessionMessages: async () => remote } } as unknown as typeof window
+    store.set(sessionAtomFamily(id), makeSession({ id, isProcessing: true, messages: [queued] }))
+    const result = await store.set(ensureSessionMessagesLoadedAtom, id)
+    expect(result?.messages[0]).toMatchObject({ id: 'local', isQueued: false })
+  })
+
+  for (const force of [false, true]) {
+    it(`does not restore a stopped queue from an in-flight ${force ? 'force refresh' : 'first load'}`, async () => {
+      const store = createStore()
+      const id = `stop-${force}`
+      const queued = { ...msg('server'), id: 'local', serverMessageId: 'server', isQueued: true }
+      const initial = makeSession({ id, isProcessing: true, messages: [msg('original'), queued] })
+      let resolve!: (session: Session) => void
+      globalThis.window = { electronAPI: { getSessionMessages: () => new Promise<Session>(r => { resolve = r }) } } as unknown as typeof window
+      store.set(sessionAtomFamily(id), initial)
+      if (force) store.set(loadedSessionsAtom, new Set([id]))
+      const request = store.set(force ? forceSessionMessagesReloadAtom : ensureSessionMessagesLoadedAtom, id)
+      const stopped = handleInterrupted({ session: initial, streaming: null } as any, {
+        type: 'interrupted', sessionId: id, message: msg('interrupted', 'info'), queuedMessages: [queued.content],
+      } as any)
+      store.set(sessionAtomFamily(id), stopped.state.session)
+      resolve(makeSession({ id, isProcessing: true, messages: [msg('original'), { ...queued, id: 'server' }] }))
+      const result = await request
+      expect(result?.messages.map(m => m.id)).toEqual(['original', 'interrupted'])
+      expect(stopped.effects).toEqual([{ type: 'restore_input', text: queued.content }])
+    })
+  }
+
+  it('keeps processing for a queue entry first observed while the request was in flight', async () => {
+    const store = createStore()
+    const id = 'new-queue-during-load'
+    const initial = makeSession({ id, isProcessing: true, messages: [msg('original')] })
+    let resolve!: (session: Session) => void
+    globalThis.window = { electronAPI: { getSessionMessages: () => new Promise<Session>(r => { resolve = r }) } } as unknown as typeof window
+    store.set(sessionAtomFamily(id), initial)
+    const request = store.set(ensureSessionMessagesLoadedAtom, id)
+    const message = { ...msg('server'), timestamp: 100 }
+    const queued = handleUserMessage({ session: initial, streaming: null } as any, { type: 'user_message', sessionId: id, message, status: 'queued' } as any)
+    const processing = handleUserMessage(queued.state, { type: 'user_message', sessionId: id, message: { ...message, timestamp: 200 }, status: 'processing' } as any)
+    store.set(sessionAtomFamily(id), processing.state.session)
+    resolve(makeSession({ id, isProcessing: true, messages: [msg('original'), { ...message, isQueued: true }] }))
+    const result = await request
+    expect(result?.messages[1]).toMatchObject({ id: 'server', isQueued: false, timestamp: 200 })
+    expect(result?.messages).toHaveLength(2)
+  })
+
+  it('matches a newly assigned server ID during an in-flight load without duplication', async () => {
+    const store = createStore()
+    const id = 'canonical-during-load'
+    const pending = { ...msg('local'), isPending: true, isQueued: true, timestamp: 100 }
+    const initial = makeSession({ id, isProcessing: true, messages: [pending] })
+    let resolve!: (session: Session) => void
+    globalThis.window = { electronAPI: { getSessionMessages: () => new Promise<Session>(r => { resolve = r }) } } as unknown as typeof window
+    store.set(sessionAtomFamily(id), initial)
+    const request = store.set(ensureSessionMessagesLoadedAtom, id)
+    const message = { ...msg('server'), timestamp: 200 }
+    const processing = handleUserMessage({ session: initial, streaming: null } as any, {
+      type: 'user_message', sessionId: id, message, status: 'processing', optimisticMessageId: 'local',
+    } as any)
+    store.set(sessionAtomFamily(id), processing.state.session)
+    resolve(makeSession({ id, isProcessing: true, messages: [{ ...message, isQueued: true, timestamp: 100 }] }))
+    const result = await request
+    expect(result?.messages).toHaveLength(1)
+    expect(result?.messages[0]).toMatchObject({ id: 'local', serverMessageId: 'server', isQueued: false, timestamp: 200 })
+  })
+
+  it('does not resurrect a removed queue when no live messages remain', async () => {
+    const store = createStore()
+    const id = 'empty-after-stop'
+    const queued = { ...msg('local'), serverMessageId: 'server', isQueued: true }
+    const initial = makeSession({ id, isProcessing: true, messages: [queued] })
+    let resolve!: (session: Session) => void
+    globalThis.window = { electronAPI: { getSessionMessages: () => new Promise<Session>(r => { resolve = r }) } } as unknown as typeof window
+    store.set(sessionAtomFamily(id), initial)
+    const request = store.set(ensureSessionMessagesLoadedAtom, id)
+    store.set(sessionAtomFamily(id), makeSession({ id, isProcessing: false, messages: [] }))
+    resolve(makeSession({ id, isProcessing: true, messages: [{ ...queued, id: 'server' }] }))
+    expect((await request)?.messages).toEqual([])
+  })
+
+  it('restores the other browser prompt even when tool events arrived before first open', async () => {
+    const store = createStore()
+    const id = 'other-device'
+    const tool = { ...msg('local-tool', 'tool'), toolUseId: 'call', content: 'running' }
+    const remote = makeSession({ id, isProcessing: true, messages: [
+      msg('history'), msg('phone-prompt'), { ...tool, id: 'remote-tool' },
+    ] })
+    globalThis.window = { electronAPI: { getSessionMessages: async () => remote } } as unknown as typeof window
+    store.set(sessionAtomFamily(id), makeSession({ id, isProcessing: true, messages: [tool] }))
+    const request = store.set(ensureSessionMessagesLoadedAtom, id)
+    const delta = { ...msg('live', 'assistant'), isStreaming: true }
+    store.set(sessionAtomFamily(id), makeSession({ id, isProcessing: true, messages: [tool, delta] }))
+    const result = await request
+    expect(result?.messages.map(m => m.content)).toEqual(remote.messages.map(m => m.content).concat(delta.content))
+    expect(result?.messages.at(-1)).toBe(delta)
+  })
+
+  it('keeps late live output and avoids duplicating the optimistic prompt during load', async () => {
+    const store = createStore()
+    const id = 'late-output'
+    const prompt = msg('prompt')
+    const live = { ...prompt, id: 'local', serverMessageId: prompt.id }
+    const delta = { ...msg('delta', 'assistant'), isStreaming: true }
+    const remote = makeSession({ id, isProcessing: true, messages: [msg('older'), prompt] })
+    globalThis.window = { electronAPI: { getSessionMessages: async () => remote } } as unknown as typeof window
+    store.set(sessionAtomFamily(id), makeSession({ id, isProcessing: true, messages: [live, delta] }))
+    const result = await store.set(ensureSessionMessagesLoadedAtom, id)
+    expect(result?.messages.map(m => m.id)).toEqual(['older', 'local', 'delta'])
+  })
+
+  it('stops a stale loading indicator when the server already finished', async () => {
+    const store = createStore()
+    const id = 'missed-completion'
+    const active = makeSession({ id, isProcessing: true, messages: [msg('partial')] })
+    store.set(sessionAtomFamily(id), active)
+    store.set(sessionMetaMapAtom, new Map([[id, active]]))
+    const complete = makeSession({ id, isProcessing: false, messages: [msg('prompt'), msg('reply', 'assistant')] })
+    globalThis.window = { electronAPI: { getSessionMessages: async () => complete } } as unknown as typeof window
+    const result = await store.set(ensureSessionMessagesLoadedAtom, id)
+    expect(result?.messages).toEqual(complete.messages)
+    expect(result?.isProcessing).toBe(false)
+    expect(store.get(sessionMetaMapAtom).get(id)?.isProcessing).toBe(false)
   })
 
   it('replaceLoadedSessionAtom marks authoritative full sessions as loaded', () => {

@@ -266,6 +266,8 @@ export interface TeamReportMeta {
  */
 export interface Message {
   id: string;
+  /** Renderer-only canonical ID when a confirmed prompt keeps its optimistic bubble key. */
+  serverMessageId?: string;
   role: MessageRole;
   content: string;
   timestamp: number;
