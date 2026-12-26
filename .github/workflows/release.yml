@@ -424,6 +424,28 @@ jobs:
           bash scripts/release/verify/mac-installed-smoke.sh \
             "apps/electron/release/Muskeg-Hub-$ARCH.dmg" "$ARCH" "$RUNNER_TEMP/mac-smoke" 9223
 
+      - name: Compare the dry-run ZIP with the installed DMG app
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          set -euo pipefail
+          zip_dir=$(mktemp -d "$RUNNER_TEMP/mac-zip.XXXXXXXX")
+          trap 'rm -rf -- "$zip_dir"' EXIT
+          ditto -x -k "apps/electron/release/Muskeg-Hub-$ARCH.zip" "$zip_dir"
+          zip_app="$zip_dir/Muskeg Hub.app"
+          dmg_app="$RUNNER_TEMP/mac-smoke/install/Muskeg Hub.app"
+          machine=$(uname -m)
+          for app in "$zip_app" "$dmg_app"; do
+            [[ $(lipo -archs "$app/Contents/MacOS/Muskeg Hub") == "$machine" ]]
+            codesign --verify --deep --strict "$app"
+          done
+          zip_hash=$(codesign -dv --verbose=4 "$zip_app" 2>&1 | sed -n 's/^CDHash=//p')
+          dmg_hash=$(codesign -dv --verbose=4 "$dmg_app" 2>&1 | sed -n 's/^CDHash=//p')
+          if [[ -z "$zip_hash" || "$zip_hash" != "$dmg_hash" ]]; then
+            echo "::error::The dry-run ZIP and installed DMG app have different code signatures."
+            exit 1
+          fi
+          printf 'Matching %s app CDHash: %s\n' "$machine" "$zip_hash"
+
       - name: Verify installed Mac remote workspace
         run: |
           node scripts/release/verify/mac-remote-smoke.mjs \

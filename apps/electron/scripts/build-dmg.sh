@@ -186,6 +186,20 @@ echo "Building Electron app..."
 cd "$ROOT_DIR"
 bun run electron:build
 
+# Match the Windows and Linux packaging layout for the bundled Pi subprocess.
+# Keep this list in sync with BUNDLE_FILES in packages/pi-agent-server/build.ts.
+PI_SOURCE="$ROOT_DIR/packages/pi-agent-server/dist"
+PI_DEST="$ELECTRON_DIR/resources/pi-agent-server"
+PI_FILES=(index.js image-resize-worker.js photon_rs_bg.wasm)
+for file in "${PI_FILES[@]}"; do
+    require_path "$PI_SOURCE/$file" "Pi agent server bundle file $file"
+done
+rm -rf "$PI_DEST"
+mkdir -p "$PI_DEST"
+for file in "${PI_FILES[@]}"; do
+    cp "$PI_SOURCE/$file" "$PI_DEST/"
+done
+
 # 7. Package with electron-builder
 echo "Packaging app with electron-builder..."
 cd "$ELECTRON_DIR"
@@ -198,7 +212,7 @@ fi
 env -u CSC_LINK -u CSC_KEY_PASSWORD -u CSC_NAME \
     CSC_IDENTITY_AUTO_DISCOVERY=false ../../node_modules/.bin/electron-builder \
     --mac dmg zip "--${ARCH}" --publish never -c.mac.identity=- -c.mac.hardenedRuntime=false \
-    -c.mac.notarize=false -c.dmg.sign=false
+    -c.mac.notarize=false -c.dmg.sign=false -c.dmg.writeUpdateInfo=false
 
 # 8. Verify the DMG was built
 # electron-builder.yml uses artifactName to output: Muskeg-Hub-${arch}.dmg
