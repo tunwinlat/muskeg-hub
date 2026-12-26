@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'bun:test'
 import { createStore } from 'jotai'
+import { handleInterrupted, handleUserMessage } from '../../event-processor/handlers/session'
 import type { Message, Session } from '../../../shared/types'
 import { buildDelegationRowsFromIndex } from '../../components/teams/chat/team-chat-helpers'
 import {
@@ -69,11 +70,11 @@ describe('incremental delegation index', () => {
 })
 
 describe('session message loading atoms', () => {
-  const originalWindow = globalThis.window
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
 
   afterEach(() => {
     if (originalWindow) {
-      globalThis.window = originalWindow
+      Object.defineProperty(globalThis, 'window', originalWindow)
     } else {
       // @ts-expect-error test cleanup for window shim
       delete globalThis.window
@@ -103,6 +104,46 @@ describe('session message loading atoms', () => {
     store.set(sessionAtomFamily(id), makeSession({ id, isProcessing: true, messages: [queued] }))
     const result = await store.set(ensureSessionMessagesLoadedAtom, id)
     expect(result?.messages[0]).toMatchObject({ id: 'local', isQueued: false })
+  })
+
+  for (const force of [false, true]) {
+    it(`does not restore a stopped queue from an in-flight ${force ? 'force refresh' : 'first load'}`, async () => {
+      const store = createStore()
+      const id = `stop-${force}`
+      const queued = { ...msg('server'), id: 'local', serverMessageId: 'server', isQueued: true }
+      const initial = makeSession({ id, isProcessing: true, messages: [msg('original'), queued] })
+      let resolve!: (session: Session) => void
+      globalThis.window = { electronAPI: { getSessionMessages: () => new Promise<Session>(r => { resolve = r }) } } as unknown as typeof window
+      store.set(sessionAtomFamily(id), initial)
+      if (force) store.set(loadedSessionsAtom, new Set([id]))
+      const request = store.set(force ? forceSessionMessagesReloadAtom : ensureSessionMessagesLoadedAtom, id)
+      const stopped = handleInterrupted({ session: initial, streaming: null } as any, {
+        type: 'interrupted', sessionId: id, message: msg('interrupted', 'info'), queuedMessages: [queued.content],
+      } as any)
+      store.set(sessionAtomFamily(id), stopped.state.session)
+      resolve(makeSession({ id, isProcessing: true, messages: [msg('original'), { ...queued, id: 'server' }] }))
+      const result = await request
+      expect(result?.messages.map(m => m.id)).toEqual(['original', 'interrupted'])
+      expect(stopped.effects).toEqual([{ type: 'restore_input', text: queued.content }])
+    })
+  }
+
+  it('keeps processing for a queue entry first observed while the request was in flight', async () => {
+    const store = createStore()
+    const id = 'new-queue-during-load'
+    const initial = makeSession({ id, isProcessing: true, messages: [msg('original')] })
+    let resolve!: (session: Session) => void
+    globalThis.window = { electronAPI: { getSessionMessages: () => new Promise<Session>(r => { resolve = r }) } } as unknown as typeof window
+    store.set(sessionAtomFamily(id), initial)
+    const request = store.set(ensureSessionMessagesLoadedAtom, id)
+    const message = { ...msg('server'), timestamp: 100 }
+    const queued = handleUserMessage({ session: initial, streaming: null } as any, { type: 'user_message', sessionId: id, message, status: 'queued' } as any)
+    const processing = handleUserMessage(queued.state, { type: 'user_message', sessionId: id, message: { ...message, timestamp: 200 }, status: 'processing' } as any)
+    store.set(sessionAtomFamily(id), processing.state.session)
+    resolve(makeSession({ id, isProcessing: true, messages: [msg('original'), { ...message, isQueued: true }] }))
+    const result = await request
+    expect(result?.messages[1]).toMatchObject({ id: 'server', isQueued: false, timestamp: 200 })
+    expect(result?.messages).toHaveLength(2)
   })
 
   it('restores the other browser prompt even when tool events arrived before first open', async () => {

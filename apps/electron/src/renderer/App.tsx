@@ -36,6 +36,7 @@ import { navigate, routes } from './lib/navigate'
 import { attachmentFromContentRef, toDraftRef } from './lib/drafts'
 import { stripMarkdown } from './utils/text'
 import { coerceInputText } from './lib/input-text'
+import { reconcileQueueDuringLoad } from './lib/live-transcript'
 import { createVisibleSessionSync } from './lib/visible-session-sync'
 import { canRetireAbsentSession, chooseRecoveryWitness, createStaleReconnectRecovery, getSessionsToRefreshAfterStaleReconnect, recoverReconnectSessions, refreshSessionWithRetry, type SessionRefreshResult } from './lib/reconnect-recovery'
 import { formatSessionLoadFailure, shouldTreatSessionLoadFailureAsTransportFallback } from './lib/session-load'
@@ -617,6 +618,7 @@ export default function App() {
 
   const refreshSessionFromServer = useCallback(async (sessionId: string, isCurrent: () => boolean = () => true, witnessId?: string): Promise<SessionRefreshResult> => {
     const request = captureRecoverySessionRequest(store.get, sessionId)
+    const messagesAtRequest = store.get(sessionAtomFamily(sessionId))?.messages ?? []
     const valid = () => request.valid() && isCurrent()
     try {
       const fresh = await window.electronAPI.getSessionMessages(sessionId, { recoveryAbsence: true, witnessId })
@@ -631,7 +633,7 @@ export default function App() {
       const preservedStaleMessages = !!prevSession && prevSession.messages.length > 0 && (!fresh.messages || fresh.messages.length === 0)
       const nextSession = preservedStaleMessages
         ? { ...fresh, messages: prevSession.messages }
-        : fresh
+        : { ...fresh, messages: reconcileQueueDuringLoad(fresh.messages, messagesAtRequest, prevSession?.messages ?? []) }
 
       clearStreamingState(sessionId)
       replaceLoadedSession(nextSession)

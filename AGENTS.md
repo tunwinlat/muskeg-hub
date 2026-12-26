@@ -138,7 +138,9 @@ App-owned read-only Git probes disable optional locks; mutating Git operations r
   Redacted watchdog metadata revokes Private access locally only, after checking the request's
   PIN, workspace and reconnect generations.
 - During transcript loading, preserve user queue transitions received after the request began;
-  unchanged user messages take their queue state from the returned snapshot.
+  unchanged user messages take their queue state from the returned snapshot. A queued row
+  removed during the request must not return from an older queued snapshot, including in
+  direct visible refresh; retain an already processed snapshot row.
 
 ## Session publication
 
