@@ -52,6 +52,7 @@ function harness(getMetadata = async () => ({ width: 8, height: 8 }), processIma
   const record = (method: string, result?: unknown) => (...args: unknown[]) => { calls.push({ method, args }); return result }
   const pendingFolders: string[] = []
   let beforeBranchPublication = async () => {}
+  let beforeSendAdmission = async () => {}
   const sessionManager = {
     async listSdkRecovery(workspaceId: string, allowed: () => boolean) { return allowed() ? [{ id: workspaceId }] : [] },
     async getSdkRecoveryStatus(workspaceId: string, id: string, allowed: () => boolean) { return allowed() ? { outcome: 'eligible', canAdopt: workspaceId === 'ws' && id === 'pub' } : { outcome: 'unavailable' } },
@@ -65,6 +66,10 @@ function harness(getMetadata = async () => ({ width: 8, height: 8 }), processIma
     async getSession(id: string) { calls.push({ method: 'getSession', args: [id] }); return sessions.has(id) ? { ...sessions.get(id)!, messages: ['SECRET'] } : null },
     getSessionPath: (id: string) => (sessions.get(id)?.sessionFolderPath as string | undefined) ?? null,
     async sendMessage(...args: unknown[]) {
+      const context = args[8] as { authorizeAdmission?: () => void } | undefined
+      context?.authorizeAdmission?.()
+      await beforeSendAdmission()
+      context?.authorizeAdmission?.()
       calls.push({ method: 'sendMessage', args: [args[0], args[1], args[4]] });
       (args[7] as (id: string) => void)('msg-1')
     },
@@ -136,7 +141,7 @@ function harness(getMetadata = async () => ({ width: 8, height: 8 }), processIma
     expect(err?.code).not.toBe('PRIVATE_LOCKED')
   }
   const callContext = (ctx: RequestContext, channel: string, ...args: unknown[]) => Promise.resolve().then(() => handlers.get(channel)!(ctx, ...args))
-  return { call, callContext, calls, imageCalls, debugLogs, store, locked, notLocked, advance: (ms: number) => { now += ms }, sessions, sessionManager, pendingFolders, onBeforeBranchPublication: (fn: () => Promise<void>) => { beforeBranchPublication = fn } }
+  return { call, callContext, calls, imageCalls, debugLogs, store, locked, notLocked, advance: (ms: number) => { now += ms }, sessions, sessionManager, pendingFolders, onBeforeSendAdmission: (fn: () => Promise<void>) => { beforeSendAdmission = fn }, onBeforeBranchPublication: (fn: () => Promise<void>) => { beforeBranchPublication = fn } }
 }
 
 const UNLOCKED = 'conn-unlocked'
@@ -224,6 +229,31 @@ describe('sessions:sendMessage', () => {
     expect(calls.find(c => c.method === 'sendMessage')?.args[2])
       .toEqual({ publicSessionOnly: true, optimisticMessageId: 'synthetic-message' })
   })
+
+  for (const delivery of ['queue', 'steer'] as const) {
+    it(`rechecks the caller's PIN entitlement before admitting an explicit ${delivery} with attachments`, async () => {
+      const h = unlockedHarness()
+      h.store.unlock(LOCKED, 'ws')
+      h.store.unlock(UNLOCKED, 'other-workspace')
+      const admitting = Promise.withResolvers<void>()
+      const resume = Promise.withResolvers<void>()
+      h.onBeforeSendAdmission(async () => {
+        admitting.resolve()
+        await resume.promise
+      })
+      const attachment = { type: 'image', mimeType: 'image/png', name: 'test.png', size: tinyPng.length, base64: tinyPng.toString('base64') }
+      const send = () => h.call(UNLOCKED, RPC_CHANNELS.sessions.SEND_MESSAGE, 'priv', 'test', [attachment], undefined, { delivery })
+      const pending = send()
+      await admitting.promise
+      h.store.lock(UNLOCKED, 'ws')
+      resume.resolve()
+      await h.locked(pending)
+      expect(h.calls.filter(c => c.method === 'sendMessage')).toEqual([])
+
+      h.store.unlock(UNLOCKED, 'ws')
+      expect(await send()).toEqual({ accepted: true, messageId: 'msg-1' })
+    })
+  }
 
   it('refuses a locked connection before the message is persisted', async () => {
     const { call, calls, locked } = unlockedHarness()
@@ -527,7 +557,7 @@ describe('other session reads', () => {
 
 describe('public-only attachment storage', () => {
   it('rolls back a rejected send after upload, using only server-recorded paths', async () => {
-    const { call, sessions } = unlockedHarness()
+    const { call, sessions, onBeforeSendAdmission } = unlockedHarness()
     const workspace = spyOn(config, 'getWorkspaceByNameOrId').mockReturnValue({
       id: 'ws', name: 'W', slug: 'w', rootPath: root, createdAt: 0,
     })
@@ -560,6 +590,15 @@ describe('public-only attachment storage', () => {
       sessions.get('upload')!.isPrivate = true
       await expect(call(UNLOCKED, RPC_CHANNELS.sessions.SEND_MESSAGE, 'upload', 'denied', [attachment], [kept], options))
         .rejects.toThrow('Session not available.')
+      expect(readdirSync(attachmentsDir)).toContain(basename(kept.storedPath))
+
+      sessions.get('upload')!.isPrivate = false
+      const pending = await call(UNLOCKED, RPC_CHANNELS.file.STORE_ATTACHMENT, 'upload', attachment, options) as StoredAttachment
+      onBeforeSendAdmission(async () => { sessions.get('upload')!.isPrivate = true })
+      await expect(call(UNLOCKED, RPC_CHANNELS.sessions.SEND_MESSAGE, 'upload', 'denied', [attachment], [pending], { delivery: 'queue' }))
+        .rejects.toThrow('Session not available.')
+      expect(readdirSync(attachmentsDir)).not.toContain(basename(pending.storedPath))
+      expect(readdirSync(attachmentsDir)).not.toContain(basename(pending.thumbnailPath!))
       expect(readdirSync(attachmentsDir)).toContain(basename(kept.storedPath))
     } finally {
       workspace.mockRestore()
