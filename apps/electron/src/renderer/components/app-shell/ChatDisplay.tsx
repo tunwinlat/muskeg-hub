@@ -150,8 +150,9 @@ function getTurnKey(turn: Turn): string {
 }
 
 interface ChatDisplayProps {
+  isProjectOrchestrator?: boolean
   session: Session | null
-  onSendMessage: (message: string, attachments?: FileAttachment[], skillSlugs?: string[]) => void
+  onSendMessage: (message: string, attachments?: FileAttachment[], skillSlugs?: string[], delivery?: 'queue' | 'steer') => void
   onOpenFile: FileOpenHandler
   onOpenUrl: (url: string) => void
   // Model selection
@@ -296,6 +297,7 @@ export interface ChatDisplayHandle {
  * Shows empty state when no session is selected
  */
 export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>(function ChatDisplay({
+  isProjectOrchestrator = false,
   session,
   onSendMessage,
   onOpenFile,
@@ -1187,7 +1189,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
 
   // Handle message submission from InputContainer
   // Backend handles interruption and queueing if currently processing
-  const handleSubmit = (message: string, attachments?: FileAttachment[], skillSlugs?: string[]) => {
+  const handleSubmit = (message: string, attachments?: FileAttachment[], skillSlugs?: string[], delivery?: 'queue' | 'steer') => {
     const hasBaseMessage = message.trim().length > 0
     const followUpSection = formatFollowUpSection(pendingFollowUpAnnotations, {
       includeTopSeparator: hasBaseMessage,
@@ -1199,7 +1201,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
 
     // Force stick-to-bottom when user sends a message
     isStickToBottomRef.current = true
-    onSendMessage(normalizedMessage, attachments, skillSlugs)
+    onSendMessage(normalizedMessage, attachments, skillSlugs, delivery)
 
     // Persist sent marker on follow-up annotations so TurnCard can distinguish
     // sent vs pending follow-ups. If user edits a follow-up later, TurnCard
@@ -1892,6 +1894,8 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
               previousPermissionMode,
               disabled: isInputDisabled,
               isProcessing: session.isProcessing,
+              supportsMessageDeliveryQueue: session.supportsMessageDeliveryQueue === true,
+              canSteerOrchestrator: isProjectOrchestrator && session.supportsMessageDeliverySteer === true,
               onAnimatedHeightChange: handleAnimatedHeightChange,
               onSubmit: handleSubmit,
               onStop: handleStop,

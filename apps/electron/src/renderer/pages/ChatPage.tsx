@@ -1,3 +1,4 @@
+import { composerDelivery } from '@/lib/message-delivery'
 /**
  * ChatPage
  *
@@ -553,9 +554,11 @@ const ChatPage = React.memo(function ChatPage({ sessionId, variant = 'session', 
         <ChatDisplay
           ref={chatDisplayRef}
           session={session}
-          onSendMessage={(message, attachments, skillSlugs) => {
+          isProjectOrchestrator={titleLocked}
+          onSendMessage={(message, attachments, skillSlugs, delivery) => {
             if (session) {
-              onSendMessage(session.id, message, attachments, skillSlugs)
+              onSendMessage(session.id, message, attachments, skillSlugs, undefined,
+                composerDelivery(delivery, titleLocked, !!session.isProcessing, session.supportsMessageDeliveryQueue === true))
             }
           }}
           onOpenFile={handleOpenFile}
