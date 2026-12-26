@@ -8562,7 +8562,9 @@ export class SessionManager implements ISessionManager {
       // A manual compaction owns the turn: nothing consumes steers, so queue for
       // replay after `complete` instead of steering (OSS #1058). Not an interruption.
       const compactionInFlight = agent?.isCompactionInFlight?.() === true
-      const attemptedSteer = !behindQueuedMessages && !reportsAhead && shouldAttemptMidStreamSteer(behavior, textOnly, agent)
+      const olderQueuedSend = explicitSteer && managed.messageQueue.length > 0
+      const attemptedSteer = !behindQueuedMessages && !reportsAhead && !olderQueuedSend
+        && shouldAttemptMidStreamSteer(behavior, textOnly, agent)
       const steered = attemptedSteer && agent
         ? agent.redirect(message, { messageId: userMessage.id, ...(explicitSteer && { explicitSteer: true }) })
         : false
