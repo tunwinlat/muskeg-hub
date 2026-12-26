@@ -1,0 +1,350 @@
+name: Installed native provider QA
+
+on:
+  push:
+    branches: [test/native-agent-windows-package]
+
+permissions:
+  contents: read
+
+env:
+  # Pin a reviewed product commit and qualify it as baseline or integrated.
+  PRODUCT_SHA: pending
+  CANDIDATE_KIND: baseline
+
+jobs:
+  windows:
+    name: Local Windows x64 NSIS
+    runs-on: windows-2025
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check candidate pin
+        run: |
+          if ($env:PRODUCT_SHA -cnotmatch '^[0-9a-f]{40}$') { throw 'Pin the exact product commit.' }
+          if ($env:CANDIDATE_KIND -cnotin @('baseline', 'integrated')) { throw 'Unknown candidate kind.' }
+          if ($env:RUNNER_ARCH -ne 'X64') { throw 'Expected a native x64 runner.' }
+
+      - name: Checkout harness
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: harness
+          persist-credentials: false
+
+      - name: Checkout exact product
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.PRODUCT_SHA }}
+          path: product
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: '1.3.10'
+          no-cache: true
+
+      - name: Install locked dependencies
+        working-directory: product
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bun install --frozen-lockfile
+
+      - name: Build and scan exact Windows installer
+        working-directory: product
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD) -cne $env:PRODUCT_SHA -or (git status --porcelain --untracked-files=no)) {
+            throw 'Product checkout differs from the pinned source.'
+          }
+          bun run --silent release:check-env --forbid-github-token
+          pwsh -NoProfile -ExecutionPolicy Bypass -File apps/electron/scripts/build-win.ps1
+          bun run --silent release:check-env --scan apps/electron/release/win-unpacked/resources
+          if (git status --porcelain --untracked-files=no) { throw 'Build changed tracked product files.' }
+
+      - name: Install and record unsigned candidate
+        working-directory: product
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = (Resolve-Path 'apps/electron/release/Muskeg-Hub-x64.exe').Path
+          $evidence = (New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/windows-receipts").FullName
+          $probeEvidence = (New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/windows-probe").FullName
+          $signature = (Get-AuthenticodeSignature -LiteralPath $installer).Status.ToString()
+          if ($signature -ne 'NotSigned') { throw "Unexpected installer signature status: $signature" }
+          $digest = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+          $installDir = Join-Path $env:RUNNER_TEMP 'Installed Muskeg Hub'
+          $app = Join-Path $installDir 'Muskeg Hub.exe'
+          $existingRegistration = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue |
+            Where-Object DisplayName -EQ 'Muskeg Hub'
+          if ($existingRegistration -or (Test-Path (Join-Path $env:LOCALAPPDATA 'Programs/muskeg-hub')) -or
+              (Test-Path $installDir) -or (Get-Process 'Muskeg Hub' -ErrorAction SilentlyContinue)) {
+            throw 'Expected a fresh runner without Muskeg Hub.'
+          }
+          $setup = Start-Process -FilePath $installer -ArgumentList "/S /D=$installDir" -PassThru
+          if (-not $setup.WaitForExit(300000)) {
+            $setup.Kill($true)
+            throw 'NSIS installation timed out.'
+          }
+          if ($setup.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $app -PathType Leaf)) {
+            throw "NSIS installation failed with exit $($setup.ExitCode)."
+          }
+          $builtApp = Resolve-Path 'apps/electron/release/win-unpacked/Muskeg Hub.exe'
+          $appDigest = (Get-FileHash -LiteralPath $app -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($appDigest -ne (Get-FileHash -LiteralPath $builtApp.Path -Algorithm SHA256).Hash) {
+            throw 'Installed application executable differs from the build.'
+          }
+          $main = 'resources/app/dist/main.cjs'
+          $mainDigest = (Get-FileHash -LiteralPath (Join-Path $installDir $main) -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($mainDigest -ne (Get-FileHash -LiteralPath (Join-Path (Split-Path $builtApp.Path) $main) -Algorithm SHA256).Hash) {
+            throw 'Installed main bundle differs from the build.'
+          }
+          [ordered]@{
+            productCommit = $env:PRODUCT_SHA
+            harnessCommit = $env:GITHUB_SHA
+            candidateKind = $env:CANDIDATE_KIND
+            topology = 'embedded-local-windows'
+            runnerArchitecture = $env:RUNNER_ARCH
+            runnerImage = $env:ImageVersion
+            windowsVersion = [Environment]::OSVersion.VersionString
+            productVersion = (Get-Item -LiteralPath $app).VersionInfo.ProductVersion
+            installerSha256 = $digest
+            installerAuthenticode = $signature
+            installedExeSha256 = $appDigest
+            installedMainSha256 = $mainDigest
+          } | ConvertTo-Json | Set-Content (Join-Path $evidence 'provenance.json')
+          "$digest *Muskeg-Hub-x64.exe" | Set-Content (Join-Path $evidence 'SHA256SUMS')
+          "NATIVE_QA_APP_EXE=$app" >> $env:GITHUB_ENV
+          "NATIVE_QA_EVIDENCE_DIR=$probeEvidence" >> $env:GITHUB_ENV
+          "NATIVE_QA_ARTIFACT_SHA256=$digest" >> $env:GITHUB_ENV
+
+      - name: Exercise installed local Windows Settings and IPC
+        working-directory: harness
+        env:
+          MUSKEG_DISABLE_UPDATES: '1'
+          NATIVE_QA_TOPOLOGY: embedded-local-windows
+          NATIVE_QA_PRODUCT_DIR: ${{ github.workspace }}/product
+          NATIVE_QA_PRODUCT_SHA: ${{ env.PRODUCT_SHA }}
+          NATIVE_QA_CANDIDATE_KIND: ${{ env.CANDIDATE_KIND }}
+        run: node scripts/qa/native-provider-installed.mjs
+
+      - name: Stage installer and matching receipt
+        working-directory: product
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $staging = (New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/windows-candidate").FullName
+          Copy-Item "$env:RUNNER_TEMP/windows-receipts/*" -Destination $staging
+          Move-Item 'apps/electron/release/Muskeg-Hub-x64.exe' -Destination $staging
+          $expected = (Get-Content (Join-Path $staging 'SHA256SUMS')).Split(' ')[0]
+          if ((Get-FileHash (Join-Path $staging 'Muskeg-Hub-x64.exe') -Algorithm SHA256).Hash -ne $expected) {
+            throw 'Installer changed after installation.'
+          }
+
+      - name: Upload qualified Windows test installer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native-provider-${{ env.CANDIDATE_KIND }}-windows-x64-unsigned
+          path: ${{ runner.temp }}/windows-candidate/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+      - name: Upload Windows receipts and sanitized probe results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native-provider-${{ env.CANDIDATE_KIND }}-windows-x64-evidence
+          path: |
+            ${{ runner.temp }}/windows-receipts/
+            ${{ runner.temp }}/windows-probe/*.json
+          if-no-files-found: warn
+          retention-days: 7
+
+  macos:
+    name: Local macOS 15 DMG (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+            machine: arm64
+            runner_arch: ARM64
+          - runner: macos-15-intel
+            arch: x64
+            machine: x86_64
+            runner_arch: X64
+    defaults:
+      run:
+        shell: bash
+    env:
+      PACKAGE_ARCH: ${{ matrix.arch }}
+      MACHINE_ARCH: ${{ matrix.machine }}
+      EXPECTED_RUNNER_ARCH: ${{ matrix.runner_arch }}
+    steps:
+      - name: Check candidate pin and native runner architecture
+        run: |
+          [[ "$PRODUCT_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$CANDIDATE_KIND" == baseline || "$CANDIDATE_KIND" == integrated ]]
+          [[ "$RUNNER_ARCH" == "$EXPECTED_RUNNER_ARCH" && "$(uname -m)" == "$MACHINE_ARCH" ]]
+          [[ "$(sw_vers -productVersion)" == 15.* ]]
+
+      - name: Checkout harness
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: harness
+          persist-credentials: false
+
+      - name: Checkout exact product
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.PRODUCT_SHA }}
+          path: product
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: '1.3.10'
+          no-cache: true
+
+      - name: Install locked dependencies
+        working-directory: product
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bun install --frozen-lockfile
+
+      - name: Build exact macOS disk image
+        working-directory: product
+        run: |
+          [[ "$(git rev-parse HEAD)" == "$PRODUCT_SHA" ]]
+          [[ -z "$(git status --porcelain --untracked-files=no)" ]]
+          bun run --silent release:check-env --forbid-github-token
+          # Keep this on the hosted image's default unsigned/ad hoc path.
+          for name in APPLE_SIGNING_IDENTITY APPLE_ID APPLE_TEAM_ID APPLE_APP_SPECIFIC_PASSWORD \
+              APPLE_API_KEY APPLE_API_KEY_ID APPLE_API_ISSUER CSC_LINK CSC_NAME CSC_KEY_PASSWORD NOTARIZE; do
+            if [[ -n "${!name:-}" ]]; then
+              echo "Unexpected signing or notarization configuration: $name"
+              exit 1
+            fi
+          done
+          # build-dmg.sh tries to sync credentials automatically if it finds op.
+          if command -v op >/dev/null; then
+            echo 'Expected a runner without the 1Password CLI.'
+            exit 1
+          fi
+          bash apps/electron/scripts/build-dmg.sh "$PACKAGE_ARCH"
+          [[ -z "$(git status --porcelain --untracked-files=no)" ]]
+
+      - name: Copy app from mounted DMG and record provenance
+        working-directory: product
+        run: |
+          dmg_name="Muskeg-Hub-$PACKAGE_ARCH.dmg"
+          dmg="apps/electron/release/$dmg_name"
+          evidence="$RUNNER_TEMP/macos-receipts"
+          probe_evidence="$RUNNER_TEMP/macos-probe"
+          install_dir="$RUNNER_TEMP/Installed Apps"
+          app="$install_dir/Muskeg Hub.app"
+          mount_dir="$(mktemp -d "$RUNNER_TEMP/muskeg-dmg.XXXXXXXX")"
+          mkdir "$evidence" "$probe_evidence" "$install_dir"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount_dir" "$dmg"
+          trap 'hdiutil detach "$mount_dir"' EXIT
+          ditto "$mount_dir/Muskeg Hub.app" "$app"
+          hdiutil detach "$mount_dir"
+          trap - EXIT
+
+          plist="$app/Contents/Info.plist"
+          executable="$app/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$plist")"
+          resources="$app/Contents/Resources"
+          bun run --silent release:check-env --scan "$resources"
+          bun_binary="$resources/app/vendor/bun/bun"
+          claude_binary="$resources/app/node_modules/@anthropic-ai/claude-agent-sdk-binary/claude"
+          for binary in "$executable" "$bun_binary" "$claude_binary"; do
+            [[ "$(lipo -archs "$binary")" == "$MACHINE_ARCH" ]]
+          done
+
+          # Classify the artifact as built. Preserve any ad hoc signature when copying.
+          signature_kind() {
+            local details
+            if details="$(codesign -dv --verbose=4 "$1" 2>&1)"; then
+              grep -qx 'Signature=adhoc' <<< "$details" || return 1
+              printf '%s\n' 'ad-hoc'
+            else
+              grep -q 'code object is not signed at all' <<< "$details" || return 1
+              printf '%s\n' 'unsigned'
+            fi
+          }
+          app_signature="$(signature_kind "$app")"
+          dmg_signature="$(signature_kind "$dmg")"
+          if [[ "$app_signature" == ad-hoc ]]; then
+            codesign --verify --strict "$app"
+          fi
+          digest="$(shasum -a 256 "$dmg" | cut -d ' ' -f 1)"
+          printf '%s *%s\n' "$digest" "$dmg_name" > "$evidence/SHA256SUMS"
+          jq -n \
+            --arg productCommit "$PRODUCT_SHA" --arg harnessCommit "$GITHUB_SHA" \
+            --arg candidateKind "$CANDIDATE_KIND" --arg topology embedded-local-macos \
+            --arg runnerArchitecture "$RUNNER_ARCH" --arg runnerImage "${ImageVersion:-unknown}" \
+            --arg macosVersion "$(sw_vers -productVersion)" --arg macosBuild "$(sw_vers -buildVersion)" \
+            --arg binaryArchitecture "$MACHINE_ARCH" \
+            --arg productVersion "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")" \
+            --arg minimumOS "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$plist" 2>/dev/null || true)" \
+            --arg dmgSha256 "$digest" --arg dmgSignature "$dmg_signature" --arg appSignature "$app_signature" \
+            --arg installedExeSha256 "$(shasum -a 256 "$executable" | cut -d ' ' -f 1)" \
+            --arg installedMainSha256 "$(shasum -a 256 "$resources/app/dist/main.cjs" | cut -d ' ' -f 1)" \
+            '$ARGS.named + {notarization: "not-requested"}' > "$evidence/provenance.json"
+          {
+            printf 'NATIVE_QA_APP_EXE=%s\n' "$executable"
+            printf 'NATIVE_QA_EVIDENCE_DIR=%s\n' "$probe_evidence"
+            printf 'NATIVE_QA_ARTIFACT_SHA256=%s\n' "$digest"
+          } >> "$GITHUB_ENV"
+
+      - name: Exercise installed local macOS Settings and IPC
+        working-directory: harness
+        env:
+          MUSKEG_DISABLE_UPDATES: '1'
+          NATIVE_QA_TOPOLOGY: embedded-local-macos
+          NATIVE_QA_PRODUCT_DIR: ${{ github.workspace }}/product
+          NATIVE_QA_PRODUCT_SHA: ${{ env.PRODUCT_SHA }}
+          NATIVE_QA_CANDIDATE_KIND: ${{ env.CANDIDATE_KIND }}
+        run: node scripts/qa/native-provider-installed.mjs
+
+      - name: Stage DMG and matching receipts
+        working-directory: product
+        run: |
+          staging="$RUNNER_TEMP/macos-candidate"
+          mkdir "$staging"
+          cp "$RUNNER_TEMP/macos-receipts/"* "$staging/"
+          mv "apps/electron/release/Muskeg-Hub-$PACKAGE_ARCH.dmg" "$staging/"
+          cd "$staging"
+          shasum -a 256 -c SHA256SUMS
+
+      - name: Upload qualified macOS test disk image
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native-provider-${{ env.CANDIDATE_KIND }}-macos-${{ matrix.arch }}-test
+          path: ${{ runner.temp }}/macos-candidate/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+      - name: Upload macOS receipts and sanitized probe results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native-provider-${{ env.CANDIDATE_KIND }}-macos-${{ matrix.arch }}-evidence
+          path: |
+            ${{ runner.temp }}/macos-receipts/
+            ${{ runner.temp }}/macos-probe/*.json
+          if-no-files-found: warn
+          retention-days: 7
