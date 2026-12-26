@@ -878,7 +878,7 @@ async function loadSessionMessages(
           messages: preservedStaleMessages
             ? existingSession.messages
             : !unchanged || (existingSession.isProcessing && !(useServerStatus && !loadedSession.isProcessing))
-              ? mergeLiveTranscript(loadedSession.messages, existingSession.messages)
+              ? mergeLiveTranscript(loadedSession.messages, existingSession.messages, sessionAtRequest?.messages ?? [])
               : loadedSession.messages,
           tokenUsage: loadedSession.tokenUsage ?? existingSession.tokenUsage,
           sessionFolderPath: loadedSession.sessionFolderPath ?? existingSession.sessionFolderPath,

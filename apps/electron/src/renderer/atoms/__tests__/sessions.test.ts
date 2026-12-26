@@ -80,6 +80,31 @@ describe('session message loading atoms', () => {
     }
   })
 
+  it('keeps a processing event received after the transcript request started', async () => {
+    const store = createStore()
+    const id = 'queue-race'
+    const queued = { ...msg('server'), id: 'local', serverMessageId: 'server', timestamp: 100, isQueued: true }
+    let resolve!: (session: Session) => void
+    globalThis.window = { electronAPI: { getSessionMessages: () => new Promise<Session>(r => { resolve = r }) } } as unknown as typeof window
+    store.set(sessionAtomFamily(id), makeSession({ id, isProcessing: true, messages: [queued] }))
+    const request = store.set(ensureSessionMessagesLoadedAtom, id)
+    store.set(sessionAtomFamily(id), makeSession({ id, isProcessing: true, messages: [{ ...queued, isQueued: false, timestamp: 200 }] }))
+    resolve(makeSession({ id, isProcessing: true, messages: [{ ...queued, id: 'server', isQueued: true }] }))
+    const result = await request
+    expect(result?.messages[0]).toMatchObject({ id: 'local', serverMessageId: 'server', isQueued: false, timestamp: 200 })
+  })
+
+  it('uses server queue state when the local message did not change during the request', async () => {
+    const store = createStore()
+    const id = 'queue-snapshot'
+    const queued = { ...msg('server'), id: 'local', serverMessageId: 'server', isQueued: true }
+    const remote = makeSession({ id, isProcessing: true, messages: [{ ...queued, id: 'server', isQueued: false }] })
+    globalThis.window = { electronAPI: { getSessionMessages: async () => remote } } as unknown as typeof window
+    store.set(sessionAtomFamily(id), makeSession({ id, isProcessing: true, messages: [queued] }))
+    const result = await store.set(ensureSessionMessagesLoadedAtom, id)
+    expect(result?.messages[0]).toMatchObject({ id: 'local', isQueued: false })
+  })
+
   it('restores the other browser prompt even when tool events arrived before first open', async () => {
     const store = createStore()
     const id = 'other-device'
