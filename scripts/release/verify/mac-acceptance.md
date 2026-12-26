@@ -61,8 +61,9 @@ app digest, OS version, architecture, steps, expected and actual outcomes, and s
 The commands below are preparation or observation, not evidence that the app behavior passed.
 
 - **Finder shell:** In the disposable account create a synthetic executable outside the default
-  launchd PATH, for example `mkdir -p "$HOME/qa-bin"` followed by a `qa-shell-probe` executable
-  that prints `QA_SHELL_OK`. Add only that directory to the disposable user's login-shell PATH.
+  launchd PATH with `mkdir -p "$HOME/qa-bin"`, then
+  `printf '#!/bin/sh\nprintf "QA_SHELL_OK\\n"\n' > "$HOME/qa-bin/qa-shell-probe"` and
+  `chmod 700 "$HOME/qa-bin/qa-shell-probe"`. Add only that directory to the disposable user's login-shell PATH.
   Quit the app and double-click the installed DMG copy in Finder. Through a controlled synthetic
   agent turn, run `command -v qa-shell-probe` and `qa-shell-probe`; require the expected path and
   marker. Record the shell, exit status and sanitized output. Also exercise a failing login shell
