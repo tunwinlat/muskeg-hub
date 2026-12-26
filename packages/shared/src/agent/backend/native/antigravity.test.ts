@@ -81,9 +81,9 @@ describe('Antigravity ACP setup', () => {
         return {}
       }
       if (!authenticated) throw error(-32000)
-      return { sessionId: 's' }
+      return { sessionId: 's', ...models() }
     })
-    expect(await antigravity.login(connection.rpc, state => challenges.push(state))).toEqual({ state: 'connected' })
+    expect((await antigravity.login(connection.rpc, state => challenges.push(state))).state).toBe('connected')
     expect(challenges).toEqual([{ state: 'pending', terminalLogin: true }])
     expect(connection.calls.map(([method]) => method)).toEqual(['initialize', 'session/new', 'authenticate', 'session/new'])
   })
@@ -109,10 +109,10 @@ describe('Antigravity ACP setup', () => {
           return { protocolVersion: 1, authMethods: [{ id: 'oauth-personal', type: 'terminal' }] }
         }
         if (!signedIn) throw error(-32000)
-        return { sessionId: 's' }
+        return { sessionId: 's', ...models() }
       })
       expect(await antigravity.login(connection.rpc, () => { throw new Error('Unexpected challenge') })).toEqual(
-        signedIn ? { state: 'connected' } : { state: 'signed-out', terminalLogin: true })
+        signedIn ? { state: 'connected', models: [{ id: 'model-a', name: 'Model A' }, { id: 'model-b', name: 'Model B' }] } : { state: 'signed-out', terminalLogin: true })
       expect(connection.calls.map(([method]) => method)).toEqual(['initialize', 'session/new'])
     }
   })
@@ -123,6 +123,15 @@ describe('Antigravity ACP setup', () => {
       throw error(method === 'authenticate' ? -32800 : -32000)
     })
     expect(await antigravity.login(connection.rpc, () => {})).toEqual({ state: 'cancelled' })
+  })
+
+  test('requires a usable model before reporting readiness and closes the probe', async () => {
+    const connection = mockRpc(method => method === 'initialize'
+      ? { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { close: {} } } }
+      : { sessionId: 's', configOptions: [{ id: 'model', type: 'select', options: [{ value: '', name: 'bad' }] }] })
+    expect(await antigravity.status(connection.rpc)).toEqual({ state: 'error' })
+    expect(await antigravity.login(connection.rpc, () => { throw new Error('unexpected') })).toEqual({ state: 'error' })
+    expect(connection.calls.filter(([method]) => method === 'session/close')).toHaveLength(2)
   })
 })
 

@@ -7,7 +7,7 @@ const asObject = (value: unknown): Data | undefined =>
   value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Data : undefined
 const asList = (value: unknown): unknown[] => Array.isArray(value) ? value : []
 const asString = (value: unknown): string | undefined =>
-  typeof value === 'string' && value.length > 0 ? value : undefined
+  typeof value === 'string' && value.trim().length > 0 ? value : undefined
 
 class UnsupportedProtocol extends Error {}
 
@@ -74,7 +74,7 @@ async function probeSession(rpc: NativeRpc, init: Data): Promise<NativeStatus> {
   if (asObject(sessionCapabilities(init)?.close)) {
     await rpc.request('session/close', { sessionId }, 2_000).catch(() => {})
   }
-  return models.length ? { state: 'connected', models } : { state: 'connected' }
+  return models.length ? { state: 'connected', models } : { state: 'error' }
 }
 
 async function openSession(rpc: NativeRpc, init: Data, turn: NativeTurn) {

@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { muse } from './muse'
 import type { NativeRpc, NativeTurn } from './types'
 
-function fixture(options: { experimental?: boolean; loggedIn?: boolean; loginError?: number; outcome?: string; url?: string } = {}) {
+function fixture(options: { experimental?: boolean; loggedIn?: boolean; loginError?: number; outcome?: string; url?: string; code?: string; emptyModels?: boolean; modelError?: boolean } = {}) {
   const calls: string[] = []
   let handler: (method: string, params: any) => void = () => {}
   let authenticated = !!options.loggedIn
@@ -15,7 +15,10 @@ function fixture(options: { experimental?: boolean; loggedIn?: boolean; loginErr
         expect(params.capabilities.experimentalApi).toBe(true)
         result = { experimentalApi: options.experimental !== false }
       } else if (method === 'account/read') result = { state: authenticated ? 'accountLogin' : 'loggedOut', credentialRequired: true }
-      else if (method === 'model/list') result = { models: [{ modelId: 'example-model', displayLabel: 'Example' }] }
+      else if (method === 'model/list') {
+        if (options.modelError) throw new Error('sensitive provider detail')
+        result = { models: options.emptyModels ? [] : [{ modelId: 'example-model', displayLabel: 'Example' }] }
+      }
       else if (method === 'account/loginStart') {
         expect(params).toEqual({ type: 'deviceCode' })
         if (options.loginError) throw Object.assign(new Error('unsupported'), { code: options.loginError })
@@ -23,8 +26,9 @@ function fixture(options: { experimental?: boolean; loggedIn?: boolean; loginErr
           authenticated = options.outcome === 'granted'
           handler('account/loginCompleted', { outcome: options.outcome })
         }
-        result = { verificationUrl: options.url ?? 'https://example.com/device', userCode: 'TEST-CODE' }
-      } else throw new Error(`unexpected ${method}`)
+        result = { verificationUrl: options.url ?? 'https://auth.meta.com/device', userCode: options.code ?? 'TEST-CODE' }
+      } else if (method === 'account/loginCancel') result = { cancelled: true }
+      else throw new Error(`unexpected ${method}`)
       return result as T
     },
     notify(method) { calls.push(method) },
@@ -51,11 +55,25 @@ describe('Muse MSP adapter', () => {
     const { rpc } = fixture({ outcome: 'granted' })
     const shown: unknown[] = []
     expect(await muse.login(rpc, value => shown.push(value))).toEqual({ state: 'connected', models: [{ id: 'example-model', name: 'Example' }] })
-    expect(shown).toEqual([{ state: 'pending', url: 'https://example.com/device', code: 'TEST-CODE' }])
+    expect(shown).toEqual([{ state: 'pending', url: 'https://auth.meta.com/device', code: 'TEST-CODE' }])
   })
   test('denies invalid challenge URLs and distinguishes cancellation', async () => {
     expect(await muse.login(fixture({ url: 'http://example.com' }).rpc, () => { throw new Error('unexpected challenge') })).toEqual({ state: 'error' })
     expect(await muse.login(fixture({ outcome: 'cancelled' }).rpc, () => {})).toEqual({ state: 'cancelled' })
+  })
+  test('refuses untrusted or malformed challenges and cancels the started flow', async () => {
+    for (const options of [{ url: 'https://auth.meta.com.evil.example/device' }, { url: 'https://auth.meta.com:444/device' }, { code: 'secret\nline' }, { url: `https://auth.meta.com/${'x'.repeat(2048)}` }]) {
+      const f = fixture(options)
+      expect(await muse.login(f.rpc, () => { throw new Error('unexpected') })).toEqual({ state: 'error' })
+      expect(f.calls.at(-1)).toBe('account/loginCancel')
+    }
+  })
+  test('requires discovered models for status and after device login', async () => {
+    expect(await muse.status(fixture({ loggedIn: true, emptyModels: true }).rpc)).toEqual({ state: 'error' })
+    expect(await muse.login(fixture({ outcome: 'granted', emptyModels: true }).rpc, () => {})).toEqual({ state: 'error' })
+    expect(await muse.login(fixture({ outcome: 'expired' }).rpc, () => {})).toEqual({ state: 'expired' })
+    expect(await muse.login(fixture({ outcome: 'granted', modelError: true }).rpc, () => {})).toEqual({ state: 'error' })
+    expect(await muse.login(fixture({ outcome: 'denied' }).rpc, () => {})).toEqual({ state: 'error' })
   })
   test('non Execute turns fail before any provider RPC', async () => {
     const { rpc, calls } = fixture()

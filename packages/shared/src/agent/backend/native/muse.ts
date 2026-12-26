@@ -26,9 +26,9 @@ async function readStatus(rpc: NativeRpc): Promise<NativeStatus> {
   if (!['loggedOut', 'envKey', 'apiKey', 'accountLogin'].includes(account.state ?? '')) return { state: 'error' }
   const result = await rpc.request<{ models?: Array<{ modelId?: unknown; displayLabel?: unknown }> }>('model/list', {})
   if (!Array.isArray(result?.models)) return { state: 'error' }
-  const models = result.models.filter(row => typeof row?.modelId === 'string' && row.modelId.length > 0 && typeof row.displayLabel === 'string')
+  const models = result.models.filter(row => typeof row?.modelId === 'string' && row.modelId.trim().length > 0 && typeof row.displayLabel === 'string' && row.displayLabel.trim().length > 0)
     .map(row => ({ id: row.modelId as string, name: row.displayLabel as string }))
-  return { state: 'connected', models }
+  return models.length ? { state: 'connected', models } : { state: 'error' }
 }
 
 const fallback: NativeStatus = { state: 'signed-out', terminalLogin: true }
@@ -54,31 +54,38 @@ export const muse: NativeAdapter = {
   },
 
   async login(rpc, show) {
+    let pending = false
+    let finished = false
     let resolveCompletion!: (outcome: unknown) => void
     const completion = new Promise<unknown>(resolve => { resolveCompletion = resolve })
     rpc.onNotification((method, params) => {
-      if (method === 'account/loginCompleted') resolveCompletion(params?.outcome)
+      if (pending && method === 'account/loginCompleted') resolveCompletion(params?.outcome)
     })
     void rpc.closed?.then(() => resolveCompletion('cancelled'))
     try {
       if (!await initialize(rpc)) return { state: 'outdated' }
       const current = await readStatus(rpc)
       if (current.state !== 'signed-out') return current
+      pending = true
       const challenge = await rpc.request<{ verificationUrl?: unknown; userCode?: unknown }>('account/loginStart', { type: 'deviceCode' })
-      if (typeof challenge?.verificationUrl !== 'string' || typeof challenge.userCode !== 'string' || !challenge.userCode) return { state: 'error' }
+      if (typeof challenge?.verificationUrl !== 'string' || challenge.verificationUrl.length > 2048 ||
+        typeof challenge.userCode !== 'string' || !challenge.userCode.trim() || !/^[\x20-\x7e]{1,64}$/.test(challenge.userCode)) return { state: 'error' }
       let url: URL
       try { url = new URL(challenge.verificationUrl) } catch { return { state: 'error' } }
-      if (url.protocol !== 'https:' || url.username || url.password) return { state: 'error' }
+      if (url.protocol !== 'https:' || url.hostname !== 'auth.meta.com' || url.port || url.username || url.password || url.hash) return { state: 'error' }
       show({ state: 'pending', url: challenge.verificationUrl, code: challenge.userCode })
       let timer: ReturnType<typeof setTimeout> | undefined
       const outcome = await Promise.race([completion, new Promise<'timeout'>(resolve => { timer = setTimeout(() => resolve('timeout'), 600_000) })]).finally(() => clearTimeout(timer))
+      finished = outcome !== 'timeout'
       if (outcome === 'granted') return await readStatus(rpc)
       if (outcome === 'cancelled') return { state: 'cancelled' }
       if (outcome === 'expired' || outcome === 'timeout') return { state: 'expired' }
       return { state: 'error' }
     } catch (error) {
       if (unsupported(error)) return fallback
-      throw error
+      return { state: 'error' }
+    } finally {
+      if (pending && !finished) await rpc.request('account/loginCancel', {}, 2_000).catch(() => {})
     }
   },
 
