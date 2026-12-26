@@ -9,6 +9,8 @@ export async function workspaceSmoke(a, workspaceId, phase) {
   const projectName = 'Release Smoke Project'
   const description = 'Synthetic packaged smoke data'
   function requireThat(value, message) { if (!value) throw new Error(message) }
+  // Team mutations are scoped to the current transport workspace.
+  await a.switchWorkspace(workspaceId)
   if (phase === 'create') {
     const project = await a.createProject(workspaceId, { name: projectName, description })
     requireThat(project?.slug && project?.id, 'project creation failed')

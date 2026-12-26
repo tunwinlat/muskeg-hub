@@ -4,16 +4,18 @@ import { workspaceSmoke } from './mac-workspace-smoke.mjs'
 
 function fixture() {
   const projects = [], teams = []
+  let activeWorkspace = null
   return {
     projects, teams,
+    async switchWorkspace(workspaceId) { activeWorkspace = workspaceId },
     async createProject(_ws, input) {
       const project = { ...input, id: 'p1', slug: 'release-smoke-project' }
       projects.push({ config: project }); return project
     },
     async getProjects() { return projects },
     async getProject(_ws, id) { return projects.find(p => p.config.id === id) },
-    async saveTeam(_ws, slug, input) { teams.push({ slug, ...input }); return { success: true } },
-    async listTeams() { return teams },
+    async saveTeam(ws, slug, input) { if (activeWorkspace !== ws) return { success: false, error: 'Workspace not found' }; teams.push({ slug, ...input }); return { success: true } },
+    async listTeams(ws) { return activeWorkspace === ws ? teams : [] },
   }
 }
 
