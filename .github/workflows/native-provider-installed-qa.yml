@@ -9,7 +9,7 @@ permissions:
 
 env:
   # Pin a reviewed product commit and qualify it as baseline or integrated.
-  PRODUCT_SHA: pending
+  PRODUCT_SHA: 7bbc34f80982bb229d19999e0d60781e3a39a282
   CANDIDATE_KIND: baseline
 
 jobs:
