@@ -139,6 +139,8 @@ App-owned read-only Git probes disable optional locks; mutating Git operations r
   Keep workspace switching, project actions, notes, and completed team activity reachable
   from Project details, and surface work that needs attention directly above the transcript.
   The compact composer should keep attach, permission mode, and send or stop available as a draft grows.
+- In an orchestration project, Team Activity follows the normal Map cards, including visible
+  workers and the per-project idle-worker expansion. Keep earlier sessions available in Sessions.
 
 - Reconnect recovery refreshes transcripts for visible split chats and loaded running chats.
   Changed idle transcripts outside the visible panels are evicted and fetched when opened.
