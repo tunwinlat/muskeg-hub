@@ -161,10 +161,13 @@ jobs:
           $env:QA_EVIDENCE_FILE = "$env:WSL_EVIDENCE/installed-handoff.json"
           $server = Start-Process wsl.exe -ArgumentList "-d $env:DISTRO -u root -- bash /tmp/muskeg-handoff-guest.sh serve" -PassThru -NoNewWindow
           try {
-            node --input-type=module -e 'for (let i=0; i<45; i++) { const ws=new WebSocket(process.env.QA_WSS_URL); const ready=await new Promise(resolve=>{ const timeout=setTimeout(()=>resolve(false),1000); ws.onopen=()=>{clearTimeout(timeout);ws.close();resolve(true)}; ws.onerror=()=>{clearTimeout(timeout);resolve(false)} }); if (ready) process.exit(0); ws.close(); await new Promise(resolve=>setTimeout(resolve,500)) }; process.exit(1)'
+            node scripts/qa/windows-linux-handoff/ready.mjs |
+              Tee-Object -FilePath "$env:WSL_EVIDENCE/product-tls-readiness.json"
             node scripts/qa/windows-linux-handoff/driver.mjs
           } finally {
             $PSNativeCommandUseErrorActionPreference = $false
+            wsl.exe -d $env:DISTRO -u root -- bash /tmp/muskeg-handoff-guest.sh diagnose |
+              Set-Content "$env:WSL_EVIDENCE/guest-startup.json"
             $events = wsl.exe -d $env:DISTRO -u root -- cat "$guestRoot/events.jsonl" 2>$null
             $records = @($events | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json })
             $submits = @($records | Where-Object action -CEQ 'submitLoginCode')

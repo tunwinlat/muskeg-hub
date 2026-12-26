@@ -32,6 +32,28 @@ with socket.socket() as s:
   exit
 fi
 
+if [[ "$1" == diagnose ]]; then
+  cd "$root"
+  python3 -c '
+import json, pathlib, re
+p = pathlib.Path("server.log")
+text = p.read_text(errors="replace") if p.exists() else ""
+checks = {
+    "logCreated": p.exists(),
+    "reportedListening": bool(re.search(r"^CRAFT_SERVER_URL=wss://127[.]0[.]0[.]1:", text, re.M)),
+    "testNotFound": bool(re.search(r"No tests|did not match", text, re.I)),
+    "moduleError": bool(re.search(r"Cannot find (?:module|package)|Could not resolve", text, re.I)),
+    "addressInUse": "EADDRINUSE" in text,
+    "permissionError": "EACCES" in text,
+    "tlsError": bool(re.search(r"TLS requires|PEM routines", text, re.I)),
+    "testFailed": bool(re.search(r"\b[1-9][0-9]* fail\b|^\(fail\)", text, re.M)),
+    "exception": bool(re.search(r"^(?:Error:|error:|TypeError:)", text, re.M)),
+}
+print(json.dumps(checks))
+'
+  exit
+fi
+
 test "$1" = serve
 cd "$root/product"
 export HOME="$root/home" TMPDIR="$root/home" CRAFT_CONFIG_DIR="$root/config"
