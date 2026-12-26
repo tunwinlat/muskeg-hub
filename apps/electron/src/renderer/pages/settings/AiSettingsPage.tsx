@@ -2168,7 +2168,6 @@ export default function AiSettingsPage() {
           key={nativeSetupTarget.provider}
           provider={nativeSetupTarget.provider}
           host={transport.mode === 'remote' ? new URL(transport.url).host : t('nativeAgent.thisComputer')}
-          remote={transport.mode === 'remote'}
           connection={nativeSetupTarget.connection}
           close={() => setNativeSetupTarget(undefined)}
           onSaved={() => { refreshLlmConnections?.() }}

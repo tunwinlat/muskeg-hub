@@ -121,6 +121,10 @@ App-owned read-only Git probes disable optional locks; mutating Git operations r
 
 ## Renderer layouts
 
+- Native provider setup uses the attached workspace host's advertised runtime capabilities;
+  absent capabilities do not enable managed installation, and external installations remain untouched.
+  Never display raw host operation failure reasons or assume host support from the client platform.
+
 - Pi model refresh uses the existing connection refresh RPC and the connection-change event.
   The tier editor requests choices for the saved connection and keeps its current selections
   when those choices refresh. Setup without a saved connection uses the bundled provider list.
