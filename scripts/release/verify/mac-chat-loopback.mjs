@@ -44,8 +44,42 @@ export function makeProvider() {
   return { server, state }
 }
 
-async function evaluate(port, expression) {
-  const { stdout } = await run(process.execPath, [helper, String(port), 'eval', expression], { timeout: 85000, maxBuffer: 1024 * 1024 })
+// These fixed functions run in the packaged renderer. Fixture data is passed
+// separately as CDP CallArguments.
+export async function macChatTranscript(workspaceId, sessionId) {
+  const a = window.electronAPI
+  await a.switchWorkspace(workspaceId)
+  return (await a.getSessionMessages(sessionId))?.messages ?? []
+}
+
+export async function macChatTurn(workspaceId, baseUrl, message) {
+  const a = window.electronAPI
+  // Session events are routed to the client's current workspace, not merely the
+  // workspace passed to createSession. Switch before subscribing or sending.
+  await a.switchWorkspace(workspaceId)
+  const slug = 'anthropic-api-990001'
+  const setup = await a.setupLlmConnection({ slug, credential: 'synthetic-key', baseUrl, defaultModel: 'smoke-model', models: ['smoke-model'], customEndpoint: { api: 'openai-completions' } })
+  if (!setup.success) throw new Error('connection setup: ' + setup.error)
+  const session = await a.createSession(workspaceId, { name: 'Synthetic chat smoke', llmConnection: slug, model: 'smoke-model', workingDirectory: 'none' })
+  const events = []
+  let unsubscribe, timer
+  const done = new Promise((resolve, reject) => {
+    timer = setTimeout(() => reject(new Error('timed out waiting for chat completion')), 55000)
+    unsubscribe = a.onSessionEvent(event => {
+      if (event.sessionId !== session.id) return
+      if (['text_delta', 'text_complete', 'complete', 'error', 'typed_error'].includes(event.type)) events.push(event)
+      if (event.type === 'error' || event.type === 'typed_error') { clearTimeout(timer); reject(new Error('chat error: ' + JSON.stringify(event))); }
+      if (event.type === 'complete') { clearTimeout(timer); resolve(); }
+    })
+  })
+  try { await Promise.all([a.sendMessage(session.id, message), done]); }
+  finally { clearTimeout(timer); unsubscribe?.(); }
+  const transcript = await a.getSessionMessages(session.id)
+  return { sessionId: session.id, events, messages: transcript?.messages ?? [] }
+}
+
+async function callRenderer(port, command, args) {
+  const { stdout } = await run(process.execPath, [helper, String(port), command, ...args], { timeout: 85000, maxBuffer: 1024 * 1024 })
   return JSON.parse(stdout)
 }
 
@@ -57,42 +91,20 @@ export async function main([portArg, mode, seedFile, receiptFile]) {
   if (mode === 'verify') {
     const receipt = JSON.parse(await readFile(receiptFile, 'utf8'))
     const seed = JSON.parse(await readFile(seedFile, 'utf8'))
-    if (!seed.workspace?.id) throw new Error('seed has no workspace ID')
-    const messages = await evaluate(port, `(async () => { await a.switchWorkspace(${JSON.stringify(seed.workspace.id)}); return (await a.getSessionMessages(${JSON.stringify(receipt.sessionId)}))?.messages ?? [] })()`)
+    if (typeof seed.workspace?.id !== 'string' || !seed.workspace.id) throw new Error('seed has no workspace ID')
+    if (typeof receipt.sessionId !== 'string' || !receipt.sessionId) throw new Error('receipt has no session ID')
+    const messages = await callRenderer(port, 'mac-chat-transcript', [seed.workspace.id, receipt.sessionId])
     if (!messages.some(m => m.role === 'user' && m.content === prompt) || !messages.some(m => m.role === 'assistant' && m.content === answer)) throw new Error('persisted transcript is missing the synthetic turn')
     console.log('PASS installed chat transcript survives restart')
     return
   }
   const seed = JSON.parse(await readFile(seedFile, 'utf8'))
-  if (!seed.workspace?.id) throw new Error('seed has no workspace ID')
+  if (typeof seed.workspace?.id !== 'string' || !seed.workspace.id) throw new Error('seed has no workspace ID')
   const { server, state } = makeProvider()
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve) })
   try {
     const baseUrl = `http://127.0.0.1:${server.address().port}/v1`
-    const result = await evaluate(port, `(async () => {
-      // Session events are routed to the client's current workspace, not merely the
-      // workspace passed to createSession. Switch before subscribing or sending.
-      await a.switchWorkspace(${JSON.stringify(seed.workspace.id)});
-      const slug = 'anthropic-api-990001';
-      const setup = await a.setupLlmConnection({ slug, credential: 'synthetic-key', baseUrl: ${JSON.stringify(baseUrl)}, defaultModel: 'smoke-model', models: ['smoke-model'], customEndpoint: { api: 'openai-completions' } });
-      if (!setup.success) throw new Error('connection setup: ' + setup.error);
-      const session = await a.createSession(${JSON.stringify(seed.workspace.id)}, { name: 'Synthetic chat smoke', llmConnection: slug, model: 'smoke-model', workingDirectory: 'none' });
-      const events = [];
-      let unsubscribe, timer;
-      const done = new Promise((resolve, reject) => {
-        timer = setTimeout(() => reject(new Error('timed out waiting for chat completion')), 55000);
-        unsubscribe = a.onSessionEvent(event => {
-          if (event.sessionId !== session.id) return;
-          if (['text_delta', 'text_complete', 'complete', 'error', 'typed_error'].includes(event.type)) events.push(event);
-          if (event.type === 'error' || event.type === 'typed_error') { clearTimeout(timer); reject(new Error('chat error: ' + JSON.stringify(event))); }
-          if (event.type === 'complete') { clearTimeout(timer); resolve(); }
-        });
-      });
-      try { await Promise.all([a.sendMessage(session.id, ${JSON.stringify(prompt)}), done]); }
-      finally { clearTimeout(timer); unsubscribe?.(); }
-      const transcript = await a.getSessionMessages(session.id);
-      return { sessionId: session.id, events, messages: transcript?.messages ?? [] };
-    })()`)
+    const result = await callRenderer(port, 'mac-chat-turn', [seed.workspace.id, baseUrl, prompt])
     let partial = ''
     let observedPartial = false
     for (const event of result.events) {

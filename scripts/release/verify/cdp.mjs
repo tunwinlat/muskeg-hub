@@ -25,6 +25,8 @@
 // Needs Node >= 22 (global WebSocket). No dependencies; reads nothing from the network but 127.0.0.1.
 
 import { writeFileSync, readFileSync } from 'node:fs'
+import { parseCdpReply } from './cdp-reply.mjs'
+import { macChatTranscript, macChatTurn } from './mac-chat-loopback.mjs'
 
 const [, , portArg, cmd, ...args] = process.argv
 const port = Number(portArg)
@@ -64,11 +66,12 @@ class Cdp {
     this.id = 0
     this.pending = new Map()
     ws.addEventListener('message', (ev) => {
-      const msg = JSON.parse(typeof ev.data === 'string' ? ev.data : Buffer.from(ev.data).toString('utf8'))
-      if (msg.id && this.pending.has(msg.id)) {
-        this.pending.get(msg.id)(msg)
-        this.pending.delete(msg.id)
-      }
+      const msg = parseCdpReply(ev.data)
+      if (!msg) return
+      const resolve = this.pending.get(msg.id)
+      if (typeof resolve !== 'function') return
+      this.pending.delete(msg.id)
+      resolve(msg)
     })
     ws.addEventListener('close', () => {
       for (const resolve of this.pending.values()) resolve({ error: { message: 'socket closed' } })
@@ -103,6 +106,24 @@ class Cdp {
   /** Evaluate an async expression in the renderer; returns its JSON-serialisable value or throws. */
   async eval(expression, timeoutMs = 60000) {
     const msg = await this.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, timeoutMs)
+    if (msg.error) throw new Error(`CDP: ${msg.error.message}`)
+    const r = msg.result
+    if (r.exceptionDetails) throw new Error(`renderer: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}`)
+    return r.result.value
+  }
+  async callFunction(fn, args, timeoutMs = 60000) {
+    // Runtime.evaluate uses the default renderer context, where the preload
+    // exposes window.electronAPI. Bind the call to that same global object.
+    const root = await this.send('Runtime.evaluate', { expression: 'globalThis' }, 5000)
+    const objectId = root.result?.result?.objectId
+    if (!objectId || root.error || root.result?.exceptionDetails) throw new Error("CDP: renderer global object unavailable")
+    const msg = await this.send('Runtime.callFunctionOn', {
+      objectId,
+      functionDeclaration: fn.toString(),
+      arguments: args.map(value => ({ value })),
+      awaitPromise: true,
+      returnByValue: true,
+    }, timeoutMs)
     if (msg.error) throw new Error(`CDP: ${msg.error.message}`)
     const r = msg.result
     if (r.exceptionDetails) throw new Error(`renderer: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}`)
@@ -312,6 +333,14 @@ async function main() {
         break
       case 'whats-new':
         await whatsNew(c, args[0], args[1], args[2] ?? 'any', args[3])
+        break
+      case "mac-chat-turn":
+        if (args.length !== 3) throw new Error("mac-chat-turn requires workspace, endpoint and prompt")
+        console.log(JSON.stringify(await c.callFunction(macChatTurn, args)))
+        break
+      case "mac-chat-transcript":
+        if (args.length !== 2) throw new Error("mac-chat-transcript requires workspace and session IDs")
+        console.log(JSON.stringify(await c.callFunction(macChatTranscript, args)))
         break
       case 'eval':
         console.log(JSON.stringify(await c.eval(api(`return (${args[0]})`)), null, 2))

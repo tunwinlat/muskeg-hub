@@ -10,6 +10,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { createConnection, createServer } from 'node:net'
 import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { parseCdpReply } from './cdp-reply.mjs'
 import { createLoopbackTls } from './mac-remote-fixture.mjs'
 
 const [, , appArg, productArg, scratchArg, resultArg] = process.argv
@@ -93,13 +94,35 @@ async function connectCdp(port) {
   url.hostname = '127.0.0.1'
   const socket = new WebSocket(url); await Promise.race([once(socket, 'open'), delay(3000).then(() => { throw new Error('CDP timeout') })])
   let seq = 0; const pending = new Map()
-  socket.addEventListener('message', event => { const message = JSON.parse(event.data); pending.get(message.id)?.(message) })
-  socket.addEventListener('close', () => { for (const callback of pending.values()) callback({ error: true }) })
+  socket.addEventListener('message', event => {
+    const message = parseCdpReply(event.data)
+    if (!message) return
+    const request = pending.get(message.id)
+    if (!request) return
+    pending.delete(message.id)
+    clearTimeout(request.timer)
+    if (message.error || message.result?.exceptionDetails) request.reject(new Error('CDP command failed'))
+    else request.resolve(message.result)
+  })
+  socket.addEventListener('close', () => {
+    for (const request of pending.values()) {
+      clearTimeout(request.timer)
+      request.reject(new Error('CDP command failed'))
+    }
+    pending.clear()
+  })
   return { close: () => socket.close(), call(method, params = {}) {
     return new Promise((resolveCall, reject) => {
-      const id = ++seq, timer = setTimeout(() => { pending.delete(id); reject(new Error('CDP timeout')) }, 10000)
-      pending.set(id, msg => { clearTimeout(timer); pending.delete(id); msg.error || msg.result?.exceptionDetails ? reject(new Error('CDP command failed')) : resolveCall(msg.result) })
-      socket.send(JSON.stringify({ id, method, params }))
+      const id = ++seq
+      const timer = setTimeout(() => { pending.delete(id); reject(new Error('CDP timeout')) }, 10000)
+      pending.set(id, { timer, resolve: resolveCall, reject })
+      try {
+        socket.send(JSON.stringify({ id, method, params }))
+      } catch (error) {
+        pending.delete(id)
+        clearTimeout(timer)
+        reject(error)
+      }
     })
   } }
 }
