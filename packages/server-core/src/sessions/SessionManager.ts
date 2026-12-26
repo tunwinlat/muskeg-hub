@@ -4314,7 +4314,10 @@ export class SessionManager implements ISessionManager {
     }
 
     // A header patch in flight (an orchestrator's name) lands first: the load syncs `name` from disk
-    const loadPromise = (this.pendingNamePatches.get(managed.id) ?? Promise.resolve()).then(() => this.loadMessagesFromDisk(managed))
+    const loadPromise = (this.pendingNamePatches.get(managed.id) ?? Promise.resolve()).then(() => {
+      // A cold persist can hydrate the same transcript while this load waits.
+      if (!managed.messagesLoaded) return this.loadMessagesFromDisk(managed)
+    })
     this.messageLoadingPromises.set(managed.id, loadPromise)
 
     try {
@@ -7506,7 +7509,7 @@ export class SessionManager implements ISessionManager {
    * Mark a session as read by setting lastReadMessageId and clearing hasUnread.
    * Called when user navigates to a session (and it's not processing).
    */
-  async markSessionRead(sessionId: string): Promise<void> {
+  async markSessionRead(sessionId: string, persistWithTranscript = false): Promise<void> {
     const managed = this.sessions.get(sessionId)
     if (!managed) return
 
@@ -7536,8 +7539,11 @@ export class SessionManager implements ISessionManager {
 
     // Persist changes
     if (needsPersist) {
-      const workspaceRootPath = managed.workspace.rootPath
-      await updateSessionMetadata(workspaceRootPath, sessionId, updates)
+      // Turn completion already saves the live transcript. A separate rewrite
+      // from disk could replace the queued messages in that snapshot.
+      if (!persistWithTranscript) {
+        await updateSessionMetadata(managed.workspace.rootPath, sessionId, updates)
+      }
       this.emitUnreadSummaryChanged()
     }
   }
@@ -8416,12 +8422,14 @@ export class SessionManager implements ISessionManager {
     // The server's own retry may carry steered corrections, so a legacy renderer's plain copy no
     // longer equals it: it claims the slot directly (that copy is then dropped as a duplicate).
     const teamReport = !!(options?.teamReport || reportMessageIds)
-    const activationResend = (!teamReport || !!reportMessageIds) && managed.pendingActivationResend !== undefined && managed.pendingActivationResend === message
+    const activationResend = ((!teamReport && !existingMessageId) || !!reportMessageIds)
+      && managed.pendingActivationResend !== undefined && managed.pendingActivationResend === message
     if (activationResend) {
       managed.pendingActivationResend = undefined
       if (managed.autoRetryPending) managed.autoRetryPending.committed = true
     }
-    if (!teamReport && !activationResend && claimAutoRetryPending(managed, message) === 'drop') {
+    // A queued card already has its own identity. Its text may match an unrelated auto-retry.
+    if (!teamReport && !existingMessageId && !activationResend && claimAutoRetryPending(managed, message) === 'drop') {
       sessionLog.info(`sendMessage: dropped duplicate source-activation retry for ${sessionId}`)
       return
     }
@@ -8817,6 +8825,11 @@ export class SessionManager implements ISessionManager {
 
       // Test stubs may leave out `routingHint`.
       const { thinkingOverride, suggestionHint, routingHint = null } = preTurnDecisions ? await preTurnDecisions : { thinkingOverride: null, suggestionHint: null, routingHint: null }
+      if (existingMessageId && !_isAuthRetry && !teamReport) {
+        // Commit the queued-to-processing transition before provider dispatch. Check
+        // ownership and Stop again below because the write can outlast this turn.
+        await this.flushSession(sessionId)
+      }
       // Stopped, superseded or deleted while the agent was set up or the pre-turn checks ran: do not
       // start the turn.
       const stoppedMeanwhile = (managed.stopEpoch ?? 0) !== turnStopEpoch
@@ -8944,7 +8957,7 @@ export class SessionManager implements ISessionManager {
           // Auth/plan handoff paths already stopped processing and emitted a complete
           // event to the renderer. Ignore the backend's trailing complete to avoid
           // double cleanup and duplicate UI completion events.
-          if (!managed.isProcessing) {
+          if (!managed.isProcessing || managed.processingGeneration !== myGeneration) {
             sessionLog.info('Chat completed after explicit handoff/stop; skipping normal completion handling')
             sendSpan.mark('chat.complete.already_stopped')
             sendSpan.end()
@@ -9040,7 +9053,7 @@ export class SessionManager implements ISessionManager {
         sessionLog.info('Chat loop exited unexpectedly')
       }
     } catch (error) {
-      if (managed.processingGeneration !== myGeneration) {
+      if (this.sessions.get(sessionId) !== managed || !managed.isProcessing || managed.processingGeneration !== myGeneration) {
         sendSpan.mark('chat.superseded')
         sendSpan.end()
         return
@@ -9193,17 +9206,26 @@ export class SessionManager implements ISessionManager {
 
     if (!managed.isProcessing) {
       this.persistSession(managed)
+      await this.flushSession(managed.id)
       return
     }
 
     // Safety timeout: if event loop doesn't complete within 5 seconds, force cleanup
     // This handles cases where the generator gets stuck
+    const stoppedGeneration = managed.processingGeneration
+    const stopEpoch = managed.stopEpoch
     setTimeout(() => {
-      if (managed.stopRequested && managed.isProcessing) {
+      if (this.sessions.get(sessionId) === managed && managed.stopRequested && managed.isProcessing
+          && managed.processingGeneration === stoppedGeneration && managed.stopEpoch === stopEpoch) {
         sessionLog.warn('Generator did not complete after stop request, forcing cleanup')
         this.onProcessingStopped(sessionId, 'timeout')
       }
-    }, 5000)
+    }, 5000).unref()
+
+    // Persist cancellation while the backend is still draining; otherwise a restart
+    // in that interval can recover messages the user already stopped.
+    this.persistSession(managed)
+    await this.flushSession(managed.id)
 
     // NOTE: We don't clear isProcessing or send complete event here anymore.
     // The event loop will drain remaining events and call onProcessingStopped when done.
@@ -9485,6 +9507,8 @@ export class SessionManager implements ISessionManager {
         }
       }
 
+      if (this.sessions.get(sessionId) !== managed || managed.processingGeneration !== stoppedGeneration) return
+
       // 2. Handle unread state based on whether user is viewing this session
       //    This is the explicit state machine for NEW badge:
       //    - If user is viewing: mark as read (they saw it complete)
@@ -9495,26 +9519,35 @@ export class SessionManager implements ISessionManager {
       const didReceiveNewFinalMessage = !!currentFinalMessageId && currentFinalMessageId !== turnStartFinalMessageId
 
       if (reason === 'complete' && didReceiveNewFinalMessage) {
+        // Use the live transcript snapshot for read state when replay is due.
+        // Rewriting a transcript loaded from disk can race the replay's write.
+        let readUpdate: Promise<void> | undefined
         if (isViewing) {
-          // User is watching - mark as read immediately
-          await this.markSessionRead(sessionId)
-        } else {
-          // User is not watching - mark as unread for NEW badge
-          if (!managed.hasUnread) {
-            managed.hasUnread = true
-            await updateSessionMetadata(managed.workspace.rootPath, sessionId, { hasUnread: true })
-            this.emitUnreadSummaryChanged()
+          readUpdate = this.markSessionRead(sessionId, !!releaseReplay)
+        } else if (!managed.hasUnread) {
+          managed.hasUnread = true
+          if (releaseReplay) this.emitUnreadSummaryChanged()
+          else {
+            readUpdate = updateSessionMetadata(managed.workspace.rootPath, sessionId, { hasUnread: true })
+              .then(() => this.emitUnreadSummaryChanged())
           }
         }
+        const settled = readUpdate?.catch(error => sessionLog.warn(`Failed to persist unread state for session ${sessionId}:`, error))
+        if (!releaseReplay) await settled
       }
+
+      if (this.sessions.get(sessionId) !== managed || managed.processingGeneration !== stoppedGeneration) return
 
       // 3. Auto-complete mini agent sessions to avoid session list clutter
       //    Mini agents are spawned from EditPopovers for quick config edits
       //    and should automatically move to 'done' when finished
-      if (reason === 'complete' && managed.systemPromptPreset === 'mini' && managed.sessionStatus !== 'done') {
+      if (reason === 'complete' && !managed.messageQueue.length && managed.systemPromptPreset === 'mini' && managed.sessionStatus !== 'done') {
         sessionLog.info(`Auto-completing mini agent session ${sessionId}`)
         await this.setSessionStatus(sessionId, 'done')
+          .catch(error => sessionLog.warn(`Failed to persist completion status for session ${sessionId}:`, error))
       }
+
+      if (this.sessions.get(sessionId) !== managed || managed.processingGeneration !== stoppedGeneration) return
 
       // 4. Apply deferred external metadata updates captured while processing.
       if (managed.pendingExternalMetadata) {
@@ -9554,11 +9587,14 @@ export class SessionManager implements ISessionManager {
           // before emitSessionComplete, hanging the Tasks Conductor completion seam.
           try {
             await doneBpm.clearVisualsForSession(sessionId)
+            if (this.sessions.get(sessionId) !== managed || managed.processingGeneration !== stoppedGeneration) return
             doneBpm.unbindAllForSession(sessionId)
           } catch (err) {
             sessionLog.warn(`Browser-pane teardown failed for ${sessionId} (continuing to completion):`, err)
           }
         }
+
+        if (this.sessions.get(sessionId) !== managed || managed.processingGeneration !== stoppedGeneration) return
 
         // No queue - emit complete to UI (include tokenUsage and hasUnread for state updates)
         this.sendEvent({
@@ -9601,9 +9637,16 @@ export class SessionManager implements ISessionManager {
 
       // 6. Always persist
       this.persistSession(managed)
+    } catch (error) {
+      sessionLog.error(`Processing-stop cleanup failed for session ${sessionId}:`, error)
     } finally {
-      // Not handed to a replay: the queue emptied meanwhile, or a step above threw.
-      releaseReplay?.()
+      // Even if ancillary cleanup threw, an idle turn still owns the queued work.
+      if (releaseReplay && this.sessions.get(sessionId) === managed && !managed.isProcessing
+          && managed.processingGeneration === stoppedGeneration && managed.messageQueue.length > 0) {
+        this.processNextQueuedMessage(sessionId, releaseReplay)
+      } else {
+        releaseReplay?.()
+      }
     }
   }
 
