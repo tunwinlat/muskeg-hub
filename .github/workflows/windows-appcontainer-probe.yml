@@ -1,4 +1,4 @@
-name: Windows AppContainer probe
+name: Windows job-tree probe
 
 on:
   push:
@@ -8,19 +8,19 @@ permissions:
   contents: read
 
 jobs:
-  appcontainer:
+  job-tree:
     runs-on: windows-2025
     timeout-minutes: 12
     defaults:
       run:
         shell: pwsh
     env:
-      PROBE_REVISION: 7410fbf202b6e07a92634b0c804ada1490ac35eb
-      PROBE_SOURCE: packages/shared/src/agent/backend/native/windows/appcontainer-probe.cpp
+      PROBE_REVISION: 17d7881de3b95cf15d983c66a33ea778ba7a1e55
+      PROBE_BLOB: 3769fc21d9b6f096179a9a2d5e83965d41fe430e
+      PROBE_SOURCE: packages/shared/src/agent/backend/native/windows/job-tree-probe.cpp
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 2
           persist-credentials: false
 
       - name: Compile the exact synthetic probe with MSVC x64
@@ -28,9 +28,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           if ($env:RUNNER_ARCH -ne 'X64') { throw 'Expected a native x64 runner.' }
-          $expected = git rev-parse "${env:PROBE_REVISION}:$env:PROBE_SOURCE"
           $actual = git hash-object $env:PROBE_SOURCE
-          if ($actual -cne $expected) { throw 'Probe source differs from the pinned commit.' }
+          if ($actual -cne $env:PROBE_BLOB) { throw 'Probe source differs from the pinned commit.' }
           $evidence = (New-Item -ItemType Directory "$env:RUNNER_TEMP/probe-evidence").FullName
           $scratch = (New-Item -ItemType Directory "$env:RUNNER_TEMP/Synthetic Probe").FullName
           "PROBE_EVIDENCE=$evidence" >> $env:GITHUB_ENV
@@ -49,7 +48,7 @@ jobs:
             'if errorlevel 1 exit /b %errorlevel%'
             'echo MSVC toolset: %VCToolsVersion%'
             'echo Windows SDK: %WindowsSDKVersion%'
-            'cl /std:c++17 /EHsc /W4 /WX /DUNICODE /D_UNICODE appcontainer-probe.cpp userenv.lib advapi32.lib'
+            'cl /std:c++17 /EHsc /W4 /WX /DUNICODE /D_UNICODE job-tree-probe.cpp userenv.lib advapi32.lib'
             'exit /b %errorlevel%'
           ) | Set-Content -LiteralPath $batch -Encoding ascii
           Push-Location $scratch
@@ -59,10 +58,10 @@ jobs:
             Pop-Location
           }
 
-      - name: Run synthetic child and confirm native x64
+      - name: Run synthetic job tree and confirm native x64
         run: |
           $ErrorActionPreference = 'Stop'
-          $exe = Join-Path $env:PROBE_SCRATCH 'appcontainer-probe.exe'
+          $exe = Join-Path $env:PROBE_SCRATCH 'job-tree-probe.exe'
           $binary = [IO.BinaryReader]::new([IO.File]::OpenRead($exe))
           try {
             if ($binary.ReadUInt16() -ne 0x5A4D) { throw 'Missing DOS signature.' }
@@ -77,47 +76,41 @@ jobs:
           icacls.exe $env:PROBE_SCRATCH /grant '*S-1-15-2-1:(OI)(CI)(RX)'
           if ($LASTEXITCODE -ne 0) { throw 'Could not grant access to the synthetic executable.' }
 
-          function Invoke-Probe([string]$label, [string[]]$arguments) {
-            $start = @{
-              FilePath = $exe
-              WorkingDirectory = $env:PROBE_SCRATCH
-              RedirectStandardOutput = Join-Path $env:PROBE_EVIDENCE "$label.stdout.log"
-              RedirectStandardError = Join-Path $env:PROBE_EVIDENCE "$label.stderr.log"
-              PassThru = $true
-            }
-            if ($arguments.Count) { $start.ArgumentList = $arguments }
-            $process = Start-Process @start
-            if (-not $process.WaitForExit(30000)) {
-              $process.Kill($true)
-              throw "Synthetic probe timed out: $label"
-            }
-            return $process.ExitCode
+          $start = @{
+            FilePath = $exe
+            WorkingDirectory = $env:PROBE_SCRATCH
+            RedirectStandardOutput = Join-Path $env:PROBE_EVIDENCE 'job-tree.stdout.log'
+            RedirectStandardError = Join-Path $env:PROBE_EVIDENCE 'job-tree.stderr.log'
+            PassThru = $true
+          }
+          $process = Start-Process @start
+          if (-not $process.WaitForExit(120000)) {
+            $process.Kill($true)
+            throw 'Synthetic job-tree probe timed out.'
           }
 
-          $control = Invoke-Probe 'ordinary-token' @('--child')
-          $isolated = Invoke-Probe 'appcontainer-job' @()
           [ordered]@{
             probeCommit = $env:PROBE_REVISION
             harnessCommit = $env:GITHUB_SHA
+            sourceBlob = $env:PROBE_BLOB
             sourceSha256 = (Get-FileHash -LiteralPath $env:PROBE_SOURCE -Algorithm SHA256).Hash.ToLowerInvariant()
             executableSha256 = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
             peMachine = 'AMD64'
             runnerArchitecture = $env:RUNNER_ARCH
             runnerImage = $env:ImageVersion
             windowsVersion = [Environment]::OSVersion.VersionString
-            ordinaryTokenExit = $control
-            appContainerJobExit = $isolated
+            jobTreeExit = $process.ExitCode
           } | ConvertTo-Json | Set-Content (Join-Path $env:PROBE_EVIDENCE 'receipt.json')
-          if ($control -ne 22 -or $isolated -ne 0) {
-            Get-Content (Join-Path $env:PROBE_EVIDENCE 'appcontainer-job.stderr.log')
-            throw "Expected ordinary token refusal 22 and AppContainer success 0. Got $control and $isolated."
+          if ($process.ExitCode -ne 0) {
+            Get-Content (Join-Path $env:PROBE_EVIDENCE 'job-tree.stderr.log')
+            throw "Synthetic job-tree probe failed with exit $($process.ExitCode)."
           }
 
       - name: Upload compiler and runtime evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: windows-appcontainer-probe-evidence
+          name: windows-job-tree-probe-evidence
           path: ${{ runner.temp }}/probe-evidence/
           if-no-files-found: warn
           retention-days: 7
