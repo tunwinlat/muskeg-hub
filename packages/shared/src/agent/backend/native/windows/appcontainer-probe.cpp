@@ -8,6 +8,19 @@
 #include <string>
 #include <vector>
 
+static std::vector<wchar_t> profileEnvironment() {
+  DWORD size = GetEnvironmentVariableW(L"LOCALAPPDATA", nullptr, 0);
+  if (!size) return {};
+  std::vector<wchar_t> value(size);
+  DWORD copied = GetEnvironmentVariableW(L"LOCALAPPDATA", value.data(), size);
+  if (!copied || copied >= size) return {};
+  std::wstring entry = L"LOCALAPPDATA=" + std::wstring(value.data(), copied);
+  std::vector<wchar_t> block(entry.begin(), entry.end());
+  block.push_back(L'\0');
+  block.push_back(L'\0');
+  return block;
+}
+
 static bool checked(BOOL ok, const wchar_t* stage) {
   if (!ok) { DWORD error = GetLastError(); std::fwprintf(stderr, L"%ls failed: %lu\n", stage, error); }
   return ok != FALSE;
@@ -75,10 +88,12 @@ int wmain(int argc, wchar_t** argv) {
             STARTUPINFOEXW startup{};
             startup.StartupInfo.cb = sizeof(startup);
             startup.lpAttributeList = attrs;
-            wchar_t emptyEnvironment[] = { L'\0', L'\0' };
+            auto emptyEnvironment = profileEnvironment();
+            if (emptyEnvironment.empty()) { std::fwprintf(stderr, L"LOCALAPPDATA unavailable\n"); }
+            else
             if (checked(CreateProcessW(executable, command.data(), nullptr, nullptr, FALSE,
                 EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
-                emptyEnvironment, nullptr, &startup.StartupInfo, &pi), L"CreateProcessW")) {
+                emptyEnvironment.data(), nullptr, &startup.StartupInfo, &pi), L"CreateProcessW")) {
               DWORD waited = WaitForSingleObject(pi.hProcess, 10000);
               if (waited == WAIT_OBJECT_0) {
                 DWORD exitCode = 0;

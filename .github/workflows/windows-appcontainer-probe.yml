@@ -17,14 +17,14 @@ jobs:
       matrix:
         include:
           - probe: appcontainer-probe
-            blob: 3fa2728b2f4a4726b9285795e5e6c1b1d68143f6
+            blob: 314cad13b47d276d6fd243876364593c95166214
           - probe: job-tree-probe
-            blob: 79106912cc78dea2d0e3333fbf3bdc13b06c7f29
+            blob: a4e75d4ea75c0661c800887a322471800b04f0c3
     defaults:
       run:
         shell: pwsh
     env:
-      PROBE_REVISION: 2f736a927ee70c830935225251b05120f5983a36
+      PROBE_REVISION: 2e2aad077e9ee5dc5f1dfea31777c14b2999218a
       PROBE_NAME: ${{ matrix.probe }}
       PROBE_BLOB: ${{ matrix.blob }}
       PROBE_SOURCE: packages/shared/src/agent/backend/native/windows/${{ matrix.probe }}.cpp

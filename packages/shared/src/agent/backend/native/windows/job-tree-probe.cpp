@@ -16,6 +16,19 @@ struct Handle {
   Handle& operator=(const Handle&) = delete;
 };
 
+static std::vector<wchar_t> profileEnvironment() {
+  DWORD size = GetEnvironmentVariableW(L"LOCALAPPDATA", nullptr, 0);
+  if (!size) return {};
+  std::vector<wchar_t> value(size);
+  DWORD copied = GetEnvironmentVariableW(L"LOCALAPPDATA", value.data(), size);
+  if (!copied || copied >= size) return {};
+  std::wstring entry = L"LOCALAPPDATA=" + std::wstring(value.data(), copied);
+  std::vector<wchar_t> block(entry.begin(), entry.end());
+  block.push_back(L'\0');
+  block.push_back(L'\0');
+  return block;
+}
+
 static bool checked(BOOL ok, const wchar_t* stage) {
   if (!ok) { DWORD error = GetLastError(); std::fwprintf(stderr, L"%ls failed: %lu\n", stage, error); }
   return ok != FALSE;
@@ -78,10 +91,11 @@ static int run_case(PSID expectedSid, int mode) {
   si.StartupInfo.cb = sizeof(si);
   si.lpAttributeList = attrs;
   PROCESS_INFORMATION pi{};
-  wchar_t env[] = { L'\0', L'\0' };
+  auto env = profileEnvironment();
+  if (env.empty()) { DeleteProcThreadAttributeList(attrs); std::fwprintf(stderr, L"LOCALAPPDATA unavailable\n"); return 33; }
   bool created = configured && !path.empty() && !cwd.empty() && CreateProcessW(path.c_str(), cmd.data(),
     nullptr, nullptr, FALSE, EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_NO_WINDOW |
-    CREATE_UNICODE_ENVIRONMENT, env, cwd.c_str(), &si.StartupInfo, &pi);
+    CREATE_UNICODE_ENVIRONMENT, env.data(), cwd.c_str(), &si.StartupInfo, &pi);
   DWORD creationError = created ? ERROR_SUCCESS : GetLastError();
   DeleteProcThreadAttributeList(attrs);
   if (!created) { std::fwprintf(stderr, L"create failed: %lu\n", creationError); return 33; }
