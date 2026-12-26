@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { NativeProvider, NativeStatus } from '@craft-agent/shared/agent/native'
 import type { LlmConnectionWithStatus } from '../../../shared/types'
@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { useRegisterModal } from '@/context/ModalContext'
 import { connectionSavePayload } from '@/lib/connection-save'
+import { isStaleNativeSetup } from './native-setup-target'
 import { mergeSetupReply, runtimeView, type SetupAction } from './native-runtime-view'
 
 export const nativeAgentNames: Record<NativeProvider, string> = {
@@ -26,8 +27,9 @@ function verificationUrl(value?: string): string | undefined {
   } catch { /* A malformed challenge cannot be opened. */ }
 }
 
-export function NativeAgentSetupDialog({ provider, host, remote, connection, close, onSaved }: {
+export function NativeAgentSetupDialog({ provider, attachment, host, remote, connection, close, onSaved }: {
   provider: NativeProvider
+  attachment: string
   host: string
   remote: boolean
   connection?: LlmConnectionWithStatus
@@ -39,6 +41,8 @@ export function NativeAgentSetupDialog({ provider, host, remote, connection, clo
   const [busy, setBusy] = useState(false)
   const [saveError, setSaveError] = useState(false)
   const [model, setModel] = useState(connection?.defaultModel ?? '')
+  const closeRef = useRef(close)
+  closeRef.current = close
   const requestId = useRef(0)
   const terminalSeen = useRef<string>()
   const request = useCallback(async (action: SetupAction) => {
@@ -47,18 +51,21 @@ export function NativeAgentSetupDialog({ provider, host, remote, connection, clo
     const polling = action === 'poll' || action === 'operationStatus'
     if (!polling) setBusy(true)
     try {
-      const result = await window.electronAPI.setupNativeAgent(provider, action)
+      const result = await window.electronAPI.setupNativeAgent(provider, action, attachment)
       if (id !== requestId.current) return
       setStatus(previous => mergeSetupReply(previous, result, action))
       setModel(current => result.models?.some(item => item.id === current)
         ? current
         : result.models?.[0]?.id ?? current)
-    } catch {
+    } catch (error) {
+      if (id === requestId.current && isStaleNativeSetup(error)) { requestId.current++; closeRef.current(); return }
       if (id === requestId.current) setStatus(previous => ({ state: 'error', runtime: previous?.runtime }))
     } finally {
       if (id === requestId.current) setBusy(false)
     }
-  }, [provider])
+  }, [provider, attachment])
+
+  useLayoutEffect(() => () => { requestId.current++ }, [attachment])
 
   useEffect(() => {
     void request('status')
@@ -100,7 +107,7 @@ export function NativeAgentSetupDialog({ provider, host, remote, connection, clo
     setBusy(true)
     setSaveError(false)
     try {
-      const result = await window.electronAPI.saveLlmConnection(connectionSavePayload({
+      const result = await window.electronAPI.saveNativeAgentConnection(connectionSavePayload({
         ...connection,
         slug: connection?.slug ?? provider,
         name: connection?.name ?? nativeAgentNames[provider],
@@ -109,11 +116,12 @@ export function NativeAgentSetupDialog({ provider, host, remote, connection, clo
         authType: 'none' as const,
         models: status.models.map(item => item.id),
         defaultModel: model,
-      }))
+      }), attachment)
       if (id !== requestId.current) return
       if (!result.success) setSaveError(true)
       else { onSaved(); close() }
-    } catch {
+    } catch (error) {
+      if (id === requestId.current && isStaleNativeSetup(error)) { requestId.current++; closeRef.current(); return }
       if (id === requestId.current) setSaveError(true)
     } finally {
       if (id === requestId.current) setBusy(false)

@@ -60,6 +60,7 @@ import { OnboardingWizard, type ApiSetupMethod } from '@/components/onboarding'
 import { RenameDialog } from '@/components/ui/rename-dialog'
 import { MediaModelsDialog } from '@/components/settings/MediaModelsDialog'
 import { NativeAgentSetupDialog, nativeAgentNames } from '@/components/settings/NativeAgentSetupDialog'
+import { nativeSetupAttachment, nativeSetupTargetMatches } from '@/components/settings/native-setup-target'
 import type { NativeProvider } from '@craft-agent/shared/agent/native'
 import { useAppShellContext, WORKSPACE_SETTINGS_CHANGED_EVENT } from '@/context/AppShellContext'
 import { RichTextInput, type RichTextInputHandle } from '@/components/ui/rich-text-input'
@@ -950,20 +951,22 @@ export default function AiSettingsPage() {
   const { t } = useTranslation()
   const { llmConnections, refreshLlmConnections, activeWorkspaceId } = useAppShellContext()
   const transport = useTransportConnectionState()
-  const nativeSetupAvailable = !!activeWorkspaceId && transport?.status === 'connected' &&
+  const attachment = nativeSetupAttachment(activeWorkspaceId, transport)
+  const nativeSetupAvailable = !!attachment &&
     window.electronAPI.isChannelAvailable(RPC_CHANNELS.nativeAgent.SETUP)
   const [nativeSetupTarget, setNativeSetupTarget] = useState<{
     workspaceId: string
     hostUrl: string
+    attachment: string
     provider: NativeProvider
     connection?: LlmConnectionWithStatus
   }>()
   const openNativeSetup = (provider: NativeProvider, connection?: LlmConnectionWithStatus) => {
-    if (activeWorkspaceId && transport && nativeSetupAvailable) {
-      setNativeSetupTarget({ workspaceId: activeWorkspaceId, hostUrl: transport.url, provider, connection })
+    if (activeWorkspaceId && transport?.nativeSetupAttachment && nativeSetupAvailable) {
+      setNativeSetupTarget({ workspaceId: activeWorkspaceId, hostUrl: transport.url, attachment: transport.nativeSetupAttachment, provider, connection })
     }
   }
-  useEffect(() => { setNativeSetupTarget(undefined) }, [activeWorkspaceId, transport?.status, transport?.url])
+  useEffect(() => { setNativeSetupTarget(undefined) }, [activeWorkspaceId, transport?.status, transport?.url, transport?.nativeSetupAttachment, transport?.nativeSetupWorkspaceId])
 
   // API Setup overlay state
   const [showApiSetup, setShowApiSetup] = useState(false)
@@ -2163,10 +2166,11 @@ export default function AiSettingsPage() {
       )}
 
       {nativeSetupAvailable && transport && nativeSetupTarget &&
-        nativeSetupTarget.workspaceId === activeWorkspaceId && nativeSetupTarget.hostUrl === transport.url && (
+        nativeSetupTargetMatches(nativeSetupTarget, activeWorkspaceId, transport.url, attachment) && (
         <NativeAgentSetupDialog
           key={nativeSetupTarget.provider}
           provider={nativeSetupTarget.provider}
+          attachment={nativeSetupTarget.attachment}
           host={transport.mode === 'remote' ? new URL(transport.url).host : t('nativeAgent.thisComputer')}
           remote={transport.mode === 'remote'}
           connection={nativeSetupTarget.connection}
