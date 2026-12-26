@@ -12,6 +12,24 @@ export type NativePayloadFetch = (url: string, options: RequestInit) => Promise<
 
 const MAX_TAR_BYTES = 1024 * 1024 * 1024
 
+async function* readPayload(body: NonNullable<Response['body']>) {
+  const reader = body.getReader()
+  let complete = false
+  try {
+    while (true) {
+      const chunk = await reader.read()
+      if (chunk.done) {
+        complete = true
+        return
+      }
+      yield chunk.value
+    }
+  } finally {
+    if (!complete) await reader.cancel().catch(() => {})
+    reader.releaseLock()
+  }
+}
+
 export async function stageNativePayload(
   artifact: NativeArtifact,
   directory: string,
@@ -38,7 +56,7 @@ export async function stageNativePayload(
       callback(null, chunk)
     },
   })
-  await pipeline(Readable.fromWeb(response.body as Parameters<typeof Readable.fromWeb>[0]), verifyStream,
+  await pipeline(Readable.from(readPayload(response.body), { objectMode: false }), verifyStream,
     createWriteStream(payload, { flags: 'wx', mode: 0o600 }), { signal })
   onVerifying()
   if (size !== artifact.size || hash.digest('hex') !== artifact.digest) throw new Error('integrity')
