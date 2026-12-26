@@ -1,6 +1,18 @@
 import type { Message } from '../../../../shared/types'
 
-export type LiveProgress = { kind: 'waiting' | 'tool' | 'streaming'; completed?: number; startTime?: number; toolLabel?: string }
+export type ToolCategory = 'reading' | 'searching' | 'editing' | 'command'
+export type LiveProgress = { kind: 'waiting' | 'tool' | 'streaming'; completed?: number; startTime?: number; toolCategory?: ToolCategory }
+
+// Exact provider tool identifiers only. Never expose a name or any tool-provided text.
+export function toolCategory(name: string | undefined): ToolCategory | undefined {
+  switch (name) {
+    case 'Read': case 'read': return 'reading'
+    case 'Grep': case 'Glob': case 'grep': case 'find': case 'ls': return 'searching'
+    case 'Write': case 'Edit': case 'write': case 'edit': return 'editing'
+    case 'Bash': case 'bash': return 'command'
+    default: return undefined
+  }
+}
 
 export function isOlderProgressFragment(scope: ReturnType<typeof progressScope>, latestPromptTime?: number): boolean {
   return !!scope.anchor && scope.anchor.timestamp < (latestPromptTime ?? -Infinity)
@@ -38,7 +50,6 @@ export function deriveLiveProgress(scope: ReturnType<typeof progressScope>, obse
   const completed = tail.filter(m => m.role === 'tool' && (m.toolStatus === 'completed' || m.toolStatus === 'error')).length
   const streaming = tail.some(m => m.role === 'assistant' && m.isStreaming)
   const running = tail.findLast(m => m.role === 'tool' && m.toolStatus === 'executing')
-  const allowed = ['Read', 'Write', 'Edit', 'Bash', 'Grep', 'Glob']
-  const toolLabel = running?.toolName && allowed.includes(running.toolName) ? running.toolName : undefined
-  return { kind: streaming ? 'streaming' : running ? 'tool' : 'waiting', completed, startTime: anchor.timestamp, ...(toolLabel && !streaming ? { toolLabel } : {}) }
+  const category = toolCategory(running?.toolName)
+  return { kind: streaming ? 'streaming' : running ? 'tool' : 'waiting', completed, startTime: anchor.timestamp, ...(category && !streaming ? { toolCategory: category } : {}) }
 }

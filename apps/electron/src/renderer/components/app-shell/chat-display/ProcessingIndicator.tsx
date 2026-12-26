@@ -121,8 +121,10 @@ export function ProcessingIndicator({ startTime, statusMessage, progress }: Proc
     return () => clearInterval(interval)
   }, [statusMessage, progress])
 
-  // Use status message if provided, otherwise cycle through default messages
-  const displayMessage = statusMessage || (progress ? t(`chat.liveProgress.${progress.kind}`) : t(PROCESSING_MESSAGE_KEYS[messageIndex]))
+  const activity = progress?.kind === 'tool' ? progress.toolCategory ?? 'tool' : progress?.kind
+  const displayMessage = statusMessage || (activity
+    ? t(`chat.liveProgress.${activity}`)
+    : t(PROCESSING_MESSAGE_KEYS[messageIndex]))
 
   return (
     <div className="flex min-h-7 min-w-0 items-start gap-2 text-label text-secondary">
@@ -139,7 +141,6 @@ export function ProcessingIndicator({ startTime, statusMessage, progress }: Proc
         className="min-w-0"
       >
         {displayMessage}
-        {!statusMessage && progress?.toolLabel ? ` · ${progress.toolLabel}` : null}
         {!statusMessage && progress?.completed ? ` · ${t('chat.liveProgress.completed', { count: progress.completed })}` : null}
       </motion.span>
       </span>

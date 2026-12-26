@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { deriveLiveProgress as derive, isOlderProgressFragment, progressScope } from '../live-progress'
+import { deriveLiveProgress as derive, isOlderProgressFragment, progressScope, toolCategory } from '../live-progress'
 import type { Message } from '../../../../../shared/types'
 
 const deriveLiveProgress = (messages: Message[], observed: boolean) => derive(progressScope(messages), observed)
@@ -29,9 +29,16 @@ describe('live progress', () => {
     expect(deriveLiveProgress([user(), tool('executing'), assistant({ isStreaming: true })], false).kind).toBe('streaming')
   })
   test('allows only known built-in names and does not mistake pending text for streaming', () => {
-    expect(deriveLiveProgress([user(), tool('executing', { toolName: 'Read' })], true).toolLabel).toBe('Read')
-    expect(deriveLiveProgress([user(), tool('executing', { toolName: 'private label' })], true).toolLabel).toBeUndefined()
+    expect(deriveLiveProgress([user(), tool('executing', { toolName: 'Read' })], true).toolCategory).toBe('reading')
+    expect(deriveLiveProgress([user(), tool('executing', { toolName: 'private label' })], true).toolCategory).toBeUndefined()
     expect(deriveLiveProgress([user(), assistant({ isPending: true })], false).kind).toBe('waiting')
+  })
+  test('maps verified Claude, Pi and Codex names to fixed categories', () => {
+    for (const name of ['Read', 'read']) expect(toolCategory(name)).toBe('reading')
+    for (const name of ['Grep', 'Glob', 'grep', 'find', 'ls']) expect(toolCategory(name)).toBe('searching')
+    for (const name of ['Write', 'Edit', 'write', 'edit']) expect(toolCategory(name)).toBe('editing')
+    for (const name of ['Bash', 'bash']) expect(toolCategory(name)).toBe('command')
+    for (const name of ['__proto__', 'READ', 'mcp__private', 'Read secret']) expect(toolCategory(name)).toBeUndefined()
   })
   test('older executing fragments cannot outrank a newer prompt, and failed calls are finished', () => {
     expect(isOlderProgressFragment(progressScope([user(), tool('executing')]), 10)).toBe(true)
