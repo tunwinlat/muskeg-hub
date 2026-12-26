@@ -156,8 +156,8 @@ async function remoteAntigravityLogin(login: Login): Promise<NativeStatus> {
   signal.throwIfAborted()
   const release = nativeRuntimeAdmission.enterProcess('antigravity')
   if (!release) return { state: 'error' }
-  let host: ReturnType<typeof startRemoteAntigravityLogin>
-  try { host = startRemoteAntigravityLogin() }
+  let host: Awaited<ReturnType<typeof startRemoteAntigravityLogin>>
+  try { host = await startRemoteAntigravityLogin(signal) }
   catch (error) { release(); throw error }
 
   const running = active.get('antigravity') ?? new Set<AbortController>()

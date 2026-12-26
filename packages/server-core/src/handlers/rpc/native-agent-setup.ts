@@ -34,13 +34,16 @@ export function createNativeSetupHandler(deps: {
       throw new Error('An attached workspace is required')
     }
     const [provider, action, codeInput] = args
-    const submitting = action === 'submitLoginCode'
     if ((provider !== 'antigravity' && provider !== 'muse') ||
-      (submitting
-        ? args.length !== 3 || provider !== 'antigravity' || typeof codeInput !== 'string' ||
-          codeInput.length > 8192 || !codeInput.trim() || /[\x00-\x1f\x7f]/.test(codeInput)
-        : args.length !== 2 ||
-          (action !== 'status' && action !== 'login' && action !== 'poll' && action !== 'cancel' && !isManagementAction(action)))) {
+      (action !== 'status' && action !== 'login' && action !== 'poll' && action !== 'cancel' &&
+        action !== 'submitLoginCode' && !isManagementAction(action))) {
+      throw new Error('Invalid native setup request')
+    }
+    const submitting = action === 'submitLoginCode'
+    if (submitting
+      ? args.length !== 3 || provider !== 'antigravity' || typeof codeInput !== 'string' ||
+        codeInput.length > 8192 || !codeInput.trim() || /[\x00-\x1f\x7f]/.test(codeInput)
+      : args.length !== 2) {
       throw new Error('Invalid native setup request')
     }
     const owner = { clientId: ctx.clientId, workspaceId: ctx.workspaceId }

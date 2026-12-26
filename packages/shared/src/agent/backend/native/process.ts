@@ -1,7 +1,9 @@
 import { execFile, spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { accessSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmdirSync, statSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { accessSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, read, realpathSync, rmdirSync, statSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { promisify } from 'node:util'
 import { currentProtectedReadPaths } from '../../core/current-protected-paths.ts'
 import { hasAliasedProtectedFiles } from '../../core/verified-read.ts'
 import { resolveConfigDir } from '../../../config/paths.ts'
@@ -10,6 +12,7 @@ import type { NativeArtifact } from './artifact-catalog.ts'
 import type { NativeProvider } from './types.ts'
 
 let isolationAvailable: boolean | undefined
+const readFd = promisify(read)
 
 export function supportsIsolation(): boolean {
   if (process.platform !== 'linux' || !existsSync('/usr/bin/bwrap')) return false
@@ -72,7 +75,8 @@ function contains(a: string, b: string) {
 
 // Expose only the selected checkout, provider profile, and system runtime.
 // Fail closed even in Execute mode when the host cannot isolate built-in tools.
-export function sandboxArgs(provider: NativeProvider, executable: string, workspace: string, home = homedir(), privateFolders: readonly string[] = []) {
+export function sandboxArgs(provider: NativeProvider, executable: string, workspace: string, home = homedir(), privateFolders: readonly string[] = [],
+  executableMount = executable) {
   if (process.platform !== 'linux' || !isAbsolute(workspace) || !existsSync('/usr/bin/bwrap')) throw new UnsupportedHost()
   if (hasAliasedProtectedFiles()) throw new UnsupportedHost()
   const cwd = realpathSync(workspace)
@@ -104,7 +108,7 @@ export function sandboxArgs(provider: NativeProvider, executable: string, worksp
     if (realpathSync(path) !== path) throw new UnsupportedHost()
     args.push('--bind', path, path)
   }
-  args.push('--bind', cwd, cwd, '--chdir', cwd, '--ro-bind', executable, '/native-agent', '--', '/native-agent')
+  args.push('--bind', cwd, cwd, '--chdir', cwd, '--ro-bind', executableMount, '/native-agent', '--', '/native-agent')
   return args
 }
 
@@ -129,9 +133,37 @@ export function remoteAntigravityRuntime() {
   return runtime?.version === '1.6.4' ? runtime.path : undefined
 }
 
-export function startRemoteAntigravityLogin() {
+export async function startRemoteAntigravityLogin(signal: AbortSignal) {
   const binary = remoteAntigravityRuntime()
   if (!binary) throw new UnsupportedHost()
+  // Pin the extracted executable as well as the installer archive. The receipt alone
+  // does not authorize an executable to receive a user's Google authorization code.
+  const fd = openSync(binary, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  try {
+    const before = fstatSync(fd)
+    if (!before.isFile() || before.nlink !== 1 || before.size !== 377484264 ||
+      before.uid !== process.getuid?.() || (before.mode & 0o222)) throw new UnsupportedHost()
+    const hash = createHash('sha256')
+    const buffer = Buffer.alloc(1024 * 1024)
+    let position = 0
+    while (position < before.size) {
+      signal.throwIfAborted()
+      const { bytesRead } = await readFd(fd, buffer, 0, Math.min(buffer.length, before.size - position), position)
+      if (!bytesRead) throw new UnsupportedHost()
+      hash.update(buffer.subarray(0, bytesRead))
+      position += bytesRead
+    }
+    const after = fstatSync(fd)
+    if (before.ctimeMs !== after.ctimeMs || before.mtimeMs !== after.mtimeMs ||
+      hash.digest('hex') !== '043f28fec0cb2dcf11e48e3789bef1c3588ed820a852bb0f02ddcd666132c9b9') throw new UnsupportedHost()
+    signal.throwIfAborted()
+    return launchRemoteAntigravityLogin(binary, fd)
+  } finally {
+    closeSync(fd)
+  }
+}
+
+function launchRemoteAntigravityLogin(binary: string, fd: number) {
   const home = homedir()
   const profile = join(home, '.gemini')
   try { mkdirSync(profile, { mode: 0o700 }) }
@@ -140,10 +172,10 @@ export function startRemoteAntigravityLogin() {
   if (!stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o022)) throw new UnsupportedHost()
   const cwd = mkdtempSync(join(tmpdir(), 'antigravity-login-'))
   try {
-    const args = sandboxArgs('antigravity', binary, cwd, home)
+    const args = sandboxArgs('antigravity', binary, cwd, home, [], '/proc/self/fd/3')
     const child = spawn('/usr/bin/bwrap', [...args, 'login', '--no-browser'], {
-      cwd, env: nativeEnvironment({}, home), stdio: 'pipe', windowsHide: true,
-    })
+      cwd, env: nativeEnvironment({}, home), stdio: ['pipe', 'pipe', 'pipe', fd], windowsHide: true,
+    }) as ChildProcessWithoutNullStreams
     return { child, cwd }
   } catch (error) {
     rmdirSync(cwd)
