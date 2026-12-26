@@ -19,12 +19,12 @@ jobs:
           - probe: appcontainer-probe
             blob: 314cad13b47d276d6fd243876364593c95166214
           - probe: job-tree-probe
-            blob: a4e75d4ea75c0661c800887a322471800b04f0c3
+            blob: 2253a18a6728966fa9e4bb7df781b1103874424a
     defaults:
       run:
         shell: pwsh
     env:
-      PROBE_REVISION: 2e2aad077e9ee5dc5f1dfea31777c14b2999218a
+      PROBE_REVISION: 5bf022e63fe8d7000649c86042f55452f01e2f3f
       PROBE_NAME: ${{ matrix.probe }}
       PROBE_BLOB: ${{ matrix.blob }}
       PROBE_SOURCE: packages/shared/src/agent/backend/native/windows/${{ matrix.probe }}.cpp

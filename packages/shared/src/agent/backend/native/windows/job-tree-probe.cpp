@@ -54,10 +54,20 @@ static int tree() {
   const auto path = executable();
   const auto cwd = directory(path);
   if (path.empty() || cwd.empty()) return 20;
+  if (GetEnvironmentVariableW(L"MUSKEG_SYNTHETIC_SECRET", nullptr, 0) != 0 || GetLastError() != ERROR_ENVVAR_NOT_FOUND) return 25;
   auto cmd = L"\"" + path + L"\" --leaf";
   STARTUPINFOW si{};
   si.cb = sizeof(si);
   PROCESS_INFORMATION pi{};
+  auto escapeCmd = cmd;
+  PROCESS_INFORMATION escaped{};
+  if (CreateProcessW(path.c_str(), escapeCmd.data(), nullptr, nullptr, FALSE,
+      CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB, nullptr, cwd.c_str(), &si, &escaped)) {
+    TerminateProcess(escaped.hProcess, 1);
+    WaitForSingleObject(escaped.hProcess, 5000);
+    CloseHandle(escaped.hThread); CloseHandle(escaped.hProcess); return 26;
+  }
+  if (GetLastError() != ERROR_ACCESS_DENIED) return 27;
   if (!CreateProcessW(path.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
       nullptr, cwd.c_str(), &si, &pi)) return 21;
   CloseHandle(pi.hThread);
@@ -147,6 +157,14 @@ static int run_case(PSID expectedSid, int mode) {
       !descendantInJob || WaitForSingleObject(descendant.value, 0) != WAIT_TIMEOUT) {
     std::fwprintf(stderr, L"descendant is not live in owned job\n"); TerminateJobObject(job.value, 1); return 41;
   }
+  Handle descendantToken;
+  DWORD descendantSize = 0;
+  if (!checked(OpenProcessToken(descendant.value, TOKEN_QUERY, &descendantToken.value), L"OpenProcessToken(descendant)")) return 44;
+  GetTokenInformation(descendantToken.value, TokenAppContainerSid, nullptr, 0, &descendantSize);
+  std::vector<unsigned char> descendantData(descendantSize);
+  if (!descendantSize || !checked(GetTokenInformation(descendantToken.value, TokenAppContainerSid, descendantData.data(), descendantSize, &descendantSize), L"GetTokenInformation(descendant SID)")) return 45;
+  PSID descendantSid = reinterpret_cast<TOKEN_APPCONTAINER_INFORMATION*>(descendantData.data())->TokenAppContainer;
+  if (!descendantSid || !EqualSid(descendantSid, expectedSid)) return 46;
   if (mode == 1 && (!checked(TerminateProcess(process.value, 7), L"TerminateProcess(leader)") || WaitForSingleObject(process.value, remaining(deadline)) != WAIT_OBJECT_0)) {
     TerminateJobObject(job.value, 1); return 37;
   }
@@ -176,6 +194,9 @@ int wmain(int argc, wchar_t** argv) {
   PSID sid = nullptr;
   HRESULT hr = CreateAppContainerProfile(name.c_str(), name.c_str(), L"Job tree probe", nullptr, 0, &sid);
   if (FAILED(hr)) { std::fwprintf(stderr, L"profile failed: 0x%08lx\n", static_cast<unsigned long>(hr)); return 3; }
+  if (!SetEnvironmentVariableW(L"MUSKEG_SYNTHETIC_SECRET", L"synthetic-only")) {
+    FreeSid(sid); DeleteAppContainerProfile(name.c_str()); return 5;
+  }
   int first = run_case(sid, 0);
   int second = first == 0 ? run_case(sid, 1) : 0;
   int third = first == 0 && second == 0 ? run_case(sid, 2) : 0;
