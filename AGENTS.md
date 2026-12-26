@@ -106,6 +106,11 @@ hold queued prompts back. Replay keeps each admitted card's identity and persist
 transition before provider dispatch. Stop persists cancellation while the backend drains, and
 its watchdog belongs to the stopped turn.
 
+The busy orchestrator composer queues sends by default when the server advertises explicit
+delivery. Send now uses Native Codex's current turn identity and can fall back to the durable queue.
+If Codex might have consumed the input, retain its card with a delivery warning and skip replay.
+Clients without delivery capabilities retain their existing mid-stream behavior.
+
 ## Image preview refusals
 
 Bounded preview RPCs refuse formats or headers they cannot safely bound before decoding. Preserve coded refusals across transports, and do not automatically retry them as raw inline files. Explicit full-file actions and existing direct-render formats are separate.
