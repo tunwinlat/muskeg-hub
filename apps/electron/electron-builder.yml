@@ -97,8 +97,8 @@ protocols:
 
 # Auto-update feed: GitHub Releases on tunwinlat/muskeg-hub (public repo, no token).
 # electron-builder writes this into resources/app-update.yml (read by electron-updater at runtime)
-# and generates latest.yml (Windows), latest-linux.yml (Linux) and latest-mac.yml (macOS, not
-# published: the runtime gate in src/main/auto-update.ts disables updates on macOS).
+# and generates latest.yml (Windows), latest-linux.yml (Linux) and per-build latest-mac.yml.
+# CI assembles the shared Mac updater manifest. The runtime gate still disables Mac updates.
 # Keep this block to provider/owner/repo: every key here is copied into app-update.yml, and
 # `bun run release:check --app-update-yml` requires exactly provider, owner, repo and
 # updaterCacheDirName there (never a token; no publisherName while builds are unsigned).
@@ -141,8 +141,7 @@ mac:
     # called it from. Under the hardened runtime this also needs the apple-events entitlement
     # (build/entitlements.mac.plist).
     NSAppleEventsUsageDescription: "Muskie reads the address of the page you're on when you call it from a browser."
-  # Apple Silicon only: release.yml dropped Intel builds. build-dmg.sh passes `--${ARCH}`, which
-  # overrides this list, so `dist:mac:x64` still builds an Intel app by hand.
+  # Release jobs explicitly select one architecture on native hardware.
   target:
     - target: dmg
       arch:
@@ -164,6 +163,8 @@ mac:
     # The runtime resolver (runtime-resolver.ts) looks here first.
     - from: node_modules/@anthropic-ai/claude-agent-sdk-binary
       to: app/node_modules/@anthropic-ai/claude-agent-sdk-binary
+    - from: ../../node_modules/@openai/codex-darwin-${arch}
+      to: app/node_modules/@openai/codex-darwin-${arch}
     # ripgrep (used by packages/server-core/src/services/search.ts).
     - from: node_modules/@vscode/ripgrep
       to: app/node_modules/@vscode/ripgrep

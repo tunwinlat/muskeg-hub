@@ -9,6 +9,8 @@
 #   libfuse2 (Ubuntu 24.04 as most users have it). Fails if it needs libfuse.so.2.
 # - Windows: NSIS install (one-click UI and silent /S), "Restart to update", relaunch, data,
 #   What's New, "up to date", kill switch.
+# - macOS: explicit signed-artifact verification and fresh installation for each native
+#   architecture. This mode needs only the target release while Mac updates are disabled.
 # Run it after publishing a release (from_tag = the previous release), or in a throwaway rehearsal
 # repository whose candidates point their update feed at that repository.
 #
@@ -43,6 +45,7 @@ on:
           - linux
           - linux-stock-host
           - windows
+          - macos
 
 permissions:
   contents: read
@@ -85,6 +88,19 @@ jobs:
             echo "::error::Cannot resolve Latest for $REPO. Check that the repository has a stable published Latest release and that the API is accessible."
             exit 1
           }
+          if [[ "$PLATFORMS" == macos ]]; then
+            if [[ "$REQUIRE_JUMP" == true || "$latest" != "v$TO_VERSION" ]]; then
+              echo "::error::Mac fresh-install verification requires Latest and require_jump=false."
+              exit 1
+            fi
+            gh release view "$latest" --repo "$REPO" --json assets,isDraft,isPrerelease |
+              jq -e '
+                .isDraft == false and .isPrerelease == false and
+                (["Muskeg-Hub-arm64.dmg", "Muskeg-Hub-x64.dmg", "Muskeg-Hub-arm64.zip",
+                  "Muskeg-Hub-x64.zip", "latest-mac.yml", "SHA256SUMS"] - [.assets[].name] | length) == 0
+              ' > /dev/null
+            exit 0
+          fi
           gh api --paginate --slurp "repos/$REPO/releases?per_page=100" |
             node scripts/release/verify/check-update-path.mjs "$FROM_TAG" "$TO_VERSION" "$latest" "$REQUIRE_JUMP"
 
@@ -244,3 +260,72 @@ jobs:
           path: ${{ runner.temp }}/evidence/
           if-no-files-found: warn
           retention-days: 30
+
+  macos:
+    name: Fresh Mac install (${{ matrix.arch }})
+    needs: update-preflight
+    if: ${{ !inputs.preflight_only && inputs.platforms == 'macos' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            os: macos-26
+          - arch: x64
+            os: macos-26-intel
+    env:
+      ARCH: ${{ matrix.arch }}
+      MACOS_SIGNING_TEAM_ID: ${{ vars.MACOS_SIGNING_TEAM_ID }}
+    steps:
+      - name: Checkout verification scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            apps/electron/scripts/macos-distribution.sh
+            apps/electron/scripts/check-macos-zip.py
+            scripts/release/verify
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+
+      - name: Download public Mac assets and verify SHA-256
+        run: |
+          set -euo pipefail
+          [[ "$TO_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          mkdir "$RUNNER_TEMP/mac-assets"
+          cd "$RUNNER_TEMP/mac-assets"
+          base="$GITHUB_SERVER_URL/$REPO/releases/download/v$TO_VERSION"
+          for name in SHA256SUMS "Muskeg-Hub-$ARCH.dmg" "Muskeg-Hub-$ARCH.zip"; do
+            curl --fail --silent --show-error --location --retry 3 --output "$name" "$base/$name"
+          done
+          for name in "Muskeg-Hub-$ARCH.dmg" "Muskeg-Hub-$ARCH.zip"; do
+            awk -v name="$name" '$2 == name { print; count++ } END { if (count != 1) exit 1 }' SHA256SUMS |
+              shasum -a 256 -c -
+          done
+
+      - name: Verify Developer ID, notarization and matching DMG and ZIP apps
+        run: bash apps/electron/scripts/macos-distribution.sh verify "$ARCH" "$RUNNER_TEMP/mac-assets"
+
+      - name: Smoke test the installed signed Mac app
+        run: |
+          bash scripts/release/verify/mac-installed-smoke.sh \
+            "$RUNNER_TEMP/mac-assets/Muskeg-Hub-$ARCH.dmg" "$ARCH" "$RUNNER_TEMP/mac-smoke" 9223
+
+      - name: Upload Mac smoke evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: evidence-macos-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/mac-smoke/*.log
+            ${{ runner.temp }}/mac-smoke/*.sha256
+            ${{ runner.temp }}/mac-smoke/*.txt
+          if-no-files-found: warn
+          retention-days: 14
