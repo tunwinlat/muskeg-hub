@@ -1025,7 +1025,7 @@
   "nativeAgent.runtime.phase.downloading": "Descargando…",
   "nativeAgent.runtime.phase.failed": "Error de instalación. Inténtalo de nuevo.",
   "nativeAgent.runtime.phase.verifying": "Verificando…",
-  "nativeAgent.runtime.remoteLoginUnavailable": "El inicio de sesión de Antigravity desde Configuración requiere un host local.",
+  "nativeAgent.runtime.remoteLoginUnavailable": "El inicio de sesión remoto de Antigravity requiere una conexión segura a un espacio de trabajo Linux autorizado con el entorno de ejecución administrado.",
   "nativeAgent.runtime.terms": "Revisa las condiciones del proveedor",
   "nativeAgent.runtime.unavailable": "Acción no disponible. Conéctate a un espacio remoto compatible.",
   "nativeAgent.runtime.unknown": "Capacidades del host no disponibles. Conéctate a un espacio remoto compatible.",

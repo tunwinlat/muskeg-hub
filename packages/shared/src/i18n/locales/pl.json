@@ -1047,7 +1047,7 @@
   "nativeAgent.runtime.phase.downloading": "Pobieranie…",
   "nativeAgent.runtime.phase.failed": "Instalacja nie powiodła się. Spróbuj ponownie.",
   "nativeAgent.runtime.phase.verifying": "Weryfikowanie…",
-  "nativeAgent.runtime.remoteLoginUnavailable": "Logowanie do Antigravity z ustawień wymaga lokalnego hosta.",
+  "nativeAgent.runtime.remoteLoginUnavailable": "Zdalne logowanie do Antigravity wymaga bezpiecznego połączenia z autoryzowanym obszarem roboczym Linux z zarządzanym środowiskiem uruchomieniowym.",
   "nativeAgent.runtime.terms": "Zapoznaj się z warunkami dostawcy",
   "nativeAgent.runtime.unavailable": "Operacja niedostępna. Połącz się z obsługiwanym zdalnym obszarem roboczym.",
   "nativeAgent.runtime.unknown": "Funkcje hosta są niedostępne. Połącz się z obsługiwanym zdalnym obszarem roboczym.",

@@ -1025,7 +1025,7 @@
   "nativeAgent.runtime.phase.downloading": "Downloading…",
   "nativeAgent.runtime.phase.failed": "Installation failed. Try again.",
   "nativeAgent.runtime.phase.verifying": "Verifying…",
-  "nativeAgent.runtime.remoteLoginUnavailable": "Antigravity sign-in from Settings requires a local host.",
+  "nativeAgent.runtime.remoteLoginUnavailable": "Remote Antigravity sign-in requires a secure connection to an authorized Linux workspace with the managed runtime.",
   "nativeAgent.runtime.terms": "Review the vendor terms",
   "nativeAgent.runtime.unavailable": "This action is unavailable. Connect to a supported remote workspace.",
   "nativeAgent.runtime.unknown": "Host capabilities unavailable. Connect to a supported remote workspace.",
