@@ -1,0 +1,94 @@
+name: Windows WSL2 WSS preflight
+
+on:
+  push:
+    branches: [test/native-agent-windows-wsl]
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      DISTRO: Ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22'
+          package-manager-cache: false
+
+      - name: Boot disposable WSL2 Linux
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $evidence = New-Item -ItemType Directory "$env:RUNNER_TEMP/wsl-preflight"
+          "WSL_EVIDENCE=$($evidence.FullName)" >> $env:GITHUB_ENV
+          [ordered]@{ harnessCommit = $env:GITHUB_SHA; image = $env:ImageVersion; arch = $env:RUNNER_ARCH } |
+            ConvertTo-Json | Set-Content "$($evidence.FullName)/runner.json"
+          wsl.exe --version | Tee-Object -FilePath "$($evidence.FullName)/version.log"
+          # Avoid Store and user setup. The runner VM and distribution are disposable.
+          wsl.exe --install --distribution $env:DISTRO --web-download --no-launch |
+            Tee-Object -FilePath "$($evidence.FullName)/install.log"
+          wsl.exe --list --verbose | Tee-Object -FilePath "$($evidence.FullName)/distributions.log"
+          wsl.exe -d $env:DISTRO -u root -- uname -srvmo |
+            Tee-Object -FilePath "$($evidence.FullName)/guest.log"
+          $kernel = Get-Content "$($evidence.FullName)/guest.log" -Raw
+          if ($kernel -notmatch 'Linux.*microsoft-standard-WSL2') { throw 'A Linux WSL2 guest kernel was not verified.' }
+
+      - name: Exercise trusted WSS from Windows to Linux loopback
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $guest = '/tmp/muskeg-wss-preflight'
+          wsl.exe -d $env:DISTRO -u root -- mkdir -m 700 $guest
+          $fixture = (Get-Content -Raw scripts/qa/wsl-wss-fixture.py).Replace("`r", '')
+          $fixture | wsl.exe -d $env:DISTRO -u root -- tee "$guest/server.py" | Out-Null
+          $prepare = @'
+          set -eu
+          umask 077
+          cd /tmp/muskeg-wss-preflight
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=Disposable WSL QA' -keyout ca.key -out ca.pem -addext 'basicConstraints=critical,CA:TRUE' 2>/dev/null
+          openssl req -new -newkey rsa:2048 -nodes -subj '/CN=localhost' -keyout server.key -out server.csr 2>/dev/null
+          printf '%s\n' 'basicConstraints=critical,CA:FALSE' 'extendedKeyUsage=serverAuth' 'subjectAltName=IP:127.0.0.1' > server.ext
+          openssl x509 -req -in server.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 1 -extfile server.ext -out server.pem 2>/dev/null
+          openssl verify -CAfile ca.pem -verify_ip 127.0.0.1 server.pem
+          '@
+          wsl.exe -d $env:DISTRO -u root -- bash -lc $prepare.Replace("`r", '')
+          $server = Start-Process wsl.exe -ArgumentList "-d $env:DISTRO -u root --cd $guest -- python3 server.py" -PassThru -NoNewWindow
+          try {
+            wsl.exe -d $env:DISTRO -u root -- bash -lc 'for i in {1..30}; do test -s /tmp/muskeg-wss-preflight/port && exit 0; sleep 1; done; exit 1'
+            $port = (wsl.exe -d $env:DISTRO -u root -- cat "$guest/port" | Out-String).Trim()
+            if ($port -notmatch '^[0-9]{1,5}$') { throw 'Missing fixture port.' }
+            $ca = "$env:RUNNER_TEMP/wsl-preflight-ca.pem"
+            wsl.exe -d $env:DISTRO -u root -- cat "$guest/ca.pem" | Set-Content -Encoding ascii $ca
+            $env:WSL_FIXTURE_URL = "wss://127.0.0.1:$port/probe"
+            $env:NODE_EXTRA_CA_CERTS = $ca
+            node -e 'const ws = new WebSocket(process.env.WSL_FIXTURE_URL); const deadline = setTimeout(() => process.exit(2), 10000); ws.addEventListener("error", () => process.exit(3)); ws.addEventListener("message", ({data}) => { if (data !== "disposable-linux-wsl2") process.exit(4); clearTimeout(deadline); console.log(JSON.stringify({tls: "verified", guest: data, client: process.platform})); });' |
+              Tee-Object -FilePath "$env:WSL_EVIDENCE/wss.json"
+          } finally {
+            if (!$server.HasExited) { Stop-Process -Id $server.Id }
+          }
+
+      - name: Tear down disposable guest
+        if: always()
+        run: |
+          # Terminate before unregister so failed preflights cannot leave a listener.
+          wsl.exe --terminate $env:DISTRO
+          wsl.exe --unregister $env:DISTRO
+
+      - name: Upload preflight receipts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-wsl2-wss-preflight
+          path: ${{ runner.temp }}/wsl-preflight/
+          if-no-files-found: warn
+          retention-days: 7
