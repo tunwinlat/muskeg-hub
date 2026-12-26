@@ -3,6 +3,7 @@ import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import { WsRpcServer } from '@craft-agent/server-core/transport'
 import { WsRpcClient, type TransportConnectionState } from '../client'
 import { invokeAttachedNativeSetup } from '../native-setup-attachment'
+import { RendererTransportHost } from '../../main/renderer-transport/host'
 import { RoutedClient } from '../routed-client'
 
 const setupChannel = RPC_CHANNELS.nativeAgent.SETUP
@@ -99,6 +100,14 @@ test('desktop routing never forwards stale native setup or save to a replacement
   const remote = await startServer('workspace')
   const localClient = new WsRpcClient(local.url, { workspaceId: 'local' })
   const routed = new RoutedClient(localClient, localClient)
+  const host = new RendererTransportHost({
+    webContents: { id: 1, isDestroyed: () => false, send() {}, on() {}, once() {}, removeListener() {} },
+    handle: { client: routed, isClientOnly: false, onAvailabilityMayChange: () => () => {}, destroy: () => routed.destroy() },
+    openExternal: async () => {},
+    vcredist: () => ({ missing: false }),
+    log: { info() {}, warn() {}, error() {} },
+  })
+  const staleReply = { ok: false, error: stale }
   const received: unknown[] = []
   for (const [name, endpoint] of [['local', local], ['remote', remote]] as const) {
     endpoint.server.handle(setupChannel, (ctx, ...args) => { received.push([name, ctx.workspaceId, ...args]) })
@@ -118,25 +127,27 @@ test('desktop routing never forwards stale native setup or save to a replacement
     await routed.invoke(switchChannel, 'mirror')
     const mirror = await waitAttachment(routed, initial.attachment)
     expect(mirror.workspace).toBe('mirror')
-    await expect(invokeAttachedNativeSetup(routed, setupChannel, ['muse', 'poll', initial.attachment])).rejects.toMatchObject(stale)
-    await expect(invokeAttachedNativeSetup(routed, setupChannel, ['muse', 'cancel', initial.attachment])).rejects.toMatchObject(stale)
-    await expect(invokeAttachedNativeSetup(routed, saveChannel, [connection, initial.attachment])).rejects.toMatchObject(stale)
-    await invokeAttachedNativeSetup(routed, setupChannel, ['muse', 'status', mirror.attachment])
-    await invokeAttachedNativeSetup(routed, saveChannel, [connection, mirror.attachment])
+    await expect(host.invoke(setupChannel, ['muse', 'poll', initial.attachment])).resolves.toMatchObject(staleReply)
+    await expect(host.invoke(setupChannel, ['muse', 'cancel', initial.attachment])).resolves.toMatchObject(staleReply)
+    await expect(host.invoke(saveChannel, [connection, initial.attachment])).resolves.toMatchObject(staleReply)
+    await expect(host.invoke(setupChannel, ['muse', 'status'])).resolves.toMatchObject(staleReply)
+    await expect(host.invoke(saveChannel, [connection])).resolves.toMatchObject(staleReply)
+    await host.invoke(setupChannel, ['muse', 'status', mirror.attachment])
+    await host.invoke(saveChannel, [connection, mirror.attachment])
 
     await routed.invoke(switchChannel, 'local')
     const localAgain = await waitAttachment(routed, mirror.attachment)
     expect(localAgain.attachment).not.toBe(initial.attachment)
-    await expect(invokeAttachedNativeSetup(routed, setupChannel, ['muse', 'cancel', mirror.attachment])).rejects.toMatchObject(stale)
-    await expect(invokeAttachedNativeSetup(routed, setupChannel, ['muse', 'poll', initial.attachment])).rejects.toMatchObject(stale)
-    await invokeAttachedNativeSetup(routed, setupChannel, ['muse', 'status', localAgain.attachment])
+    await expect(host.invoke(setupChannel, ['muse', 'cancel', mirror.attachment])).resolves.toMatchObject(staleReply)
+    await expect(host.invoke(setupChannel, ['muse', 'poll', initial.attachment])).resolves.toMatchObject(staleReply)
+    await host.invoke(setupChannel, ['muse', 'status', localAgain.attachment])
     expect(received).toEqual([
       ['remote', 'server-workspace', 'muse', 'status'],
       ['remote', 'server-workspace', connection],
       ['local', 'local', 'muse', 'status'],
     ])
   } finally {
-    routed.destroy()
+    await host.dispose()
     await Promise.all([local.server.close(), remote.server.close()])
   }
 })
