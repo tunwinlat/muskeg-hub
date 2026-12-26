@@ -411,6 +411,7 @@ jobs:
         run: bash apps/electron/scripts/macos-distribution.sh sign "$ARCH"
 
       - name: Check packaged Mac resources and feed
+        id: check_mac_package
         run: |
           set -euo pipefail
           app="apps/electron/release/$UNPACKED/Muskeg Hub.app"
@@ -464,6 +465,18 @@ jobs:
             ${{ runner.temp }}/mac-remote-result.json
           if-no-files-found: warn
           retention-days: 14
+
+      - name: Retain scanned Mac artifacts after a dry-run smoke failure
+        if: ${{ failure() && github.event_name == 'workflow_dispatch' && steps.check_mac_package.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: diagnostic-macos-${{ matrix.arch }}
+          path: |
+            apps/electron/release/Muskeg-Hub-${{ matrix.arch }}.dmg
+            apps/electron/release/Muskeg-Hub-${{ matrix.arch }}.zip
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
 
       - name: Require both Mac distribution files
         run: |
