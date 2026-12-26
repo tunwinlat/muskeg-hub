@@ -60,6 +60,7 @@ import { OnboardingWizard, type ApiSetupMethod } from '@/components/onboarding'
 import { RenameDialog } from '@/components/ui/rename-dialog'
 import { MediaModelsDialog } from '@/components/settings/MediaModelsDialog'
 import { NativeAgentSetupDialog, nativeAgentNames } from '@/components/settings/NativeAgentSetupDialog'
+import { secureNativeAuthorizationTransport } from "@craft-agent/shared/protocol"
 import { nativeSetupAttachment, nativeSetupTargetMatches } from '@/components/settings/native-setup-target'
 import type { NativeProvider } from '@craft-agent/shared/agent/native'
 import { useAppShellContext, WORKSPACE_SETTINGS_CHANGED_EVENT } from '@/context/AppShellContext'
@@ -2173,6 +2174,7 @@ export default function AiSettingsPage() {
           attachment={nativeSetupTarget.attachment}
           host={transport.mode === 'remote' ? new URL(transport.url).host : t('nativeAgent.thisComputer')}
           remote={transport.mode === 'remote'}
+          secureTransport={secureNativeAuthorizationTransport(transport.url)}
           connection={nativeSetupTarget.connection}
           close={() => setNativeSetupTarget(undefined)}
           onSaved={() => { refreshLlmConnections?.() }}

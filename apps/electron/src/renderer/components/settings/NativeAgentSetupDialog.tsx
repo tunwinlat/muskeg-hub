@@ -8,6 +8,7 @@ import { useRegisterModal } from '@/context/ModalContext'
 import { connectionSavePayload } from '@/lib/connection-save'
 import { isStaleNativeSetup } from './native-setup-target'
 import { mergeSetupReply, runtimeView, type SetupAction } from './native-runtime-view'
+import { googleAuthorizationChallenge, googleRemoteLoginAvailable } from './native-google-auth'
 
 export const nativeAgentNames: Record<NativeProvider, string> = {
   antigravity: 'Google Antigravity',
@@ -27,17 +28,23 @@ function verificationUrl(value?: string): string | undefined {
   } catch { /* A malformed challenge cannot be opened. */ }
 }
 
-export function NativeAgentSetupDialog({ provider, attachment, host, remote, connection, close, onSaved }: {
+export function NativeAgentSetupDialog({ provider, attachment, host, remote, secureTransport, connection, close, onSaved }: {
   provider: NativeProvider
   attachment: string
   host: string
   remote: boolean
+  secureTransport: boolean
   connection?: LlmConnectionWithStatus
   close: () => void
   onSaved: () => void
 }) {
   const { t } = useTranslation()
   const [status, setStatus] = useState<NativeStatus>()
+  const codeRef = useRef<HTMLInputElement>(null)
+  const submitting = useRef(false)
+  const [hasCode, setHasCode] = useState(false)
+  const [codeError, setCodeError] = useState(false)
+  const clearCode = () => { if (codeRef.current) codeRef.current.value = ""; setHasCode(false) }
   const [busy, setBusy] = useState(false)
   const [saveError, setSaveError] = useState(false)
   const [model, setModel] = useState(connection?.defaultModel ?? '')
@@ -45,15 +52,18 @@ export function NativeAgentSetupDialog({ provider, attachment, host, remote, con
   closeRef.current = close
   const requestId = useRef(0)
   const terminalSeen = useRef<string>()
-  const request = useCallback(async (action: SetupAction) => {
+  const request = useCallback(async (action: SetupAction | "submitLoginCode", value?: string) => {
     const id = ++requestId.current
     if (action === 'install' || action === 'update') terminalSeen.current = undefined
     const polling = action === 'poll' || action === 'operationStatus'
     if (!polling) setBusy(true)
     try {
-      const result = await window.electronAPI.setupNativeAgent(provider, action, attachment)
+      const result = action === "submitLoginCode"
+        ? await window.electronAPI.setupNativeAgent(provider, action, attachment, value ?? '')
+        : await window.electronAPI.setupNativeAgent(provider, action, attachment)
+      if (action === "submitLoginCode" && id === requestId.current) setCodeError(result.awaitingCode === true)
       if (id !== requestId.current) return
-      setStatus(previous => mergeSetupReply(previous, result, action))
+      setStatus(previous => mergeSetupReply(previous, result, action === "submitLoginCode" ? "poll" : action))
       setModel(current => result.models?.some(item => item.id === current)
         ? current
         : result.models?.[0]?.id ?? current)
@@ -61,6 +71,7 @@ export function NativeAgentSetupDialog({ provider, attachment, host, remote, con
       if (id === requestId.current && isStaleNativeSetup(error)) { requestId.current++; closeRef.current(); return }
       if (id === requestId.current) setStatus(previous => ({ state: 'error', runtime: previous?.runtime }))
     } finally {
+      if (action === "submitLoginCode") submitting.current = false
       if (id === requestId.current) setBusy(false)
     }
   }, [provider, attachment])
@@ -96,6 +107,7 @@ export function NativeAgentSetupDialog({ provider, attachment, host, remote, con
 
   const dismiss = () => {
     // The workspace route may have switched before React unmounts this dialog.
+    clearCode()
     requestId.current++
     close()
   }
@@ -129,8 +141,19 @@ export function NativeAgentSetupDialog({ provider, attachment, host, remote, con
   }
 
   const challenge = provider === 'muse' && status?.state === 'pending' && verificationUrl(status.url)
+  const googleChallenge = googleAuthorizationChallenge(provider, remote, secureTransport, status)
+  useLayoutEffect(() => { clearCode(); setCodeError(false); return () => { if (codeRef.current) codeRef.current.value = "" } }, [googleChallenge, attachment])
+  const submitCode = () => {
+    if (submitting.current || busy || !googleChallenge || !codeRef.current) return
+    const value = codeRef.current.value.trim()
+    if (!value) return
+    submitting.current = true
+    clearCode()
+    setCodeError(false)
+    void request("submitLoginCode", value)
+  }
   const needsLogin = status?.state === 'signed-out' || status?.state === 'expired'
-  const terminalLogin = needsLogin && (status?.terminalLogin || (remote && provider === 'antigravity'))
+  const terminalLogin = needsLogin && (remote && provider === 'antigravity' ? !googleRemoteLoginAvailable(provider, remote, secureTransport, status) : status?.terminalLogin)
   const canLogin = needsLogin && !terminalLogin && !runtime.active && status?.runtime?.blockedReason !== 'host-policy'
   return (
     <Dialog open onOpenChange={open => { if (!open) dismiss() }}>
@@ -176,6 +199,14 @@ export function NativeAgentSetupDialog({ provider, attachment, host, remote, con
             {status.code && <code className="select-all text-sm">{status.code}</code>}
           </div>
         )}
+        {googleChallenge && (
+          <div className="grid gap-2">
+            <Button asChild variant="secondary"><a href={googleChallenge} target="_blank" rel="noreferrer">{t("nativeAgent.openVerification")}</a></Button>
+            <label className="grid gap-1 text-sm">{t("nativeAgent.authorizationCode")}<input ref={codeRef} autoComplete="off" spellCheck={false} maxLength={8192} className="rounded-md border bg-background p-2" onChange={event => setHasCode(!!event.currentTarget.value.trim())} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); submitCode() } }} /></label>
+            {codeError && <p role="alert" className="text-sm text-destructive">{t("nativeAgent.authorizationCodeInvalid")}</p>}
+            <Button disabled={busy || !hasCode} onClick={submitCode}>{t("nativeAgent.submitAuthorizationCode")}</Button>
+          </div>
+        )}
         {status?.state === 'connected' && (status.models?.length ? (
           <label className="grid gap-1 text-sm">
             {t('settings.ai.model')}
@@ -193,7 +224,7 @@ export function NativeAgentSetupDialog({ provider, attachment, host, remote, con
             <Button disabled={busy || status?.state === 'pending'} onClick={() => { void request(runtime.action!) }}>{t(`nativeAgent.runtime.${runtime.action}`)}</Button>
           )}
           {status?.state === 'pending' && !runtime.active ? (
-            <Button variant="secondary" disabled={busy} onClick={() => { void request('cancel') }}>{t('common.cancel')}</Button>
+            <Button variant="secondary" disabled={busy} onClick={() => { clearCode(); setCodeError(false); void request('cancel') }}>{t('common.cancel')}</Button>
           ) : (
             <Button variant="secondary" disabled={busy || runtime.active} onClick={() => { void request('status') }}>{t('nativeAgent.checkAgain')}</Button>
           )}
