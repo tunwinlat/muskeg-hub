@@ -15,6 +15,10 @@ mkdir -p "$evidence"
 evidence=$(cd "$evidence" && pwd -P)
 mount="$evidence/mount"
 mkdir "$mount" "$evidence/home" "$evidence/profile" "$evidence/temp" "$evidence/install"
+mkdir "$evidence/home/.ssh"
+printf 'synthetic file smoke marker\n' > "$evidence/home/smoke-readable.txt"
+printf 'synthetic protected marker\n' > "$evidence/home/.ssh/config"
+ln -s "$evidence/home/.ssh/config" "$evidence/home/smoke-protected-link"
 attached=0
 pid=''
 cleanup() {
@@ -55,6 +59,7 @@ launch() {
 }
 launch first
 "$node_path" "$helper" "$port" version | tee "$evidence/version.log"
+"$node_path" "$(dirname "$0")/mac-file-smoke.mjs" "$port" "$evidence/home" | tee "$evidence/file-smoke.log"
 "$node_path" "$helper" "$port" codex-runtime ready | tee "$evidence/codex.log"
 "$node_path" "$helper" "$port" seed "$evidence/seed.json" "$evidence/home" | tee "$evidence/seed.log"
 "$node_path" "$(dirname "$0")/mac-workspace-smoke.mjs" "$port" create "$evidence/seed.json" | tee "$evidence/workspace-create.log"
