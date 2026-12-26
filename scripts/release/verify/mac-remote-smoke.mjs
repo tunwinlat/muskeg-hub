@@ -115,7 +115,16 @@ async function fill(selector, value) {
 async function route(label, marker, open = true) {
   check(`${label}: connected remote transport`, await waitFor(() => page(async () => { const s = await window.electronAPI.getTransportConnectionState(); return s.mode === 'remote' && s.status === 'connected' })))
   check(`${label}: remote session listed`, await waitFor(() => page(() => document.body.innerText.includes('Remote Route Witness'))))
-  if (open) check(`${label}: session opened`, await waitFor(() => page(id => { const row = document.getElementById('item-' + id); if (!row) return false; row.click(); return true }, sessionId)))
+  if (open) {
+    check(`${label}: session opened`, await waitFor(() => page(id => {
+      const row = document.getElementById('item-' + id)
+      const title = row?.querySelector('[data-slot="entity-row-title"]')
+      if (!title) return false
+      // SessionItem activates on mousedown, not click. This is synthetic DOM input.
+      title.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, buttons: 1 }))
+      return true
+    }, sessionId)))
+  }
   check(`${label}: remote transcript through renderer IPC`, await waitFor(() => page(async (id, text) => (await window.electronAPI.getSessionMessages(id))?.messages?.some(m => m.content === text), sessionId, marker)))
   check(`${label}: transcript visible`, await waitFor(() => page(text => document.body.innerText.includes(text), marker)))
 }
@@ -131,7 +140,11 @@ try {
     cdp?.close(); cdp = await connectCdp(cdpPort)
     return page(() => typeof window.electronAPI?.getWorkspaces === 'function')
   }, 120000))
-  if (await page(() => document.body.innerText.includes('Setup later'))) await button('Setup later')
+  check('workspace switcher or onboarding visible', await waitFor(() => page(() =>
+    !!document.querySelector('[aria-label="Select Workspace"]') || document.body?.innerText.includes('Setup later')), 90000))
+  if (await page(() => document.body.innerText.includes('Setup later'))) {
+    check('defer onboarding', await button('Setup later'))
+  }
   check('workspace switcher opened', await waitFor(() => page(() => { const el = document.querySelector('[aria-label="Select Workspace"]'); if (!el) return false; el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return true })))
   check('Add Workspace selected', await waitFor(() => page(() => { const el = [...document.querySelectorAll('[role=menuitem]')].find(e => e.innerText.includes('Add Workspace')); if (!el) return false; el.click(); return true })))
   check('remote connection selected', await waitFor(() => page(() => { const el = [...document.querySelectorAll('button')].find(e => e.innerText.startsWith('Connect to remote server')); if (!el) return false; el.click(); return true })))
