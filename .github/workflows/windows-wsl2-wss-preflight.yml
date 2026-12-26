@@ -1,4 +1,4 @@
-name: Windows WSL2 WSS preflight
+name: Installed Windows to Linux WSL2 WSS QA
 
 on:
   push:
@@ -6,16 +6,19 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   preflight:
     runs-on: windows-2025
-    timeout-minutes: 15
+    timeout-minutes: 45
     defaults:
       run:
         shell: pwsh
     env:
       DISTRO: Ubuntu-24.04
+      QA_PRODUCT_SHA: a8086c37db0038f14ae87e53e4aed5ed20ca64a9
+      QA_ARTIFACT_SHA256: d12bc089780c2203be2d3b66b13e461be70d553778435915f91bfddb575d0539
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -77,6 +80,102 @@ jobs:
             if (!$server.HasExited) { Stop-Process -Id $server.Id }
           }
 
+      - name: Fetch and install qualified exact Windows artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $package = "$env:RUNNER_TEMP/qualified-package"
+          gh run download 52025569500 --repo $env:GITHUB_REPOSITORY --name native-provider-integrated-windows-x64-unsigned --dir $package
+          $receipt = Get-Content "$package/provenance.json" -Raw | ConvertFrom-Json
+          $installer = "$package/Muskeg-Hub-x64.exe"
+          if ($receipt.productCommit -cne $env:QA_PRODUCT_SHA -or
+              $receipt.harnessCommit -cne 'e4ac66ce38f1f5ec24bd3843aeef113e2c0181bf' -or
+              (Get-FileHash $installer -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:QA_ARTIFACT_SHA256 -or
+              (Get-AuthenticodeSignature $installer).Status -ne 'NotSigned') { throw 'Qualified installer identity mismatch.' }
+          $installDir = Join-Path $env:RUNNER_TEMP 'Installed Muskeg Hub'
+          $setup = Start-Process -FilePath $installer -ArgumentList "/S /D=$installDir" -PassThru
+          if (!$setup.WaitForExit(300000)) { $setup.Kill($true); throw 'NSIS installation timed out.' }
+          if ($setup.ExitCode -ne 0) { throw 'NSIS installation failed.' }
+          $app = Join-Path $installDir 'Muskeg Hub.exe'
+          $main = Join-Path $installDir 'resources/app/dist/main.cjs'
+          if ((Get-FileHash $app -Algorithm SHA256).Hash.ToLowerInvariant() -cne $receipt.installedExeSha256 -or
+              (Get-FileHash $main -Algorithm SHA256).Hash.ToLowerInvariant() -cne $receipt.installedMainSha256) {
+            throw 'Installed files differ from qualified artifact.'
+          }
+          Copy-Item "$package/provenance.json" "$env:WSL_EVIDENCE/windows-provenance.json"
+          "QA_APP_EXE=$app" >> $env:GITHUB_ENV
+
+      - name: Checkout exact Linux product
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.QA_PRODUCT_SHA }}
+          path: product-source
+          persist-credentials: false
+
+      - name: Stage Linux product and exact QA fixture
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git -C product-source rev-parse HEAD) -cne $env:QA_PRODUCT_SHA) { throw 'Linux product pin mismatch.' }
+          foreach ($entry in @{
+            'server.test.ts' = '9e282e2d01dc9982816b88dddca36636e98eca3d'
+            'driver.mjs' = '7daab686ec1cf6349667bf56eaa926e87b6e81e0'
+          }.GetEnumerator()) {
+            if ((git hash-object "scripts/qa/windows-linux-handoff/$($entry.Key)") -cne $entry.Value) { throw 'QA fixture blob mismatch.' }
+          }
+          $archive = "$env:RUNNER_TEMP/product.tar"
+          git -C product-source archive --format=tar --output=$archive HEAD
+          $bun = (npm pack '@oven/bun-linux-x64@1.3.10' --silent --pack-destination $env:RUNNER_TEMP | Select-Object -Last 1)
+          if ($bun -cne 'oven-bun-linux-x64-1.3.10.tgz') { throw 'Unexpected Bun package filename.' }
+          function Guest-Path([string]$file) {
+            (wsl.exe -d $env:DISTRO -u root -- wslpath -a $file | Out-String).Trim()
+          }
+          (Get-Content -Raw scripts/qa/windows-linux-handoff/guest.sh).Replace("`r", '') |
+            wsl.exe -d $env:DISTRO -u root -- tee /tmp/muskeg-handoff-guest.sh | Out-Null
+          wsl.exe -d $env:DISTRO -u root -- bash /tmp/muskeg-handoff-guest.sh prepare (Guest-Path $archive) (Guest-Path "$env:RUNNER_TEMP/$bun") (Guest-Path (Resolve-Path scripts/qa/windows-linux-handoff/server.test.ts).Path)
+          [ordered]@{
+            linuxProduct = $env:QA_PRODUCT_SHA
+            serverFixtureCommit = '4a6a96368eee93dab02c6cb63a34d30ea9835795'
+            driverCommit = 'cfa1132895734153ffe9c4e432600ace536826a8'
+            bunVersion = '1.3.10'
+            bunArchiveSha256 = (Get-FileHash "$env:RUNNER_TEMP/$bun" -Algorithm SHA256).Hash.ToLowerInvariant()
+          } | ConvertTo-Json | Set-Content "$env:WSL_EVIDENCE/linux-provenance.json"
+
+      - name: Run installed Electron to verified Linux WSS
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $guestRoot = '/tmp/muskeg-product-handoff'
+          $port = (wsl.exe -d $env:DISTRO -u root -- cat "$guestRoot/port" | Out-String).Trim()
+          if ($port -notmatch '^[0-9]{1,5}$') { throw 'Missing Linux server port.' }
+          $env:QA_TOKEN_FILE = "$env:RUNNER_TEMP/handoff-fixture-token"
+          wsl.exe -d $env:DISTRO -u root -- cat "$guestRoot/token" | Set-Content -Encoding ascii $env:QA_TOKEN_FILE
+          $env:QA_CA_FILE = "$env:RUNNER_TEMP/wsl-preflight-ca.pem"
+          $env:NODE_EXTRA_CA_CERTS = $env:QA_CA_FILE
+          $env:QA_WSS_URL = "wss://127.0.0.1:$port/"
+          $env:QA_SYNTHETIC_SERVER = 'yes'
+          $env:QA_EVIDENCE_FILE = "$env:WSL_EVIDENCE/installed-handoff.json"
+          $server = Start-Process wsl.exe -ArgumentList "-d $env:DISTRO -u root -- bash /tmp/muskeg-handoff-guest.sh serve" -PassThru -NoNewWindow
+          try {
+            node --input-type=module -e 'for (let i=0; i<45; i++) { const ws=new WebSocket(process.env.QA_WSS_URL); const ready=await new Promise(resolve=>{ const timeout=setTimeout(()=>resolve(false),1000); ws.onopen=()=>{clearTimeout(timeout);ws.close();resolve(true)}; ws.onerror=()=>{clearTimeout(timeout);resolve(false)} }); if (ready) process.exit(0); ws.close(); await new Promise(resolve=>setTimeout(resolve,500)) }; process.exit(1)'
+            node scripts/qa/windows-linux-handoff/driver.mjs
+          } finally {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $events = wsl.exe -d $env:DISTRO -u root -- cat "$guestRoot/events.jsonl" 2>$null
+            $records = @($events | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json })
+            $submits = @($records | Where-Object action -CEQ 'submitLoginCode')
+            $matched = @($submits | Where-Object workspaceMatches -EQ $true)
+            $driver = if (Test-Path $env:QA_EVIDENCE_FILE) { Get-Content $env:QA_EVIDENCE_FILE -Raw | ConvertFrom-Json }
+            $staleRejected = @($driver.checks | Where-Object { $_.name -ceq 'stale submission rejected with code' -and $_.pass }).Count -eq 1
+            [ordered]@{ matchingSubmissions = $matched.Count; totalSubmissions = $submits.Count; staleRejectedAtClient = $staleRejected; totalFixtureActions = $records.Count } |
+              ConvertTo-Json | Set-Content "$env:WSL_EVIDENCE/handoff-admission.json"
+            wsl.exe -d $env:DISTRO -u root -- touch "$guestRoot/events.jsonl.stop"
+            if (!$server.WaitForExit(15000)) { $server.Kill() }
+            if ($submits.Count -ne 1 -or $matched.Count -ne 1 -or !$staleRejected) { throw 'Expected one matching submission and stale refusal before server admission.' }
+          }
+
       - name: Tear down disposable guest
         if: always()
         run: |
@@ -88,7 +187,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: windows-wsl2-wss-preflight
+          name: windows-wsl2-wss-handoff-evidence
           path: ${{ runner.temp }}/wsl-preflight/
           if-no-files-found: warn
           retention-days: 7
