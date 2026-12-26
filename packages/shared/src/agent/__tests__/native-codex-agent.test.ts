@@ -112,6 +112,10 @@ createInterface({ input: process.stdin }).on('line', line => {
     send({ method: 'item/completed', params: { threadId: THREAD, turnId: TURN, item: { type: 'agentMessage', id: 'steer-result', phase: 'final_answer', text: 'steer consumed' } } });
     return setTimeout(() => process.exit(1), 20);
   }
+  if (method === 'turn/steer' && msg.params.input[0].text.startsWith('BUFFERED:')) {
+    const message = msg.params.input[0].text.slice('BUFFERED:'.length);
+    return send({ id, error: { code: -32600, message } });
+  }
   // 'unique-threads': every thread/start gets its own id (concurrent completions on one process).
   if (method === 'thread/start' && flag('unique-threads')) return send({ id, result: { thread: { id: 'thread-' + (++threadSeq) }, ...profile } });
   if (method === 'thread/start' || method === 'thread/resume') return send({ id, result: { thread: { id: THREAD }, ...profile } });
@@ -1988,6 +1992,29 @@ test('Stop transfers an unacknowledged explicit steer without permitting replay'
     expect((await run).filter(event => event.type === 'steer_undelivered')).toEqual([]);
     expect(agent.takePendingSteers()).toEqual([]);
   } finally {
+    agent.destroy();
+  }
+});
+
+test.each([
+  ['expected active turn id `old` but found `new`', false],
+  ['unexpected error: no active turn information', true],
+] as const)('Stop preserves a buffered explicit steer result (%s)', async (refusal, uncertain) => {
+  const agent = agentFor();
+  agent.setPermissionMode('allow-all');
+  const iterator = agent.chat('WAIT_FOR_STEER');
+  try {
+    const next = iterator.next();
+    await waitFor(() => agent.canSteerNow());
+    const message = `BUFFERED:${refusal}`;
+    expect(agent.redirect(message, { messageId: 'm1', explicitSteer: true })).toBe(true);
+    // Pause between the provider result and the session host consuming it.
+    expect((await next).value).toMatchObject({ type: 'steer_undelivered', messageId: 'm1' });
+    expect(agent.takePendingSteers()).toEqual([{ message, messageId: 'm1', ...(uncertain && { deliveryUncertain: true }) }]);
+    agent.forceAbort();
+    expect(agent.takePendingSteers()).toEqual([]);
+  } finally {
+    await iterator.return(undefined);
     agent.destroy();
   }
 });

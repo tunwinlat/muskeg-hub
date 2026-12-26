@@ -393,6 +393,22 @@ describe('mid-stream queue runtime invariants', () => {
     managed.isProcessing = false // Disarm the production Stop backstop timer.
   })
 
+  it('hard Stop preserves the warning for an uncertain steer and ignores its buffered event', async () => {
+    const managed = buildSession('stop-uncertain-send')
+    managed.isProcessing = true
+    managed.messages = [{ id: 'a', role: 'user', content: 'maybe delivered', timestamp: 1 }]
+    const payload = { message: 'maybe delivered', messageId: 'a', deliveryUncertain: true as const }
+    managed.acceptedSteers = new Map([['a', payload]])
+    managed.agent = { takePendingSteers: () => [payload], forceAbort() {} } as any
+    ;(sm as any).persistSession = () => {}
+    await sm.cancelProcessing(managed.id)
+    await (sm as any).processEvent(managed, { type: 'steer_undelivered', ...payload })
+    expect(managed.messages.find(message => message.id === 'a')?.content).toBe('maybe delivered')
+    expect(managed.messages.filter(message => message.content.startsWith('Could not confirm'))).toHaveLength(1)
+    expect(managed.messageQueue).toEqual([])
+    managed.isProcessing = false
+  })
+
   it('re-stamps replay after the prior final response and emits that timestamp', async () => {
     const sessionId = 'queue-ordering'
     const managed = buildSession(sessionId)

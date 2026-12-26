@@ -159,6 +159,8 @@ interface ActiveTurn {
 
 interface SteerInFlight extends PendingSteer {
   explicitSteer?: true;
+  /** Retained until handoff even if the stream has not consumed the event yet. */
+  outcome?: PendingSteer;
   /** Codex answered the turn/steer request. */
   answered: boolean;
   /** Reported to the session as steer_undelivered (the turn was force-ended first). */
@@ -1372,7 +1374,13 @@ export class NativeCodexAgent extends BaseAgent {
     });
 
     try {
-      yield* active.events.drain();
+      for await (const event of active.events.drain()) {
+        yield event;
+        if (event.type === 'steer_undelivered' && event.messageId) {
+          const steer = active.steers?.find(item => item.messageId === event.messageId);
+          if (steer) steer.outcome = undefined;
+        }
+      }
     } finally {
       if (!active.settled) {
         active.stopped = true;
@@ -1760,7 +1768,7 @@ export class NativeCodexAgent extends BaseAgent {
     for (const steer of active.steers ?? []) {
       if (steer.answered || steer.reported || steer.transferred) continue;
       steer.reported = true;
-      active.events.enqueue({ type: 'steer_undelivered', ...this.pendingSteer(steer, !!steer.explicitSteer) });
+      this.publishSteerOutcome(active, steer, !!steer.explicitSteer);
     }
     const usage = active.mapper.usage;
     active.events.enqueue({ type: 'complete', ...(usage && { usage }) });
@@ -1840,16 +1848,15 @@ export class NativeCodexAgent extends BaseAgent {
   }
 
   /**
-   * Steers the session must replay: ones Codex refused after their turn ended, plus ones it has not
-   * answered yet (the session calls this synchronously when it stops, hands off, or disposes the
-   * turn). Each is handed over once; a later answer for it is ignored.
+   * Transfer steer outcomes synchronously when the session stops, hands off or
+   * disposes the turn. Explicit steers without a reply carry an uncertainty marker.
    */
   takePendingSteers(): PendingSteer[] {
     const taken = this.undeliveredSteers.splice(0);
     for (const steer of this.steerTurn?.steers ?? []) {
-      if (steer.answered || steer.transferred) continue;
+      if (steer.transferred || (steer.answered && !steer.outcome)) continue;
       steer.transferred = true;
-      taken.push(this.pendingSteer(steer, !!steer.explicitSteer));
+      taken.push(steer.outcome ?? this.pendingSteer(steer, !!steer.explicitSteer));
     }
     return taken;
   }
@@ -1860,6 +1867,12 @@ export class NativeCodexAgent extends BaseAgent {
       ...(steer.messageId && { messageId: steer.messageId }),
       ...(uncertain && { deliveryUncertain: true }),
     };
+  }
+
+  private publishSteerOutcome(active: ActiveTurn, steer: SteerInFlight, uncertain: boolean): void {
+    const outcome = this.pendingSteer(steer, uncertain);
+    if (steer.explicitSteer) steer.outcome = outcome;
+    active.events.enqueue({ type: 'steer_undelivered', ...outcome });
   }
 
   readonly supportsExplicitSteer = true;
@@ -1902,13 +1915,17 @@ export class NativeCodexAgent extends BaseAgent {
       steer.reported = true;
       // A transport failure can arrive after Codex consumed the input. Only
       // a protocol refusal with known pre-dispatch semantics is safe to replay.
+      const refusal = error instanceof CodexRpcError ? error.serverMessage : undefined;
+      // These invalid-request messages come from Codex's NotSubmitted branch.
       const refused = error instanceof CodexRpcError && (
         error.code === -32601 || error.code === -32602 ||
-        (error.code === -32600 && /no active turn|expected turn id/i.test(error.serverMessage ?? ''))
+        (error.code === -32600 && (refusal === 'no active turn to steer' ||
+          refusal === 'cannot steer a review turn' || refusal === 'cannot steer a compact turn' ||
+          /^expected active turn id `[^`]+` but found `[^`]+`$/.test(refusal ?? '')))
       );
-      const pending = this.pendingSteer(steer, !!steer.explicitSteer && !refused);
-      if (!active.settled) active.events.enqueue({ type: 'steer_undelivered', ...pending });
-      else this.undeliveredSteers.push(pending);
+      const uncertain = !!steer.explicitSteer && !refused;
+      if (!active.settled) this.publishSteerOutcome(active, steer, uncertain);
+      else this.undeliveredSteers.push(this.pendingSteer(steer, uncertain));
     }).finally(() => {
       steer.answered = true;
       active.steersInFlight = (active.steersInFlight ?? 1) - 1;
