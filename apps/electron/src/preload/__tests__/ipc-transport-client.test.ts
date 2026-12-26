@@ -3,6 +3,7 @@ import { buildClientApi } from '../../transport/build-api'
 import { CHANNEL_MAP } from '../../transport/channel-map'
 import { RENDERER_RPC, type RendererTransportInit } from '../../shared/renderer-transport'
 import { IpcTransportClient, type IpcRendererLike, unwrapReply } from '../ipc-transport-client'
+import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 
 class FakeIpcRenderer implements IpcRendererLike {
   invokes: Array<{ channel: string; args: unknown[] }> = []
@@ -29,6 +30,19 @@ function setup(init: Partial<RendererTransportInit> = {}) {
 }
 
 describe('IpcTransportClient.invoke', () => {
+  it('preserves attachment refusals for every native setup operation', async () => {
+    const { ipc, client } = setup()
+    ipc.reply = () => ({ ok: false, error: { message: 'changed', code: 'STALE_WORKSPACE_ATTACHMENT' } })
+    for (const args of [
+      [RPC_CHANNELS.nativeAgent.SETUP, 'muse', 'status', 'old'],
+      [RPC_CHANNELS.nativeAgent.SETUP, 'muse', 'cancel', 'old'],
+      [RPC_CHANNELS.nativeAgent.SETUP, 'antigravity', 'submitLoginCode', 'old', 'fixture'],
+      [RPC_CHANNELS.llmConnections.SAVE, { providerType: 'muse' }, 'old'],
+    ]) {
+      const [channel, ...rest] = args
+      expect(await client.invoke(channel as string, ...rest).catch(e => e)).toEqual({ message: 'changed', code: 'STALE_WORKSPACE_ATTACHMENT' })
+    }
+  })
   it('sends host id, channel and args over one IPC channel, and unwraps the value', async () => {
     const { ipc, client } = setup()
     ipc.reply = () => ({ ok: true, value: { id: 1 } })

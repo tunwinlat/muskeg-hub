@@ -9,6 +9,7 @@
  */
 
 import type { TransportConnectionState } from '@craft-agent/server-core/transport'
+import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import {
   RENDERER_RPC,
   type RendererRpcReply,
@@ -74,7 +75,14 @@ export class IpcTransportClient {
   // ── RpcClient surface ────────────────────────────────────────────────
 
   async invoke(channel: string, ...args: any[]): Promise<any> {
-    return unwrapReply(await this.ipc.invoke(RENDERER_RPC.INVOKE, this.hostId, channel, args) as RendererRpcReply)
+    const reply = await this.ipc.invoke(RENDERER_RPC.INVOKE, this.hostId, channel, args) as RendererRpcReply
+    // Context bridge copies Error objects without their custom fields. A plain rejection
+    // keeps the attachment refusal code available to the settings renderer.
+    if ((channel === RPC_CHANNELS.nativeAgent.SETUP || channel === RPC_CHANNELS.llmConnections.SAVE)
+      && reply?.ok === false && reply.error.code === 'STALE_WORKSPACE_ATTACHMENT') {
+      throw { message: reply.error.message, code: reply.error.code }
+    }
+    return unwrapReply(reply)
   }
 
   /** Reference-counted: main subscribes on the first listener and unsubscribes after the last. */
