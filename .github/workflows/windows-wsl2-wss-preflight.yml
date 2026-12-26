@@ -74,7 +74,7 @@ jobs:
             wsl.exe -d $env:DISTRO -u root -- cat "$guest/ca.pem" | Set-Content -Encoding ascii $ca
             $env:WSL_FIXTURE_URL = "wss://127.0.0.1:$port/probe"
             $env:NODE_EXTRA_CA_CERTS = $ca
-            node -e 'const ws = new WebSocket(process.env.WSL_FIXTURE_URL); const deadline = setTimeout(() => process.exit(2), 10000); ws.addEventListener("error", () => process.exit(3)); ws.addEventListener("message", ({data}) => { if (data !== "disposable-linux-wsl2") process.exit(4); clearTimeout(deadline); console.log(JSON.stringify({tls: "verified", guest: data, client: process.platform})); });' |
+            node scripts/qa/wsl-wss-preflight.mjs |
               Tee-Object -FilePath "$env:WSL_EVIDENCE/wss.json"
           } finally {
             if (!$server.HasExited) { Stop-Process -Id $server.Id }
