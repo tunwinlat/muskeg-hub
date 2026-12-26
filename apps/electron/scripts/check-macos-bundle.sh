@@ -8,6 +8,7 @@ case "$arch" in
     x64) machine=x86_64; codex_machine=x86_64 ;;
     *) echo "Unknown Mac architecture: $arch" >&2; exit 2 ;;
 esac
+app=$(cd "$app" && pwd -P)
 resources="$app/Contents/Resources"
 codex="$resources/app/node_modules/@openai/codex-darwin-$arch/vendor/$codex_machine-apple-darwin"
 
@@ -51,6 +52,8 @@ done
 
 # Check every native payload, including helpers, addons and libraries. Record deployment
 # targets for release evidence without declaring an untested minimum macOS version.
+inspection_dir=$(mktemp -d "${TMPDIR:-/tmp}/muskeg-macho.XXXXXXXX")
+trap 'rm -rf -- "$inspection_dir"' EXIT
 while IFS= read -r -d "" binary; do
     description=$(file -b "$binary")
     [[ "$description" == Mach-O* ]] || continue
@@ -59,7 +62,10 @@ while IFS= read -r -d "" binary; do
         exit 1
     fi
     printf '%s [%s]\n' "${binary#"$app/"}" "$(lipo -archs "$binary")"
-    otool -arch "$machine" -l "$binary" | awk \
+    # otool-classic interprets a trailing "(Renderer)" as an archive member.
+    # Use a relative alias so even a parent directory containing parentheses is safe.
+    ln -sf "$binary" "$inspection_dir/macho"
+    (cd "$inspection_dir" && otool -arch "$machine" -l ./macho) | awk \
         '/cmd LC_BUILD_VERSION/ { build=1 } build && /minos/ {print; build=0}
          /cmd LC_VERSION_MIN_MACOSX/ { legacy=1 } legacy && /version/ {print; legacy=0}'
 done < <(find "$app" -type f -print0)
