@@ -382,6 +382,15 @@ describe('allowlist of known-public third-party values', () => {
     }
   })
 
+  it('still scans Darwin Codex binaries for other Sentry DSNs', () => {
+    write('app/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex', FAKE['sentry-dsn'])
+    write('app/node_modules/@openai/codex-darwin-x64/vendor/x86_64-apple-darwin/bin/codex', FAKE['sentry-dsn'])
+    const result = scanPaths([root])
+    expect(result.filesScanned).toBe(2)
+    expect(result.allowed).toEqual([])
+    expect(result.findings).toHaveLength(4)
+  })
+
   // End to end with the real upstream file, when node_modules is installed. The value itself never
   // appears in this repo; only its hash does (ALLOWED_PUBLIC_VALUES).
   const piClientIdentity = resolve(import.meta.dir, '../../../node_modules/@earendil-works/pi-coding-agent/dist/core/client-identity.js')

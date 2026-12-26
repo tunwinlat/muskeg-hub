@@ -324,6 +324,31 @@ export const ALLOWED_PUBLIC_VALUES: readonly AllowedPublicValue[] = [
     sha256: '9df25f62892e8f20954dde6a93c523449d8cf927a36edea10526056fb9097a5f',
     package: '@openai/codex-win32-x64',
   },
+  // Both lockfile-verified Darwin Codex 0.177.1 tarballs embed the same public feedback DSN.
+  {
+    pathSuffix: 'app/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex',
+    pattern: 'sentry-dsn',
+    sha256: '75da7b84f76b59c8b7dc7d971310dadb7401960e69640320eaa89505d82f43db',
+    package: '@openai/codex-darwin-arm64',
+  },
+  {
+    pathSuffix: 'app/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex',
+    pattern: 'sentry-ingest-host',
+    sha256: '9df25f62892e8f20954dde6a93c523449d8cf927a36edea10526056fb9097a5f',
+    package: '@openai/codex-darwin-arm64',
+  },
+  {
+    pathSuffix: 'app/node_modules/@openai/codex-darwin-x64/vendor/x86_64-apple-darwin/bin/codex',
+    pattern: 'sentry-dsn',
+    sha256: '75da7b84f76b59c8b7dc7d971310dadb7401960e69640320eaa89505d82f43db',
+    package: '@openai/codex-darwin-x64',
+  },
+  {
+    pathSuffix: 'app/node_modules/@openai/codex-darwin-x64/vendor/x86_64-apple-darwin/bin/codex',
+    pattern: 'sentry-ingest-host',
+    sha256: '9df25f62892e8f20954dde6a93c523449d8cf927a36edea10526056fb9097a5f',
+    package: '@openai/codex-darwin-x64',
+  },
 ]
 
 export function pathHasSuffix(file: string, suffix: string): boolean {
