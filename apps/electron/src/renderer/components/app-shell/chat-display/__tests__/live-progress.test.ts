@@ -44,4 +44,19 @@ describe('live progress', () => {
     expect(isOlderProgressFragment(progressScope([user(), tool('executing')]), 10)).toBe(true)
     expect(deriveLiveProgress([user(), tool('error')], true).completed).toBe(1)
   })
+  test('uses chronological order for out-of-order inserts and latest running category', () => {
+    const messages = [tool('executing', { id: 'later', timestamp: 5, toolName: 'Bash' }), user(), tool('completed', { timestamp: 2 }), tool('executing', { id: 'earlier', timestamp: 4, toolName: 'Read' })]
+    expect(deriveLiveProgress(messages, true)).toEqual({ kind: 'tool', completed: 1, startTime: 1, toolCategory: 'command' })
+    expect(deriveLiveProgress([messages[0]!, user('new', { timestamp: 6 }), ...messages.slice(1)], true)).toEqual({ kind: 'waiting', completed: 0, startTime: 6 })
+  })
+  test('preserves source order for tied timestamps and ignores queued boundaries', () => {
+    const prompt = user('u', { timestamp: 3 })
+    const running = tool('executing', { timestamp: 3, toolName: 'Read' })
+    const final = assistant({ timestamp: 3 })
+    expect(deriveLiveProgress([prompt, running, final], true)).toEqual({ kind: 'waiting' })
+    expect(deriveLiveProgress([final, prompt, running], true)).toEqual({ kind: 'tool', completed: 0, startTime: 3, toolCategory: 'reading' })
+    expect(deriveLiveProgress([prompt, running, user('queued', { timestamp: 3, isQueued: true })], true).kind).toBe('tool')
+    expect(deriveLiveProgress([prompt, running, user('hidden', { timestamp: 3, hidden: true })], true)).toEqual({ kind: 'waiting' })
+    expect(progressScope([user('latest', { timestamp: 8 }), user('older', { timestamp: 4 }), final]).latestPrompt?.id).toBe('latest')
+  })
 })

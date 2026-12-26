@@ -367,8 +367,9 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   const scope = React.useMemo(() => session?.isProcessing ? progressScope(session.messages) : undefined, [session?.messages, session?.isProcessing])
   const idlePromptTime = React.useMemo(() => {
     if (session?.isProcessing) return undefined
-    return session?.messages.reduce<number | undefined>((latest, m) => m.role === 'user' && !m.hidden && !m.isPending && !m.isQueued ? Math.max(latest ?? -Infinity, m.timestamp) : latest, undefined)
-  }, [session?.messages, session?.isProcessing])
+    const latestUser = allTurns.findLast(turn => turn.type === 'user' && !turn.message.isPending && !turn.message.isQueued)
+    return latestUser?.timestamp
+  }, [allTurns, session?.isProcessing])
   const previousProgress = progressObservation.current
   const sameSession = previousProgress.sessionId === session?.id
   const olderFragment = !!scope && sameSession && isOlderProgressFragment(scope, previousProgress.promptTime)

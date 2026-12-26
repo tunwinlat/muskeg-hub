@@ -20,36 +20,55 @@ export function isOlderProgressFragment(scope: ReturnType<typeof progressScope>,
 
 /** A confirmed prompt is the only safe boundary for attributing transcript activity. */
 export function progressScope(messages: readonly Message[]) {
-  const sorted = [...messages].sort((a, b) => a.timestamp - b.timestamp)
-  let anchor: Message | undefined
   let latestPrompt: Message | undefined
-  let tail: Message[] = []
-  for (const message of sorted) {
-    if (message.role === 'user') {
-      if (message.isQueued) continue
-      anchor = !message.hidden && !message.isPending ? message : undefined
-      if (anchor) latestPrompt = anchor
-      tail = []
-    } else if (anchor) {
-      if (message.role === 'error' || message.role === 'info' || message.role === 'warning' || message.role === 'auth-request' || message.role === 'plan' || (message.role === 'assistant' && !message.isPending && !message.isIntermediate && !message.isStreaming)) {
-        anchor = undefined
-        tail = []
-      } else if (!message.hidden) tail.push(message)
+  let promptIndex = -1
+  let boundary: Message | undefined
+  let boundaryIndex = -1
+  const after = (message: Message, index: number, previous: Message | undefined, previousIndex: number) =>
+    !previous || message.timestamp > previous.timestamp || (message.timestamp === previous.timestamp && index > previousIndex)
+
+  for (let index = 0; index < messages.length; index++) {
+    const message = messages[index]!
+    if (message.role === 'user' && !message.isQueued && !message.hidden && !message.isPending && after(message, index, latestPrompt, promptIndex)) {
+      latestPrompt = message
+      promptIndex = index
+    }
+    const isBoundary = (message.role === 'user' && !message.isQueued)
+      || message.role === 'error' || message.role === 'info' || message.role === 'warning'
+      || message.role === 'auth-request' || message.role === 'plan'
+      || (message.role === 'assistant' && !message.isPending && !message.isIntermediate && !message.isStreaming)
+    if (isBoundary && after(message, index, boundary, boundaryIndex)) {
+      boundary = message
+      boundaryIndex = index
     }
   }
+  const anchor = boundary?.role === 'user' && !boundary.hidden && !boundary.isPending ? boundary : undefined
   const key = anchor ? `${anchor.id}:${anchor.timestamp}` : undefined
-  // Tool status is persisted and can survive an interruption; streaming is renderer-only.
-  const live = tail.some(m => m.role === 'assistant' && m.isStreaming)
-  return { anchor, tail, key, live, latestPrompt }
+  let live = false
+  let completed = 0
+  let running: Message | undefined
+  let runningIndex = -1
+  if (anchor) {
+    for (let index = 0; index < messages.length; index++) {
+      const message = messages[index]!
+      if (message.hidden || !after(message, index, boundary, boundaryIndex)) continue
+      // Tool status is persisted and can survive an interruption; streaming is renderer-only.
+      if (message.role === 'assistant' && message.isStreaming) live = true
+      if (message.role === 'tool') {
+        // Finished calls include failures; the UI does not claim that they succeeded.
+        if (message.toolStatus === 'completed' || message.toolStatus === 'error') completed++
+        if (message.toolStatus === 'executing' && after(message, index, running, runningIndex)) {
+          running = message
+          runningIndex = index
+        }
+      }
+    }
+  }
+  return { anchor, key, live, latestPrompt, completed, toolCategory: toolCategory(running?.toolName), running: !!running }
 }
 
 export function deriveLiveProgress(scope: ReturnType<typeof progressScope>, observed: boolean): LiveProgress {
-  const { anchor, tail, live } = scope
+  const { anchor, live, completed, running, toolCategory: category } = scope
   if (!anchor || (!observed && !live)) return { kind: 'waiting' }
-  // Finished calls include failures; the UI does not claim that they succeeded.
-  const completed = tail.filter(m => m.role === 'tool' && (m.toolStatus === 'completed' || m.toolStatus === 'error')).length
-  const streaming = tail.some(m => m.role === 'assistant' && m.isStreaming)
-  const running = tail.findLast(m => m.role === 'tool' && m.toolStatus === 'executing')
-  const category = toolCategory(running?.toolName)
-  return { kind: streaming ? 'streaming' : running ? 'tool' : 'waiting', completed, startTime: anchor.timestamp, ...(category && !streaming ? { toolCategory: category } : {}) }
+  return { kind: live ? 'streaming' : running ? 'tool' : 'waiting', completed, startTime: anchor.timestamp, ...(category && !live ? { toolCategory: category } : {}) }
 }
