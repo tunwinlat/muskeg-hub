@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next"
 import { motion } from "motion/react"
 import { Spinner } from "@craft-agent/ui"
 import { TWEEN } from "@craft-agent/ui/motion"
+import type { LiveProgress } from './live-progress'
 
 /**
  * Processing status messages - cycles through these randomly
@@ -76,6 +77,7 @@ interface ProcessingIndicatorProps {
   startTime?: number
   /** Override cycling messages with explicit status (e.g., "Compacting...") */
   statusMessage?: string
+  progress?: LiveProgress
 }
 
 /**
@@ -84,7 +86,7 @@ interface ProcessingIndicatorProps {
  * the elapsed time in tertiary tabular figures. A new label fades in (150ms) in place — no
  * crossfade that waits for the old one to leave.
  */
-export function ProcessingIndicator({ startTime, statusMessage }: ProcessingIndicatorProps) {
+export function ProcessingIndicator({ startTime, statusMessage, progress }: ProcessingIndicatorProps) {
   const { t } = useTranslation()
   const [elapsed, setElapsed] = React.useState(0)
   const [messageIndex, setMessageIndex] = React.useState(() =>
@@ -105,7 +107,7 @@ export function ProcessingIndicator({ startTime, statusMessage }: ProcessingIndi
 
   // Cycle through messages every 10 seconds (only when not showing status)
   React.useEffect(() => {
-    if (statusMessage) return  // Don't cycle when showing status
+    if (statusMessage || progress) return
     const interval = setInterval(() => {
       setMessageIndex(prev => {
         // Pick a random different message
@@ -117,31 +119,33 @@ export function ProcessingIndicator({ startTime, statusMessage }: ProcessingIndi
       })
     }, 10000)
     return () => clearInterval(interval)
-  }, [statusMessage])
+  }, [statusMessage, progress])
 
   // Use status message if provided, otherwise cycle through default messages
-  const displayMessage = statusMessage || t(PROCESSING_MESSAGE_KEYS[messageIndex])
+  const displayMessage = statusMessage || (progress ? t(`chat.liveProgress.${progress.kind}`) : t(PROCESSING_MESSAGE_KEYS[messageIndex]))
 
   return (
-    <div className="flex min-h-7 min-w-0 items-center gap-2 text-label text-secondary">
+    <div className="flex min-h-7 min-w-0 items-start gap-2 text-label text-secondary">
       {/* Spinner on the same column as the work log chevron and row icons */}
       <span className="flex size-4 shrink-0 items-center justify-center">
         <Spinner className="text-caption text-accent" />
       </span>
+      <span role="status" aria-live="polite" className="min-w-0 flex-1 break-words">
       <motion.span
         key={displayMessage}
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
         transition={TWEEN.fast}
-        className="min-w-0 truncate"
+        className="min-w-0"
       >
         {displayMessage}
+        {!statusMessage && progress?.toolLabel ? ` · ${progress.toolLabel}` : null}
+        {!statusMessage && progress?.completed ? ` · ${t('chat.liveProgress.completed', { count: progress.completed })}` : null}
       </motion.span>
-      {elapsed >= 1 && (
-        <span className="shrink-0 text-label-sm tabular-nums text-tertiary">
+      </span>
+        <span role="timer" className="shrink-0 text-label-sm tabular-nums text-tertiary" aria-label={t('chat.liveProgress.elapsed', { time: formatElapsed(elapsed) })}>
           {formatElapsed(elapsed)}
         </span>
-      )}
     </div>
   )
 }

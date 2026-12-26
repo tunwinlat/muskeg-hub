@@ -8,6 +8,8 @@ This file accumulates release notes for the next unreleased version. PRs that ad
 
 ## Improvements
 
+- **Live chat progress** — While a response is running, the chat shows available tool and response activity, finished tool-call counts, and elapsed time. When activity cannot be attributed safely, it shows a waiting state.
+
 ## Bug Fixes
 
 - **Chat sync** — Opening a running chat preserves its history alongside live updates. The Web UI also checks for missed prompts and replies when a tab resumes or a visible chat stays busy.

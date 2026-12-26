@@ -72,6 +72,7 @@ import { resolveBranchNewPanelOption, canBranchSession } from "./branching"
 import { projectsAtom } from "@/atoms/projects"
 import { MemoizedMessageBubble } from "./chat-display/MessageBubble"
 import { ProcessingIndicator } from "./chat-display/ProcessingIndicator"
+import { deriveLiveProgress, isOlderProgressFragment, progressScope } from "./chat-display/live-progress"
 import { ScrollOnMount } from "./chat-display/ScrollOnMount"
 import { TurnFrame } from "./chat-display/TurnFrame"
 import { canRetryError, isTeamReport } from "./chat-display/team-report"
@@ -362,6 +363,40 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   // One grouping pass per render, shared by search, pagination and rendering. Unchanged turns keep
   // their object identity across message updates, so memoized TurnCards skip re-rendering.
   const allTurns = useGroupedTurns(session?.id, session?.messages, session?.isProcessing)
+  const progressObservation = React.useRef<{ sessionId?: string; key?: string; promptTime?: number; trusted: boolean; processing: boolean; loaded: boolean }>({ trusted: false, processing: false, loaded: false })
+  const scope = React.useMemo(() => session?.isProcessing ? progressScope(session.messages) : undefined, [session?.messages, session?.isProcessing])
+  const idlePromptTime = React.useMemo(() => {
+    if (session?.isProcessing) return undefined
+    return session?.messages.reduce<number | undefined>((latest, m) => m.role === 'user' && !m.hidden && !m.isPending && !m.isQueued ? Math.max(latest ?? -Infinity, m.timestamp) : latest, undefined)
+  }, [session?.messages, session?.isProcessing])
+  const previousProgress = progressObservation.current
+  const sameSession = previousProgress.sessionId === session?.id
+  const olderFragment = !!scope && sameSession && isOlderProgressFragment(scope, previousProgress.promptTime)
+  const observedPrompt = sameSession
+    && previousProgress.loaded
+    && !messagesLoading
+    && !!scope?.anchor
+    && scope.key !== previousProgress.key
+    && scope.anchor.timestamp > (previousProgress.promptTime ?? -Infinity)
+  const sameTrustedTurn = sameSession
+    && previousProgress.processing
+    && previousProgress.key === scope?.key
+    && previousProgress.trusted
+  const trustedProgress = !olderFragment && !!scope?.key && (scope.live || observedPrompt || sameTrustedTurn)
+  React.useEffect(() => {
+    progressObservation.current = {
+      sessionId: session?.id,
+      key: scope?.key,
+      promptTime: Math.max(
+        sameSession ? previousProgress.promptTime ?? -Infinity : -Infinity,
+        scope?.latestPrompt?.timestamp ?? idlePromptTime ?? -Infinity,
+      ),
+      trusted: trustedProgress,
+      processing: !!session?.isProcessing,
+      loaded: !messagesLoading,
+    }
+  }, [session?.id, session?.isProcessing, scope, idlePromptTime, messagesLoading, trustedProgress])
+  const liveProgress = scope && !olderFragment ? deriveLiveProgress(scope, trustedProgress) : { kind: 'waiting' as const }
 
   // Panel focus state (for multi-panel auto-scroll behavior)
   const appShellContext = useAppShellContext()
@@ -1814,12 +1849,12 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                 </div>
                 {/* Processing Indicator (live line) - always visible while processing */}
                 {session.isProcessing && (() => {
-                  // Find the last user message timestamp for accurate elapsed time
-                  const lastUserMsg = [...session.messages].reverse().find(m => m.role === 'user')
                   return (
                     <ProcessingIndicator
-                      startTime={lastUserMsg?.timestamp}
+                      key={`${session.id}:${scope?.key ?? 'waiting'}`}
+                      startTime={liveProgress.startTime}
                       statusMessage={session.currentStatus?.message}
+                      progress={liveProgress}
                     />
                   )
                 })()}
