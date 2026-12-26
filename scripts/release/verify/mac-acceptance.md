@@ -10,7 +10,7 @@ only the explicitly named checks below; it is not full release acceptance. Never
 | Bundled Pi runtime streaming | The same command runs the shipped Pi subprocess and shipped Bun directly against a synthetic loopback endpoint | Harness provided; native execution required; this does not exercise the app session bridge |
 | Local file access and refusal | The same command reads an isolated synthetic file through renderer RPC, refuses a protected path and symlink, and verifies recovery | Harness provided; native execution required |
 | Remote workspace, wrong-token refusal and outage recovery | Native runner: `node scripts/release/verify/mac-remote-smoke.mjs <installed-app> <dependency-installed-product-root> <new-private-scratch> <result-json>`; real server, synthetic certificate and credentials; upload only result JSON | Harness provided; native execution required |
-| App chat streaming | Installed app and synthetic loopback provider; assert observable UI and persistence | Fixture and native execution required |
+| App chat streaming and persistence | The installed smoke sends a synthetic session through renderer RPC to a loopback Pi endpoint, asserts partial and final events and verifies the transcript after restart | Harness provided; native execution required; does not operate the visible composer or prove UI rendering |
 | Codex sandbox refusal | Installed app, synthetic file outside allowed scope; assert denial and no side effect | Fixture and native execution required |
 | Keychain and file permissions, shell, children and deep links | Disposable macOS account, isolated temporary keychain, native OS delivery and explicit refusal checks; verify cleanup | Native execution required |
 | Native binaries and minimum OS | Inspect every shipped Mach-O slice and LC_BUILD_VERSION, including nested dependencies, on both artifacts; run on oldest supported OS | Inventory and matching OS execution required; Electron floor alone is insufficient |
@@ -32,7 +32,9 @@ the real form and IPC but does not establish native keyboard or clipboard behavi
 
 ## Manual packaged-app chat check
 
-Until a renderer-to-provider fixture is automated, perform this separately on both native architectures:
+The automated fixture uses the renderer API and checks streamed events and persisted messages. To
+cover visible composer behavior and recovery after a provider outage, perform this separately on
+both native architectures:
 
 1. In a disposable signed-out Mac account, install the candidate DMG into an isolated directory and
    start it with an isolated config and Electron profile. Record the artifact digest and OS version.

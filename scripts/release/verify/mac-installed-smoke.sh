@@ -63,9 +63,11 @@ launch first
 "$node_path" "$helper" "$port" codex-runtime ready | tee "$evidence/codex.log"
 "$node_path" "$helper" "$port" seed "$evidence/seed.json" "$evidence/home" | tee "$evidence/seed.log"
 "$node_path" "$(dirname "$0")/mac-workspace-smoke.mjs" "$port" create "$evidence/seed.json" | tee "$evidence/workspace-create.log"
+"$node_path" "$(dirname "$0")/mac-chat-loopback.mjs" "$port" turn "$evidence/seed.json" "$evidence/chat-receipt.json" | tee "$evidence/chat-turn.log"
 kill "$pid"
 wait "$pid" || true
 pid=''
 launch restart
 "$node_path" "$helper" "$port" assert-seed "$evidence/seed.json" | tee "$evidence/seed-restart.log"
 "$node_path" "$(dirname "$0")/mac-workspace-smoke.mjs" "$port" verify "$evidence/seed.json" | tee "$evidence/workspace-restart.log"
+"$node_path" "$(dirname "$0")/mac-chat-loopback.mjs" "$port" verify "$evidence/seed.json" "$evidence/chat-receipt.json" | tee "$evidence/chat-restart.log"

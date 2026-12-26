@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Optional installed-app acceptance: run `turn` before app restart and `verify` after it.
+// Installed-app acceptance: run `turn` before app restart and `verify` after it.
 // Uses only the disposable app profile, synthetic credentials and an IPv4 loopback provider.
 import { createServer } from 'node:http'
 import { execFile } from 'node:child_process'
@@ -15,15 +15,22 @@ export const second = 'completed-marker'
 export const answer = first + second
 
 export function makeProvider() {
-  const state = { requests: 0, unexpected: 0 }
+  const state = { requests: 0, unexpected: 0, matchedPrompt: 0 }
   const server = createServer((req, res) => {
     if (req.method !== 'POST' || req.url !== '/v1/chat/completions') {
       state.unexpected++; res.writeHead(404).end(); return
     }
-    let size = 0
-    req.on('data', chunk => { size += chunk.length; if (size > 1024 * 1024) req.destroy() })
+    let size = 0; const chunks = []
+    req.on('data', chunk => { size += chunk.length; if (size > 1024 * 1024) req.destroy(); else chunks.push(chunk) })
     req.on('end', () => {
       state.requests++
+      let body
+      try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { state.unexpected++; res.writeHead(400).end(); return }
+      if (!Array.isArray(body.messages) || !body.messages.some(message => message.role === 'user' &&
+        (message.content === prompt || (Array.isArray(message.content) && message.content.some(part => part.type === 'text' && part.text === prompt))))) {
+        state.unexpected++; res.writeHead(400).end(); return
+      }
+      state.matchedPrompt++
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
       const base = { id: 'fixture', object: 'chat.completion.chunk', created: 0, model: 'smoke-model' }
       const send = (delta, finish_reason) => res.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta, finish_reason }] })}\n\n`)
@@ -47,7 +54,9 @@ export async function main([portArg, mode, seedFile, receiptFile]) {
   }
   if (mode === 'verify') {
     const receipt = JSON.parse(await readFile(receiptFile, 'utf8'))
-    const messages = await evaluate(port, `(await a.getSessionMessages(${JSON.stringify(receipt.sessionId)}))?.messages ?? []`)
+    const seed = JSON.parse(await readFile(seedFile, 'utf8'))
+    if (!seed.workspace?.id) throw new Error('seed has no workspace ID')
+    const messages = await evaluate(port, `(async () => { await a.switchWorkspace(${JSON.stringify(seed.workspace.id)}); return (await a.getSessionMessages(${JSON.stringify(receipt.sessionId)}))?.messages ?? [] })()`)
     if (!messages.some(m => m.role === 'user' && m.content === prompt) || !messages.some(m => m.role === 'assistant' && m.content === answer)) throw new Error('persisted transcript is missing the synthetic turn')
     console.log('PASS installed chat transcript survives restart')
     return
@@ -59,6 +68,9 @@ export async function main([portArg, mode, seedFile, receiptFile]) {
   try {
     const baseUrl = `http://127.0.0.1:${server.address().port}/v1`
     const result = await evaluate(port, `(async () => {
+      // Session events are routed to the client's current workspace, not merely the
+      // workspace passed to createSession. Switch before subscribing or sending.
+      await a.switchWorkspace(${JSON.stringify(seed.workspace.id)});
       const slug = 'anthropic-api-990001';
       const setup = await a.setupLlmConnection({ slug, credential: 'synthetic-key', baseUrl: ${JSON.stringify(baseUrl)}, defaultModel: 'smoke-model', models: ['smoke-model'], customEndpoint: { api: 'openai-completions' } });
       if (!setup.success) throw new Error('connection setup: ' + setup.error);
@@ -86,7 +98,7 @@ export async function main([portArg, mode, seedFile, receiptFile]) {
       if (event.type === 'text_delta') partial += event.delta
       if (partial.includes(first) && !partial.includes(second)) observedPartial = true
     }
-    if (!state.requests || state.unexpected || !observedPartial || !result.events.some(e => e.type === 'text_complete' && e.text === answer) || !result.events.some(e => e.type === 'complete')) throw new Error(`stream mismatch: ${JSON.stringify({ state, events: result.events })}`)
+    if (!state.requests || !state.matchedPrompt || state.unexpected || !observedPartial || !result.events.some(e => e.type === 'text_complete' && e.text === answer) || !result.events.some(e => e.type === 'complete')) throw new Error(`stream mismatch: ${JSON.stringify({ state, events: result.events })}`)
     if (!result.messages.some(m => m.role === 'user' && m.content === prompt) || !result.messages.some(m => m.role === 'assistant' && m.content === answer)) throw new Error('completed transcript missing synthetic messages')
     await writeFile(receiptFile, JSON.stringify({ sessionId: result.sessionId }, null, 2), { flag: 'wx' })
     console.log(`PASS installed session streaming: ${state.requests} loopback request(s)`)
