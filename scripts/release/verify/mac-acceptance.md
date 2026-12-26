@@ -1,0 +1,22 @@
+# macOS release acceptance inventory
+
+Run each architecture on a matching native Mac in a disposable signed-out GUI account. Record the
+OS version, architecture, artifact digest, command, outcome and logs. A green installed smoke is
+only the first two criteria below; it is not full release acceptance. Never use real provider accounts.
+
+| Criterion | Minimum reliable environment and evidence | Status |
+| --- | --- | --- |
+| DMG copy and launch; packaged Native Codex signed-out account read | Native arm64 and Intel runners: `bash scripts/release/verify/mac-installed-smoke.sh <dmg> <arm64\|x64> <new-evidence-dir> <free-port>` | Harness provided; native execution required |
+| Local and remote workspace, chat streaming, projects, teams, settings | Installed app, synthetic loopback provider and transport, isolated profile; assert observable UI and persistence | Fixture and native execution required |
+| Bundled Pi streaming and Codex sandbox refusal | Installed app, loopback provider and synthetic file outside allowed scope; assert denial and no side effect | Fixture and native execution required |
+| Keychain and file permissions, shell, children and deep links | Disposable macOS account, isolated temporary keychain, native OS delivery and explicit refusal checks; verify cleanup | Native execution required |
+| Native binaries and minimum OS | Inspect every shipped Mach-O slice and LC_BUILD_VERSION, including nested dependencies, on both artifacts; run on oldest supported OS | Inventory and matching OS execution required; Electron floor alone is insufficient |
+| Signed update and architecture selection | Private isolated update feed with signed predecessor and candidate for each architecture; seed data, update in place, verify signature and data, reject wrong-architecture candidate | Signing setup and native rehearsal required; no publication |
+| Distribution | Verify Developer ID signature, notarization and stapled ticket on final DMGs and ZIP payloads; manual Gatekeeper launch | Protected signing and macOS execution required |
+| Existing platforms | Run existing Windows and Linux release checks without modifying their evidence or inputs | Integration CI required |
+
+The script copies the app from the mounted DMG to an isolated installation directory, but uses a
+real macOS user session and may interact with that account's Keychain or Launch Services. Use a
+fresh disposable account and runner, never a personal account. A free CDP port must be reserved for
+the duration; run only on a trusted isolated runner. The script does not establish signing trust,
+notarization, full sandbox coverage, or an update. Retain logs only after checking them for secrets.
