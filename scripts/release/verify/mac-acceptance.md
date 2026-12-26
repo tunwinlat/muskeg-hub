@@ -8,7 +8,8 @@ only the explicitly named checks below; it is not full release acceptance. Never
 | --- | --- | --- |
 | DMG copy and launch; packaged Native Codex signed-out account read; local workspace, session, project, team and settings persist across restart | Native arm64 and Intel runners: `bash scripts/release/verify/mac-installed-smoke.sh <dmg> <arm64\|x64> <new-evidence-dir> <free-port>`; assertions go through the renderer RPC bridge | Harness provided; native execution required |
 | Bundled Pi runtime streaming | The same command runs the shipped Pi subprocess and shipped Bun directly against a synthetic loopback endpoint | Harness provided; native execution required; this does not exercise the app session bridge |
-| Remote workspace and app chat streaming | Installed app, synthetic loopback provider and transport, isolated profile; assert observable UI and persistence | Fixture and native execution required |
+| Remote workspace, wrong-token refusal and outage recovery | Native runner: `node scripts/release/verify/mac-remote-smoke.mjs <installed-app> <dependency-installed-product-root> <new-private-scratch> <result-json>`; real server, synthetic certificate and credentials; upload only result JSON | Harness provided; native execution required |
+| App chat streaming | Installed app and synthetic loopback provider; assert observable UI and persistence | Fixture and native execution required |
 | Codex sandbox refusal | Installed app, synthetic file outside allowed scope; assert denial and no side effect | Fixture and native execution required |
 | Keychain and file permissions, shell, children and deep links | Disposable macOS account, isolated temporary keychain, native OS delivery and explicit refusal checks; verify cleanup | Native execution required |
 | Native binaries and minimum OS | Inspect every shipped Mach-O slice and LC_BUILD_VERSION, including nested dependencies, on both artifacts; run on oldest supported OS | Inventory and matching OS execution required; Electron floor alone is insufficient |
@@ -21,3 +22,9 @@ real macOS user session and may interact with that account's Keychain or Launch 
 fresh disposable account and runner, never a personal account. A free CDP port must be reserved for
 the duration; run only on a trusted isolated runner. The script does not establish signing trust,
 notarization, full sandbox coverage, or an update. Retain logs only after checking them for secrets.
+
+The standalone remote harness uses a fresh private scratch directory and a separate product checkout
+with locked dependencies installed. Its generated token, TLS private keys and app profile stay in
+scratch; only the sanitized result JSON is intended for upload. It binds the server to loopback and
+uses a per-process trust anchor, without changing macOS trust settings. Its simulated input exercises
+the real form and IPC but does not establish native keyboard or clipboard behavior.
