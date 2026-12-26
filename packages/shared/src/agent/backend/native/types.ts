@@ -21,6 +21,7 @@ export interface NativeTurn {
   approve: (tool: string, input: Record<string, unknown>) => Promise<boolean>
 }
 export interface NativeRpc {
+  readonly closed?: Promise<Error>
   readonly cwd: string
   request<T = any>(method: string, params: unknown, timeoutMs?: number): Promise<T>
   notify(method: string, params: unknown): void

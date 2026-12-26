@@ -42,7 +42,9 @@ describe('Muse MSP adapter', () => {
   })
   test('reports signed out and supports terminal fallback on unsupported account API', async () => {
     expect(await muse.status(fixture().rpc)).toEqual({ state: 'signed-out' })
-    expect(await muse.status(fixture({ experimental: false }).rpc)).toEqual({ state: 'signed-out', terminalLogin: true })
+    expect(await muse.status(fixture({ experimental: false }).rpc)).toEqual({ state: 'outdated' })
+    const closing = fixture().rpc
+    expect(await muse.login({ ...closing, closed: Promise.resolve(new Error('closed')) }, () => {})).toEqual({ state: 'cancelled' })
     expect(await muse.login(fixture({ loginError: -32601 }).rpc, () => {})).toEqual({ state: 'signed-out', terminalLogin: true })
   })
   test('device flow handles completion even before the start reply and verifies account', async () => {

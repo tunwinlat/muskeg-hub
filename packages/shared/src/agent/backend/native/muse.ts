@@ -45,10 +45,10 @@ function commandId(): string {
 export const muse: NativeAdapter = {
   async status(rpc) {
     try {
-      if (!await initialize(rpc)) return fallback
+      if (!await initialize(rpc)) return { state: 'outdated' }
       return await readStatus(rpc)
     } catch (error) {
-      if (unsupported(error)) return fallback
+      if (unsupported(error)) return { state: 'outdated' }
       throw error
     }
   },
@@ -59,8 +59,9 @@ export const muse: NativeAdapter = {
     rpc.onNotification((method, params) => {
       if (method === 'account/loginCompleted') resolveCompletion(params?.outcome)
     })
+    void rpc.closed?.then(() => resolveCompletion('cancelled'))
     try {
-      if (!await initialize(rpc)) return fallback
+      if (!await initialize(rpc)) return { state: 'outdated' }
       const current = await readStatus(rpc)
       if (current.state !== 'signed-out') return current
       const challenge = await rpc.request<{ verificationUrl?: unknown; userCode?: unknown }>('account/loginStart', { type: 'deviceCode' })
