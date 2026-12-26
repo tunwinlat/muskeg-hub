@@ -130,7 +130,9 @@ jobs:
           $bun = (npm pack '@oven/bun-linux-x64@1.3.10' --silent --pack-destination $env:RUNNER_TEMP | Select-Object -Last 1)
           if ($bun -cne 'oven-bun-linux-x64-1.3.10.tgz') { throw 'Unexpected Bun package filename.' }
           function Guest-Path([string]$file) {
-            (wsl.exe -d $env:DISTRO -u root -- wslpath -a $file | Out-String).Trim()
+            $unix = (wsl.exe -d $env:DISTRO -u root -- wslpath -a ($file.Replace([char]92, [char]47)) | Out-String).Trim()
+            wsl.exe -d $env:DISTRO -u root -- test -f $unix
+            $unix
           }
           (Get-Content -Raw scripts/qa/windows-linux-handoff/guest.sh).Replace("`r", '') |
             wsl.exe -d $env:DISTRO -u root -- tee /tmp/muskeg-handoff-guest.sh | Out-Null
