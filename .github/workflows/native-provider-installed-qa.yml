@@ -284,10 +284,18 @@ jobs:
               printf '%s\n' 'unsigned'
             fi
           }
-          app_signature="$(signature_kind "$app")"
+          # Inspect the Mach-O independently of its enclosing app bundle.
+          standalone_executable="$install_dir/main-executable-for-signature-check"
+          cp "$executable" "$standalone_executable"
+          executable_signature="$(signature_kind "$standalone_executable")"
           dmg_signature="$(signature_kind "$dmg")"
-          if [[ "$app_signature" == ad-hoc ]]; then
+          app_signature=unsigned
+          if [[ -f "$app/Contents/_CodeSignature/CodeResources" ]]; then
+            app_signature="$(signature_kind "$app")"
             codesign --verify --strict "$app"
+          elif [[ "$executable_signature" == ad-hoc ]]; then
+            # The arm64 linker can sign the Mach-O without sealing the app bundle.
+            codesign --verify --strict "$standalone_executable"
           fi
           digest="$(shasum -a 256 "$dmg" | cut -d ' ' -f 1)"
           printf '%s *%s\n' "$digest" "$dmg_name" > "$evidence/SHA256SUMS"
@@ -300,6 +308,7 @@ jobs:
             --arg productVersion "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")" \
             --arg minimumOS "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$plist" 2>/dev/null || true)" \
             --arg dmgSha256 "$digest" --arg dmgSignature "$dmg_signature" --arg appSignature "$app_signature" \
+            --arg executableSignature "$executable_signature" \
             --arg installedExeSha256 "$(shasum -a 256 "$executable" | cut -d ' ' -f 1)" \
             --arg installedMainSha256 "$(shasum -a 256 "$resources/app/dist/main.cjs" | cut -d ' ' -f 1)" \
             '$ARGS.named + {notarization: "not-requested"}' > "$evidence/provenance.json"
