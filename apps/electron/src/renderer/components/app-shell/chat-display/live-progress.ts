@@ -1,4 +1,5 @@
 import type { Message } from '../../../../shared/types'
+import { isLiveTool } from '../../../event-processor/live-tool-marker'
 
 export type ToolCategory = 'reading' | 'searching' | 'editing' | 'command'
 export type LiveProgress = { kind: 'waiting' | 'tool' | 'streaming'; completed?: number; startTime?: number; toolCategory?: ToolCategory }
@@ -55,9 +56,10 @@ export function progressScope(messages: readonly Message[]) {
       // Tool status is persisted and can survive an interruption; streaming is renderer-only.
       if (message.role === 'assistant' && message.isStreaming) live = true
       if (message.role === 'tool') {
+        const isLive = isLiveTool(message)
         // Finished calls include failures; the UI does not claim that they succeeded.
         if (message.toolStatus === 'completed' || message.toolStatus === 'error') completed++
-        if (message.toolStatus === 'executing' && after(message, index, running, runningIndex)) {
+        if (isLive && after(message, index, running, runningIndex)) {
           running = message
           runningIndex = index
         }

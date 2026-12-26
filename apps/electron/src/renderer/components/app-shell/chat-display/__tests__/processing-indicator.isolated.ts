@@ -6,6 +6,7 @@ mock.module('@craft-agent/ui/motion', () => ({ TWEEN: { fast: {} } }))
 mock.module('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, values?: { count?: number }) => `${key}${values?.count ?? ''}` }) }))
 const { ProcessingIndicator } = await import('../ProcessingIndicator')
 const { deriveLiveProgress, progressScope } = await import('../live-progress')
+const { markLiveTool } = await import('../../../../event-processor/live-tool-marker')
 
 describe('processing indicator', () => {
   test('keeps status and timer separate and permits the status to wrap on narrow screens', () => {
@@ -27,7 +28,7 @@ describe('processing indicator', () => {
   test('unknown tool text never reaches the rendered generic state', () => {
     const progress = deriveLiveProgress(progressScope([
       { id: 'u', role: 'user', timestamp: 1, content: '' },
-      { id: 't', role: 'tool', timestamp: 2, content: 'private result', toolName: 'private name', toolInput: { secret: 'private input' }, toolIntent: 'private intent', toolStatus: 'executing' },
+      markLiveTool({ id: 't', role: 'tool', timestamp: 2, content: 'private result', toolName: 'private name', toolInput: { secret: 'private input' }, toolIntent: 'private intent', toolStatus: 'executing' }),
     ]), true)
     const html = renderToStaticMarkup(React.createElement(ProcessingIndicator, { progress }))
     expect(html).toContain('chat.liveProgress.tool')

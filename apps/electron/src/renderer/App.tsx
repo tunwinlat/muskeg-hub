@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react'
+import { invalidateLiveTools } from './event-processor/live-tool-marker'
 import { useTranslation } from 'react-i18next'
 import { useTheme } from '@/hooks/useTheme'
 import { useSetAtom, useStore, useAtomValue, useAtom } from 'jotai'
@@ -1337,6 +1338,7 @@ export default function App() {
   useEffect(() => {
     let disposed = false
     const cleanup = window.electronAPI.onReconnected(async (isStale: boolean) => {
+      invalidateLiveTools()
       const selectedSessionId = reconnectSelectedSessionRef.current
       const workspaceAtReconnect = store.get(windowWorkspaceGenerationAtom)
       const recovery = staleRecovery.begin(isStale, workspaceAtReconnect, store.get(sessionMetaMapAtom))
