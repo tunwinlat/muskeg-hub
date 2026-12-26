@@ -19,6 +19,21 @@ test('host environment strips credentials and executable overrides', () => {
   expect(findRuntime('muse', root)).toBe(realpathSync(executable))
 })
 
+test('Windows and macOS refuse setup and turns before resolving or launching a runtime', () => {
+  const modulePath = join(import.meta.dir, 'process.ts')
+  for (const platform of ['win32', 'darwin']) {
+    const probe = spawnSync(process.execPath, ['-e', `
+      Object.defineProperty(process, 'platform', { value: ${JSON.stringify(platform)} })
+      const { startNative, UnsupportedHost } = await import(${JSON.stringify(modulePath)})
+      for (const workspace of [undefined, '/workspace']) {
+        try { startNative('muse', workspace); process.exit(1) }
+        catch (error) { if (!(error instanceof UnsupportedHost)) process.exit(2) }
+      }
+    `], { encoding: 'utf8', env: nativeEnvironment() })
+    expect({ status: probe.status, stderr: probe.stderr }).toEqual({ status: 0, stderr: '' })
+  }
+})
+
 test('stdio handles split frames and overlapping bidirectional ids and hides error text', async () => {
   const child = spawn(process.execPath, ['-e', `
     let first = true

@@ -109,6 +109,8 @@ export function sandboxArgs(provider: NativeProvider, executable: string, worksp
 }
 
 export function startNative(provider: NativeProvider, workspace?: string, privateFolders?: readonly string[]) {
+  // Setup also starts a vendor process. Do not let callers bypass the host capability
+  // gate by omitting the workspace, even though setup runs outside the turn sandbox.
   if (!supportsIsolation() || (workspace !== undefined && !isAbsolute(workspace))) throw new UnsupportedHost()
   const binary = findRuntime(provider)
   const args = provider === 'muse' ? ['serve'] : ['acp']

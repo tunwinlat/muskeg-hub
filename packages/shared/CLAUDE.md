@@ -23,9 +23,9 @@ cd packages/shared && bun run tsc --noEmit
 ```
 
 ## Hard rules
+- Native provider setup and turns both require the host isolation capability gate; setup itself is not sandboxed. Windows and macOS stay unsupported until their containment is implemented and verified on those hosts.
 - Pi direct OpenAI and Anthropic API-key model discovery filters account listings through validated chat metadata; provider errors and empty results retain a connection-scoped live cache before falling back to bundled models. User-owned tiers keep their chosen IDs and order. Unknown Anthropic pricing is an SDK-only sentinel and must be omitted from app cost reporting while token counts remain available. Keep discovery scoped to the connection's credential and endpoint, and never route custom endpoints through these fixed provider URLs.
 - Permission modes are fixed: `safe`, `ask`, `allow-all`.
-- Native Antigravity and Muse must pass the execution host capability check before setup or turn launch. macOS arm64 and x64 remain unavailable until the packaged containment contract is verified. See [Darwin host acceptance](src/agent/backend/native/darwin/README.md).
 - Source types are fixed: `mcp`, `api`, `local`.
 - Keep credential handling in `src/credentials/` pathways (no ad-hoc secret storage).
 - Never join `homedir()` with `.craft-agent`. Import `CONFIG_DIR` (or `resolveConfigDir()` when the value must follow a runtime env change) from `config/paths.ts`, `@craft-agent/shared/config/paths` outside the package; `CRAFT_CONFIG_DIR` must switch every path at once (OSS #1062). Exceptions that re-derive it from the env: `interceptor-common.ts` (standalone preload) and session-tools-core `config-validate.ts` (no dependency on shared).
