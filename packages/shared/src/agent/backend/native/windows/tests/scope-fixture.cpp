@@ -1,0 +1,123 @@
+#include "../scope-admission.h"
+
+#include <objbase.h>
+#include <cstdio>
+#include <vector>
+
+using muskeg::windows::AdmitPreparedScope;
+
+std::wstring NewId() {
+  GUID guid{};
+  if (FAILED(CoCreateGuid(&guid))) return {};
+  wchar_t formatted[40]{};
+  if (!StringFromGUID2(guid, formatted, 40)) return {};
+  std::wstring result;
+  for (wchar_t character : formatted) {
+    if (character >= L'A' && character <= L'F') character += L'a' - L'A';
+    if ((character >= L'0' && character <= L'9') ||
+        (character >= L'a' && character <= L'f')) result += character;
+  }
+  return result;
+}
+
+bool WriteMarker(const std::wstring& path) {
+  HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, 0, nullptr);
+  if (file == INVALID_HANDLE_VALUE) return false;
+  DWORD written = 0;
+  const bool ok = WriteFile(file, "fixture", 7, &written, nullptr) && written == 7;
+  CloseHandle(file);
+  return ok;
+}
+
+bool ReadMarker(const std::wstring& path, bool allowed) {
+  HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ,
+      nullptr, OPEN_EXISTING, 0, nullptr);
+  if (file == INVALID_HANDLE_VALUE) return !allowed && GetLastError() == ERROR_ACCESS_DENIED;
+  char marker[7]{};
+  DWORD read = 0;
+  const bool ok = ReadFile(file, marker, sizeof(marker), &read, nullptr) &&
+      read == sizeof(marker) && std::string(marker, read) == "fixture";
+  CloseHandle(file);
+  return allowed && ok;
+}
+
+int Launch(const std::wstring& image, PSID sid, std::wstring command) {
+  SIZE_T bytes = 0;
+  InitializeProcThreadAttributeList(nullptr, 2, 0, &bytes);
+  std::vector<unsigned char> storage(bytes);
+  auto attributes = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
+  if (!InitializeProcThreadAttributeList(attributes, 2, 0, &bytes)) return 30;
+  SECURITY_CAPABILITIES caps{};
+  caps.AppContainerSid = sid;
+  DWORD packagesPolicy = PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT;
+  STARTUPINFOEXW startup{};
+  startup.StartupInfo.cb = sizeof(startup);
+  startup.lpAttributeList = attributes;
+  PROCESS_INFORMATION process{};
+  wchar_t system[MAX_PATH]{};
+  wchar_t environment[] = {0, 0};
+  const bool started = GetSystemDirectoryW(system, MAX_PATH) &&
+      UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
+          &caps, sizeof(caps), nullptr, nullptr) &&
+      UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
+          &packagesPolicy, sizeof(packagesPolicy), nullptr, nullptr) &&
+      CreateProcessW(image.c_str(), command.data(), nullptr, nullptr, FALSE,
+          EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW,
+          environment, system, &startup.StartupInfo, &process);
+  if (!started) std::fprintf(stderr, "fixture process creation error %lu\n", GetLastError());
+  DeleteProcThreadAttributeList(attributes);
+  if (!started) return 31;
+  CloseHandle(process.hThread);
+  DWORD result = 32;
+  if (WaitForSingleObject(process.hProcess, 15000) == WAIT_OBJECT_0) {
+    if (!GetExitCodeProcess(process.hProcess, &result)) result = 33;
+  } else {
+    TerminateProcess(process.hProcess, 32);
+    if (WaitForSingleObject(process.hProcess, 10000) != WAIT_OBJECT_0) result = 34;
+  }
+  CloseHandle(process.hProcess);
+  return static_cast<int>(result);
+}
+
+int wmain(int argc, wchar_t** argv) {
+  if (argc == 5 && std::wstring(argv[1]) == L"--fixture") {
+    const std::wstring workspace(argv[2]), profile(argv[3]), otherProfile(argv[4]);
+    if (!WriteMarker(workspace + L"\\written.txt")) return 11;
+    if (!ReadMarker(workspace + L"\\written.txt", true)) return 12;
+    if (!WriteMarker(profile + L"\\written.txt")) return 13;
+    if (!ReadMarker(profile + L"\\written.txt", true)) return 14;
+    if (!ReadMarker(otherProfile + L"\\cross.txt", false)) return 15;
+    if (!ReadMarker(otherProfile + L"\\..\\protected.txt", false)) return 16;
+    return 0;
+  }
+  if (argc == 2 && std::wstring(argv[1]) == L"--elevated-refusal") {
+    return AdmitPreparedScope(NewId()) ? 17 : 0;
+  }
+  if (argc != 1 || AdmitPreparedScope(L"..\\invalid")) return 18;
+  const auto firstId = NewId();
+  auto first = AdmitPreparedScope(firstId);
+  if (!first) return 19;
+  auto second = AdmitPreparedScope(NewId());
+  int result = 20;
+  if (second && !EqualSid(first->packageSid(), second->packageSid()) &&
+      !AdmitPreparedScope(firstId) &&
+      WriteMarker(second->providerProfile() + L"\\cross.txt") &&
+      WriteMarker(second->providerProfile() + L"\\..\\protected.txt")) {
+    wchar_t executable[MAX_PATH]{};
+    const DWORD length = GetModuleFileNameW(nullptr, executable, MAX_PATH);
+    if (length && length < MAX_PATH) {
+      const std::wstring image(executable);
+      result = Launch(image, first->packageSid(), L"\"" + image + L"\" --fixture \"" +
+          first->workspace() + L"\" \"" + first->providerProfile() + L"\" \"" +
+          second->providerProfile() + L"\"");
+    }
+  }
+  if (result != 34) {
+    const bool firstClean = first->deleteProfileAfterDrain();
+    const bool secondClean = !second || second->deleteProfileAfterDrain();
+    if ((!firstClean || !secondClean) && result == 0) return 21;
+  }
+  if (result == 0 && AdmitPreparedScope(firstId)) return 22;
+  if (result == 0) std::puts("PASS: LPAC scoped writes and reads, protected and cross-profile denial, single-use reservation");
+  return result;
+}
