@@ -24,12 +24,12 @@ int wmain(int argc, wchar_t** argv) {
 
     std::string line;
     while (std::getline(std::cin, line)) {
-        // The real host transport writes a numeric id followed by the method.
+        // The host transport can place the numeric request id after the method.
         const auto idKey = line.find("\"id\":");
         if (idKey == std::string::npos) continue;
         const auto idStart = idKey + 5;
         const auto idEnd = line.find_first_not_of("0123456789", idStart);
-        const auto methodKey = line.find(",\"method\":\"", idStart);
+        const auto methodKey = line.find(",\"method\":\"");
         if (idEnd == idStart || methodKey == std::string::npos) return 2;
         const auto methodStart = methodKey + 11;
         const auto methodEnd = line.find('"', methodStart);
