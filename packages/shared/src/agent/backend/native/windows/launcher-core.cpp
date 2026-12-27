@@ -105,8 +105,9 @@ bool LaunchedProcess::cancelAndDrain(DWORD timeoutMs) {
       if (jobEmpty(state_->job.value) && (!state_->process.value || WaitForSingleObject(state_->process.value, 0) == WAIT_OBJECT_0)) {
         state_->drained = true; break;
       }
-      if (GetTickCount64() >= end) return false;
-      Sleep(static_cast<DWORD>(std::min<ULONGLONG>(10, end - GetTickCount64())));
+      const ULONGLONG now = GetTickCount64();
+      if (now >= end) return false;
+      Sleep(static_cast<DWORD>(std::min<ULONGLONG>(10, end - now)));
     }
   } else if (!state_->job.value) state_->drained = true;
   // ActiveProcesses == 0 can precede descendant process-handle signals. Until
@@ -147,11 +148,13 @@ std::unique_ptr<LaunchedProcess> LaunchPrepared(std::unique_ptr<AdmittedImage> i
   JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
   limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
   if (!s.job.value || !SetInformationJobObject(s.job.value, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) return fail();
-  Attributes attrs;
-  if (!attrs.init()) return fail();
   HANDLE jobs[] = {s.job.value}; HANDLE inherited[] = {in.value, out.value, err.value};
   SECURITY_CAPABILITIES caps{}; caps.AppContainerSid = s.scope->packageSid();
   DWORD policy = PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT;
+  // Attribute values are borrowed until DeleteProcThreadAttributeList.
+  // Declare their owner after the backing storage so it is destroyed first.
+  Attributes attrs;
+  if (!attrs.init()) return fail();
   if (!caps.AppContainerSid || !IsValidSid(caps.AppContainerSid) ||
       !UpdateProcThreadAttribute(attrs.value, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, jobs, sizeof(jobs), nullptr, nullptr) ||
       !UpdateProcThreadAttribute(attrs.value, 0, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &caps, sizeof(caps), nullptr, nullptr) ||
