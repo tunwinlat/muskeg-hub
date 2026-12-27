@@ -75,15 +75,16 @@ if ($ExpectRefusal) {
 }
 
 $profileEnvironmentMismatch = $false
-$descendantRefused = $false
-foreach ($mode in @('cancel', 'eof', 'abrupt', 'descendant')) {
+$processPolicyMismatch = $false
+foreach ($mode in @('cancel', 'eof', 'abrupt', 'single-refusal', 'tree-refusal')) {
     $started = [Diagnostics.ProcessStartInfo]::new($exe)
     $started.UseShellExecute = $false
     $started.CreateNoWindow = $true
     $started.RedirectStandardInput = $true
     $started.RedirectStandardOutput = $true
     $started.RedirectStandardError = $true
-    if ($mode -ne 'descendant') { $started.ArgumentList.Add('--leader-only') }
+    if ($mode -eq 'tree-refusal') { $started.ArgumentList.Add('--tree') }
+    elseif ($mode -ne 'single-refusal') { $started.ArgumentList.Add('--leader-only') }
     $process = [Diagnostics.Process]::Start($started)
     $leader = $null
     $leaf = $null
@@ -95,18 +96,22 @@ foreach ($mode in @('cancel', 'eof', 'abrupt', 'descendant')) {
             throw "The launcher did not enter the fixture ($mode)."
         }
         $ready = $process.StandardOutput.ReadLineAsync()
-        if (!$ready.Wait(15000) -or $ready.Result -cnotmatch '^READY ([1-9][0-9]*) ([0-9]+) ([01]{5}) ([01]{4}) ([0-9]+) ([0-9]+) ([0-9]+) ([0-9]+) ([0-9]+) ([01])$') {
+        if (!$ready.Wait(15000) -or $ready.Result -cnotmatch '^READY ([1-9][0-9]*) ([0-9]+) ([01]{5}) ([01]{4}) ([0-9]+) ([0-9]+) ([0-9]+) ([0-9]+) ([0-9]+) ([01]) ([01])$') {
             if ($process.HasExited) { throw "Missing fixture proof ($mode), driver exit $($process.ExitCode): $($stderr.Result)" }
             throw "Timed out waiting for fixture proof ($mode)."
         }
         $leader = [ProofHandles]::Hold([uint32]$Matches[1], $fixture)
         if ($Matches[2] -ne '0') { $leaf = [ProofHandles]::Hold([uint32]$Matches[2], $fixture) }
-        if ($mode -eq 'descendant' -and !$leaf) {
-            $descendantRefused = $true
+        if ($mode.EndsWith('-refusal') -and !$leaf) {
             Write-Output "Descendant refused: CreateProcessW=$($Matches[5]) FILE_EXECUTE=$($Matches[6]) FILE_TRAVERSE=$($Matches[7])"
         }
         Write-Output "Profile ($mode): mapping LOCALAPPDATA/USERPROFILE/TEMP/TMP/API=$($Matches[3]); round trips LOCALAPPDATA/TEMP/TMP/API=$($Matches[4]); GetTempPath2=$($Matches[10])"
-        Write-Output "Job ($mode): query error=$($Matches[8]); active process limit (zero means no explicit limit when query succeeds)=$($Matches[9])"
+        Write-Output "Job ($mode): query error=$($Matches[8]); active process limit=$($Matches[9]); child mitigation=$($Matches[11])"
+        $expectedPolicy = if ($mode -eq 'tree-refusal') { '00' } else { '11' }
+        if ($Matches[8] -ne '0' -or ($Matches[9] + $Matches[11]) -ne $expectedPolicy -or
+            ($mode.EndsWith('-refusal') -and ($leaf -or $Matches[5] -eq '0'))) {
+            $processPolicyMismatch = $true
+        }
         if ($Matches[3] -ne "11111" -or $Matches[4] -ne "1111") {
             $profileEnvironmentMismatch = $true
         }
@@ -119,18 +124,18 @@ foreach ($mode in @('cancel', 'eof', 'abrupt', 'descendant')) {
         }
         if (!$process.WaitForExit(15000)) { throw "Launcher driver did not exit ($mode)." }
         if ($mode -ne 'abrupt') {
-            $expected = if ($mode -eq 'eof') { 'EOF-PRIMARY-EXITED' } else { 'CANCEL-PRIMARY-EXITED' }
+            $expected = if ($mode -eq 'eof') { 'EOF-PROFILE-REMOVED' } elseif ($mode -eq 'tree-refusal') { 'TREE-PROFILE-QUARANTINED' } else { 'CANCEL-PROFILE-REMOVED' }
             if ($process.ExitCode -ne 0 -or $process.StandardOutput.ReadToEnd().Trim() -cne $expected) {
                 throw "Cleanup was not acknowledged ($mode), driver exit $($process.ExitCode): $($stderr.Result)"
             }
+            Write-Output $expected
         }
         if ([ProofHandles]::WaitForSingleObject($leader, 10000) -ne 0 -or
             ($leaf -and [ProofHandles]::WaitForSingleObject($leaf, 10000) -ne 0)) {
             throw "All held fixture processes must signal after $mode."
         }
         $held = if ($leaf) { 'leader and descendant signaled' } else { 'leader signaled' }
-        $case = if ($mode -eq 'descendant' -and !$leaf) { 'leader cleanup after descendant refusal' } else { $mode }
-        Write-Output "PASS $case with scoped workspace/profile read-write, protected sibling and other-profile denial, and $held"
+        Write-Output "PASS $mode with scoped workspace/profile read-write, protected sibling and other-profile denial, and $held"
     } finally {
         if (!$process.HasExited) { $process.Kill(); $null = $process.WaitForExit(5000) }
         if ($leader) { $leader.Dispose() }
@@ -140,4 +145,4 @@ foreach ($mode in @('cancel', 'eof', 'abrupt', 'descendant')) {
 }
 if ($imageProofExit -ne 0) { throw 'Image admission proof failed.' }
 if ($profileEnvironmentMismatch) { throw 'AppContainer profile mapping or effective path round trip failed.' }
-if ($descendantRefused) { Write-Output 'Descendant lifecycle remains unqualified.' }
+if ($processPolicyMismatch) { throw 'Observed process policy or refusal did not match its lane.' }

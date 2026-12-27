@@ -131,7 +131,7 @@ int wmain(int argc, wchar_t** argv) {
     std::puts("PASS writable copy refused mutation and replacement while admitted, then released");
     return 0;
   }
-  if (!mode.empty() && mode != L"--expect-refusal" && mode != L"--leader-only") return 13;
+  if (!mode.empty() && mode != L"--expect-refusal" && mode != L"--leader-only" && mode != L"--tree") return 13;
 
   auto image = AdmitImage(Vendor::Antigravity, fixture);
   if (!image) return 20;
@@ -146,7 +146,9 @@ int wmain(int argc, wchar_t** argv) {
   const auto entryMarker = selected->workspace() + L"\\fixture-entered.txt";
   if (!marker(sibling) || !marker(otherProfile)) return 22;
   LaunchStatus status = LaunchStatus::InvalidInput;
-  auto process = LaunchPrepared(std::move(image), std::move(selected), status);
+  const bool single = mode != L"--tree";
+  auto process = LaunchPrepared(std::move(image), std::move(selected), status,
+      single ? ProcessPolicy::SingleProcess : ProcessPolicy::UnrestrictedTree);
   if (mode == L"--expect-refusal") {
     const bool cleaned = other->deleteProfileAfterDrain();
     const bool neverEntered = GetFileAttributesW(entryMarker.c_str()) == INVALID_FILE_ATTRIBUTES &&
@@ -186,9 +188,14 @@ int wmain(int argc, wchar_t** argv) {
   const bool cancel = std::string(line) == "CANCEL\n";
   const bool deleted = process->cancelAndDrain(10000);
   const bool cleaned = other->deleteProfileAfterDrain();
-  // This candidate quarantines resumed profiles. The outer test verifies
-  // both independently retained process handles before giving a pass.
-  if (!(eof || cancel) || deleted || process->running() || !cleaned) return 25;
-  std::puts(eof ? "EOF-PRIMARY-EXITED" : "CANCEL-PRIMARY-EXITED");
+  const DWORD attributes = GetFileAttributesW(expectedContainer.c_str());
+  const DWORD folderError = attributes == INVALID_FILE_ATTRIBUTES ? GetLastError() : ERROR_SUCCESS;
+  const bool folderRemoved = folderError == ERROR_FILE_NOT_FOUND || folderError == ERROR_PATH_NOT_FOUND;
+  if (!(eof || cancel) || deleted != single || folderRemoved != single || process->running() || !cleaned) {
+    std::fprintf(stderr, "Cleanup: single=%d deleted=%d folderError=%lu running=%d otherDeleted=%d\n",
+        single, deleted, folderError, process->running(), cleaned);
+    return 25;
+  }
+  std::puts(single ? (eof ? "EOF-PROFILE-REMOVED" : "CANCEL-PROFILE-REMOVED") : "TREE-PROFILE-QUARANTINED");
   return 0;
 }

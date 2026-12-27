@@ -30,14 +30,14 @@ try {
     $altered[64] = $altered[64] -bxor 1
     [IO.File]::WriteAllBytes((Join-Path $stage.FullName 'proof-fixture-altered.exe'), $altered)
 
-    $candidate = '5bf59e4d14bb94b847b1ca2ccdc4cc3a08adaddf'
+    $candidate = '9ff75dd1f2a3d00293c5bfb685afb4ced69d45d3'
     $expectedHashes = @{
         'image-admission.cpp' = 'EC573E608B33305355C8A1A784228364D21355D473519BC14A641C19466E5877'
         'image-admission.h' = 'CF435E23160E65AFD7153D847404440D6E3C9C0F045EBEF76DDEB1CAE901CD6A'
-        'launcher-core.cpp' = '738C89280653B6946747C95AA4F0D2A915832AFC0AF8F1C36E126BB9F386B6DA'
-        'launcher-core.h' = '7144B54B0B40A9CC1A5186F70B0B6F73B67629947B6011AF94AC758BBFB8F9FD'
-        'scope-admission.cpp' = '12A761B4F4C420C50D1A9A6CBD84A2F8B930CC801CDEFBEFA08258B2DEB80827'
-        'scope-admission.h' = '880B27F290BA1E602C0317D58184E38C3B16C6EAD3E8C8AA178924B6F29AD76F'
+        'launcher-core.cpp' = 'F5A1253EBFE74776C6786C36932E82271A0036B3B98C31D13FBF0715483EBECE'
+        'launcher-core.h' = '4F221019F59E9054B00D7EEABB860B74C3E217E8AD9307E4F6A910F67099AA2F'
+        'scope-admission.cpp' = '5D3C3D3255A4D7FDE96C7C039BA5C8805158A8B6AC3C7F476441D96D8BFCEE06'
+        'scope-admission.h' = 'F924EEC4E9968E8C2638041BF67C91E8A568C32C794F96C6163C990C4DE28EAD'
         'scope-token-policy.cpp' = '0BFCC7914DC8270A789D749DD7223F94D846418466E2EE9C334F30602FDEB127'
         'scope-token-policy.h' = '10F0848F5E6DE6183A2B038398CDE3C233322DB032DBB3E7D9B2B04A2A06932F'
         'vendor-descriptors.h' = '433F0332D0720B88FCC4B5FE9BBF2AC255F93A786F311623A028D369799D0D5E'
@@ -118,7 +118,7 @@ inline constexpr VendorDescriptor kMuse{
         Get-Content (Join-Path $receipts.FullName 'proof-errors.log')
         throw "Hosted launcher proof failed with exit $($test.ExitCode)."
     }
-    foreach ($check in @('exact unsigned fixture admitted', 'writable copy refused mutation', 'cancel with scoped', 'eof with scoped', 'abrupt with scoped')) {
+    foreach ($check in @('exact unsigned fixture admitted', 'writable copy refused mutation', 'cancel with scoped', 'eof with scoped', 'abrupt with scoped', 'single-refusal with scoped', 'tree-refusal with scoped')) {
         if (!(Select-String -LiteralPath (Join-Path $receipts.FullName 'proof.log') -SimpleMatch "PASS $check" -Quiet)) {
             throw "Missing launcher proof receipt: $check"
         }

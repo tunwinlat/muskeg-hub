@@ -112,7 +112,7 @@ int wmain(int argc, wchar_t** argv) {
   const bool localWrite = localAppDataMatches && roundTrip(localAppData + L"\\local-proof.txt");
   const bool tempWrite = tempMatches && roundTrip(temp + L"\\temp-proof.txt");
   const bool tmpWrite = tmpMatches && roundTrip(tmp + L"\\tmp-proof.txt");
-  const bool apiWrite = apiMatches && roundTrip(expectedTemp + L"\\api-proof.txt");
+  const bool apiWrite = apiMatches && roundTrip(apiPath + L"api-proof.txt");
   JOBOBJECT_EXTENDED_LIMIT_INFORMATION job{};
   const BOOL readJob = QueryInformationJobObject(nullptr, JobObjectExtendedLimitInformation, &job, sizeof(job), nullptr);
   const DWORD jobResult = readJob ? ERROR_SUCCESS : GetLastError();
@@ -120,6 +120,9 @@ int wmain(int argc, wchar_t** argv) {
       ? job.BasicLimitInformation.ActiveProcessLimit : 0;
   if (!denied(sibling) || !denied(otherProfile)) return fail(16);
 
+  PROCESS_MITIGATION_CHILD_PROCESS_POLICY childPolicy{};
+  const bool childRestricted = GetProcessMitigationPolicy(GetCurrentProcess(), ProcessChildProcessPolicy,
+      &childPolicy, sizeof(childPolicy)) && childPolicy.NoChildProcessCreation;
   STARTUPINFOW startup{};
   startup.cb = sizeof(startup);
   PROCESS_INFORMATION process{};
@@ -140,10 +143,10 @@ int wmain(int argc, wchar_t** argv) {
   } else if (mode != L"leader") {
     return fail(19);
   }
-  std::printf("READY %lu %lu %d%d%d%d%d %d%d%d%d %lu %lu %lu %lu %lu %d\n", GetCurrentProcessId(), process.dwProcessId,
+  std::printf("READY %lu %lu %d%d%d%d%d %d%d%d%d %lu %lu %lu %lu %lu %d %d\n", GetCurrentProcessId(), process.dwProcessId,
       localAppDataMatches, userProfileMatches, tempMatches, tmpMatches, apiMatches,
       localWrite, tempWrite, tmpWrite, apiWrite, launchError, executeError, traverseError,
-      jobResult, activeLimit, tempPath2 != nullptr);
+      jobResult, activeLimit, tempPath2 != nullptr, childRestricted);
   std::fflush(stdout);
   Sleep(45000);
   return 0;
