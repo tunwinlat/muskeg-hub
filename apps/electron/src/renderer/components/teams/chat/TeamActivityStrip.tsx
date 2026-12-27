@@ -45,6 +45,7 @@ import {
   type HasPendingPrompt,
 } from './team-chat-helpers'
 import { sendDelegationMessage } from './send-delegation-message'
+import { isManualContinuation, ManualContinuation } from './ManualContinuation'
 
 export interface TeamActivityStripProps {
   sessionId: string
@@ -99,7 +100,7 @@ export function TeamActivityStrip({ sessionId, workspaceId }: TeamActivityStripP
   if (rows.length === 0) return null
 
   const counts = countDelegations(rows, hasPendingPrompt)
-  const manualWait = rows.some(({ session }) => session.delegation.kind === 'team' && session.delegation.status === 'running' && session.delegation.childReportWait === 'manual')
+  const manualWait = rows.some(({ session }) => isManualContinuation(session.delegation))
   const expanded = expandedOverride ?? (manualWait || stripExpanded(null, rows.length, counts))
   return (
     <TeamActivityStripBody
@@ -321,14 +322,9 @@ function DelegationRowView({ row, status, now, teams, t, locale }: {
               </Button>
             </div>
           )}
-          {delegation.kind === 'team' && delegation.status === 'running' && delegation.childReportWait === 'manual' && (
-            <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-label-sm text-info">
-              <span>{t('teams.activity.manualContinuationHint', 'Send one message in this session to resume the lead.')}</span>
-              <Button type="button" size="sm" variant="secondary" onClick={open}>
-                {t('teams.activity.open', 'Open')}
-              </Button>
-            </div>
-          )}
+          <ManualContinuation delegation={delegation} onOpen={open}
+            hint={t('teams.activity.manualContinuationHint', 'Send one message in this session to resume the lead.')}
+            openLabel={t('teams.activity.open', 'Open')} />
           {done && delegation.summary && (
             <p className={cn('mt-0.5 line-clamp-2 text-label-sm', status === 'failed' ? 'text-destructive' : 'text-secondary')} title={delegation.summary}>
               {delegation.summary}
