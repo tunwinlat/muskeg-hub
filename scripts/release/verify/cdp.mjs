@@ -264,7 +264,7 @@ async function main() {
     switch (cmd) {
       case 'native-settings': {
         const { verifyNativeSettings } = await import('./windows-native-settings.mjs')
-        await verifyNativeSettings(c, args[0], args[1])
+        await verifyNativeSettings(c, args[0], args[1], args[2])
         break
       }
       case 'version':

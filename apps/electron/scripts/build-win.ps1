@@ -1,13 +1,29 @@
 # Build script for Windows NSIS installer
 # Usage: powershell -ExecutionPolicy Bypass -File scripts/build-win.ps1
 
-param([switch]$IncludeSyntheticBroker)
+param(
+    [switch]$IncludeSyntheticBroker,
+    [switch]$IncludeSyntheticSettings,
+    [switch]$StageExcludedNativeSettingsFixtures
+)
 
 $ErrorActionPreference = "Stop"
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ElectronDir = Split-Path -Parent $ScriptDir
 $RootDir = Split-Path -Parent (Split-Path -Parent $ElectronDir)
+$settingsHostRelative = 'packages/shared/src/agent/backend/native/setup-host.ts'
+if ($IncludeSyntheticSettings) {
+    if (-not $IncludeSyntheticBroker -or $env:GITHUB_ACTIONS -ne 'true' -or $RootDir -ne $env:GITHUB_WORKSPACE) {
+        throw 'Build synthetic Settings only in the disposable Windows Actions checkout with broker QA enabled.'
+    }
+    if (git -C $RootDir status --porcelain -- $settingsHostRelative) {
+        throw 'Synthetic Settings requires the pristine production setup-host module.'
+    }
+}
+if ($StageExcludedNativeSettingsFixtures -and $IncludeSyntheticBroker) {
+    throw 'Staged exclusion markers apply to the ordinary package only.'
+}
 
 # Configuration
 $BunVersion = "bun-v1.3.9"  # Pinned version for reproducible builds
@@ -94,6 +110,12 @@ foreach ($folder in $foldersToClean) {
 }
 
 # Fail native QA builds before the Electron and NSIS build stages.
+if ($StageExcludedNativeSettingsFixtures) {
+    $vendor = New-Item -ItemType Directory -Force "$ElectronDir\vendor\native-agent"
+    foreach ($name in @('muskeg-native-broker.exe', 'settings-provider-1.0.0.exe', 'settings-provider-2.0.0.exe')) {
+        Set-Content -LiteralPath (Join-Path $vendor.FullName $name) -Value 'excluded synthetic marker'
+    }
+}
 $builderArgs = @("--win", "--x64", "--publish", "never")
 if ($IncludeSyntheticBroker) {
     $BrokerExe = "$ElectronDir\vendor\native-agent\muskeg-native-broker.exe"
@@ -103,7 +125,22 @@ if ($IncludeSyntheticBroker) {
         Libraries = @("userenv.lib", "advapi32.lib", "shell32.lib", "ole32.lib", "uuid.lib")
     }
     & "$ScriptDir\compile-win-x64.ps1" @compile
-    $builderArgs += @("--config", "scripts/windows-broker-builder.cjs")
+    $qaBuilder = if ($IncludeSyntheticSettings) { 'windows-settings-builder.cjs' } else { 'windows-broker-builder.cjs' }
+    $builderArgs += @("--config", "scripts/$qaBuilder")
+}
+if ($IncludeSyntheticSettings) {
+    $fixtureSource = "$RootDir\scripts\release\verify\windows-native-settings-provider.cpp"
+    foreach ($version in @('1.0.0', '2.0.0')) {
+        $generated = "$ElectronDir\vendor\native-agent\settings-provider-$version.cpp"
+        try {
+            ('#define FIXTURE_VERSION "{0}"' -f $version) + "`n" + (Get-Content -Raw -LiteralPath $fixtureSource) |
+                Set-Content -LiteralPath $generated
+            & "$ScriptDir\compile-win-x64.ps1" -Source $generated `
+                -Output "$ElectronDir\vendor\native-agent\settings-provider-$version.exe"
+        } finally {
+            Remove-Item -LiteralPath $generated -Force -ErrorAction SilentlyContinue
+        }
+    }
 }
 
 # 2. Install dependencies
@@ -272,14 +309,31 @@ foreach ($dep in @("interceptor-common.ts", "feature-flags.ts", "interceptor-req
 #    bridge), preload, renderer, resources and assets. Build-time env vars inlined into main.cjs
 #    are listed in docs/releasing.md ("Build environment").
 Write-Host "Building Electron app..."
+$setupHost = Join-Path $RootDir $settingsHostRelative
+$originalSetupHost = $null
 Push-Location $RootDir
 try {
+    if ($IncludeSyntheticSettings) {
+        $originalSetupHost = [IO.File]::ReadAllBytes($setupHost)
+        $overlay = Get-Content -Raw -LiteralPath "$RootDir\scripts\release\verify\windows-native-settings-host.ts.fixture"
+        $firstHash = (Get-FileHash -LiteralPath "$ElectronDir\vendor\native-agent\settings-provider-1.0.0.exe").Hash.ToLowerInvariant()
+        $secondHash = (Get-FileHash -LiteralPath "$ElectronDir\vendor\native-agent\settings-provider-2.0.0.exe").Hash.ToLowerInvariant()
+        $overlay = $overlay.Replace('@FIXTURE_SHA_1@', $firstHash).Replace('@FIXTURE_SHA_2@', $secondHash)
+        [IO.File]::WriteAllText($setupHost, $overlay)
+    } elseif (Test-Path -LiteralPath $setupHost) {
+        if (Select-String -LiteralPath $setupHost -SimpleMatch 'CRAFT_WINDOWS_NATIVE_SETTINGS_QA' -Quiet) {
+            throw 'Ordinary packaging requires the production native setup host module.'
+        }
+    }
     bun run electron:build
     if ($LASTEXITCODE -ne 0) { throw "Electron app build failed (bun run electron:build)" }
     if (-not (Test-Path "$ElectronDir\dist\renderer\index.html")) {
         throw "Renderer build verification failed: index.html not found"
     }
 } finally {
+    if ($null -ne $originalSetupHost) {
+        [IO.File]::WriteAllBytes($setupHost, $originalSetupHost)
+    }
     Pop-Location
 }
 
@@ -437,7 +491,7 @@ if (-not $builderSuccess) {
 # Names are fixed by electron-builder.yml (win.artifactName) and must not change between releases:
 # latest.yml references the installer and blockmap by name.
 $ReleaseDir = "$ElectronDir\release"
-$InstallerName = "Muskeg-Hub-x64.exe"
+$InstallerName = if ($IncludeSyntheticSettings) { 'Muskeg-Hub-Settings-QA-x64.exe' } else { 'Muskeg-Hub-x64.exe' }
 $InstallerFile = "$ReleaseDir\$InstallerName"
 $BlockmapFile = "$ReleaseDir\$InstallerName.blockmap"
 $LatestYml = "$ReleaseDir\latest.yml"
@@ -464,6 +518,20 @@ $BrokerInAppFiles = "$ReleaseDir\win-unpacked\resources\app\vendor\native-agent\
 if (Test-Path -LiteralPath $BrokerInAppFiles) {
     throw "The synthetic broker leaked into the app file set."
 }
+foreach ($version in @('1.0.0', '2.0.0')) {
+    $fixture = "$ReleaseDir\win-unpacked\resources\native-agent\settings-provider-$version.exe"
+    $fixtureInAppFiles = "$ReleaseDir\win-unpacked\resources\app\vendor\native-agent\settings-provider-$version.exe"
+    if ((Test-Path -LiteralPath $fixture -PathType Leaf) -ne $IncludeSyntheticSettings.IsPresent -or
+        (Test-Path -LiteralPath $fixtureInAppFiles)) {
+        throw "Packaged provider $version presence does not match the Settings QA opt-in."
+    }
+    if ($IncludeSyntheticSettings) {
+        $source = "$ElectronDir\vendor\native-agent\settings-provider-$version.exe"
+        if ((Get-FileHash -LiteralPath $source).Hash -ne (Get-FileHash -LiteralPath $fixture).Hash) {
+            throw "Packaged provider $version differs from the prepackage input."
+        }
+    }
+}
 $InstallerPath = Get-Item $InstallerFile
 
 # 8a. No Sentry DSN may be baked into the packaged app (a local .env overrides the shell).
@@ -486,7 +554,11 @@ Write-Host ""
 Write-Host "Packaged update feed ($AppUpdateYml):"
 Get-Content $AppUpdateYml | ForEach-Object { Write-Host "  $_" }
 Write-Host ""
-Write-Host "Files to attach to the GitHub release (docs/releasing.md):" -ForegroundColor Cyan
+if ($IncludeSyntheticSettings) {
+    Write-Host "Disposable Settings QA package files:" -ForegroundColor Cyan
+} else {
+    Write-Host "Files to attach to the GitHub release (docs/releasing.md):" -ForegroundColor Cyan
+}
 Write-Host "  $InstallerFile"
 Write-Host "  $BlockmapFile"
 Write-Host "  $LatestYml"

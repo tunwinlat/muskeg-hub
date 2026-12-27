@@ -32,7 +32,8 @@ $EvidenceDir = (New-Item -ItemType Directory -Force -Path $EvidenceDir).FullName
 $installParent = if ($VerifyBroker) { [Environment]::GetFolderPath("ProgramFiles") } else { $EvidenceDir }
 $root = Join-Path $installParent ("muskeg-smoke-" + [guid]::NewGuid().ToString("N"))
 $installDir = Join-Path $root 'Installed Muskeg Hub'
-$exe = Join-Path $installDir 'Muskeg Hub.exe'
+$appName = if ($NativeSettings -eq 'synthetic') { 'Muskeg Hub Settings QA' } else { 'Muskeg Hub' }
+$exe = Join-Path $installDir "$appName.exe"
 $profile = Join-Path $root 'Electron Profile'
 $cdpJs = Join-Path $PSScriptRoot 'cdp.mjs'
 # Capture the first PATH match before isolating the installed app's environment.
@@ -50,6 +51,16 @@ if ($setup.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $exe -PathType Leaf))
 }
 $broker = Join-Path $installDir 'resources\native-agent\muskeg-native-broker.exe'
 if ($NativeSettings) {
+    $buildReceipt = Get-Content -Raw -LiteralPath (Join-Path $EvidenceDir 'build.json') | ConvertFrom-Json
+    $installedMain = Join-Path $installDir 'resources\app\dist\main.cjs'
+    $installedMainHash = (Get-FileHash -LiteralPath $installedMain).Hash
+    if ($installedMainHash -ne $buildReceipt.mainSha256) {
+        throw 'Installed main bundle digest does not match the unpacked build.'
+    }
+    $hasOverlay = Select-String -LiteralPath $installedMain -SimpleMatch 'CRAFT_WINDOWS_NATIVE_SETTINGS_QA' -Quiet
+    if ($hasOverlay -ne ($NativeSettings -eq 'synthetic')) {
+        throw 'Installed main bundle has unexpected synthetic Settings wiring.'
+    }
     $installedBrokerHash = if (Test-Path -LiteralPath $broker -PathType Leaf) {
         (Get-FileHash -Algorithm SHA256 -LiteralPath $broker).Hash
     } else { $null }
@@ -59,9 +70,23 @@ if ($NativeSettings) {
     if ($NativeSettings -eq 'ordinary' -and $installedBrokerHash) {
         throw 'Ordinary installer contains the synthetic broker.'
     }
+    $fixtures = @{}
+    foreach ($version in @('1.0.0', '2.0.0')) {
+        $fixtureExe = Join-Path $installDir "resources\native-agent\settings-provider-$version.exe"
+        if ($NativeSettings -eq 'synthetic') {
+            $fixtures[$version] = (Get-FileHash -LiteralPath $fixtureExe).Hash
+            if ($fixtures[$version] -ne $buildReceipt.fixtureSha256.$version) {
+                throw "Installed synthetic provider $version differs from the unpacked build."
+            }
+        } elseif (Test-Path -LiteralPath $fixtureExe) {
+            throw 'Ordinary installer contains a synthetic provider fixture.'
+        }
+    }
     @{
         installerSha256 = $installerHash
+        mainSha256 = $installedMainHash
         installedBrokerSha256 = $installedBrokerHash
+        fixtureSha256 = $fixtures
         flavor = $NativeSettings
     } | ConvertTo-Json | Set-Content (Join-Path $EvidenceDir 'installed-settings-package.json')
 }
@@ -93,6 +118,9 @@ $env:ELECTRON_LOG_FILE = Join-Path $EvidenceDir 'chromium.log'
 $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
 New-Item -ItemType Directory -Force -Path $env:HOME, $env:TEMP, $profile | Out-Null
 if ($NativeSettings) {
+    # Set the same runtime flag on both packages. Only the explicitly compiled
+    # QA package understands it, even when disposable control data is present.
+    $env:CRAFT_WINDOWS_NATIVE_SETTINGS_QA = '1'
     $env:CRAFT_RPC_HOST = '127.0.0.1'
     $env:CRAFT_RPC_PORT = '9338'
     $fixtureToken = [guid]::NewGuid().ToString('N')
@@ -104,6 +132,11 @@ if ($NativeSettings) {
         createdAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     }
     New-Item -ItemType Directory -Force -Path $workspace.rootPath | Out-Null
+    $controlDir = New-Item -ItemType Directory -Path (Join-Path $env:CRAFT_CONFIG_DIR 'windows-native-settings-qa')
+    foreach ($provider in @('antigravity', 'muse')) {
+        @{ version = '1.0.0'; payload = 'valid'; login = 'hold' } | ConvertTo-Json |
+            Set-Content -LiteralPath (Join-Path $controlDir.FullName "$provider.json")
+    }
     $workspace | ConvertTo-Json | Set-Content (Join-Path $workspace.rootPath 'config.json')
     @{
         workspaces = @($workspace)
@@ -127,7 +160,7 @@ try {
         $app.Refresh()
         $state = if ($app.HasExited) { "exited with code $($app.ExitCode)" } else { 'still running' }
         Write-Host "Electron PID $($app.Id) is $state."
-        Get-Process -Name 'Muskeg Hub' -ErrorAction SilentlyContinue |
+        Get-Process -Name $appName -ErrorAction SilentlyContinue |
             Select-Object Id, MainWindowTitle, Responding | Format-Table | Out-String |
             Set-Content (Join-Path $EvidenceDir 'app-processes.log')
         if (-not $app.HasExited -and $app.MainWindowHandle -ne [IntPtr]::Zero) {
@@ -146,7 +179,8 @@ try {
         throw 'Installed app did not become ready.'
     }
     if ($NativeSettings) {
-        & $node $cdpJs $port native-settings $NativeSettings (Join-Path $env:CRAFT_CONFIG_DIR 'config.json') |
+        & $node $cdpJs $port native-settings $NativeSettings (Join-Path $env:CRAFT_CONFIG_DIR 'config.json') `
+            (Join-Path $EvidenceDir 'installed-settings-package.json') |
             Tee-Object -FilePath (Join-Path $EvidenceDir 'installed-settings.log')
         if ($LASTEXITCODE -ne 0) { throw 'Installed native provider Settings check failed.' }
     } else {

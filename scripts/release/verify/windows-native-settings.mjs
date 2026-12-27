@@ -63,10 +63,11 @@ async function verifyForeignClient(config, mode) {
   }
 }
 
-export async function verifyNativeSettings(cdp, mode, configFile) {
+export async function verifyNativeSettings(cdp, mode, configFile, receiptFile) {
   assert.equal(process.platform, 'win32')
   assert.ok(['ordinary', 'synthetic'].includes(mode))
   const config = JSON.parse(readFileSync(configFile, 'utf8'))
+  const packageReceipt = JSON.parse(readFileSync(receiptFile, 'utf8'))
   const runtimeRoot = join(dirname(configFile), 'native-runtimes')
   const page = (fn, ...args) => cdp.eval(`(${fn.toString()})(...${JSON.stringify(args)})`, 10000)
   const click = (name, scope) => page((label, selector) => {
@@ -139,7 +140,7 @@ export async function verifyNativeSettings(cdp, mode, configFile) {
       console.log(`PASS ordinary installed Settings and preload RPC refuse ${provider} setup`)
     } else {
       const { verifyFixtureProvider } = await import('./windows-native-settings-fixture.mjs')
-      await verifyFixtureProvider({ provider, page, dialogButton, dialogText, setup, runtimeRoot, until })
+      await verifyFixtureProvider({ provider, page, dialogButton, dialogText, setup, runtimeRoot, until, packageReceipt })
     }
     await dialogButton('Close')
     await until('native Settings dialog closed', () => page(() => !document.querySelector('[role=dialog]')))

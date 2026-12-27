@@ -1,0 +1,11 @@
+# Installed Windows provider Settings verification
+
+Use the branch-only **Windows installed provider Settings QA** workflow on a fresh GitHub-hosted Windows x64 runner. Its `all` scope builds a standard NSIS installer and the distinct **Muskeg Hub Settings QA** installer. The `ordinary` scope runs the standard-installer checks on their own.
+
+The QA package replaces the setup host module during the Electron build and restores it afterward. The replacement uses two compiled, offline fixtures with build-time SHA-256 pins. A disposable profile enables the fixture and supplies deterministic outcomes. Settings, the preload bridge, the embedded RPC handlers, the setup state machine, provider adapters and staged executable validation run along the usual application path.
+
+The ordinary job stages fixture names after build cleanup, sets the same QA environment flag on the installed app and checks both providers refuse Windows setup. Both jobs exercise an authenticated second socket with no renderer ownership. The synthetic job covers install, successful update, digest rejection, update cancellation, and successful, failed and cancelled sign-in. The Muse verification link is intercepted at the test page before navigation. A separate disposable standard Windows account exercises the native broker's oversized-input cleanup, restricted AppContainer image launch, and session-zero refusal.
+
+Check the exact revision in each `build.json` receipt. The installer hash must match before installation, the installed main bundle must match the unpacked bundle, and the synthetic broker and provider hashes must match their packaged inputs. The test also hashes each runtime activated by Settings and checks the previous version survives a failed or cancelled update. An installer digest mismatch, unexpected fixture file or binding, unexpected process admission, missing exit confirmation, or failed Settings assertion fails the job. Use the named Settings and broker logs to identify the earliest failing check.
+
+The workflow retains receipts for seven days. Its results cover the offline Settings path and the separate synthetic broker fixture. Vendor account operations, provider isolation and general Windows provider support require separate qualification.

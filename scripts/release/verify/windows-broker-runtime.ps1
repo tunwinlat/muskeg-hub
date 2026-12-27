@@ -2,7 +2,8 @@ param(
     [Parameter(Mandatory)][string]$Broker,
     [Parameter(Mandatory)][string]$ExpectedUserSid,
     [switch]$SessionZeroOnly,
-    [switch]$OversizedOnly
+    [switch]$OversizedOnly,
+    [switch]$ProtectedLaunchDeniedOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -154,6 +155,32 @@ foreach ($path in @($Broker, $PSCommandPath)) {
     [BrokerProcessProof]::RequireDenied($programFiles, 0x40)
 }
 Write-Output 'PASS standard user denied write, ACL changes and replacement on fixture paths'
+
+if ($ProtectedLaunchDeniedOnly) {
+    $start = [Diagnostics.ProcessStartInfo]::new($Broker)
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardInput = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $process = [Diagnostics.Process]::Start($start)
+    try {
+        if (-not $process.WaitForExit(15000)) { throw 'Protected fixture launch did not exit.' }
+        $stderr = $process.StandardError.ReadToEnd()
+        if ($process.ExitCode -ne 13 -or $process.StandardOutput.ReadToEnd() -or
+            $stderr -notmatch 'CreateProcessW failed \(5\)' -or $stderr -match 'cleanup failed|cleanup incomplete') {
+            throw "The restricted AppContainer image failed at an unexpected stage (code $($process.ExitCode))."
+        }
+        Write-Output 'PASS AppContainer image access denied at process creation and broker cleaned up'
+    } finally {
+        if (-not $process.HasExited) {
+            $process.Kill()
+            $null = $process.WaitForExit(5000)
+        }
+        $process.Dispose()
+    }
+    exit 0
+}
 
 $refusals = @(
     @{ Argument = '--fixture-leader'; Code = 15; Label = 'direct leader invocation' },

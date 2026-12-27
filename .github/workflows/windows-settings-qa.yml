@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        flavor: ${{ fromJSON(inputs.scope == 'all' && '["ordinary","synthetic"]' || '["ordinary"]') }}
+        flavor: ${{ fromJSON(inputs.scope == 'ordinary' && '["ordinary"]' || '["ordinary","synthetic"]') }}
     runs-on: windows-2025
     timeout-minutes: 60
     env:
@@ -93,9 +93,7 @@ jobs:
             ./apps/electron/scripts/build-win.ps1 -IncludeSyntheticBroker -IncludeSyntheticSettings
           } else {
             # A staged file at the QA resource path must not be carried into an ordinary installer.
-            $vendor = New-Item -ItemType Directory -Force apps/electron/vendor/native-agent
-            Set-Content -LiteralPath (Join-Path $vendor.FullName "muskeg-native-broker.exe") -Value "excluded synthetic marker"
-            ./apps/electron/scripts/build-win.ps1
+            ./apps/electron/scripts/build-win.ps1 -StageExcludedNativeSettingsFixtures
           }
 
       - name: Scan packaged app for secrets
@@ -109,10 +107,20 @@ jobs:
           $revision = git rev-parse HEAD
           if ($LASTEXITCODE -ne 0 -or $revision -ne $env:GITHUB_SHA) { throw "Unexpected checkout revision." }
           $evidence = New-Item -ItemType Directory "$env:RUNNER_TEMP/settings-evidence"
-          $installer = "apps/electron/release/Muskeg-Hub-x64.exe"
+          $installer = if ($env:QA_FLAVOR -eq "synthetic") {
+            "apps/electron/release/Muskeg-Hub-Settings-QA-x64.exe"
+          } else { "apps/electron/release/Muskeg-Hub-x64.exe" }
           $installerHash = (Get-FileHash -LiteralPath $installer).Hash
+          $resources = "apps/electron/release/win-unpacked/resources"
+          $mainHash = (Get-FileHash -LiteralPath "$resources/app/dist/main.cjs").Hash
+          $fixtureHashes = @{}
           $brokerHash = if ($env:QA_FLAVOR -eq "synthetic") {
-            (Get-FileHash -LiteralPath "apps/electron/release/win-unpacked/resources/native-agent/muskeg-native-broker.exe").Hash
+            foreach ($version in @("1.0.0", "2.0.0")) {
+              $fixtureHashes[$version] = (Get-FileHash -LiteralPath "$resources/native-agent/settings-provider-$version.exe").Hash
+              $compiled = (Get-FileHash -LiteralPath "apps/electron/vendor/native-agent/settings-provider-$version.exe").Hash
+              if ($fixtureHashes[$version] -ne $compiled) { throw "Fixture $version changed during packaging." }
+            }
+            (Get-FileHash -LiteralPath "$resources/native-agent/muskeg-native-broker.exe").Hash
           } else { $null }
           @{
             revision = $revision
@@ -121,7 +129,9 @@ jobs:
             os = [Environment]::OSVersion.VersionString
             flavor = $env:QA_FLAVOR
             installerSha256 = $installerHash
+            mainSha256 = $mainHash
             unpackedBrokerSha256 = $brokerHash
+            fixtureSha256 = $fixtureHashes
           } | ConvertTo-Json | Set-Content "$evidence/build.json"
           $smoke = @{
             Installer = $installer
