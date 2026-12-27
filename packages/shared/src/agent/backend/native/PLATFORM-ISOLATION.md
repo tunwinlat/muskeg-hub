@@ -54,8 +54,14 @@ alone do not meet this gate.
 
 ## Linux setup follow-up
 
-The current setup path launches the vendor executable directly in a temporary working
-directory. The capability check does not confine it. A setup sandbox must expose only
+Managed version and protocol probes run in Bubblewrap with `--unshare-all` and a
+temporary working directory. On Linux x64, remote Antigravity login requires the pinned
+1.6.4 managed runtime, verifies its extracted executable through an open descriptor,
+and launches it in Bubblewrap without the ambient session D-Bus environment.
+
+Ordinary local interactive Antigravity and Muse status and login start the vendor as a
+direct child in a temporary working directory. The isolation capability check does not
+confine these setup processes. A setup sandbox must expose only
 an ephemeral working directory, the selected vendor profile and necessary runtime
 files, while keeping Hub config, other profiles and protected paths inaccessible. The
 turn sandbox cannot simply be reused: setup may require browser or desktop integration,
