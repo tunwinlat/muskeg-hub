@@ -1,0 +1,53 @@
+name: Windows read-only image verifier
+
+on:
+  push:
+    branches: [test/windows-readonly-image-verifier]
+
+permissions:
+  contents: read
+
+jobs:
+  image-verifier:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Compile exact production sources with MSVC warnings as errors
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $revision = '32b99406584a8626b412bf9aa1f62bccc8d2b415'
+          $src = 'packages/shared/src/agent/backend/native/windows'
+          git diff --exit-code $revision HEAD -- $src
+          if ($LASTEXITCODE -ne 0) { throw "Production sources differ from $revision." }
+          $vs = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          cmd.exe /d /c ('call "{0}\VC\Auxiliary\Build\vcvars64.bat" && cl.exe /nologo /std:c++17 /EHsc /W4 /WX /MT /c "{1}/image-admission.cpp" "{1}/launcher-core.cpp" "{1}/scope-admission.cpp" "{1}/scope-token-policy.cpp" && cl.exe /nologo /std:c++17 /EHsc /W4 /WX /MT scripts/ci/windows-readonly-image-verifier.cpp /Fe:readonly-verifier.exe' -f $vs, $src)
+          if ($LASTEXITCODE -ne 0) { throw "MSVC verification build failed." }
+          Write-Host "PASS: exact product $revision compiled with MSVC x64 /W4 /WX."
+      - name: Check already signed vendor files without launching them
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $scratch = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ('readonly-image-' + [guid]::NewGuid().ToString('N')))
+          $managed = New-Item -ItemType Directory -Path (Join-Path $scratch.FullName 'managed')
+          $google = Join-Path $managed.FullName 'antigravity.exe'
+          $meta = Join-Path $managed.FullName 'muse.exe'
+          $googleUrl = 'https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.4-4620199824064512/windows-x64/cli_windows_x64.exe'
+          $metaUrl = 'https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.5.5-R11585.1&file=muse-x86-windows.exe'
+          curl.exe --silent --show-error --fail --location --proto '=https' --proto-redir '=https' --max-time 240 --max-filesize 335365632 --output $google $googleUrl
+          if ($LASTEXITCODE -ne 0) { throw 'Antigravity pinned download failed.' }
+          curl.exe --silent --show-error --fail --location --proto '=https' --proto-redir '=https' --max-time 240 --max-filesize 424959224 --output $meta $metaUrl
+          if ($LASTEXITCODE -ne 0) { throw 'Muse pinned download failed.' }
+          $googleHash = '23a63ac81eac53b55b62f41638b684a38c80a961a875999e71a14279e6e338582264a270c1fa09871006522839c3af8dd1e22a980f14e6e6728c90fced14bb2c'
+          $metaHash = '99312f8592c9cc94ff487e289b81b4828487a3832cbc926ccb214e3dec9445a4'
+          if ((Get-FileHash $google -Algorithm SHA512).Hash -ne $googleHash -or
+              (Get-FileHash $meta -Algorithm SHA256).Hash -ne $metaHash) { throw 'Downloaded pin mismatch.' }
+          $junction = New-Item -ItemType Junction -Path (Join-Path $scratch.FullName 'junction') -Target $managed.FullName
+          ./readonly-verifier.exe $google $meta $junction.FullName
+          if ($LASTEXITCODE -ne 0) { throw "Native verifier fixture exit $LASTEXITCODE." }
+          if ((Get-FileHash $google -Algorithm SHA512).Hash -ne $googleHash -or
+              (Get-FileHash $meta -Algorithm SHA256).Hash -ne $metaHash) { throw 'Original download changed.' }
