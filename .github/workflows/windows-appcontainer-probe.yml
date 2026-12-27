@@ -26,13 +26,13 @@ jobs:
             blob: d6dd0f9e776a454e986035f3aadad8c9cb7bb763
             libraries: userenv.lib advapi32.lib
           - probe: abrupt-host-probe
-            blob: a4945345f2333c86e687b930c901a0acafb93072
-            libraries: ""
+            blob: 4c49338508d5ac4c4ebb11c5a752ffb3c9d8d33a
+            libraries: userenv.lib advapi32.lib
     defaults:
       run:
         shell: pwsh
     env:
-      PROBE_REVISION: 3ba7c85bccf2efaefe7746fc32998ec21e2dc79a
+      PROBE_REVISION: 2d39585092d35b25c21bfba0a82b2607561759e3
       PROBE_NAME: ${{ matrix.probe }}
       PROBE_BLOB: ${{ matrix.blob }}
       PROBE_LIBRARIES: ${{ matrix.libraries }}
@@ -92,10 +92,8 @@ jobs:
           }
 
           # Permit AppContainer read/execute only inside this disposable fixture directory.
-          if ($env:PROBE_NAME -ne "abrupt-host-probe") {
-            icacls.exe $env:PROBE_SCRATCH /grant '*S-1-15-2-1:(OI)(CI)(RX)'
-            if ($LASTEXITCODE -ne 0) { throw 'Could not grant access to the synthetic executable.' }
-          }
+          icacls.exe $env:PROBE_SCRATCH /grant '*S-1-15-2-1:(OI)(CI)(RX)'
+          if ($LASTEXITCODE -ne 0) { throw 'Could not grant access to the synthetic executable.' }
 
           function Invoke-Probe([string]$label, [string[]]$arguments) {
             $start = @{
