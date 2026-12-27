@@ -90,7 +90,7 @@ bool VerifyFixtureToken(HANDLE process, PSID expected, PSID expectedUser) {
   return container && packageMatches && userMatches && capabilitiesRead && capabilities.GroupCount == 0;
 }
 
-int Launch(const std::wstring& image, PSID sid, const std::wstring& workspace,
+int Launch(const std::wstring& image, PSID sid, PSID expectedUser, const std::wstring& workspace,
            std::wstring command, bool lpac) {
   SIZE_T bytes = 0;
   const DWORD attributeCount = lpac ? 2 : 1;
@@ -129,10 +129,11 @@ int Launch(const std::wstring& image, PSID sid, const std::wstring& workspace,
   const bool gotUser = GetTokenInformation(GetCurrentProcessToken(),
       TokenUser, userInfo, sizeof(userInfo), &userBytes) != FALSE;
   const auto user = reinterpret_cast<const TOKEN_USER*>(userInfo)->User.Sid;
-  const auto measured = gotUser ? CheckPackageAccessPolicy(process.hProcess, sid, user) :
+  const auto measured = gotUser && EqualSid(expectedUser, user) ?
+      CheckPackageAccessPolicy(process.hProcess, sid, expectedUser) :
       PackageAccessPolicy::Unavailable;
   const auto expected = lpac ? PackageAccessPolicy::Match : PackageAccessPolicy::Mismatch;
-  const bool ran = measured == expected && VerifyFixtureToken(process.hProcess, sid, user) &&
+  const bool ran = measured == expected && VerifyFixtureToken(process.hProcess, sid, expectedUser) &&
       CheckPackageAccessPolicy(process.hProcess, user, user) == PackageAccessPolicy::Mismatch &&
       ResumeThread(process.hThread) == 1;
   if (ran) {
@@ -188,11 +189,12 @@ int wmain(int argc, wchar_t** argv) {
     const DWORD length = GetModuleFileNameW(nullptr, executable, MAX_PATH);
     if (length && length < MAX_PATH) {
       const std::wstring image(executable);
-      result = Launch(image, first->packageSid(), first->workspace(), L"\"" + image + L"\" --fixture \"" +
+      result = Launch(image, first->packageSid(), first->userSid(), first->workspace(),
+          L"\"" + image + L"\" --fixture \"" +
           first->workspace() + L"\" \"" + first->providerProfile() + L"\" \"" +
           second->providerProfile() + L"\" \"" + argv[1] + L"\"", true);
       if (result == 0) {
-        result = Launch(image, first->packageSid(), first->workspace(),
+        result = Launch(image, first->packageSid(), first->userSid(), first->workspace(),
             L"\"" + image + L"\" --positive-control \"" + argv[1] + L"\"", false);
       }
     }

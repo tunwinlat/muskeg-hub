@@ -46,7 +46,8 @@ Link Advapi32, Secur32, Userenv, Shell32, Ole32 and Uuid. The launcher provides
 a fresh 128-bit random scope ID encoded as 32 lowercase hex characters. It
 retains the scope through process drain, then calls `deleteProfileAfterDrain()`
 and reports a cleanup failure. The object holds directory handles and owns
-the package SID memory. It cannot infer process liveness and never deletes an
+the package SID and admitted user SID returned by `packageSid()` and
+`userSid()`. It cannot infer process liveness and never deletes an
 AppContainer profile from its destructor.
 
 The broker accepts a non-elevated, unrestricted local interactive primary
