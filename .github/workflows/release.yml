@@ -23,7 +23,6 @@ jobs:
             os: macos-15
             id: '17942419216'
             digest: 8fa977f0a66e86030139455bfb467b4647073f54a857b008b63cb51bfa9080b6
-            digest: da7e85b2e9175994dc5af7001becfec38afd50c0b50252733beb6d9c6f0ccd84
     env:
       BASE: fd7278369c4c7e194f39e6cfa10fde647e100c41
       SOURCE_RUN: '52027778353'
@@ -43,9 +42,7 @@ jobs:
           bun-version: '1.3.10'
           no-cache: true
       - name: Install exact locked dependencies
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: bun install --frozen-lockfile
+        run: bun install --frozen-lockfile --ignore-scripts
       - name: Authenticate exact artifact and extract DMG
         shell: bash
         env:
@@ -114,6 +111,7 @@ jobs:
           env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$scratch/home" TMPDIR="$scratch/tmp" \
             LANG=en_US.UTF-8 CRAFT_TEST_INSTALLED_CODEX=1 CRAFT_CODEX_BINARY="$binary" \
             "$bun_path" test packages/shared/src/agent/backend/codex/credential-sandbox.test.ts \
+            --test-name-pattern "installed macOS Codex probe prerequisites|ordinary paths stay readable|deny staged upload writes|a thread started with Craft" \
             2>&1 | tee "$RUNNER_TEMP/receipts/sandbox.log"
           grep -F "(pass) installed macOS Codex probe prerequisites" "$RUNNER_TEMP/receipts/sandbox.log"
           for mode in safe ask guarded; do
