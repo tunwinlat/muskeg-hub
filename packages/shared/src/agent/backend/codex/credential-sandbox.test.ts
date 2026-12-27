@@ -43,7 +43,10 @@ import { NATIVE_CODEX_SESSION_DISABLED_FEATURES } from './session-runtime.ts';
 
 const SECRET = 'dummy-refresh-token-for-tests';
 const WINDOWS = process.platform === 'win32';
-const runtime = process.platform === 'linux' || WINDOWS ? resolveCodexRuntime({}) : undefined;
+const macInstalledProbe = process.platform === 'darwin' && process.env.MUSKEG_TEST_INSTALLED_CODEX === '1';
+const runtime = macInstalledProbe
+  ? (process.env.CRAFT_CODEX_BINARY ? resolveCodexRuntime({ CRAFT_CODEX_BINARY: process.env.CRAFT_CODEX_BINARY }) : undefined)
+  : process.platform === 'linux' || WINDOWS ? resolveCodexRuntime({}) : undefined;
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'craft-codex-sandbox-')));
 const defaultConfig = join(root, 'config');
@@ -193,6 +196,11 @@ if (runtime) {
   if (skipReason) console.warn(`[credential-sandbox.test] skipped: ${skipReason}`);
 }
 const skip = skipReason !== undefined;
+// A release probe must fail visibly when its binary or readable control is unavailable.
+test.skipIf(!macInstalledProbe)('installed macOS Codex probe prerequisites', () => {
+  expect(process.env.CRAFT_CODEX_BINARY).toBeTruthy();
+  expect(skipReason).toBeUndefined();
+});
 mkdirSync(stagingDir, { mode: 0o700 });
 writeFileSync(stagedFile, 'synthetic staged upload', { mode: 0o600 });
 if (haveLink) symlinkSync(stagingDir, stagingLink, 'dir');
