@@ -114,6 +114,20 @@ describe('delegation lifecycle (#23)', () => {
   const deferredFile = (m: Managed) => join(getSessionStoragePath(tmpRoot, m.id), 'deferred-team-reports.json')
 
   describe('watchdog and background work', () => {
+    it('ends the turn as a failure if the wait snapshot cannot be written', async () => {
+      const { chief, lead } = tree()
+      lead.isProcessing = true
+      lead.messages.push({ id: 'final', role: 'assistant', content: 'INTERIM', timestamp: 1 } as never)
+      ;(sm as any).writeChildReportWait = () => { throw new Error('synthetic disk failure') }
+      sm.onSessionComplete(evt => (sm as any).onDelegatedTurnEnded(evt))
+      await (sm as any).onProcessingStopped(lead.id, 'complete')
+      await settle()
+      expect(lead.isProcessing).toBe(false)
+      expect(lead.delegation!.status).toBe('failed')
+      expect(reportsTo(chief.id)).toHaveLength(1)
+      expect(reportsTo(chief.id)[0]!.message).toContain('[Team update — FAILED]')
+    })
+
     it('a turn that ends with background work running stays running and is marked as waiting', async () => {
       const chief = session('chief')
       const member = session('member', { parent: chief, team: ['field-research', 'ecologist'], delegation: { updatedAt: 1 } })
@@ -721,11 +735,13 @@ describe('delegation lifecycle (#23)', () => {
       const { lead, m1, m2 } = tree()
       m2.delegation = { ...m2.delegation!, status: 'delivered' }
       turnEnded({ sessionId: lead.id, finalText: 'INTERIM' })
-      expect(m1.delegation!.parentReportWaitToken).toBe(lead.delegation!.childReportWaitToken)
+      const wait = (sm as any).readChildReportWait(lead)
+      const digest = (sm as any).childWaitDigest(wait.token, m1.id)
+      expect(wait.members).toContain(digest)
       turnEnded({ sessionId: m1.id, finalText: 'done' })
       await settle()
       ;(sm as any).markDelegationTurnStarted(m1)
-      expect(m1.delegation!.parentReportWaitToken).toBeUndefined()
+      expect((sm as any).readChildReportWait(lead).members).not.toContain(digest)
     })
 
     it('allows an idle manually waiting lead to be stopped', async () => {
@@ -750,6 +766,8 @@ describe('delegation lifecycle (#23)', () => {
       turnEnded({ sessionId: m1.id, finalText: 'done' })
       await settle()
       lead.delegation = { ...lead.delegation!, childReportWait: 'children', updatedAt: 1 }
+      const wait = (sm as any).readChildReportWait(lead)
+      ;(sm as any).writeChildReportWait(lead, { ...wait, state: 'children' })
       m1.delegation = { ...m1.delegation!, reportPending: true }
       await (sm as any).resendPendingReports()
       expect(lead.delegation!.childReportWait).toBe('manual')

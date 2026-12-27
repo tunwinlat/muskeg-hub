@@ -3384,6 +3384,7 @@ export class SessionManager implements ISessionManager {
         enabledSourceSlugs: meta.enabledSourceSlugs,
         workingDirectory: meta.workingDirectory ?? wsDefaultWorkingDir,
       })
+      this.recoverChildReportWait(managed)
 
       // Older auto-labelling stored values on plain labels (`bug::bug`, `bug::Bug`) and empty values
       // (`trip::`). Read them in canonical form before the automation snapshot below, so the cleanup
@@ -9465,13 +9466,6 @@ export class SessionManager implements ISessionManager {
     const stoppedGeneration = managed.processingGeneration
     managed.reportActivationHint = undefined
 
-    // Capture actual running children before cleanup makes the lead idle and yields.
-    if (reason === 'complete' && managed.isProcessing && managed.delegation?.status === 'running' && managed.delegation.childReportWait !== 'manual'
-        && !managed.messageQueue.length) {
-      const lastUserIndex = managed.messages.map(m => m.role).lastIndexOf('user')
-      if (!managed.messages.slice(lastUserIndex + 1).some(m => m.role === 'error')) this.markWaitingForChildren(managed)
-    }
-
     // Backend recovery events precede complete; discard payloads already delivered.
     managed.acceptedSteers?.clear()
 
@@ -9481,6 +9475,18 @@ export class SessionManager implements ISessionManager {
     // The replay starts in step 5.
     let releaseReplay = managed.messageQueue.length > 0 ? this.reserveQueueReplay(managed) : undefined
     try {
+      // Capture running children before cleanup makes the lead idle and yields. A failed durable
+      // snapshot ends this turn as an error; it must neither strand processing nor publish a final.
+      if (reason === 'complete' && managed.isProcessing && managed.delegation?.status === 'running' && managed.delegation.childReportWait !== 'manual'
+          && !managed.messageQueue.length) {
+        const lastUserIndex = managed.messages.map(m => m.role).lastIndexOf('user')
+        if (!managed.messages.slice(lastUserIndex + 1).some(m => m.role === 'error')) {
+          try { this.markWaitingForChildren(managed) } catch (error) {
+            sessionLog.error('Could not persist delegation wait snapshot:', error)
+            reason = 'error'
+          }
+        }
+      }
       this.setProcessing(managed, false)
       managed.stopRequested = false  // Reset for next turn
       // The request is over unless a source activation is about to re-send it.
@@ -11277,12 +11283,41 @@ export class SessionManager implements ISessionManager {
     const children = [...this.sessions.values()].filter(child => child.parentSessionId === parent.id && child.delegation?.status === 'running')
     if (!children.length || !parent.delegation) return
     const token = randomUUID()
-    for (const child of children) {
-      child.delegation = { ...child.delegation!, parentReportWaitToken: token }
-      this.persistSession(child)
-    }
-    parent.delegation = { ...parent.delegation, childReportWait: 'children', childReportWaitToken: token, updatedAt: Date.now() }
+    this.writeChildReportWait(parent, { token, members: children.map(child => this.childWaitDigest(token, child.id)), state: 'children' })
+    parent.delegation = { ...parent.delegation, childReportWait: 'children', updatedAt: Date.now() }
     this.persistSession(parent)
+  }
+
+  private childWaitPath(parent: ManagedSession): string {
+    return join(getSessionStoragePath(parent.workspace.rootPath, parent.id), 'session.jsonl.team-wait')
+  }
+
+  private childWaitDigest(token: string, childId: string): string {
+    return createHash('sha256').update(token).update('\0').update(childId).digest('hex')
+  }
+
+  private readChildReportWait(parent: ManagedSession): { token: string; members: string[]; state: 'children' | 'manual' | 'clear' } | undefined {
+    try {
+      const value = JSON.parse(readFileSync(this.childWaitPath(parent), 'utf8'))
+      if (typeof value.token !== 'string' || !Array.isArray(value.members) || !value.members.every((x: unknown) => typeof x === 'string') || !['children', 'manual', 'clear'].includes(value.state)) return undefined
+      return value
+    } catch { return undefined }
+  }
+
+  private writeChildReportWait(parent: ManagedSession, value: { token: string; members: string[]; state: 'children' | 'manual' | 'clear' }): void {
+    const path = this.childWaitPath(parent)
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+    atomicWriteFileSync(path, JSON.stringify(value), { mode: 0o600 })
+  }
+
+  private recoverChildReportWait(parent: ManagedSession): void {
+    if (parent.delegation?.status !== 'running') return
+    const wait = this.readChildReportWait(parent)
+    if (!wait) {
+      if (parent.delegation.childReportWait) parent.delegation = { ...parent.delegation, childReportWait: undefined }
+      return
+    }
+    parent.delegation = { ...parent.delegation, childReportWait: wait.state === 'clear' ? undefined : wait.state }
   }
 
   /**
@@ -11419,7 +11454,7 @@ export class SessionManager implements ISessionManager {
       // A re-send after a restart. A delegation running again reports its next result instead.
       if (delegation.status === 'running' || await this.parentHasReport(parent, child)) {
         if (delegation.status !== 'running' && delegation.kind !== 'worker' && (delegation.rounds ?? 0) >= MAX_REPORT_ROUNDS && this.readDeferredTeamReports(parent).some(held => readDelegationReportHeader(held)?.sessionId === child.id)) {
-          this.markCappedReportWait(parent, delegation.parentReportWaitToken)
+          this.markCappedReportWait(parent, child.id)
           await this.flushSession(parent.id)
         }
         sessionLog.info(`[teams] ${child.id}: no report to re-send to ${parent.id} (${delegation.status === 'running' ? 'running again' : 'already delivered'})`)
@@ -11467,7 +11502,7 @@ export class SessionManager implements ISessionManager {
     const maxRounds = delegation.kind === 'worker' ? MAX_WORKER_REPORT_ROUNDS : MAX_REPORT_ROUNDS
     if (rounds >= maxRounds) {
       sessionLog.info(`[teams] ${child.id} ${report.outcome} → recorded for ${parent.id} without a turn (report limit of ${maxRounds} reached)`)
-      await this.deferTeamReport(parent, message, `${profileName} ${report.outcome} its task (session ${child.id}), but this delegation has already woken the session ${maxRounds} ${maxRounds === 1 ? 'time' : 'times'} on its own, so nothing was started automatically. Continue manually: send a message here (the report goes with it), or open that session.`, isPrivate, delegation.kind !== 'worker' ? delegation.parentReportWaitToken : undefined)
+      await this.deferTeamReport(parent, message, `${profileName} ${report.outcome} its task (session ${child.id}), but this delegation has already woken the session ${maxRounds} ${maxRounds === 1 ? 'time' : 'times'} on its own, so nothing was started automatically. Continue manually: send a message here (the report goes with it), or open that session.`, isPrivate, delegation.kind !== 'worker' ? child.id : undefined)
       this.clearReportPending(child, report.finishedAt)
       return
     }
@@ -11590,7 +11625,7 @@ export class SessionManager implements ISessionManager {
    * Record a team report or notice on `session` without starting a turn: a short line in its
    * transcript for the user, and the full text kept (persisted) for its next turn.
    */
-  private async deferTeamReport(session: ManagedSession, report: string, infoLine: string, alreadyPrivate = false, cappedWaitToken?: string): Promise<void> {
+  private async deferTeamReport(session: ManagedSession, report: string, infoLine: string, alreadyPrivate = false, cappedChildId?: string): Promise<void> {
     await this.ensureMessagesLoaded(session)
     if (this.isDeletedOrDeleting(session)) return
     const currentReport = this.redactHeldTeamReport(session, report)
@@ -11598,7 +11633,7 @@ export class SessionManager implements ISessionManager {
     const privateNotice = header ? privateDelegationReportHeader(header.sessionId, header.outcome) : '[Team update] Private delegation.'
     const content = alreadyPrivate || currentReport !== report ? privateNotice : `[Team update] ${infoLine}`
     this.writeDeferredTeamReports(session, [...this.readDeferredTeamReports(session), currentReport].slice(-SessionManager.MAX_DEFERRED_TEAM_REPORTS))
-    if (cappedWaitToken) this.markCappedReportWait(session, cappedWaitToken)
+    if (cappedChildId) this.markCappedReportWait(session, cappedChildId)
     const notice: Message = { id: generateMessageId(), role: 'info', content, timestamp: this.monotonic() }
     session.messages.push(notice)
     this.persistSession(session)
@@ -11612,9 +11647,11 @@ export class SessionManager implements ISessionManager {
     this.sendEvent({ type: 'info', sessionId: session.id, message: notice.content, level: 'info', timestamp: notice.timestamp }, session.workspace.id)
   }
 
-  private markCappedReportWait(session: ManagedSession, token?: string): void {
+  private markCappedReportWait(session: ManagedSession, childId: string): void {
     if (session.delegation?.status !== 'running' || this.reportDeferral(session)) return
-    if (!token || session.delegation.childReportWaitToken !== token || session.delegation.childReportWait !== 'children' || session.isProcessing || session.messageQueue.length) return
+    const wait = this.readChildReportWait(session)
+    if (!wait || wait.state !== 'children' || !wait.members.includes(this.childWaitDigest(wait.token, childId)) || session.delegation.childReportWait !== 'children' || session.isProcessing || session.messageQueue.length) return
+    this.writeChildReportWait(session, { ...wait, state: 'manual' })
     session.delegation = { ...session.delegation, childReportWait: 'manual' }
     this.persistSession(session)
     this.sendEvent({ type: 'session_metadata_changed', sessionId: session.id, changes: { delegation: session.delegation } }, session.workspace.id)
@@ -12102,13 +12139,25 @@ export class SessionManager implements ISessionManager {
     if ((status === 'stopped' || status === 'failed') && managed.turnFromUser === false) return
     const wasRunning = status === 'running'
     const wasManual = managed.delegation.childReportWait === 'manual'
+    if (!wasRunning && managed.parentSessionId) {
+      const parent = this.sessions.get(managed.parentSessionId)
+      const wait = parent && this.readChildReportWait(parent)
+      if (parent && wait && wait.state !== 'clear') {
+        const digest = this.childWaitDigest(wait.token, managed.id)
+        if (wait.members.includes(digest)) this.writeChildReportWait(parent, { ...wait, members: wait.members.filter(member => member !== digest) })
+      }
+    }
+    if (!preserveReportWait && managed.delegation.childReportWait) {
+      const wait = this.readChildReportWait(managed)
+      if (wait) this.writeChildReportWait(managed, { ...wait, state: 'clear' })
+    }
     managed.delegation = {
       ...managed.delegation,
       status: 'running',
       updatedAt: Date.now(),
       backgroundWorkPending: undefined,
-      ...(preserveReportWait ? {} : { childReportWait: undefined, childReportWaitToken: undefined }),
-      ...(wasRunning ? {} : { summary: undefined, handedOverTo: undefined, deferReport: undefined, parentReportWaitToken: undefined }),
+      ...(preserveReportWait ? {} : { childReportWait: undefined }),
+      ...(wasRunning ? {} : { summary: undefined, handedOverTo: undefined, deferReport: undefined }),
     }
     this.persistSession(managed)
     if (!wasRunning || (wasManual && !preserveReportWait)) {
@@ -14271,6 +14320,9 @@ export class SessionManager implements ISessionManager {
       messagesLoaded: true,
       workingDirectory: storedSession.workingDirectory,
     })
+    // Bundles do not carry the internal wait snapshot, so a copied header alone is not evidence of
+    // a pending child report on this host.
+    this.recoverChildReportWait(managed)
     managed.messages = bundleMessages.map(storedToMessage)
 
     setPermissionMode(sessionId, managed.permissionMode ?? 'ask', { changedBy: 'restore' })

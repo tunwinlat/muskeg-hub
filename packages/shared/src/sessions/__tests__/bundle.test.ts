@@ -91,6 +91,15 @@ describe('serializeSession', () => {
     expect(Array.isArray(bundle!.files)).toBe(true)
   })
 
+  it('excludes internal delegation wait snapshots and their temporary files', () => {
+    const session = makeStoredSession()
+    const sessionDir = setupSessionDir(tmpDir, session)
+    writeFileSync(join(sessionDir, 'session.jsonl.team-wait'), 'internal')
+    writeFileSync(join(sessionDir, 'session.jsonl.team-wait.123.abcdef.tmp'), 'internal')
+    const bundle = serializeSession(tmpDir, session.id)
+    expect(bundle!.files.some(file => file.relativePath.includes('team-wait'))).toBe(false)
+  })
+
   it('includes attachment files in bundle', () => {
     const session = makeStoredSession()
     const sessionDir = setupSessionDir(tmpDir, session)
