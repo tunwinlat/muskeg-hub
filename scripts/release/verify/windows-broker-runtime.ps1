@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory)][string]$Broker,
     [Parameter(Mandatory)][string]$ExpectedUserSid,
-    [switch]$SessionZeroOnly
+    [switch]$SessionZeroOnly,
+    [switch]$OversizedOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -182,7 +183,8 @@ function Read-ControlLine([Diagnostics.Process]$Process) {
     $Process.StandardOutput.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(15)).GetAwaiter().GetResult()
 }
 
-foreach ($case in @('cancel', 'kill', 'eof', 'malformed', 'oversized', 'partial-timeout')) {
+$cases = if ($OversizedOnly) { @('oversized') } else { @('cancel', 'kill', 'eof', 'malformed', 'oversized', 'partial-timeout') }
+foreach ($case in $cases) {
     $start = [Diagnostics.ProcessStartInfo]::new($Broker)
     $start.WorkingDirectory = Split-Path -Parent $Broker
     $start.UseShellExecute = $false

@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory)][string]$Broker,
-    [Parameter(Mandatory)][string]$EvidenceDir
+    [Parameter(Mandatory)][string]$EvidenceDir,
+    [switch]$SettingsRefusalsOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -111,6 +112,8 @@ try {
         RedirectStandardOutput = Join-Path $EvidenceDir 'broker.out.log'
         RedirectStandardError = Join-Path $EvidenceDir 'broker.err.log'
     }
+    $taskArguments = $launch.ArgumentList + ' -SessionZeroOnly'
+    if ($SettingsRefusalsOnly) { $launch.ArgumentList += ' -OversizedOnly' }
     $child = Start-Process @launch
     if (-not $child.WaitForExit(120000)) { throw 'The installed broker driver timed out.' }
     Get-Content (Join-Path $EvidenceDir 'broker.out.log') | Write-Host
@@ -119,7 +122,7 @@ try {
     $taskName = "MuskegBrokerQA-$caseId"
     $principal = New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\$userName" -LogonType S4U -RunLevel Limited
     $taskAction = New-ScheduledTaskAction -Execute $launch.FilePath -WorkingDirectory $scratch.FullName `
-        -Argument ($launch.ArgumentList + ' -SessionZeroOnly')
+        -Argument $taskArguments
     $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 1)
     Register-ScheduledTask -TaskName $taskName -Action $taskAction -Principal $principal -Settings $settings | Out-Null
     try {

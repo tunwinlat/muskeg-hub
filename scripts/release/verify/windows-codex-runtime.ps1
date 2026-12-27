@@ -166,5 +166,6 @@ try {
 
 if ($VerifyBroker) {
     $broker = Join-Path $installDir "resources\native-agent\muskeg-native-broker.exe"
-    & (Join-Path $PSScriptRoot "windows-broker-user.ps1") -Broker $broker -EvidenceDir $EvidenceDir
+    & (Join-Path $PSScriptRoot "windows-broker-user.ps1") -Broker $broker -EvidenceDir $EvidenceDir `
+        -SettingsRefusalsOnly:($NativeSettings -eq 'synthetic')
 }
