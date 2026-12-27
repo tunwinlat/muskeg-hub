@@ -165,7 +165,7 @@ static int broker() {
               if (descendant.h && id != pi.dwProcessId && member(process.h, job.h, sid) && member(descendant.h, job.h, sid) &&
                   write_line(GetStdHandle(STD_OUTPUT_HANDLE), "READY " + std::to_string(pi.dwProcessId) + " " + std::to_string(id) + "\n")) {
                 stage = "control or cancellation";
-                std::string request; bool complete = false;
+                std::string request; bool commandComplete = false;
                 ULONGLONG controlDeadline = GetTickCount64() + 45000;
                 while (request.size() <= 16 && GetTickCount64() < controlDeadline) {
                   DWORD available = 0;
@@ -173,10 +173,10 @@ static int broker() {
                   if (!available) { Sleep(10); continue; }
                   char c = 0; DWORD got = 0;
                   if (!ReadFile(GetStdHandle(STD_INPUT_HANDLE), &c, 1, &got, nullptr) || got != 1) break;
-                  if (c == '\n') { complete = true; break; }
+                  if (c == '\n') { commandComplete = true; break; }
                   request += c;
                 }
-                if (complete && request == "CANCEL" && TerminateJobObject(job.h, 1)) {
+                if (commandComplete && request == "CANCEL" && TerminateJobObject(job.h, 1)) {
                   if (drain_job(job.h) && write_line(GetStdHandle(STD_OUTPUT_HANDLE), "CANCELLED\n")) result = 0;
                 }
               }

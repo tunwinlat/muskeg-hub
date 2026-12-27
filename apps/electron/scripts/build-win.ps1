@@ -93,6 +93,19 @@ foreach ($folder in $foldersToClean) {
     }
 }
 
+# Fail native QA builds before the Electron and NSIS build stages.
+$builderArgs = @("--win", "--x64", "--publish", "never")
+if ($IncludeSyntheticBroker) {
+    $BrokerExe = "$ElectronDir\vendor\native-agent\muskeg-native-broker.exe"
+    $compile = @{
+        Source = "$RootDir\packages\shared\src\agent\backend\native\windows\broker.cpp"
+        Output = $BrokerExe
+        Libraries = @("userenv.lib", "advapi32.lib")
+    }
+    & "$ScriptDir\compile-win-x64.ps1" @compile
+    $builderArgs += @("--config", "scripts/windows-broker-builder.cjs")
+}
+
 # 2. Install dependencies
 Write-Host "Installing dependencies..."
 Push-Location $RootDir
@@ -288,18 +301,6 @@ if (Test-Path $PiDest) { Remove-Item -Recurse -Force $PiDest }
 New-Item -ItemType Directory -Force -Path $PiDest | Out-Null
 foreach ($f in $PiFiles) {
     Copy-Item -Force "$PiSource\$f" $PiDest
-}
-
-$builderArgs = @("--win", "--x64", "--publish", "never")
-if ($IncludeSyntheticBroker) {
-    $BrokerExe = "$ElectronDir\vendor\native-agent\muskeg-native-broker.exe"
-    $compile = @{
-        Source = "$RootDir\packages\shared\src\agent\backend\native\windows\broker.cpp"
-        Output = $BrokerExe
-        Libraries = @("userenv.lib", "advapi32.lib")
-    }
-    & "$ScriptDir\compile-win-x64.ps1" @compile
-    $builderArgs += @("--config", "scripts/windows-broker-builder.cjs")
 }
 
 # 7. Package with electron-builder
