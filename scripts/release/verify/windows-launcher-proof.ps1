@@ -1,4 +1,4 @@
-param([ValidateSet("console", "gui", "detached")][string]$FixtureSubsystem = "console")
+param([ValidateSet("console", "gui")][string]$FixtureSubsystem = "console")
 
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows -or $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
@@ -32,11 +32,11 @@ try {
     $altered[64] = $altered[64] -bxor 1
     [IO.File]::WriteAllBytes((Join-Path $stage.FullName 'proof-fixture-altered.exe'), $altered)
 
-    $candidate = 'b05fed8ebd25fc6a459e6f8565b1c24667f37965'
+    $candidate = 'b1871b613358e2fa301dd47c1e5b58406ad83eed'
     $expectedHashes = @{
         'image-admission.cpp' = 'EC573E608B33305355C8A1A784228364D21355D473519BC14A641C19466E5877'
         'image-admission.h' = 'CF435E23160E65AFD7153D847404440D6E3C9C0F045EBEF76DDEB1CAE901CD6A'
-        'launcher-core.cpp' = '79CC167BD0CDB744C36CB30CE65B57059D15D93F4A435F770777F1A5BA1D1C8E'
+        'launcher-core.cpp' = 'CB46DFB4837068125EFED554B288ECB9653202C0181DF29380C82CB30F03B446'
         'launcher-core.h' = '4F221019F59E9054B00D7EEABB860B74C3E217E8AD9307E4F6A910F67099AA2F'
         'scope-admission.cpp' = 'A9B3F889CC805E11867417ED4A0EC8C78E85837C08A286E0A0B46060FCEF818B'
         'scope-admission.h' = 'F924EEC4E9968E8C2638041BF67C91E8A568C32C794F96C6163C990C4DE28EAD'
@@ -78,17 +78,6 @@ inline constexpr VendorDescriptor kMuse{
     $pattern = '(?s)inline constexpr VendorDescriptor kAntigravity\{.*?\};\s*inline constexpr VendorDescriptor kMuse\{.*?\};'
     if ([regex]::Matches($descriptor, $pattern).Count -ne 1) { throw 'Unexpected production descriptor layout.' }
     [regex]::Replace($descriptor, $pattern, $fixtures) | Set-Content -LiteralPath $descriptorFile
-    $launcherCopy = Join-Path $obj.FullName "launcher-core.cpp"
-    if ($FixtureSubsystem -eq "detached") {
-        $launcher = Get-Content -Raw -LiteralPath $launcherCopy
-        $consoleFlag = "CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT"
-        if ($launcher.IndexOf($consoleFlag) -lt 0 -or
-            $launcher.IndexOf($consoleFlag) -ne $launcher.LastIndexOf($consoleFlag)) {
-            throw "Expected one launcher console flag in the exact candidate source."
-        }
-        $launcher.Replace($consoleFlag, "DETACHED_PROCESS | EXTENDED_STARTUPINFO_PRESENT") |
-            Set-Content -LiteralPath $launcherCopy -NoNewline -Encoding utf8
-    }
     Invoke-Compile ('/I"{0}" /D_WIN32_WINNT=0x0A00 "image-admission.cpp" "launcher-core.cpp" "scope-admission.cpp" "scope-token-policy.cpp" "{1}/windows-launcher-proof-driver.cpp" /Fe:"{2}" /link advapi32.lib secur32.lib userenv.lib shell32.lib ole32.lib uuid.lib' -f $obj.FullName, $PSScriptRoot, $driver)
 
     $password = ConvertTo-SecureString ("Qa9!" + [guid]::NewGuid().ToString('N')) -AsPlainText -Force
@@ -112,9 +101,7 @@ inline constexpr VendorDescriptor kMuse{
         runId = $env:GITHUB_RUN_ID
         runAttempt = $env:GITHUB_RUN_ATTEMPT
         os = [Environment]::OSVersion.VersionString
-        fixtureSubsystem = $(if ($FixtureSubsystem -eq "gui") { "gui" } else { "console" })
-        detachedProcess = $FixtureSubsystem -eq "detached"
-        compiledLauncherSha256 = (Get-FileHash -LiteralPath $launcherCopy).Hash
+        fixtureSubsystem = $FixtureSubsystem
         productionCandidate = $candidate
         productionSourceLfSha256 = $hashes
         driverSha256 = (Get-FileHash -LiteralPath $driver).Hash

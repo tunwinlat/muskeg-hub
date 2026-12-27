@@ -198,8 +198,10 @@ std::unique_ptr<LaunchedProcess> LaunchPrepared(std::unique_ptr<AdmittedImage> i
   startup.lpAttributeList = attrs.value;
   std::wstring command = L"\"" + s.image->path() + L"\"";
   PROCESS_INFORMATION process{};
+  // Single-process launches use detached console mode with the same inherited stdio pipes.
+  const DWORD consoleFlags = processPolicy == ProcessPolicy::SingleProcess ? DETACHED_PROCESS : CREATE_NO_WINDOW;
   if (!CreateProcessW(s.image->path().c_str(), command.data(), nullptr, nullptr, TRUE,
-      CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
+      CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | consoleFlags | EXTENDED_STARTUPINFO_PRESENT,
       env.data(), s.scope->workspace().c_str(), &startup.StartupInfo, &process)) return fail();
   s.process.value = process.hProcess; s.thread.value = process.hThread;
   BOOL inJob = FALSE;
