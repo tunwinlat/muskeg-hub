@@ -47,35 +47,40 @@ bool readPath(std::wstring& path) {
   }
   return false;
 }
+
+int fail(int stage) {
+  std::fprintf(stderr, "Fixture stage %d, Windows error %lu\n", stage, GetLastError());
+  return stage;
+}
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
   BOOL member = FALSE;
-  if (!appContainer() || !IsProcessInJob(GetCurrentProcess(), nullptr, &member) || !member) return 10;
+  if (!appContainer() || !IsProcessInJob(GetCurrentProcess(), nullptr, &member) || !member) return fail(10);
   if (argc == 2 && std::wstring(argv[1]) == L"--leaf") {
     Sleep(45000);
     return 0;
   }
   if (argc != 1) return 11;
-  if (!roundTrip(L"fixture-entered.txt")) return 18;
+  if (!roundTrip(L"fixture-entered.txt")) return fail(18);
   std::puts("FIXTURE-ENTERED");
   std::fflush(stdout);
   wchar_t profile[MAX_PATH]{}, image[MAX_PATH]{};
   const DWORD profileLength = GetEnvironmentVariableW(L"LOCALAPPDATA", profile, MAX_PATH);
   const DWORD imageLength = GetModuleFileNameW(nullptr, image, MAX_PATH);
-  if (!profileLength || profileLength >= MAX_PATH || !imageLength || imageLength >= MAX_PATH) return 12;
+  if (!profileLength || profileLength >= MAX_PATH || !imageLength || imageLength >= MAX_PATH) return fail(12);
   std::wstring sibling, otherProfile;
-  if (!readPath(sibling) || !readPath(otherProfile)) return 13;
-  if (!roundTrip(L"workspace-proof.txt")) return 14;
-  if (!roundTrip(std::wstring(profile) + L"\\profile-proof.txt")) return 15;
-  if (!denied(sibling) || !denied(otherProfile)) return 16;
+  if (!readPath(sibling) || !readPath(otherProfile)) return fail(13);
+  if (!roundTrip(L"workspace-proof.txt")) return fail(14);
+  if (!roundTrip(std::wstring(profile) + L"\\profile-proof.txt")) return fail(15);
+  if (!denied(sibling) || !denied(otherProfile)) return fail(16);
 
   STARTUPINFOW startup{};
   startup.cb = sizeof(startup);
   PROCESS_INFORMATION process{};
   std::wstring command = L"\"" + std::wstring(image) + L"\" --leaf";
   if (!CreateProcessW(image, command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
-      nullptr, nullptr, &startup, &process)) return 17;
+      nullptr, nullptr, &startup, &process)) return fail(17);
   CloseHandle(process.hThread);
   CloseHandle(process.hProcess);
   std::printf("READY %lu %lu\n", GetCurrentProcessId(), process.dwProcessId);

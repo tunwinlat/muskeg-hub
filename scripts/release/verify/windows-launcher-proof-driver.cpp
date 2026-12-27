@@ -57,6 +57,7 @@ bool relayFixtureReadiness(LaunchedProcess& process) {
     DWORD received = 0;
     if (!ReadFile(process.output(), buffer, requested, &received, nullptr)) return false;
     for (DWORD i = 0; i < received; ++i) {
+      if (buffer[i] == '\r') continue;
       std::putchar(buffer[i]);
       if (buffer[i] == '\n') ++lines;
     }
@@ -68,10 +69,10 @@ bool relayFixtureReadiness(LaunchedProcess& process) {
 
 bool pinsWritableCopy(const std::wstring& fixture) {
   wchar_t temp[MAX_PATH]{};
-  const DWORD length = GetTempPathW(MAX_PATH, temp);
+  const DWORD length = GetEnvironmentVariableW(L"LAUNCHER_PROOF_WRITABLE_DIRECTORY", temp, MAX_PATH);
   const auto id = freshId();
   if (!length || length >= MAX_PATH || id.empty()) return false;
-  const std::wstring copy = std::wstring(temp) + L"proof-" + id + L".exe";
+  const std::wstring copy = std::wstring(temp) + L"\\proof-" + id + L".exe";
   const std::wstring moved = copy + L".moved";
   if (!CopyFileW(fixture.c_str(), copy.c_str(), TRUE)) {
     std::fprintf(stderr, "Writable-copy creation error %lu\n", GetLastError());
@@ -148,6 +149,16 @@ int wmain(int argc, wchar_t** argv) {
   const bool delivered = process && sendPath(process->input(), sibling) && sendPath(process->input(), otherProfile) &&
       relayFixtureReadiness(*process);
   if (!delivered) {
+    DWORD available = 0;
+    if (PeekNamedPipe(process->error(), nullptr, 0, nullptr, &available, nullptr) && available) {
+      char buffer[256]{};
+      DWORD received = 0;
+      const DWORD requested = available < sizeof(buffer) ? available : static_cast<DWORD>(sizeof(buffer));
+      if (ReadFile(process->error(), buffer, requested, &received, nullptr)) {
+        std::fwrite(buffer, 1, received, stderr);
+      }
+    }
+    std::fprintf(stderr, "Fixture readiness failed, running=%d\n", process->running());
     other->deleteProfileAfterDrain();
     return 24;
   }

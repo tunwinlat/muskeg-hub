@@ -15,6 +15,7 @@ $profileKey = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$U
 $profile = [Environment]::ExpandEnvironmentVariables((Get-ItemPropertyValue -LiteralPath $profileKey -Name ProfileImagePath))
 $env:TEMP = Join-Path $profile 'AppData\Local\Temp'
 New-Item -ItemType Directory -Path $env:TEMP -Force | Out-Null
+$env:LAUNCHER_PROOF_WRITABLE_DIRECTORY = (New-Item -ItemType Directory -Path (Join-Path $profile ('Proof-' + [guid]::NewGuid().ToString('N')))).FullName
 $exe = Join-Path $ProofDirectory 'proof-driver.exe'
 $fixture = Join-Path $ProofDirectory 'proof-fixture.exe'
 
