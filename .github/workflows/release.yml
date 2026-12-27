@@ -16,7 +16,7 @@ jobs:
   qualify:
     if: github.ref == 'refs/heads/test/macos-codex-0180-qualification'
     name: Codex 0.180.0 qualification (${{ matrix.arch }})
-    runs-on: ${{ matrix.arch == 'arm64' && 'macos-15' || 'macos-15-intel' }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'macos-26' || 'macos-15-intel' }}
     timeout-minutes: 75
     strategy:
       fail-fast: false
