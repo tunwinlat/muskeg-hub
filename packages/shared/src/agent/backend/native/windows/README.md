@@ -83,17 +83,25 @@ and zero capability count on the suspended processes. Scope admission alone
 does not qualify network,
 browser, registry, IPC, launcher image, or vendor behavior.
 
-The launcher candidate currently supplies the prepared profile as
-`LOCALAPPDATA`, `USERPROFILE`, `TEMP` and `TMP`. This does not establish where
-Windows or a vendor will actually direct profile writes. In unsigned fixture run
-52047278210, workspace I/O succeeded, but the child failed with error 3 at the
-`LOCALAPPDATA` stage. No vendor-compatible profile routing has been proved.
-Using the admitted user's token-derived LocalAppData as an input to Windows
-AppContainer redirection is a candidate for controlled testing, not a grant to
-use the user's ordinary profile or evidence that provider state is scoped.
-The effective child path and its access boundaries must be demonstrated before
-any production admission. Do not fall back to inherited environment or invent
-an alternative location when redirection fails.
+The launcher candidate supplies token-derived LocalAppData as the input for
+Windows redirection, and the prepared profile as `USERPROFILE`, `TEMP` and
+`TMP`. In unsigned profile-control run 52049546455 on candidate 9ff75dd1f,
+all effective paths and four file round trips matched the expected fixture
+profile scope. This evidence covers that fixture and build, not vendor
+behavior or other Windows builds. A rejected `CreateProcess` does not
+establish descendant exit or cleanup. Effective paths, access boundaries and
+lifecycle still require qualification before production admission. Do not
+fall back to inherited environment or invent a location when redirection fails.
+
+On Windows Server 2025, the console fixture with `CREATE_NO_WINDOW` did not
+reach its entry marker in single-process run 52050015044. A GUI fixture control
+reached entry in run 52050711318. With `DETACHED_PROCESS` for single-process
+launches, the console fixture reached its raw pre-CRT entry marker and passed
+the hosted checks in run 52051021176 against candidate b1871b613. These runs
+retain the LPAC, child policy, job limit and inherited stdio configuration;
+they do not establish the underlying cause or qualify vendor behavior. The
+fixture does not establish that a real provider loader or workload can operate
+under the single-process policy.
 
 `scope-token-policy.h` provides `CheckPackageAccessPolicy` for the held
 suspended process and the expected user and package SIDs from trusted
@@ -111,9 +119,17 @@ tested descriptor and build.
 [Microsoft's AccessCheck contract](https://learn.microsoft.com/windows/win32/api/securitybaseapi/nf-securitybaseapi-accesscheck)
 specifies the impersonation token and separate operation and access results.
 
-The reservation survives normal termination and abrupt death. Profile cleanup
-after abrupt termination, storage bounds and safe quarantine removal require
-separate recovery work. Treat all provider-created content as untrusted. A
+The reservation survives normal termination and abrupt death. Exact unsigned
+fixture run 52052254274 exercised crash inspection and its refusal controls.
+Given a trusted receipt, inspection checks the admitted owner and pinned
+reservation and lease identities: a busy lease is Active; an acquired lease is
+Quarantined at that instant; missing or ambiguous evidence is Unknown. These
+classifications preserve the reservation: none permits deletion, ACL changes,
+reuse, or a claim that a process tree has exited. The receipt bridge is
+compile-time fixture-only. Production needs a durable trusted authority for
+exact receipts and bounded storage and recovery; it has no journal or scan in
+this candidate. Profile cleanup after abrupt termination and safe quarantine
+removal require separate recovery work. Treat all provider-created content as untrusted. A
 future staging/export flow must reverify handles, reject linked and reparsed
 entries, and enforce file and byte bounds before reading or copying. Do not
 mount or copy a live workspace or use any shared profile in this milestone.
