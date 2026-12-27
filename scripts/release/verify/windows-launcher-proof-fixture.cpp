@@ -4,6 +4,18 @@
 #include <string>
 #include <vector>
 
+extern "C" int wmainCRTStartup();
+
+extern "C" __declspec(safebuffers) int WINAPI ProofEntry() {
+  constexpr char marker[] = "FIXTURE-RAW-ENTRY\n";
+  DWORD written = 0;
+  if (!WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), marker, sizeof(marker) - 1, &written, nullptr) ||
+      written != sizeof(marker) - 1) {
+    ExitProcess(90);
+  }
+  return wmainCRTStartup();
+}
+
 namespace {
 bool appContainer() {
   HANDLE token = nullptr;

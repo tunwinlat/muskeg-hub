@@ -78,7 +78,7 @@ bool relayFixtureReadiness(LaunchedProcess& process) {
       if (buffer[i] == '\n') ++lines;
     }
     std::fflush(stdout);
-    if (lines == 2) return true;
+    if (lines == 3) return true;
   }
   std::fprintf(stderr, "Readiness relay ended after %lu bytes and %u lines\n", totalBytes, lines);
   return false;

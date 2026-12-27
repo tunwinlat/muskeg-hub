@@ -1,11 +1,15 @@
-name: Windows unsigned profile QA
+name: Windows unsigned entry QA
 on:
   push:
-    branches: [test/windows-unsigned-profile-qa]
+    branches: [test/windows-unsigned-entry-qa]
 permissions:
   contents: read
 jobs:
   launcher-proof:
+    strategy:
+      fail-fast: false
+      matrix:
+        subsystem: [console, gui]
     runs-on: windows-2025
     timeout-minutes: 15
     steps:
@@ -14,11 +18,11 @@ jobs:
           persist-credentials: false
       - name: Compile and exercise the launcher with a disposable fixture
         shell: pwsh
-        run: ./scripts/release/verify/windows-launcher-proof.ps1
+        run: ./scripts/release/verify/windows-launcher-proof.ps1 -FixtureSubsystem ${{ matrix.subsystem }}
       - name: Retain launcher proof receipts
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: windows-unsigned-launcher-fixture-receipts
+          name: windows-unsigned-entry-${{ matrix.subsystem }}
           path: ${{ runner.temp }}/launcher-proof-receipts/
           retention-days: 7

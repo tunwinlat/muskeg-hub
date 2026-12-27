@@ -1,3 +1,5 @@
+param([ValidateSet("console", "gui")][string]$FixtureSubsystem = "console")
+
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows -or $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
     throw 'The disposable test user require a disposable GitHub-hosted Windows runner.'
@@ -23,7 +25,7 @@ $test = $null
 try {
     $fixture = Join-Path $stage.FullName 'proof-fixture.exe'
     $driver = Join-Path $stage.FullName 'proof-driver.exe'
-    Invoke-Compile ('"{0}/windows-launcher-proof-fixture.cpp" /Fe:"{1}" /link advapi32.lib' -f $PSScriptRoot, $fixture)
+    Invoke-Compile ('"{0}/windows-launcher-proof-fixture.cpp" /Fe:"{1}" /link advapi32.lib /ENTRY:ProofEntry /SUBSYSTEM:{2}' -f $PSScriptRoot, $fixture, $(if ($FixtureSubsystem -eq 'gui') { 'WINDOWS' } else { 'CONSOLE' }))
     $digest = (Get-FileHash -LiteralPath $fixture).Hash.ToLowerInvariant()
     $size = (Get-Item -LiteralPath $fixture).Length
     $altered = [IO.File]::ReadAllBytes($fixture)
@@ -99,6 +101,7 @@ inline constexpr VendorDescriptor kMuse{
         runId = $env:GITHUB_RUN_ID
         runAttempt = $env:GITHUB_RUN_ATTEMPT
         os = [Environment]::OSVersion.VersionString
+        fixtureSubsystem = $FixtureSubsystem
         productionCandidate = $candidate
         productionSourceLfSha256 = $hashes
         driverSha256 = (Get-FileHash -LiteralPath $driver).Hash

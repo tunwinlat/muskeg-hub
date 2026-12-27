@@ -101,6 +101,12 @@ foreach ($mode in @('tree-refusal', 'cancel', 'eof', 'abrupt', 'single-refusal')
         $leaderPid = [uint32]$direct[0].ProcessId
         $leader = [ProofHandles]::Hold($leaderPid, $fixture)
         Write-Output "Early snapshot ($mode): direct fixture image verified and held handle live."
+        $raw = $process.StandardOutput.ReadLineAsync()
+        if (!$raw.Wait(25000) -or $raw.Result -cne "FIXTURE-RAW-ENTRY") {
+            if ($process.WaitForExit(2000)) { throw "No raw PE entry ($mode), driver exit $($process.ExitCode): $($stderr.Result)" }
+            throw "Timed out waiting for raw PE entry ($mode)."
+        }
+        Write-Output "Raw PE entry before CRT initialization ($mode): observed."
         $entered = $process.StandardOutput.ReadLineAsync()
         if (!$entered.Wait(25000) -or $entered.Result -cne 'FIXTURE-ENTERED') {
             if ($process.WaitForExit(2000)) { throw "Fixture did not start ($mode), driver exit $($process.ExitCode): $($stderr.Result)" }
