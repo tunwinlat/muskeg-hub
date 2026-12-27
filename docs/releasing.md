@@ -799,7 +799,8 @@ path, then checks the installed broker under a newly created standard user. The 
 the installed broker SHA-256 with the unpacked build before and after the test. It grants
 the standard user and AppContainer read/execute on the protected fixture path and probes
 write and replacement rights under the standard user. It holds independent process handles
-across cancellation, abrupt broker termination, input EOF and malformed input. Expect seven
+across cancellation, abrupt broker termination, input EOF, malformed input, and the partial
+command timeout. Expect eight
 `PASS` lines in `broker.out.log`, plus an elevated-caller refusal in `broker-elevated.log`. Check the exact revision, run attempt, installer hash and
 broker hashes in the evidence artifact. A failed check should block acceptance of that build.
 The installer artifact is for testing. This workflow has no publication step.

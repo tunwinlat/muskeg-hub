@@ -122,17 +122,21 @@ foreach ($path in @($Broker, $PSCommandPath)) {
 }
 Write-Output 'PASS standard user denied write, ACL changes and replacement on fixture paths'
 
-foreach ($mode in @('--fixture-leader', '--fixture-leaf')) {
+$refusals = @(
+    @{ Argument = '--fixture-leader'; Code = 15; Label = 'direct leader invocation' },
+    @{ Argument = '--fixture-leaf'; Code = 15; Label = 'direct leaf invocation' }
+)
+foreach ($refusal in $refusals) {
     $start = [Diagnostics.ProcessStartInfo]::new($Broker)
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
-    $start.ArgumentList.Add($mode)
+    $start.ArgumentList.Add($refusal.Argument)
     $process = [Diagnostics.Process]::Start($start)
     try {
-        if (-not $process.WaitForExit(5000) -or $process.ExitCode -ne 15) {
-            throw "Direct fixture invocation was not refused: $mode"
+        if (-not $process.WaitForExit(5000) -or $process.ExitCode -ne $refusal.Code) {
+            throw "Expected refusal failed: $($refusal.Label)"
         }
-        Write-Output "PASS direct invocation refused: $mode"
+        Write-Output "PASS refused $($refusal.Label)"
     } finally {
         if (-not $process.HasExited) {
             $process.Kill()
@@ -146,7 +150,7 @@ function Read-ControlLine([Diagnostics.Process]$Process) {
     $Process.StandardOutput.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(15)).GetAwaiter().GetResult()
 }
 
-foreach ($case in @('cancel', 'kill', 'eof', 'malformed')) {
+foreach ($case in @('cancel', 'kill', 'eof', 'malformed', 'partial-timeout')) {
     $start = [Diagnostics.ProcessStartInfo]::new($Broker)
     $start.WorkingDirectory = Split-Path -Parent $Broker
     $start.UseShellExecute = $false
@@ -183,13 +187,25 @@ foreach ($case in @('cancel', 'kill', 'eof', 'malformed')) {
             kill { $process.Kill() }
             eof { $process.StandardInput.Close() }
             malformed { $process.StandardInput.WriteLine('INVALID') }
+            partial-timeout {
+                # Leave stdin open after an incomplete valid prefix. The
+                # control deadline, rather than EOF, must close the tree.
+                $timer = [Diagnostics.Stopwatch]::StartNew()
+                $process.StandardInput.Write('CANC')
+                $process.StandardInput.Flush()
+                if (-not $process.WaitForExit(55000) -or $timer.Elapsed.TotalSeconds -lt 38) {
+                    throw 'The partial command did not expire within the control timeout window.'
+                }
+            }
         }
         [BrokerProcessProof]::RequireExited($leader, $deadlineMs)
         [BrokerProcessProof]::RequireExited($descendant, $deadlineMs)
         if (-not $process.WaitForExit(5000)) { throw "Broker remained running after $case." }
         if ($null -ne (Read-ControlLine $process)) { throw "Broker emitted unexpected control output after $case." }
         if ($case -eq 'cancel' -and $process.ExitCode -ne 0) { throw 'Cancellation exited with an error.' }
-        if ($case -eq 'malformed' -and $process.ExitCode -eq 0) { throw 'Malformed command was accepted.' }
+        if ($case -in @('malformed', 'partial-timeout') -and $process.ExitCode -eq 0) {
+            throw "Invalid command was accepted in $case."
+        }
         Write-Output "PASS $case held leader and descendant handles signaled"
     } finally {
         if (-not $process.HasExited) {
