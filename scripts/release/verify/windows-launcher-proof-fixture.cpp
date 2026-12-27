@@ -52,6 +52,12 @@ int fail(int stage) {
   std::fprintf(stderr, "Fixture stage %d, Windows error %lu\n", stage, GetLastError());
   return stage;
 }
+
+bool environmentMatches(const wchar_t* name, const std::wstring& expected) {
+  wchar_t actual[MAX_PATH]{};
+  const DWORD length = GetEnvironmentVariableW(name, actual, MAX_PATH);
+  return length && length < MAX_PATH && _wcsicmp(actual, expected.c_str()) == 0;
+}
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -65,15 +71,19 @@ int wmain(int argc, wchar_t** argv) {
   if (!roundTrip(L"fixture-entered.txt")) return fail(18);
   std::puts("FIXTURE-ENTERED");
   std::fflush(stdout);
-  wchar_t profile[MAX_PATH]{}, image[MAX_PATH]{};
-  const DWORD profileLength = GetEnvironmentVariableW(L"LOCALAPPDATA", profile, MAX_PATH);
+  wchar_t image[MAX_PATH]{};
   const DWORD imageLength = GetModuleFileNameW(nullptr, image, MAX_PATH);
-  if (!profileLength || profileLength >= MAX_PATH || !imageLength || imageLength >= MAX_PATH) return fail(12);
+  if (!imageLength || imageLength >= MAX_PATH) return fail(12);
   std::wstring sibling, otherProfile, expectedProfile;
   if (!readPath(sibling) || !readPath(otherProfile) || !readPath(expectedProfile)) return fail(13);
   if (!roundTrip(L"workspace-proof.txt")) return fail(14);
   if (!roundTrip(expectedProfile + L"\\profile-proof.txt")) return fail(15);
-  const bool profileEnvironmentMatches = _wcsicmp(profile, expectedProfile.c_str()) == 0;
+  const bool localAppDataMatches = environmentMatches(L"LOCALAPPDATA", expectedProfile);
+  const bool userProfileMatches = environmentMatches(L"USERPROFILE", expectedProfile);
+  const bool tempMatches = environmentMatches(L"TEMP", expectedProfile);
+  const bool tmpMatches = environmentMatches(L"TMP", expectedProfile);
+  std::fprintf(stderr, "Profile environment matches: LOCALAPPDATA=%d USERPROFILE=%d TEMP=%d TMP=%d\n",
+      localAppDataMatches, userProfileMatches, tempMatches, tmpMatches);
   if (!denied(sibling) || !denied(otherProfile)) return fail(16);
 
   STARTUPINFOW startup{};
@@ -84,7 +94,8 @@ int wmain(int argc, wchar_t** argv) {
       nullptr, nullptr, &startup, &process)) return fail(17);
   CloseHandle(process.hThread);
   CloseHandle(process.hProcess);
-  std::printf("READY %lu %lu %d\n", GetCurrentProcessId(), process.dwProcessId, profileEnvironmentMatches);
+  std::printf("READY %lu %lu %d%d%d%d\n", GetCurrentProcessId(), process.dwProcessId,
+      localAppDataMatches, userProfileMatches, tempMatches, tmpMatches);
   std::fflush(stdout);
   Sleep(45000);
   return 0;
