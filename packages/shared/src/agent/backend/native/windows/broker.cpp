@@ -1,0 +1,147 @@
+// Test-only Windows containment fixture. No vendor process is admitted.
+#define _WIN32_WINNT 0x0A00
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <userenv.h>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+struct Handle {
+  HANDLE h = nullptr;
+  explicit Handle(HANDLE value = nullptr) : h(value) {}
+  ~Handle() { if (h && h != INVALID_HANDLE_VALUE) CloseHandle(h); }
+  Handle(const Handle&) = delete;
+  Handle& operator=(const Handle&) = delete;
+};
+static std::wstring self() {
+  wchar_t p[32768]; DWORD n = GetModuleFileNameW(nullptr, p, 32768);
+  return n && n < 32768 ? std::wstring(p, n) : L"";
+}
+static bool token_ok(HANDLE process, PSID sid) {
+  HANDLE raw = nullptr;
+  if (!OpenProcessToken(process, TOKEN_QUERY, &raw)) return false;
+  Handle token(raw); DWORD n = 0;
+  GetTokenInformation(token.h, TokenAppContainerSid, nullptr, 0, &n);
+  if (!n) return false;
+  std::vector<BYTE> buf(n);
+  if (!GetTokenInformation(token.h, TokenAppContainerSid, buf.data(), n, &n)) return false;
+  auto actual = reinterpret_cast<TOKEN_APPCONTAINER_INFORMATION*>(buf.data())->TokenAppContainer;
+  if (!actual || !EqualSid(actual, sid)) return false;
+  n = 0; GetTokenInformation(token.h, TokenCapabilities, nullptr, 0, &n);
+  if (!n) return false;
+  buf.resize(n);
+  return GetTokenInformation(token.h, TokenCapabilities, buf.data(), n, &n) &&
+    reinterpret_cast<TOKEN_GROUPS*>(buf.data())->GroupCount == 0;
+}
+static bool member(HANDLE process, HANDLE job, PSID sid) {
+  BOOL in = FALSE; wchar_t image[32768]; DWORD length = 32768;
+  if (!QueryFullProcessImageNameW(process, 0, image, &length) || _wcsicmp(image, self().c_str()) != 0) return false;
+  return WaitForSingleObject(process, 0) == WAIT_TIMEOUT &&
+    IsProcessInJob(process, job, &in) && in && token_ok(process, sid);
+}
+static bool acceptable_caller() {
+  DWORD session = 0;
+  if (!ProcessIdToSessionId(GetCurrentProcessId(), &session) || !session) return false;
+  HANDLE raw = nullptr;
+  if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw)) return false;
+  Handle token(raw); TOKEN_ELEVATION elevation{}; DWORD n = 0;
+  return GetTokenInformation(token.h, TokenElevation, &elevation, sizeof(elevation), &n) && !elevation.TokenIsElevated;
+}
+static bool write_line(HANDLE h, const std::string& line) {
+  DWORD written = 0;
+  return WriteFile(h, line.data(), static_cast<DWORD>(line.size()), &written, nullptr) && written == line.size();
+}
+static int leader() {
+  auto exe = self(); auto cmd = L"\"" + exe + L"\" --fixture-leaf";
+  STARTUPINFOW si{}; si.cb = sizeof(si); PROCESS_INFORMATION pi{};
+  if (exe.empty() || !CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE,
+      CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) return 2;
+  Handle process(pi.hProcess), thread(pi.hThread);
+  if (!write_line(GetStdHandle(STD_OUTPUT_HANDLE), std::to_string(pi.dwProcessId) + "\n")) return 3;
+  Sleep(INFINITE); return 4;
+}
+static bool empty_job(HANDLE job) {
+  JOBOBJECT_BASIC_ACCOUNTING_INFORMATION info{};
+  return QueryInformationJobObject(job, JobObjectBasicAccountingInformation, &info, sizeof(info), nullptr) && info.ActiveProcesses == 0;
+}
+static int broker() {
+  if (!acceptable_caller()) return 10;
+  auto exe = self(); if (exe.empty()) return 11;
+  auto name = L"Muskeg.SyntheticBroker." + std::to_wstring(GetCurrentProcessId()) + L"." + std::to_wstring(GetTickCount64());
+  PSID sid = nullptr;
+  if (FAILED(CreateAppContainerProfile(name.c_str(), name.c_str(), L"Synthetic broker fixture", nullptr, 0, &sid))) return 12;
+  int result = 13;
+  {
+    Handle job(CreateJobObjectW(nullptr, nullptr));
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    SECURITY_ATTRIBUTES sa{}; sa.nLength = sizeof(sa); sa.bInheritHandle = TRUE;
+    HANDLE readRaw = nullptr, writeRaw = nullptr;
+    if (job.h && SetInformationJobObject(job.h, JobObjectExtendedLimitInformation, &limits, sizeof(limits)) &&
+        CreatePipe(&readRaw, &writeRaw, &sa, 0)) {
+      Handle readPipe(readRaw), writePipe(writeRaw);
+      Handle nullIn(CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, nullptr));
+      Handle nullErr(CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, nullptr));
+      if (SetHandleInformation(readPipe.h, HANDLE_FLAG_INHERIT, 0) && nullIn.h != INVALID_HANDLE_VALUE && nullErr.h != INVALID_HANDLE_VALUE) {
+        SIZE_T size = 0; InitializeProcThreadAttributeList(nullptr, 3, 0, &size);
+        std::vector<BYTE> storage(size);
+        auto attrs = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
+        if (size && InitializeProcThreadAttributeList(attrs, 3, 0, &size)) {
+          HANDLE jobs[] = {job.h}; HANDLE inherited[] = {nullIn.h, writePipe.h, nullErr.h};
+          SECURITY_CAPABILITIES caps{}; caps.AppContainerSid = sid;
+          bool configured = UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, jobs, sizeof(jobs), nullptr, nullptr) &&
+            UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &caps, sizeof(caps), nullptr, nullptr) &&
+            UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited, sizeof(inherited), nullptr, nullptr);
+          STARTUPINFOEXW si{}; si.StartupInfo.cb = sizeof(si); si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+          si.StartupInfo.hStdInput = nullIn.h; si.StartupInfo.hStdOutput = writePipe.h; si.StartupInfo.hStdError = nullErr.h; si.lpAttributeList = attrs;
+          auto cmd = L"\"" + exe + L"\" --fixture-leader";
+          wchar_t env[] = {0, 0}; PROCESS_INFORMATION pi{};
+          BOOL created = configured && CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, TRUE,
+            EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW,
+            env, nullptr, &si.StartupInfo, &pi);
+          DeleteProcThreadAttributeList(attrs);
+          if (created) {
+            Handle process(pi.hProcess), thread(pi.hThread);
+            if (member(process.h, job.h, sid) && ResumeThread(thread.h) != static_cast<DWORD>(-1)) {
+              // Bound the fixture startup wait, including a child that never writes.
+              std::string line; bool complete = false; ULONGLONG deadline = GetTickCount64() + 10000;
+              while (GetTickCount64() < deadline && line.size() < 16) {
+                DWORD available = 0;
+                if (!PeekNamedPipe(readPipe.h, nullptr, 0, nullptr, &available, nullptr)) break;
+                if (!available) { if (WaitForSingleObject(process.h, 0) != WAIT_TIMEOUT) break; Sleep(10); continue; }
+                char c = 0; DWORD got = 0;
+                if (!ReadFile(readPipe.h, &c, 1, &got, nullptr) || got != 1) break;
+                if (c == '\n') { complete = true; break; }
+                if (c < '0' || c > '9') { line.clear(); break; }
+                line += c;
+              }
+              unsigned long id = 0;
+              if (complete && !line.empty()) { try { id = std::stoul(line); } catch (...) { id = 0; } }
+              Handle descendant(id ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, id) : nullptr);
+              if (descendant.h && id != pi.dwProcessId && member(process.h, job.h, sid) && member(descendant.h, job.h, sid) &&
+                  write_line(GetStdHandle(STD_OUTPUT_HANDLE), "READY " + std::to_string(pi.dwProcessId) + " " + std::to_string(id) + "\n")) {
+                std::string request; char c = 0; DWORD got = 0;
+                while (request.size() <= 16 && ReadFile(GetStdHandle(STD_INPUT_HANDLE), &c, 1, &got, nullptr) && got == 1 && c != '\n') request += c;
+                if (c == '\n' && request == "CANCEL" && TerminateJobObject(job.h, 1)) {
+                  ULONGLONG end = GetTickCount64() + 10000;
+                  while (GetTickCount64() < end && !empty_job(job.h)) Sleep(10);
+                  if (empty_job(job.h) && write_line(GetStdHandle(STD_OUTPUT_HANDLE), "CANCELLED\n")) result = 0;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  } // Closing the only job handle kills the process tree on all failure paths.
+  FreeSid(sid);
+  if (FAILED(DeleteAppContainerProfile(name.c_str())) && result == 0) result = 14;
+  return result;
+}
+int wmain(int argc, wchar_t** argv) {
+  if (argc == 2 && std::wstring(argv[1]) == L"--fixture-leaf") { Sleep(INFINITE); return 1; }
+  if (argc == 2 && std::wstring(argv[1]) == L"--fixture-leader") return leader();
+  if (argc != 1) return 2;
+  return broker();
+}

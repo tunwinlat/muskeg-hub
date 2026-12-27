@@ -1,4 +1,4 @@
-# Windows synthetic broker contract (proposed)
+# Windows synthetic broker contract
 
 This describes a test-only helper; it does not enable Windows provider setup or turns.
 The helper is a standalone executable built from broker.cpp and linked against userenv
@@ -8,7 +8,7 @@ No external executable, argument, path, environment, or job handle is accepted.
 
 The proposed control stream is bounded ASCII lines over inherited stdin/stdout:
 
-- The broker reports `READY <leader-pid>` only after creating the suspended fixture
+- The broker reports `READY <leader-pid> <descendant-pid>` only after creating the suspended fixture
   atomically in a no-breakaway kill-on-close unnamed job and a no-capability
   AppContainer, verifying its process identity and job membership, and resuming it.
 - `CANCEL` terminates the job. `CANCELLED` is emitted only after querying the job
@@ -22,6 +22,6 @@ by modifying the installed tree from the broker. Elevated and service contexts a
 not admitted. Profile cleanup after an abrupt broker death requires separate recovery;
 the process-tree guarantee does not prove profile or registry cleanup.
 
-This is a proposed interface, not an implementation or evidence of containment.
+The implementation is synthetic only and is not evidence of containment until tested on Windows.
 Installed Windows tests must cover denial and failure paths, cancellation, EOF, and
 abrupt broker death before this contract can be considered verified.
