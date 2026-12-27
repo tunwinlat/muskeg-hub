@@ -78,12 +78,27 @@ static int leader() {
   if (!write_line(GetStdHandle(STD_OUTPUT_HANDLE), std::to_string(pi.dwProcessId) + "\n")) return 3;
   Sleep(60000); return 4;
 }
-static bool empty_job(HANDLE job) {
+static bool job_count(HANDLE job, DWORD& count) {
   JOBOBJECT_BASIC_ACCOUNTING_INFORMATION info{};
-  return QueryInformationJobObject(job, JobObjectBasicAccountingInformation, &info, sizeof(info), nullptr) && info.ActiveProcesses == 0;
+  if (!QueryInformationJobObject(job, JobObjectBasicAccountingInformation, &info, sizeof(info), nullptr)) return false;
+  count = info.ActiveProcesses; return true;
+}
+static bool drain_job(HANDLE job) {
+  ULONGLONG end = GetTickCount64() + 10000;
+  do {
+    DWORD count = 0;
+    if (!job_count(job, count)) { std::fprintf(stderr, "broker: job query failed\n"); return false; }
+    if (!count) return true;
+    Sleep(10);
+  } while (GetTickCount64() < end);
+  std::fprintf(stderr, "broker: job drain timed out\n"); return false;
 }
 static int broker() {
   if (!acceptable_caller()) { std::fprintf(stderr, "broker: caller refused\n"); return 10; }
+  if (GetFileType(GetStdHandle(STD_INPUT_HANDLE)) != FILE_TYPE_PIPE ||
+      GetFileType(GetStdHandle(STD_OUTPUT_HANDLE)) != FILE_TYPE_PIPE) {
+    std::fprintf(stderr, "broker: control pipes required\n"); return 16;
+  }
   auto exe = self(); auto cwd = system_directory();
   if (exe.empty() || cwd.empty()) { std::fprintf(stderr, "broker: paths unavailable\n"); return 11; }
   auto name = L"Muskeg.SyntheticBroker." + std::to_wstring(GetCurrentProcessId()) + L"." + std::to_wstring(GetTickCount64());
@@ -124,7 +139,13 @@ static int broker() {
           if (created) {
             Handle process(pi.hProcess), thread(pi.hThread);
             stage = "leader verification or resume";
-            if (member(process.h, job.h, sid) && ResumeThread(thread.h) != static_cast<DWORD>(-1)) {
+            bool admitted = member(process.h, job.h, sid);
+            if (admitted) admitted = ResumeThread(thread.h) == 1;
+            if (!admitted) {
+              if (!TerminateProcess(process.h, 1)) std::fprintf(stderr, "broker: leader termination failed\n");
+              if (WaitForSingleObject(process.h, 10000) != WAIT_OBJECT_0) std::fprintf(stderr, "broker: leader exit wait failed\n");
+            }
+            if (admitted) {
               stage = "descendant startup or verification";
               // Bound the fixture startup wait, including a child that never writes.
               std::string line; bool complete = false; ULONGLONG deadline = GetTickCount64() + 10000;
@@ -144,12 +165,19 @@ static int broker() {
               if (descendant.h && id != pi.dwProcessId && member(process.h, job.h, sid) && member(descendant.h, job.h, sid) &&
                   write_line(GetStdHandle(STD_OUTPUT_HANDLE), "READY " + std::to_string(pi.dwProcessId) + " " + std::to_string(id) + "\n")) {
                 stage = "control or cancellation";
-                std::string request; char c = 0; DWORD got = 0;
-                while (request.size() <= 16 && ReadFile(GetStdHandle(STD_INPUT_HANDLE), &c, 1, &got, nullptr) && got == 1 && c != '\n') request += c;
-                if (c == '\n' && request == "CANCEL" && TerminateJobObject(job.h, 1)) {
-                  ULONGLONG end = GetTickCount64() + 10000;
-                  while (GetTickCount64() < end && !empty_job(job.h)) Sleep(10);
-                  if (empty_job(job.h) && write_line(GetStdHandle(STD_OUTPUT_HANDLE), "CANCELLED\n")) result = 0;
+                std::string request; bool complete = false;
+                ULONGLONG controlDeadline = GetTickCount64() + 45000;
+                while (request.size() <= 16 && GetTickCount64() < controlDeadline) {
+                  DWORD available = 0;
+                  if (!PeekNamedPipe(GetStdHandle(STD_INPUT_HANDLE), nullptr, 0, nullptr, &available, nullptr)) break;
+                  if (!available) { Sleep(10); continue; }
+                  char c = 0; DWORD got = 0;
+                  if (!ReadFile(GetStdHandle(STD_INPUT_HANDLE), &c, 1, &got, nullptr) || got != 1) break;
+                  if (c == '\n') { complete = true; break; }
+                  request += c;
+                }
+                if (complete && request == "CANCEL" && TerminateJobObject(job.h, 1)) {
+                  if (drain_job(job.h) && write_line(GetStdHandle(STD_OUTPUT_HANDLE), "CANCELLED\n")) result = 0;
                 }
               }
             }
@@ -158,13 +186,15 @@ static int broker() {
       }
     }
     if (job.h && result != 0) {
-      TerminateJobObject(job.h, 1);
-      ULONGLONG end = GetTickCount64() + 10000;
-      while (GetTickCount64() < end && !empty_job(job.h)) Sleep(10);
+      if (!TerminateJobObject(job.h, 1)) std::fprintf(stderr, "broker: job termination failed\n");
+      if (!drain_job(job.h)) std::fprintf(stderr, "broker: failure cleanup incomplete\n");
     }
   } // Closing the only job handle kills the process tree on all failure paths.
   FreeSid(sid);
-  if (FAILED(DeleteAppContainerProfile(name.c_str())) && result == 0) result = 14;
+  if (FAILED(DeleteAppContainerProfile(name.c_str()))) {
+    std::fprintf(stderr, "broker: profile cleanup failed\n");
+    if (result == 0) result = 14;
+  }
   if (result) std::fprintf(stderr, "broker: %s failed (result %d)\n", stage, result);
   return result;
 }

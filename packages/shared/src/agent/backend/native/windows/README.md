@@ -13,7 +13,10 @@ The proposed control stream is bounded ASCII lines over inherited stdin/stdout:
   AppContainer, verifying its process identity and job membership, and resuming it.
 - `CANCEL` terminates the job. `CANCELLED` is emitted only after querying the job
   and observing zero active processes. Unknown, oversized, or malformed input fails
-  closed; EOF also closes the job. Abrupt broker death closes its last job handle.
+  closed; EOF also closes the job. The control wait expires after 45 seconds.
+  Abrupt broker death closes its last job handle. Input and output must be pipes.
+  Failure to query or drain the job and failure to delete the profile are reported
+  on stderr; profile cleanup failure also changes an otherwise successful exit.
 
 The fixture process tree must not inherit the broker job handle. Standard handles
 must be limited by an explicit handle list; the child receives a sanitized environment.
