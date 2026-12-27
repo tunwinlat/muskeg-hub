@@ -4,8 +4,7 @@ import { join } from 'node:path'
 import { antigravity } from './antigravity.ts'
 import { runAntigravityAuthorization } from './antigravity-authorization.ts'
 import { muse } from './muse.ts'
-import { findExternalRuntime, MissingRuntime, probeManagedNative, remoteAntigravityRuntime, UnsupportedHost, retire, startManagedProbe, startNative, startRemoteAntigravityLogin, supportsIsolation } from './process.ts'
-import { nativeArtifact } from './artifact-catalog.ts'
+import { findExternalRuntime, MissingRuntime, probeManagedNative, remoteAntigravityRuntime, UnsupportedHost, retire, startManagedProbe, startNative, startRemoteAntigravityLogin, supportsIsolation, supportsManagedIsolation, nativeArtifact } from './setup-host.ts'
 import { managedRuntimeStatus, manageNativeRuntime } from './managed-runtime.ts'
 import { nativeRuntimeAdmission } from './managed-runtime-lock.ts'
 import { NativeTransport } from './transport.ts'
@@ -111,7 +110,7 @@ export function nativeSetupRuntime(
 ) {
   const host = {
     artifact: nativeArtifact(provider),
-    isolation: process.platform === 'linux' && supportsIsolation(),
+    isolation: supportsManagedIsolation(),
     installedExternally: () => {
       try { findExternalRuntime(provider); return true }
       catch (error) { if (error instanceof MissingRuntime) return false; throw error }

@@ -319,3 +319,5 @@ A backend that invents a narrower envelope is guaranteed to drift over time
 ## Native agent hosts
 
 Antigravity and Muse Code use the host CLI through the bounded stdio transport in `src/agent/backend/native/`. Keep login challenges out of logs and history, check host isolation before dispatch, and test fake CLI flows with a fresh HOME before Bun starts. See [Native agent setup](../../docs/native-agents.md).
+
+`native/setup-host.ts` is the static production binding for the setup service's host operations. Installed QA can substitute this entire module at build time; production must never select a fixture through runtime inputs. Windows remains unsupported: before enabling any vendor operation, establish an authenticated per-provider, per-architecture executable fingerprint and bind verification to the actual launched executable, in addition to proving host isolation and the vendor protocol.
