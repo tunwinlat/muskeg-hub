@@ -69,10 +69,11 @@ int wmain(int argc, wchar_t** argv) {
   const DWORD profileLength = GetEnvironmentVariableW(L"LOCALAPPDATA", profile, MAX_PATH);
   const DWORD imageLength = GetModuleFileNameW(nullptr, image, MAX_PATH);
   if (!profileLength || profileLength >= MAX_PATH || !imageLength || imageLength >= MAX_PATH) return fail(12);
-  std::wstring sibling, otherProfile;
-  if (!readPath(sibling) || !readPath(otherProfile)) return fail(13);
+  std::wstring sibling, otherProfile, expectedProfile;
+  if (!readPath(sibling) || !readPath(otherProfile) || !readPath(expectedProfile)) return fail(13);
   if (!roundTrip(L"workspace-proof.txt")) return fail(14);
-  if (!roundTrip(std::wstring(profile) + L"\\profile-proof.txt")) return fail(15);
+  if (!roundTrip(expectedProfile + L"\\profile-proof.txt")) return fail(15);
+  const bool profileEnvironmentMatches = _wcsicmp(profile, expectedProfile.c_str()) == 0;
   if (!denied(sibling) || !denied(otherProfile)) return fail(16);
 
   STARTUPINFOW startup{};
@@ -83,7 +84,7 @@ int wmain(int argc, wchar_t** argv) {
       nullptr, nullptr, &startup, &process)) return fail(17);
   CloseHandle(process.hThread);
   CloseHandle(process.hProcess);
-  std::printf("READY %lu %lu\n", GetCurrentProcessId(), process.dwProcessId);
+  std::printf("READY %lu %lu %d\n", GetCurrentProcessId(), process.dwProcessId, profileEnvironmentMatches);
   std::fflush(stdout);
   Sleep(45000);
   return 0;

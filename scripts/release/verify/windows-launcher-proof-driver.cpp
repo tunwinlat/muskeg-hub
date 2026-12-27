@@ -126,6 +126,7 @@ int wmain(int argc, wchar_t** argv) {
   if (!selected || !other) return 21;
   const auto sibling = selected->workspace() + L"\\..\\protected.txt";
   const auto otherProfile = other->providerProfile() + L"\\protected.txt";
+  const auto expectedProfile = selected->providerProfile();
   const auto entryMarker = selected->workspace() + L"\\fixture-entered.txt";
   if (!marker(sibling) || !marker(otherProfile)) return 22;
   LaunchStatus status = LaunchStatus::InvalidInput;
@@ -146,7 +147,8 @@ int wmain(int argc, wchar_t** argv) {
     other->deleteProfileAfterDrain();
     return 27;
   }
-  const bool delivered = process && sendPath(process->input(), sibling) && sendPath(process->input(), otherProfile) &&
+  const bool delivered = sendPath(process->input(), sibling) && sendPath(process->input(), otherProfile) &&
+      sendPath(process->input(), expectedProfile) &&
       relayFixtureReadiness(*process);
   if (!delivered) {
     DWORD available = 0;
