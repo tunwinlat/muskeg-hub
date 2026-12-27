@@ -190,8 +190,8 @@ try {
 } finally {
     foreach ($lane in $lanes) {
         if (!$lane.process.HasExited) {
-            $lane.process.StandardInput.Close()
-            if (!$lane.process.WaitForExit(15000)) { $lane.process.Kill(); $null = $lane.process.WaitForExit(5000) }
+            $lane.process.Kill()
+            $null = $lane.process.WaitForExit(5000)
         }
         $lane.leader.Dispose()
         $lane.process.Dispose()
