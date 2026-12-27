@@ -121,7 +121,7 @@ jobs:
           if ((git -C product-source rev-parse HEAD) -cne $env:QA_PRODUCT_SHA) { throw 'Linux product pin mismatch.' }
           foreach ($entry in @{
             'server.test.ts' = '9e282e2d01dc9982816b88dddca36636e98eca3d'
-            'driver.mjs' = '7daab686ec1cf6349667bf56eaa926e87b6e81e0'
+            'driver.mjs' = 'd721cfa40242ebaee68cce8065abefdf3bc82c7e'
           }.GetEnumerator()) {
             if ((git hash-object "scripts/qa/windows-linux-handoff/$($entry.Key)") -cne $entry.Value) { throw 'QA fixture blob mismatch.' }
           }
@@ -141,6 +141,7 @@ jobs:
             linuxProduct = $env:QA_PRODUCT_SHA
             serverFixtureCommit = '4a6a96368eee93dab02c6cb63a34d30ea9835795'
             driverCommit = 'cfa1132895734153ffe9c4e432600ace536826a8'
+            adaptedDriverBlob = 'd721cfa40242ebaee68cce8065abefdf3bc82c7e'
             bunVersion = '1.3.10'
             bunArchiveSha256 = (Get-FileHash "$env:RUNNER_TEMP/$bun" -Algorithm SHA256).Hash.ToLowerInvariant()
           } | ConvertTo-Json | Set-Content "$env:WSL_EVIDENCE/linux-provenance.json"
@@ -158,6 +159,7 @@ jobs:
           $env:NODE_EXTRA_CA_CERTS = $env:QA_CA_FILE
           $env:QA_WSS_URL = "wss://127.0.0.1:$port/"
           $env:QA_SYNTHETIC_SERVER = 'yes'
+          $env:QA_WINDOWS_PRODUCT_DIR = (Resolve-Path product-source).Path
           $env:QA_EVIDENCE_FILE = "$env:WSL_EVIDENCE/installed-handoff.json"
           $server = Start-Process wsl.exe -ArgumentList "-d $env:DISTRO -u root -- bash /root/muskeg-handoff-guest.sh serve" -PassThru -NoNewWindow
           try {

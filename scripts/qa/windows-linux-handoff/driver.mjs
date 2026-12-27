@@ -3,7 +3,7 @@ import { spawn, execFileSync } from 'node:child_process'
 import { once } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
-import { dirname, isAbsolute, join, parse } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 
 const env = process.env
@@ -23,8 +23,10 @@ const localRoot = dir('config', 'workspaces', 'local-fixture')
 const local = { id: 'local-fixture', slug: 'local-fixture', name: 'Local Fixture', rootPath: localRoot, createdAt: Date.now(), updatedAt: Date.now() }
 writeFileSync(join(localRoot, 'config.json'), JSON.stringify(local))
 writeFileSync(join(root, 'config', 'config.json'), JSON.stringify({ workspaces: [local], activeWorkspaceId: local.id, activeSessionId: null, llmConnections: [] }))
-const safe = Object.fromEntries(['PATH','SystemRoot','SystemDrive','COMSPEC','PATHEXT','WINDIR','ProgramFiles','ProgramData','PROCESSOR_ARCHITECTURE','USERNAME','SESSIONNAME','USERDOMAIN','ALLUSERSPROFILE','PUBLIC','COMMONPROGRAMFILES','NUMBER_OF_PROCESSORS'].filter(k => env[k]).map(k => [k, env[k]]))
-const childEnv = { ...safe, HOME: home, USERPROFILE: home, HOMEDRIVE: parse(home).root.slice(0, 2), HOMEPATH: home.slice(2), APPDATA: env.APPDATA, LOCALAPPDATA: env.LOCALAPPDATA, TMP: temp, TEMP: temp, TMPDIR: temp, CRAFT_CONFIG_DIR: dir('config'), CRAFT_IS_PACKAGED: 'false', MUSKEG_DISABLE_UPDATES: '1', NODE_EXTRA_CA_CERTS: env.QA_CA_FILE }
+// Match the qualified installed IPC harness with an explicit Electron profile.
+const profile = dir("electron-profile")
+const cleanEnv = Object.fromEntries(Object.entries(env).filter(([key]) => !/^(CRAFT_|MUSKEG_|CODEX_|OPENAI_|ANTHROPIC_|GOOGLE_|META_|GH_|GITHUB_|QA_|NODE_OPTIONS$|NODE_PATH$|ELECTRON_RUN_AS_NODE$)/i.test(key)))
+const childEnv = { ...cleanEnv, HOME: home, TMP: temp, TEMP: temp, TMPDIR: temp, CRAFT_CONFIG_DIR: dir("config"), MUSKEG_DISABLE_UPDATES: "1", NODE_EXTRA_CA_CERTS: env.QA_CA_FILE }
 const listener = createServer().listen(0, '127.0.0.1')
 await once(listener, 'listening')
 const port = listener.address().port
@@ -38,20 +40,27 @@ function call(method, params = {}) { return new Promise((resolve, reject) => { c
 async function page(fn, ...args) { const response = await call('Runtime.evaluate', { expression: '(' + fn.toString() + ')(...' + JSON.stringify(args) + ')', awaitPromise: true, returnByValue: true }); return response.result.value }
 async function click(label) { return page(name => { const el = [...document.querySelectorAll('button')].find(x => x.getClientRects().length && x.textContent.trim() === name && !x.disabled); if (!el) return false; el.click(); return true }, label) }
 async function fill(selector, value) { return page((s, v) => { const el = document.querySelector(s); if (!el) return false; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, v); el.dispatchEvent(new Event('input', { bubbles: true })); return true }, selector, value) }
+const launch = { cdpResponded: false, pageTargetSeen: false, bridgeReady: false, spawnError: false }
+result.launch = launch
 try {
   if (!existsSync(env.QA_APP_EXE) || !existsSync(env.QA_CA_FILE)) throw new Error('Missing installed app or CA')
-  app = spawn(env.QA_APP_EXE, [`--remote-debugging-port=${port}`], { cwd: dirname(env.QA_APP_EXE), env: childEnv, stdio: 'ignore', windowsHide: true })
-  app.on('error', () => {})
+  app = spawn(env.QA_APP_EXE, [`--remote-debugging-port=${port}`, `--user-data-dir=${profile}`], { cwd: env.QA_WINDOWS_PRODUCT_DIR, env: childEnv, stdio: 'ignore', windowsHide: true })
+  app.on('error', () => { launch.spawnError = true })
   const attached = await wait(async () => {
     const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(2000) })).json()
+    launch.cdpResponded = true
     const target = targets.find(x => x.type === 'page' && x.webSocketDebuggerUrl && x.url.startsWith('file:') && x.url.includes('index.html'))
+      ?? targets.find(x => x.type === 'page' && x.webSocketDebuggerUrl && !x.url.startsWith('devtools:'))
     if (!target) return false
+    launch.pageTargetSeen = true
     const address = new URL(target.webSocketDebuggerUrl)
     if (!['127.0.0.1', 'localhost', '[::1]'].includes(address.hostname) || Number(address.port) !== port) throw new Error('Unexpected CDP address')
     address.hostname = '127.0.0.1'; socket = new WebSocket(address)
     await new Promise((resolve, reject) => { socket.addEventListener('open', resolve, { once: true }); socket.addEventListener('error', reject, { once: true }) })
     socket.addEventListener('message', event => { const message = JSON.parse(event.data); const cb = pending.get(message.id); if (cb) { pending.delete(message.id); cb(message) } })
-    return true
+    launch.bridgeReady = await page(() => typeof window.electronAPI?.getTransportConnectionState === 'function')
+    if (!launch.bridgeReady) socket.close()
+    return launch.bridgeReady
   }, 120000)
   check('installed renderer attached', attached)
   stage = 'onboarding'
@@ -91,6 +100,7 @@ try {
   check('stale submission rejected with code', stale)
 } catch { result.failedStage = stage; process.exitCode = 1 }
 finally {
+  launch.exitCode = app?.exitCode ?? null
   socket?.close()
   if (app?.pid && app.exitCode === null) { try { execFileSync('taskkill.exe', ['/PID', String(app.pid), '/T', '/F'], { stdio: 'ignore', timeout: 15000 }) } catch { result.cleanupFailed = true; process.exitCode = 1 } }
   writeFileSync(env.QA_EVIDENCE_FILE, JSON.stringify(result, null, 2) + '\n', { flag: 'wx' })
