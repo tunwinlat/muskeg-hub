@@ -53,6 +53,12 @@ export interface CodexAppServerOptions {
 }
 
 const FEATURE_NAME = /^[a-z][a-z0-9_]*$/;
+// The shipped setup and status calls plus cleanup only. New RPCs require an explicit review.
+const MACOS_SETUP_RPC = new Set([
+  'initialize', 'account/read', 'account/login/start', 'account/login/cancel',
+  'account/logout', 'account/rateLimits/read', 'model/list',
+  'turn/interrupt', 'thread/unsubscribe', 'thread/backgroundTerminals/clean',
+]);
 
 /** Private stdio transport for the Codex app-server; does not expose a listener. */
 export class CodexAppServerClient {
@@ -129,9 +135,7 @@ export class CodexAppServerClient {
     // Until macOS Private isolation is verified, never start or resume Codex work there.
     // Gate the transport, not a cached session setting: saved sessions, utility completions,
     // mode changes, and Private changes all share this boundary. Cleanup remains available.
-    if (process.platform === 'darwin' &&
-        (method.startsWith('thread/') || method.startsWith('turn/')) &&
-        method !== 'turn/interrupt' && method !== 'thread/unsubscribe') {
+    if (process.platform === 'darwin' && !MACOS_SETUP_RPC.has(method)) {
       return Promise.reject(new Error('Native Codex execution is unavailable on macOS while Private session isolation is being verified.'));
     }
     const id = ++this.nextId;

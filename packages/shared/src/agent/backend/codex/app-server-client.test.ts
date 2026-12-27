@@ -43,6 +43,7 @@ createInterface({ input: process.stdin }).on('line', line => {
   if (method === 'bad-line') console.log('not a JSON line');
   if (method === 'argv') send({ id, result: process.argv.slice(2) });
   if (method === 'turn/start') send({ id, result: 'turn accepted' });
+  if (['account/read', 'account/login/start', 'account/login/cancel', 'account/logout', 'account/rateLimits/read', 'model/list'].includes(method)) send({ id, result: method });
 });
 `}`, { mode: 0o700 });
   client = await CodexAppServerClient.start({ executable, cwd: home, env: { CODEX_HOME: home }, disabledFeatures });
@@ -59,10 +60,12 @@ test('macOS refuses native thread and turn work before dispatch while allowing u
   const original = Object.getOwnPropertyDescriptor(process, 'platform')!;
   try {
     Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
-    for (const method of ['thread/start', 'thread/resume', 'thread/fork', 'thread/compact/start', 'turn/start']) {
+    for (const method of ['thread/start', 'thread/resume', 'thread/fork', 'thread/compact/start', 'turn/start', 'command/exec', 'config/write', 'future/work']) {
       await expect(rpc.request(method, {}, 100)).rejects.toThrow('Private session isolation');
     }
-    expect(await rpc.request('argv')).toContain('app-server');
+    for (const method of ['account/read', 'account/login/start', 'account/login/cancel', 'account/logout', 'account/rateLimits/read', 'model/list']) {
+      expect(await rpc.request(method, {})).toBe(method);
+    }
   } finally {
     Object.defineProperty(process, 'platform', original);
   }
