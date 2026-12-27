@@ -1,5 +1,13 @@
 name: Release
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      architecture:
+        description: Architecture to qualify
+        type: choice
+        required: true
+        default: both
+        options: [both, arm64, x64]
 
 permissions:
   contents: read
@@ -8,18 +16,16 @@ jobs:
   qualify:
     if: github.ref == 'refs/heads/test/macos-codex-0180-qualification'
     name: Codex 0.180.0 qualification (${{ matrix.arch }})
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'macos-15' || 'macos-15-intel' }}
     timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { arch: arm64, machine: arm64, os: macos-15, unpacked: mac-arm64 }
-          - { arch: x64, machine: x86_64, os: macos-15-intel, unpacked: mac }
+        arch: ${{ fromJSON(inputs.architecture == 'both' && '["arm64","x64"]' || format('["{0}"]', inputs.architecture)) }}
     env:
       ARCH: ${{ matrix.arch }}
-      MACHINE: ${{ matrix.machine }}
-      UNPACKED: ${{ matrix.unpacked }}
+      MACHINE: ${{ matrix.arch == 'arm64' && 'arm64' || 'x86_64' }}
+      UNPACKED: ${{ matrix.arch == 'arm64' && 'mac-arm64' || 'mac' }}
       BASE: fd7278369c4c7e194f39e6cfa10fde647e100c41
       CODEX_VERSION: '0.180.0'
     defaults:
@@ -61,7 +67,17 @@ jobs:
       - name: Build candidate DMG and ZIP
         run: |
           bun run --silent release:check-env --forbid-github-token
-          bash apps/electron/scripts/build-dmg.sh "$ARCH"
+          bash apps/electron/scripts/build-dmg.sh "$ARCH" --prepare-only
+          (
+            cd apps/electron
+            env -u CSC_LINK -u CSC_KEY_PASSWORD -u CSC_NAME \
+              CSC_IDENTITY_AUTO_DISCOVERY=false ../../node_modules/.bin/electron-builder \
+              --mac dmg zip "--$ARCH" --publish never -c.mac.identity=- -c.mac.hardenedRuntime=false \
+              -c.mac.notarize=false -c.dmg.sign=false -c.dmg.writeUpdateInfo=false \
+              "-c.afterPack=$GITHUB_WORKSPACE/scripts/release/verify/mac-codex-0180-after-pack.cjs"
+          )
+          bun run scripts/check-bundle-telemetry.ts \
+            "apps/electron/release/$UNPACKED/Muskeg Hub.app/Contents/Resources/app/dist"
       - name: Verify, install and smoke the candidate package
         run: |
           release=apps/electron/release

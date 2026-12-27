@@ -24,24 +24,6 @@ vendor="vendor/$target"
 package="@openai/codex-darwin-$ARCH"
 binaries=(bin/codex bin/codex-code-mode-host codex-resources/voice/bin/codex-voice-host)
 
-normalize() {
-    cp "$1" "$2"
-    if codesign -d "$2" >/dev/null 2>&1; then
-        codesign --remove-signature "$2"
-    fi
-}
-
-check_payload() {
-    local expected=$1 actual=$2
-    test -x "$actual"
-    test "$(lipo -archs "$actual")" = "$MACHINE"
-    if ! cmp -s "$expected" "$actual"; then
-        normalize "$expected" "$scratch/reference.macho"
-        normalize "$actual" "$scratch/actual.macho"
-        cmp -s "$scratch/reference.macho" "$scratch/actual.macho"
-    fi
-}
-
 case "${1:?Expected fetch or installed}" in
     fetch)
         mkdir -m 700 "$scratch"
@@ -65,21 +47,20 @@ case "${1:?Expected fetch or installed}" in
     installed)
         shift
         test "$#" = 3
+        grep -qx before_sign_vendor_payload=pass "$receipt"
+        unpacked="$1/Contents/Resources/app/node_modules/$package/$vendor"
+        mkdir -m 700 "$scratch/version-home"
         for kind in unpacked dmg zip; do
             payload="$1/Contents/Resources/app/node_modules/$package/$vendor"
             shift
-            # The app-server cases run bin/codex. Require a registry-content match for that
-            # executable. The package verifier checks all bundled Mach-O architectures and
-            # the app signature covers the other tools. Retain their packaged hashes.
-            echo "Verifying $kind app-server executable against the authenticated archive"
-            check_payload "$scratch/bin/codex" "$payload/bin/codex"
             for path in "${binaries[@]}"; do
                 test -x "$payload/$path"
                 test "$(lipo -archs "$payload/$path")" = "$MACHINE"
+                cmp -s "$unpacked/$path" "$payload/$path"
                 printf '%s %s %s\n' "$kind" "$(shasum -a 256 "$payload/$path" | cut -d' ' -f1)" "$path" >> "$receipt"
             done
             if [[ "$kind" = dmg ]]; then
-                test "$(env -i PATH=/usr/bin:/bin "$payload/bin/codex" --version)" = 'codex-cli 0.180.0'
+                test "$(env -i HOME="$scratch/version-home" PATH=/usr/bin:/bin "$payload/bin/codex" --version)" = 'codex-cli 0.180.0'
                 printf '%s\n' "$payload/bin/codex" > "$scratch/installed-binary"
             fi
         done
