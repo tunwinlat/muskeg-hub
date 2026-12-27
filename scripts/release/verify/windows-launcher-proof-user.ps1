@@ -76,7 +76,8 @@ if ($ExpectRefusal) {
 
 $profileEnvironmentMismatch = $false
 $processPolicyMismatch = $false
-foreach ($mode in @('cancel', 'eof', 'abrupt', 'single-refusal', 'tree-refusal')) {
+$laneFailures = [Collections.Generic.List[string]]::new()
+foreach ($mode in @('tree-refusal', 'cancel', 'eof', 'abrupt', 'single-refusal')) {
     $started = [Diagnostics.ProcessStartInfo]::new($exe)
     $started.UseShellExecute = $false
     $started.CreateNoWindow = $true
@@ -136,6 +137,9 @@ foreach ($mode in @('cancel', 'eof', 'abrupt', 'single-refusal', 'tree-refusal')
         }
         $held = if ($leaf) { 'leader and descendant signaled' } else { 'leader signaled' }
         Write-Output "PASS $mode with scoped workspace/profile read-write, protected sibling and other-profile denial, and $held"
+    } catch {
+        $laneFailures.Add($mode)
+        Write-Warning "Lane $mode failed. $($_.Exception.Message)"
     } finally {
         if (!$process.HasExited) { $process.Kill(); $null = $process.WaitForExit(5000) }
         if ($leader) { $leader.Dispose() }
@@ -144,5 +148,6 @@ foreach ($mode in @('cancel', 'eof', 'abrupt', 'single-refusal', 'tree-refusal')
     }
 }
 if ($imageProofExit -ne 0) { throw 'Image admission proof failed.' }
+if ($laneFailures.Count) { throw "Failed lanes $($laneFailures -join ', ')." }
 if ($profileEnvironmentMismatch) { throw 'AppContainer profile mapping or effective path round trip failed.' }
 if ($processPolicyMismatch) { throw 'Observed process policy or refusal did not match its lane.' }
