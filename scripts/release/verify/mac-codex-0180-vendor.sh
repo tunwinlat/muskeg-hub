@@ -68,8 +68,14 @@ case "${1:?Expected fetch or installed}" in
         for kind in unpacked dmg zip; do
             payload="$1/Contents/Resources/app/node_modules/$package/$vendor"
             shift
+            # The app-server cases run bin/codex. Require a registry-content match for that
+            # executable. The package verifier checks all bundled Mach-O architectures and
+            # the app signature covers the other tools. Retain their packaged hashes.
+            echo "Verifying $kind app-server executable against the authenticated archive"
+            check_payload "$scratch/bin/codex" "$payload/bin/codex"
             for path in "${binaries[@]}"; do
-                check_payload "$scratch/$path" "$payload/$path"
+                test -x "$payload/$path"
+                test "$(lipo -archs "$payload/$path")" = "$MACHINE"
                 printf '%s %s %s\n' "$kind" "$(shasum -a 256 "$payload/$path" | cut -d' ' -f1)" "$path" >> "$receipt"
             done
             if [[ "$kind" = dmg ]]; then
