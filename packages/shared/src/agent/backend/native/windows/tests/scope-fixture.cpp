@@ -77,7 +77,8 @@ bool VerifyFixtureToken(HANDLE process, PSID expected) {
   return verified;
 }
 
-int Launch(const std::wstring& image, PSID sid, std::wstring command) {
+int Launch(const std::wstring& image, PSID sid, const std::wstring& workspace,
+           std::wstring command) {
   SIZE_T bytes = 0;
   InitializeProcThreadAttributeList(nullptr, 2, 0, &bytes);
   std::vector<unsigned char> storage(bytes);
@@ -91,7 +92,11 @@ int Launch(const std::wstring& image, PSID sid, std::wstring command) {
   startup.lpAttributeList = attributes;
   PROCESS_INFORMATION process{};
   wchar_t system[MAX_PATH]{};
-  wchar_t environment[] = {0, 0};
+  const auto scopePath = workspace.substr(0, workspace.rfind(L'\\'));
+  const auto localAppData = scopePath.substr(0, scopePath.rfind(L'\\'));
+  auto environment = L"LOCALAPPDATA=" + localAppData;
+  environment.push_back(L'\0');
+  environment.push_back(L'\0');
   const bool started = GetSystemDirectoryW(system, MAX_PATH) &&
       UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
           &caps, sizeof(caps), nullptr, nullptr) &&
@@ -99,7 +104,7 @@ int Launch(const std::wstring& image, PSID sid, std::wstring command) {
           &packagesPolicy, sizeof(packagesPolicy), nullptr, nullptr) &&
       CreateProcessW(image.c_str(), command.data(), nullptr, nullptr, FALSE,
           EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW | CREATE_SUSPENDED,
-          environment, system, &startup.StartupInfo, &process);
+          environment.data(), system, &startup.StartupInfo, &process);
   if (!started) std::fprintf(stderr, "fixture process creation error %lu\n", GetLastError());
   DeleteProcThreadAttributeList(attributes);
   if (!started) return 31;
@@ -147,7 +152,7 @@ int wmain(int argc, wchar_t** argv) {
     const DWORD length = GetModuleFileNameW(nullptr, executable, MAX_PATH);
     if (length && length < MAX_PATH) {
       const std::wstring image(executable);
-      result = Launch(image, first->packageSid(), L"\"" + image + L"\" --fixture \"" +
+      result = Launch(image, first->packageSid(), first->workspace(), L"\"" + image + L"\" --fixture \"" +
           first->workspace() + L"\" \"" + first->providerProfile() + L"\" \"" +
           second->providerProfile() + L"\"");
     }
