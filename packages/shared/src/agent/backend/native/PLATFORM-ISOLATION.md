@@ -27,6 +27,10 @@ See the vendor's [fingerprint handling guidance](https://meta-models.github.io/m
 [Muse account protocol](https://meta-models.github.io/muse-code-sdk/next/generated/msp/methods/account-loginstart/),
 and [Google CLI setup](https://antigravity.google/docs/getting-started/?app=antigravity&tab=cli).
 
+Windows Server 2025 x64 [trust-policy probe 52041694760](https://github.com/tunwinlat/muskeg-hub/actions/runs/52041694760) validated both exact
+pinned publisher signatures with chain revocation checks excluding the root;
+production must still verify each activation and bind the launched image.
+
 A native launcher must create the provider in an AppContainer with only the required
 filesystem and network access, and place it in an unnamed Job Object at creation.
 The job must kill on close, prevent breakaway and restrict inherited handles. The
