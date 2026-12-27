@@ -112,10 +112,13 @@ jobs:
           scratch=$(mktemp -d "$RUNNER_TEMP/private-qa.XXXXXXXX")
           mkdir "$scratch/home" "$scratch/temp"
           test_name="native macOS transport refuses work before child dispatch"
+          test_file=packages/shared/src/agent/backend/codex/app-server-client.test.ts
+          cp "$GITHUB_WORKSPACE/harness/$test_file" "$test_file"
+          test "$(git diff --name-only)" = "$test_file"
           bun_path=$(command -v bun)
           if ! env -i HOME="$scratch/home" TMPDIR="$scratch/temp" PATH="$(dirname "$bun_path"):/usr/bin:/bin:/usr/sbin:/sbin" \
             CI=1 NO_COLOR=1 "$bun_path" test --test-name-pattern "^$test_name$" \
-            packages/shared/src/agent/backend/codex/app-server-client.test.ts \
+            "$test_file" \
             > "$scratch/refusal.log" 2>&1; then
             echo "::error::Native Darwin synthetic RPC refusal test failed. Raw fixture output is withheld."
             exit 1
