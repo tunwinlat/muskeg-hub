@@ -84,7 +84,7 @@ bool trusted(HANDLE h, const std::wstring& path, const VendorDescriptor& desc) {
   data.pFile = &file; data.dwStateAction = WTD_STATEACTION_VERIFY;
   data.dwProvFlags = WTD_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT;
   GUID action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
-  LONG status = WinVerifyTrust(INVALID_HANDLE_VALUE, &action, &data);
+  LONG status = WinVerifyTrust(reinterpret_cast<HWND>(INVALID_HANDLE_VALUE), &action, &data);
   bool ok = false;
   if (status == ERROR_SUCCESS) {
     auto provider = WTHelperProvDataFromStateData(data.hWVTStateData);
@@ -100,7 +100,7 @@ bool trusted(HANDLE h, const std::wstring& path, const VendorDescriptor& desc) {
     }
   }
   data.dwStateAction = WTD_STATEACTION_CLOSE;
-  WinVerifyTrust(INVALID_HANDLE_VALUE, &action, &data);
+  WinVerifyTrust(reinterpret_cast<HWND>(INVALID_HANDLE_VALUE), &action, &data);
   return ok;
 }
 }  // namespace
