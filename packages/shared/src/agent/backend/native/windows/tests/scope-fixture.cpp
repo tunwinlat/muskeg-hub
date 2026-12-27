@@ -59,22 +59,31 @@ bool RootMetadataDenied(const std::wstring& path) {
 
 bool VerifyFixtureToken(HANDLE process, PSID expected) {
   HANDLE token = nullptr;
-  if (!OpenProcessToken(process, TOKEN_QUERY, &token)) return false;
+  if (!OpenProcessToken(process, TOKEN_QUERY, &token)) {
+    std::fprintf(stderr, "fixture token open error %lu\n", GetLastError());
+    return false;
+  }
   DWORD bytes = 0;
   DWORD lpac = 0;
   alignas(TOKEN_APPCONTAINER_INFORMATION) BYTE packageInfo[
       sizeof(TOKEN_APPCONTAINER_INFORMATION) + SECURITY_MAX_SID_SIZE]{};
   TOKEN_GROUPS capabilities{};
   const auto actual = reinterpret_cast<TOKEN_APPCONTAINER_INFORMATION*>(packageInfo);
-  const bool verified =
-      GetTokenInformation(token, TokenIsLessPrivilegedAppContainer, &lpac, sizeof(lpac), &bytes) &&
-      lpac &&
-      GetTokenInformation(token, TokenAppContainerSid, packageInfo, sizeof(packageInfo), &bytes) &&
-      actual->TokenAppContainer && EqualSid(actual->TokenAppContainer, expected) &&
-      GetTokenInformation(token, TokenCapabilities, &capabilities, sizeof(capabilities), &bytes) &&
-      capabilities.GroupCount == 0;
+  const bool lpacRead = GetTokenInformation(
+      token, TokenIsLessPrivilegedAppContainer, &lpac, sizeof(lpac), &bytes) != FALSE;
+  if (!lpacRead) std::fprintf(stderr, "fixture LPAC token query error %lu\n", GetLastError());
+  const bool packageRead = GetTokenInformation(
+      token, TokenAppContainerSid, packageInfo, sizeof(packageInfo), &bytes) != FALSE;
+  if (!packageRead) std::fprintf(stderr, "fixture package SID query error %lu\n", GetLastError());
+  const bool capabilitiesRead = GetTokenInformation(
+      token, TokenCapabilities, &capabilities, sizeof(capabilities), &bytes) != FALSE;
+  if (!capabilitiesRead) std::fprintf(stderr, "fixture capabilities query error %lu\n", GetLastError());
+  const bool packageMatches = packageRead && actual->TokenAppContainer &&
+      EqualSid(actual->TokenAppContainer, expected);
   CloseHandle(token);
-  return verified;
+  std::fprintf(stderr, "fixture token: LPAC %lu, package match %d, capabilities %lu\n",
+      lpac, packageMatches, capabilities.GroupCount);
+  return lpacRead && lpac && packageMatches && capabilitiesRead && capabilities.GroupCount == 0;
 }
 
 int Launch(const std::wstring& image, PSID sid, const std::wstring& workspace,
