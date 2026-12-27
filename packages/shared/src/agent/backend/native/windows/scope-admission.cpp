@@ -199,6 +199,14 @@ PSID PreparedScope::userSid() const { return state_->userSid; }
 
 bool PreparedScope::deleteProfileAfterDrain() {
   if (!state_->profileLive) return true;
+  // The API acts on the effective user. Refuse impersonation and require the
+  // same admitted interactive process user before deleting this profile.
+  const Handle token = OpenInteractiveToken();
+  if (!token || !state_->userSid) return false;
+  alignas(TOKEN_USER) BYTE storage[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE]{};
+  TOKEN_USER* user = nullptr;
+  if (!QueryTokenUser(token.get(), user, storage, sizeof(storage)) ||
+      !EqualSid(user->User.Sid, state_->userSid)) return false;
   if (FAILED(DeleteAppContainerProfile(state_->moniker.c_str()))) return false;
   state_->profileLive = false;
   return true;

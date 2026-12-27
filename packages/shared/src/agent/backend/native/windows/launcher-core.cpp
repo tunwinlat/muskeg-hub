@@ -89,6 +89,7 @@ struct LaunchedProcess::State {
   bool profileDeleted = false;
   bool resumed = false;
   bool singleProcessAttested = false;
+  bool terminationFailed = false;
 };
 LaunchedProcess::LaunchedProcess(std::unique_ptr<State> state) : state_(std::move(state)) {}
 LaunchedProcess::~LaunchedProcess() { if (state_) cancelAndDrain(10000); }
@@ -101,9 +102,19 @@ HANDLE LaunchedProcess::error() const { return state_ ? state_->parentError.valu
 bool LaunchedProcess::cancelAndDrain(DWORD timeoutMs) {
   if (!state_) return false;
   if (state_->profileDeleted) return true;
+  if (state_->terminationFailed) return false;
   const ULONGLONG end = GetTickCount64() + timeoutMs;
   if (state_->job.value && !state_->drained) {
-    if (!TerminateJobObject(state_->job.value, 1)) return false;
+    if (!TerminateJobObject(state_->job.value, 1)) {
+      // Preserve the incomplete result across retries, including destruction.
+      // The held handle cannot be reused for another process.
+      state_->terminationFailed = true;
+      if (state_->process.value && WaitForSingleObject(state_->process.value, 0) == WAIT_TIMEOUT) {
+        if (TerminateProcess(state_->process.value, 1))
+          WaitForSingleObject(state_->process.value, std::min<DWORD>(timeoutMs, 10000));
+      }
+      return false;
+    }
     // The creation attribute should already place the process in the job.
     // If that invariant failed, terminate the separately held process too.
     BOOL member = FALSE;
@@ -202,9 +213,10 @@ std::unique_ptr<LaunchedProcess> LaunchPrepared(std::unique_ptr<AdmittedImage> i
     PROCESS_MITIGATION_CHILD_PROCESS_POLICY child{};
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION observed{};
     if (!GetProcessMitigationPolicy(s.process.value, ProcessChildProcessPolicy, &child, sizeof(child)) ||
-        !child.NoChildProcessCreation ||
+        !child.NoChildProcessCreation || child.AllowSecureProcess ||
         !QueryInformationJobObject(s.job.value, JobObjectExtendedLimitInformation, &observed, sizeof(observed), nullptr) ||
-        !(observed.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_ACTIVE_PROCESS) ||
+        (observed.BasicLimitInformation.LimitFlags & (JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)) !=
+            (JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE) ||
         (observed.BasicLimitInformation.LimitFlags & (JOB_OBJECT_LIMIT_BREAKAWAY_OK | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK)) ||
         observed.BasicLimitInformation.ActiveProcessLimit != 1) {
       FixtureDiagnostic("single-process attestation failed");
