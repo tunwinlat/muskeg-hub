@@ -1,0 +1,116 @@
+// Copied over setup-host.ts only while compiling the disposable NSIS QA package.
+import { execFile, spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { mkdtempSync, readFileSync, rmdirSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { promisify } from 'node:util'
+import { resolveConfigDir } from '../../../config/paths.ts'
+import { resolveManagedRuntime } from './managed-runtime.ts'
+import { MissingRuntime, UnsupportedHost, type startRemoteAntigravityLogin as productionRemoteLogin } from './process.ts'
+import type { NativeArtifact } from './artifact-catalog.ts'
+import type { NativePayloadFetch } from './native-payload.ts'
+import type { NativeProvider } from './types.ts'
+
+export { MissingRuntime, UnsupportedHost, retire } from './process.ts'
+
+const versions = ['1.0.0', '2.0.0'] as const
+const pinnedDigests: Record<string, string> = {
+  '1.0.0': '@FIXTURE_SHA_1@',
+  '2.0.0': '@FIXTURE_SHA_2@',
+}
+const fixtureOrigin = 'https://windows-native-settings.invalid'
+const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex')
+const stateRoot = () => join(resolveConfigDir(), 'windows-native-settings-qa')
+const packagedBinary = (version: string) => join(process.resourcesPath, 'native-agent', `settings-provider-${version}.exe`)
+
+function packagedBytes(version: string) {
+  const bytes = readFileSync(packagedBinary(version))
+  if (digest(bytes) !== pinnedDigests[version]) throw new UnsupportedHost()
+  return bytes
+}
+
+type Scenario = {
+  version: typeof versions[number]
+  payload: 'valid' | 'corrupt' | 'hold'
+  login: 'success' | 'fail' | 'hold'
+}
+
+function scenario(provider: NativeProvider): Scenario {
+  const value = JSON.parse(readFileSync(join(stateRoot(), provider + '.json'), 'utf8')) as Scenario
+  if (!versions.includes(value.version) || !['valid', 'corrupt', 'hold'].includes(value.payload) ||
+      !['success', 'fail', 'hold'].includes(value.login)) throw new UnsupportedHost()
+  return value
+}
+
+export function supportsIsolation() {
+  return process.platform === 'win32' && process.arch === 'x64' && process.env.CRAFT_WINDOWS_NATIVE_SETTINGS_QA === '1'
+}
+
+export const supportsManagedIsolation = supportsIsolation
+export function findExternalRuntime(_provider: NativeProvider): never { throw new MissingRuntime() }
+export function remoteAntigravityRuntime() { return undefined }
+export const startRemoteAntigravityLogin: typeof productionRemoteLogin = async () => { throw new UnsupportedHost() }
+
+export function nativeArtifact(provider: NativeProvider): NativeArtifact | undefined {
+  if (!supportsIsolation()) return
+  const { version } = scenario(provider)
+  const bytes = packagedBytes(version)
+  return { platform: 'win32', arch: 'x64', version, format: 'executable', algorithm: 'sha256',
+    size: bytes.length, digest: pinnedDigests[version]!, url: `${fixtureOrigin}/${provider}/${version}` }
+}
+
+export const nativePayloadFetch: NativePayloadFetch = async (url, options) => {
+  const source = new URL(url)
+  const [, provider, version] = source.pathname.split('/')
+  if (!supportsIsolation() || source.origin !== fixtureOrigin || (provider !== 'muse' && provider !== 'antigravity') ||
+      !versions.some(candidate => candidate === version)) throw new UnsupportedHost()
+  const { payload } = scenario(provider)
+  console.error(`[settings-qa] ${provider} ${version} fixture download ${payload}`)
+  if (payload === 'hold') {
+    await delay(45000, undefined, { signal: options.signal ?? undefined })
+    throw new Error('Fixture download was not cancelled')
+  }
+  const bytes = packagedBytes(version!)
+  if (payload === 'corrupt') bytes[0] = bytes[0]! ^ 1
+  return new Response(Uint8Array.from(bytes), { headers: { 'content-length': String(bytes.length) } })
+}
+
+function checkFixture(executable: string, expectedVersion?: string) {
+  if (!supportsIsolation()) throw new UnsupportedHost()
+  const actual = digest(readFileSync(executable))
+  if (!versions.some(version => (!expectedVersion || expectedVersion === version) &&
+      pinnedDigests[version] === actual)) throw new UnsupportedHost()
+}
+
+export async function probeManagedNative(executable: string, artifact: NativeArtifact, signal: AbortSignal) {
+  checkFixture(executable, artifact.version)
+  console.error(`[settings-qa] ${artifact.version} version probe started`)
+  const { stdout } = await promisify(execFile)(executable, ['--version'], { signal, timeout: 5000, windowsHide: true })
+  if (stdout.trim() !== artifact.version) throw new UnsupportedHost()
+  console.error(`[settings-qa] ${artifact.version} version probe passed`)
+}
+
+function launch(provider: NativeProvider, executable: string, cwd: string, login: Scenario['login']) {
+  return spawn(executable, [
+    provider, login, join(stateRoot(), provider + '.account'), join(stateRoot(), provider + '.event'),
+  ], { cwd, env: { SystemRoot: process.env.SystemRoot }, stdio: 'pipe', windowsHide: true })
+}
+
+export function startManagedProbe(provider: NativeProvider, executable: string) {
+  checkFixture(executable)
+  console.error(`[settings-qa] ${provider} protocol probe started`)
+  return launch(provider, executable, tmpdir(), 'hold')
+}
+
+export function startNative(provider: NativeProvider, workspace?: string) {
+  if (workspace !== undefined || !supportsIsolation()) throw new UnsupportedHost()
+  const runtime = resolveManagedRuntime(provider)
+  if (!runtime) throw new MissingRuntime()
+  checkFixture(runtime.path, runtime.version)
+  const { login } = scenario(provider)
+  const cwd = mkdtempSync(join(tmpdir(), 'native-settings-fixture-'))
+  try { return { child: launch(provider, runtime.path, cwd, login), cwd } }
+  catch (error) { rmdirSync(cwd); throw error }
+}
