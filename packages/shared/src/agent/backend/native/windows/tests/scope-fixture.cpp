@@ -41,6 +41,15 @@ bool ReadMarker(const std::wstring& path, bool allowed) {
   return allowed && ok;
 }
 
+bool RootMetadataDenied(const std::wstring& path) {
+  HANDLE file = CreateFileW(path.c_str(), FILE_WRITE_ATTRIBUTES | FILE_WRITE_EA,
+      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+      FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+  if (file == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_ACCESS_DENIED;
+  CloseHandle(file);
+  return false;
+}
+
 int Launch(const std::wstring& image, PSID sid, std::wstring command) {
   SIZE_T bytes = 0;
   InitializeProcThreadAttributeList(nullptr, 2, 0, &bytes);
@@ -88,6 +97,7 @@ int wmain(int argc, wchar_t** argv) {
     if (!ReadMarker(profile + L"\\written.txt", true)) return 14;
     if (!ReadMarker(otherProfile + L"\\cross.txt", false)) return 15;
     if (!ReadMarker(otherProfile + L"\\..\\protected.txt", false)) return 16;
+    if (!RootMetadataDenied(workspace) || !RootMetadataDenied(profile)) return 23;
     return 0;
   }
   if (argc == 2 && std::wstring(argv[1]) == L"--elevated-refusal") {

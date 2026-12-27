@@ -24,6 +24,13 @@ bool QueryToken(HANDLE token, TOKEN_INFORMATION_CLASS field, T& value) {
   return GetTokenInformation(token, field, &value, sizeof(value), &size) != FALSE;
 }
 
+bool QueryTokenUser(HANDLE token, TOKEN_USER*& user, BYTE* storage, DWORD storageSize) {
+  DWORD size = 0;
+  if (!GetTokenInformation(token, TokenUser, storage, storageSize, &size)) return false;
+  user = reinterpret_cast<TOKEN_USER*>(storage);
+  return true;
+}
+
 Handle OpenInteractiveToken() {
   HANDLE raw = nullptr;
   if (OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &raw)) {
@@ -39,6 +46,8 @@ Handle OpenInteractiveToken() {
   DWORD session = 0;
   DWORD processSession = 0;
   DWORD appContainer = 0;
+  alignas(TOKEN_USER) BYTE storage[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE]{};
+  TOKEN_USER* user = nullptr;
   if (!QueryToken(raw, TokenElevationType, elevationType) ||
       elevationType != TokenElevationTypeDefault ||
       !QueryToken(raw, TokenElevation, elevation) || elevation.TokenIsElevated ||
@@ -46,10 +55,12 @@ Handle OpenInteractiveToken() {
       !QueryToken(raw, TokenSessionId, session) || session == 0 ||
       !ProcessIdToSessionId(GetCurrentProcessId(), &processSession) ||
       session != processSession || IsTokenRestricted(raw) ||
-      !QueryToken(raw, TokenStatistics, statistics)) return {};
+      !QueryToken(raw, TokenStatistics, statistics) ||
+      !QueryTokenUser(raw, user, storage, sizeof(storage))) return {};
   PSECURITY_LOGON_SESSION_DATA logon = nullptr;
   if (LsaGetLogonSessionData(&statistics.AuthenticationId, &logon) != 0 || !logon) return {};
   const bool interactive = logon->Size >= sizeof(*logon) && logon->Sid &&
+      EqualSid(logon->Sid, user->User.Sid) &&
       logon->Session == session &&
       (logon->LogonType == Interactive || logon->LogonType == CachedInteractive);
   LsaFreeReturnBuffer(logon);
@@ -66,19 +77,20 @@ std::wstring SidString(PSID sid) {
 
 std::wstring UserSid(HANDLE token) {
   alignas(TOKEN_USER) BYTE storage[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE]{};
-  DWORD size = 0;
-  if (!GetTokenInformation(token, TokenUser, storage, sizeof(storage), &size)) return {};
-  return SidString(reinterpret_cast<TOKEN_USER*>(storage)->User.Sid);
+  TOKEN_USER* user = nullptr;
+  if (!QueryTokenUser(token, user, storage, sizeof(storage))) return {};
+  return SidString(user->User.Sid);
 }
 
 bool EqualPath(const std::wstring& left, const std::wstring& right) {
   return CompareStringOrdinal(left.c_str(), -1, right.c_str(), -1, TRUE) == CSTR_EQUAL;
 }
 
-// Pin each ancestor without delete sharing before opening its descendant.
+// Refuse conflicting write/delete opens before walking into a descendant.
+// Attribute-only updates are outside Win32 sharing checks.
 bool PinDirectory(const std::wstring& path, std::vector<Handle>& pins) {
   HANDLE raw = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES,
-      FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+      FILE_SHARE_READ, nullptr, OPEN_EXISTING,
       FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
   if (raw == INVALID_HANDLE_VALUE) return false;
   Handle handle(raw);
@@ -190,10 +202,12 @@ std::unique_ptr<PreparedScope> AdmitPreparedScope(const std::wstring& id) {
 
   state.workspace = scopePath + L"\\workspace";
   state.providerProfile = scopePath + L"\\profile";
-  // Package access permits read/write/traverse without root deletion or
-  // administrative ACL rights. Owner Rights suppresses implicit WRITE_DAC.
-  const auto rootAcl = ownerAcl + L"(A;OICI;RC;;;OW)(A;OICI;0x1201bf;;;" + package +
-      L")(A;OICIIO;SD;;;" + package + L")S:(ML;OICI;NW;;;LW)";
+  // Root access permits listing, traversal and creating children. Attribute
+  // writes, extended attribute writes, DELETE and ACL edits are omitted.
+  // The inherit-only ACE grants ordinary file modification to descendants.
+  // Owner Rights suppresses implicit WRITE_DAC on roots and descendants.
+  const auto rootAcl = ownerAcl + L"(A;OICI;RC;;;OW)(A;;0x1200af;;;" + package +
+      L")(A;OICIIO;0x1301bf;;;" + package + L")S:(ML;OICI;NW;;;LW)";
   if (!CreatePinnedDirectory(state.workspace, rootAcl, state.pins) ||
       !CreatePinnedDirectory(state.providerProfile, rootAcl, state.pins)) return {};
   // Never adopt existing profiles or call Delete on a profile we didn't create.
