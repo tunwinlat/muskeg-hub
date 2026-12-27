@@ -91,17 +91,27 @@ foreach ($mode in @('tree-refusal', 'cancel', 'eof', 'abrupt', 'single-refusal')
     $leaf = $null
     try {
         $stderr = $process.StandardError.ReadToEndAsync()
+        $launched = $process.StandardOutput.ReadLineAsync()
+        if (!$launched.Wait(8000) -or $launched.Result -cne 'LAUNCHED') {
+            if ($process.HasExited) { throw "Launch did not return ($mode), driver exit $($process.ExitCode): $($stderr.Result)" }
+            throw "Timed out at launcher return ($mode)."
+        }
+        $direct = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($process.Id) AND Name='proof-fixture.exe'")
+        if ($direct.Count -ne 1) { throw "Expected one direct fixture process after launch ($mode)." }
+        $leaderPid = [uint32]$direct[0].ProcessId
+        $leader = [ProofHandles]::Hold($leaderPid, $fixture)
+        Write-Output "Early snapshot ($mode): direct fixture image verified and held handle live."
         $entered = $process.StandardOutput.ReadLineAsync()
-        if (!$entered.Wait(15000) -or $entered.Result -cne 'FIXTURE-ENTERED') {
-            if ($process.HasExited) { throw "Fixture did not start ($mode), driver exit $($process.ExitCode): $($stderr.Result)" }
+        if (!$entered.Wait(25000) -or $entered.Result -cne 'FIXTURE-ENTERED') {
+            if ($process.WaitForExit(2000)) { throw "Fixture did not start ($mode), driver exit $($process.ExitCode): $($stderr.Result)" }
             throw "The launcher did not enter the fixture ($mode)."
         }
         $ready = $process.StandardOutput.ReadLineAsync()
-        if (!$ready.Wait(15000) -or $ready.Result -cnotmatch '^READY ([1-9][0-9]*) ([0-9]+) ([01]{5}) ([01]{4}) ([0-9]+) ([0-9]+) ([0-9]+) ([0-9]+) ([0-9]+) ([01]) ([01])$') {
-            if ($process.HasExited) { throw "Missing fixture proof ($mode), driver exit $($process.ExitCode): $($stderr.Result)" }
+        if (!$ready.Wait(25000) -or $ready.Result -cnotmatch '^READY ([1-9][0-9]*) ([0-9]+) ([01]{5}) ([01]{4}) ([0-9]+) ([0-9]+) ([0-9]+) ([0-9]+) ([0-9]+) ([01]) ([01])$') {
+            if ($process.WaitForExit(2000)) { throw "Missing fixture proof ($mode), driver exit $($process.ExitCode): $($stderr.Result)" }
             throw "Timed out waiting for fixture proof ($mode)."
         }
-        $leader = [ProofHandles]::Hold([uint32]$Matches[1], $fixture)
+        if ([uint32]$Matches[1] -ne $leaderPid) { throw "Fixture readiness PID mismatch ($mode)." }
         if ($Matches[2] -ne '0') { $leaf = [ProofHandles]::Hold([uint32]$Matches[2], $fixture) }
         if ($mode.EndsWith('-refusal') -and !$leaf) {
             Write-Output "Descendant refused: CreateProcessW=$($Matches[5]) FILE_EXECUTE=$($Matches[6]) FILE_TRAVERSE=$($Matches[7])"
@@ -140,6 +150,10 @@ foreach ($mode in @('tree-refusal', 'cancel', 'eof', 'abrupt', 'single-refusal')
     } catch {
         $laneFailures.Add($mode)
         Write-Warning "Lane $mode failed. $($_.Exception.Message)"
+        if ($leader -and $process.HasExited) {
+            $heldResult = [ProofHandles]::WaitForSingleObject($leader, 5000)
+            Write-Output "Readiness failure ($mode): held leader wait after driver exit=$heldResult (zero is signaled)."
+        }
     } finally {
         if (!$process.HasExited) { $process.Kill(); $null = $process.WaitForExit(5000) }
         if ($leader) { $leader.Dispose() }

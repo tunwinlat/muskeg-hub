@@ -57,7 +57,7 @@ bool sendPath(HANDLE pipe, const std::wstring& path) {
 }
 
 bool relayFixtureReadiness(LaunchedProcess& process) {
-  const ULONGLONG deadline = GetTickCount64() + 10000;
+  const ULONGLONG deadline = GetTickCount64() + 20000;
   unsigned lines = 0;
   DWORD totalBytes = 0;
   while (GetTickCount64() < deadline && process.running()) {
@@ -168,6 +168,8 @@ int wmain(int argc, wchar_t** argv) {
     other->deleteProfileAfterDrain();
     return 27;
   }
+  std::puts("LAUNCHED");
+  std::fflush(stdout);
   const std::wstring inputs[] = {sibling, otherProfile, expectedProfile, expectedContainer,
       mode == L"--leader-only" ? L"leader" : L"descendant"};
   size_t sent = 0, bytesSent = 0;

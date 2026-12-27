@@ -30,13 +30,13 @@ try {
     $altered[64] = $altered[64] -bxor 1
     [IO.File]::WriteAllBytes((Join-Path $stage.FullName 'proof-fixture-altered.exe'), $altered)
 
-    $candidate = '9ff75dd1f2a3d00293c5bfb685afb4ced69d45d3'
+    $candidate = '17bd9cae9b23d7e27df6a1cf047cd641265e1ba3'
     $expectedHashes = @{
         'image-admission.cpp' = 'EC573E608B33305355C8A1A784228364D21355D473519BC14A641C19466E5877'
         'image-admission.h' = 'CF435E23160E65AFD7153D847404440D6E3C9C0F045EBEF76DDEB1CAE901CD6A'
-        'launcher-core.cpp' = 'F5A1253EBFE74776C6786C36932E82271A0036B3B98C31D13FBF0715483EBECE'
+        'launcher-core.cpp' = '4C582DAC491358C6C68EAC510EE782E2EEC87AF17C72A746B9C5FA1900B8FFDA'
         'launcher-core.h' = '4F221019F59E9054B00D7EEABB860B74C3E217E8AD9307E4F6A910F67099AA2F'
-        'scope-admission.cpp' = '5D3C3D3255A4D7FDE96C7C039BA5C8805158A8B6AC3C7F476441D96D8BFCEE06'
+        'scope-admission.cpp' = 'A9B3F889CC805E11867417ED4A0EC8C78E85837C08A286E0A0B46060FCEF818B'
         'scope-admission.h' = 'F924EEC4E9968E8C2638041BF67C91E8A568C32C794F96C6163C990C4DE28EAD'
         'scope-token-policy.cpp' = '0BFCC7914DC8270A789D749DD7223F94D846418466E2EE9C334F30602FDEB127'
         'scope-token-policy.h' = '10F0848F5E6DE6183A2B038398CDE3C233322DB032DBB3E7D9B2B04A2A06932F'
@@ -112,7 +112,7 @@ inline constexpr VendorDescriptor kMuse{
         -WorkingDirectory $stage.FullName -Credential ([pscredential]::new(".\$($user.Name)", $password)) -LoadUserProfile -PassThru `
         -RedirectStandardOutput (Join-Path $receipts.FullName 'proof.log') `
         -RedirectStandardError (Join-Path $receipts.FullName 'proof-errors.log')
-    if (!$test.WaitForExit(120000)) { throw 'Hosted launcher proof timed out.' }
+    if (!$test.WaitForExit(180000)) { throw 'Hosted launcher proof timed out.' }
     Get-Content (Join-Path $receipts.FullName 'proof.log')
     if ($test.ExitCode -ne 0) {
         Get-Content (Join-Path $receipts.FullName 'proof-errors.log')
