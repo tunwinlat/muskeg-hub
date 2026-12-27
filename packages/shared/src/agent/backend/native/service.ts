@@ -5,6 +5,7 @@ import { antigravity } from './antigravity.ts'
 import { runAntigravityAuthorization } from './antigravity-authorization.ts'
 import { muse } from './muse.ts'
 import { findExternalRuntime, MissingRuntime, probeManagedNative, remoteAntigravityRuntime, UnsupportedHost, retire, startManagedProbe, startNative, startRemoteAntigravityLogin, supportsIsolation, supportsManagedIsolation, nativeArtifact, nativePayloadFetch } from './setup-host.ts'
+import { startNative as startProductionTurn } from './process.ts'
 import { managedRuntimeStatus, manageNativeRuntime } from './managed-runtime.ts'
 import { nativeRuntimeAdmission } from './managed-runtime-lock.ts'
 import { NativeTransport } from './transport.ts'
@@ -48,7 +49,7 @@ async function run<T>(provider: NativeProvider, controller: AbortController, cwd
   const release = nativeRuntimeAdmission.enterProcess(provider)
   if (!release) throw new Error('Native runtime update in progress')
   let host: ReturnType<typeof startNative>
-  try { host = startNative(provider, cwd, privateFolders) }
+  try { host = cwd === undefined ? startNative(provider) : startProductionTurn(provider, cwd, privateFolders) }
   catch (error) { release(); throw error }
   host.child.once('close', release)
   let childClosed = false
