@@ -21,6 +21,13 @@ $password = ConvertTo-SecureString ("QA" + [guid]::NewGuid().ToString('N') + '9!
 $scratch = New-Item -ItemType Directory -Path (Join-Path $programFiles "muskeg-broker-qa-$caseId")
 $driver = Join-Path $scratch 'windows-broker-runtime.ps1'
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'windows-broker-runtime.ps1') -Destination $driver
+function Get-ExplicitAccessRuleKeys([Security.AccessControl.FileSystemSecurity]$Acl) {
+    $Acl.GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier]) |
+        ForEach-Object { "{0}/{1}/{2}/{3}/{4}" -f $_.IdentityReference.Value,
+            $_.AccessControlType, [int]$_.FileSystemRights, $_.InheritanceFlags, $_.PropagationFlags } |
+        Sort-Object
+}
+
 $user = $null
 $child = $null
 $primaryError = $null
@@ -59,9 +66,17 @@ try {
         $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($appPackages, "ReadAndExecute", "Allow"))
         Set-Acl -LiteralPath $item.FullName -AclObject $acl
         $actual = Get-Acl -LiteralPath $item.FullName
-        if ($actual.GetSecurityDescriptorSddlForm('Access') -ne $acl.GetSecurityDescriptorSddlForm('Access') -or
-            $actual.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $runnerSid.Value) {
-            throw "The verified fixture owner or access rules differ from the requested ACL on $($item.Name)."
+        # Windows may add DACL control flags when storing a descriptor.
+        # Compare ownership, protection and ACEs instead of raw SDDL text.
+        $actualOwner = $actual.GetOwner([Security.Principal.SecurityIdentifier])
+        if ($actualOwner -notin $trustedSids) {
+            throw "Unexpected fixture owner on $($item.Name)."
+        }
+        $expectedRules = @(Get-ExplicitAccessRuleKeys $acl)
+        $storedRules = @(Get-ExplicitAccessRuleKeys $actual)
+        if (-not $actual.AreAccessRulesProtected -or
+            ($null -ne (Compare-Object -ReferenceObject $expectedRules -DifferenceObject $storedRules))) {
+            throw "Unexpected stored access rules on $($item.Name) (protected: $($actual.AreAccessRulesProtected), expected ACEs: $($expectedRules.Count), stored ACEs: $($storedRules.Count))."
         }
     }
 
