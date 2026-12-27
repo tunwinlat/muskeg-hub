@@ -21,11 +21,11 @@ struct Attributes {
   ~Attributes() { if (value) DeleteProcThreadAttributeList(value); }
   bool init() {
     SIZE_T size = 0;
-    InitializeProcThreadAttributeList(nullptr, 3, 0, &size);
+    InitializeProcThreadAttributeList(nullptr, 4, 0, &size);
     if (!size) return false;
     storage.resize(size);
     auto p = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
-    if (!InitializeProcThreadAttributeList(p, 3, 0, &size)) return false;
+    if (!InitializeProcThreadAttributeList(p, 4, 0, &size)) return false;
     value = p; return true;
   }
 };
@@ -73,6 +73,7 @@ struct LaunchedProcess::State {
   Handle thread;
   bool drained = false;
   bool profileDeleted = false;
+  bool resumed = false;
 };
 LaunchedProcess::LaunchedProcess(std::unique_ptr<State> state) : state_(std::move(state)) {}
 LaunchedProcess::~LaunchedProcess() { if (state_) cancelAndDrain(10000); }
@@ -99,35 +100,50 @@ bool LaunchedProcess::cancelAndDrain(DWORD timeoutMs) {
       Sleep(static_cast<DWORD>(std::min<ULONGLONG>(10, end - GetTickCount64())));
     }
   } else if (!state_->job.value) state_->drained = true;
-  if (!state_->drained || !state_->scope || !state_->scope->deleteProfileAfterDrain()) return false;
+  // ActiveProcesses == 0 can precede descendant process-handle signals. Until
+  // independent descendant tracking exists, never delete a resumed scope.
+  if (state_->resumed || !state_->drained || !state_->scope || !state_->scope->deleteProfileAfterDrain()) return false;
   state_->profileDeleted = true;
   return true;
 }
 
 std::unique_ptr<LaunchedProcess> LaunchPrepared(std::unique_ptr<AdmittedImage> image,
-    std::unique_ptr<PreparedScope> scope, HANDLE input, HANDLE output, HANDLE error) {
-  if (!image || !scope) return nullptr;
+    std::unique_ptr<PreparedScope> scope, HANDLE input, HANDLE output, HANDLE error, LaunchStatus& status) {
+  status = LaunchStatus::InvalidInput;
+  if (!scope) return nullptr;
+  if (!image) {
+    status = scope->deleteProfileAfterDrain() ? LaunchStatus::FailedCleanupComplete : LaunchStatus::FailedCleanupIncomplete;
+    return nullptr;
+  }
   auto state = std::make_unique<LaunchedProcess::State>();
   state->image = std::move(image); state->scope = std::move(scope);
   // The guard terminates any created process and attempts profile cleanup on
   // every failure, including failed verification or thread resume.
   auto result = std::unique_ptr<LaunchedProcess>(new LaunchedProcess(std::move(state)));
   auto& s = *result->state_;
+  auto fail = [&](bool proofUnavailable = false) -> std::unique_ptr<LaunchedProcess> {
+    const bool clean = result->cancelAndDrain(10000);
+    status = proofUnavailable ? (clean ? LaunchStatus::LpacProofUnavailableCleanupComplete : LaunchStatus::LpacProofUnavailableCleanupIncomplete)
+        : (clean ? LaunchStatus::FailedCleanupComplete : LaunchStatus::FailedCleanupIncomplete);
+    return nullptr;
+  };
   std::vector<wchar_t> env;
   Handle in, out, err;
-  if (!environment(*s.scope, env) || !duplicatePipe(input, in) || !duplicatePipe(output, out) || !duplicatePipe(error, err)) return nullptr;
+  if (!environment(*s.scope, env) || !duplicatePipe(input, in) || !duplicatePipe(output, out) || !duplicatePipe(error, err)) return fail();
   s.job.value = CreateJobObjectW(nullptr, nullptr);
   JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
   limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-  if (!s.job.value || !SetInformationJobObject(s.job.value, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) return nullptr;
+  if (!s.job.value || !SetInformationJobObject(s.job.value, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) return fail();
   Attributes attrs;
-  if (!attrs.init()) return nullptr;
+  if (!attrs.init()) return fail();
   HANDLE jobs[] = {s.job.value}; HANDLE inherited[] = {in.value, out.value, err.value};
   SECURITY_CAPABILITIES caps{}; caps.AppContainerSid = s.scope->packageSid();
+  DWORD policy = PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT;
   if (!caps.AppContainerSid || !IsValidSid(caps.AppContainerSid) ||
       !UpdateProcThreadAttribute(attrs.value, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, jobs, sizeof(jobs), nullptr, nullptr) ||
       !UpdateProcThreadAttribute(attrs.value, 0, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &caps, sizeof(caps), nullptr, nullptr) ||
-      !UpdateProcThreadAttribute(attrs.value, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited, sizeof(inherited), nullptr, nullptr)) return nullptr;
+      !UpdateProcThreadAttribute(attrs.value, 0, PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY, &policy, sizeof(policy), nullptr, nullptr) ||
+      !UpdateProcThreadAttribute(attrs.value, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited, sizeof(inherited), nullptr, nullptr)) return fail();
   STARTUPINFOEXW startup{}; startup.StartupInfo.cb = sizeof(startup);
   startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
   startup.StartupInfo.hStdInput = in.value; startup.StartupInfo.hStdOutput = out.value; startup.StartupInfo.hStdError = err.value;
@@ -136,13 +152,15 @@ std::unique_ptr<LaunchedProcess> LaunchPrepared(std::unique_ptr<AdmittedImage> i
   PROCESS_INFORMATION process{};
   if (!CreateProcessW(s.image->path().c_str(), command.data(), nullptr, nullptr, TRUE,
       CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
-      env.data(), s.scope->workspace().c_str(), &startup.StartupInfo, &process)) return nullptr;
+      env.data(), s.scope->workspace().c_str(), &startup.StartupInfo, &process)) return fail();
   s.process.value = process.hProcess; s.thread.value = process.hThread;
   BOOL inJob = FALSE;
   if (WaitForSingleObject(s.process.value, 0) != WAIT_TIMEOUT ||
       !IsProcessInJob(s.process.value, s.job.value, &inJob) || !inJob ||
-      !tokenMatches(s.process.value, s.scope->packageSid()) || !s.image->matchesProcess(s.process.value) ||
-      ResumeThread(s.thread.value) != 1) return nullptr;
-  return result;
+      !tokenMatches(s.process.value, s.scope->packageSid()) || !s.image->matchesProcess(s.process.value)) return fail();
+  // The scope ABI does not yet provide the independent effective ACL proof.
+  // TokenIsLessPrivilegedAppContainer is unsupported on the qualified build;
+  // never infer LPAC merely from successful attribute setup.
+  return fail(true);
 }
 }  // namespace muskeg::windows
