@@ -85,7 +85,6 @@ jobs:
           fi
 
       - name: Build Windows installer
-        id: package
         shell: pwsh
         env:
           QA_FLAVOR: ${{ matrix.flavor }}
@@ -135,13 +134,12 @@ jobs:
             fixtureSha256 = $fixtureHashes
           } | ConvertTo-Json | Set-Content "$evidence/build.json"
 
-      - name: Retain exact synthetic installer with build receipt
-        if: ${{ matrix.flavor == 'synthetic' && steps.package.outcome == 'success' }}
+      - name: Retain exact installer with build receipt
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: windows-installed-settings-qa-installer
+          name: windows-installed-settings-${{ matrix.flavor }}-installer
           path: |
-            apps/electron/release/Muskeg-Hub-Settings-QA-x64.exe
+            apps/electron/release/${{ matrix.flavor == 'synthetic' && 'Muskeg-Hub-Settings-QA-x64.exe' || 'Muskeg-Hub-x64.exe' }}
             ${{ runner.temp }}/settings-evidence/build.json
           if-no-files-found: error
           retention-days: 3
