@@ -126,6 +126,14 @@ export class CodexAppServerClient {
 
   request(method: string, params?: object, timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS): Promise<unknown> {
     if (this.closed) return Promise.reject(new Error('Codex app-server is closed'));
+    // Until macOS Private isolation is verified, never start or resume Codex work there.
+    // Gate the transport, not a cached session setting: saved sessions, utility completions,
+    // mode changes, and Private changes all share this boundary. Cleanup remains available.
+    if (process.platform === 'darwin' &&
+        (method.startsWith('thread/') || method.startsWith('turn/')) &&
+        method !== 'turn/interrupt' && method !== 'thread/unsubscribe') {
+      return Promise.reject(new Error('Native Codex execution is unavailable on macOS while Private session isolation is being verified.'));
+    }
     const id = ++this.nextId;
     return new Promise<unknown>((resolve, reject) => {
       const timer = setTimeout(() => this.pending.get(id)?.reject(new Error(`Codex ${method} timed out`)), timeoutMs);

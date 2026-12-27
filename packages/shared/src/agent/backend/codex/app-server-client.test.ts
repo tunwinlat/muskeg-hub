@@ -42,6 +42,7 @@ createInterface({ input: process.stdin }).on('line', line => {
   }
   if (method === 'bad-line') console.log('not a JSON line');
   if (method === 'argv') send({ id, result: process.argv.slice(2) });
+  if (method === 'turn/start') send({ id, result: 'turn accepted' });
 });
 `}`, { mode: 0o700 });
   client = await CodexAppServerClient.start({ executable, cwd: home, env: { CODEX_HOME: home }, disabledFeatures });
@@ -51,6 +52,23 @@ createInterface({ input: process.stdin }).on('line', line => {
 test('initializes stdio, uses the supplied profile, and refuses server permission requests', async () => {
   const rpc = await startFixture();
   expect(await rpc.request('check')).toEqual({ initialized: true, denied: true, home });
+});
+
+test('macOS refuses native thread and turn work before dispatch while allowing unrelated RPCs', async () => {
+  const rpc = await startFixture();
+  const original = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  try {
+    Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
+    for (const method of ['thread/start', 'thread/resume', 'thread/fork', 'thread/compact/start', 'turn/start']) {
+      await expect(rpc.request(method, {}, 100)).rejects.toThrow('Private session isolation');
+    }
+    expect(await rpc.request('argv')).toContain('app-server');
+  } finally {
+    Object.defineProperty(process, 'platform', original);
+  }
+  if (process.platform !== 'darwin') {
+    expect(await rpc.request('turn/start')).toBe('turn accepted');
+  }
 });
 
 test('redacts arbitrary server error messages', async () => {
