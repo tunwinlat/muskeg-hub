@@ -75,6 +75,7 @@ DWORD accessProbe(const std::wstring& path, DWORD access, DWORD flags = 0) {
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
+  std::fputs("fixture: wmain\n", stderr);
   BOOL member = FALSE;
   if (!appContainer() || !IsProcessInJob(GetCurrentProcess(), nullptr, &member) || !member) return fail(10);
   if (argc == 2 && std::wstring(argv[1]) == L"--leaf") {
@@ -82,6 +83,7 @@ int wmain(int argc, wchar_t** argv) {
     return 0;
   }
   if (argc != 1) return 11;
+  std::fputs("fixture: token and job checked\n", stderr);
   if (!roundTrip(L"fixture-entered.txt")) return fail(18);
   std::puts("FIXTURE-ENTERED");
   std::fflush(stdout);
@@ -91,8 +93,10 @@ int wmain(int argc, wchar_t** argv) {
   std::wstring sibling, otherProfile, expectedProfile, expectedContainer, mode;
   if (!readPath(sibling) || !readPath(otherProfile) || !readPath(expectedProfile) ||
       !readPath(expectedContainer) || !readPath(mode)) return fail(13);
+  std::fputs("fixture: inputs received\n", stderr);
   if (!roundTrip(L"workspace-proof.txt")) return fail(14);
   if (!roundTrip(expectedProfile + L"\\profile-proof.txt")) return fail(15);
+  std::fputs("fixture: scoped workspace and profile exercised\n", stderr);
   const std::wstring expectedTemp = expectedContainer + L"\\Temp";
   const auto localAppData = environment(L"LOCALAPPDATA");
   const auto temp = environment(L"TEMP");
@@ -109,10 +113,12 @@ int wmain(int argc, wchar_t** argv) {
   const bool tempMatches = samePath(temp, expectedTemp);
   const bool tmpMatches = samePath(tmp, expectedTemp);
   const bool apiMatches = samePath(apiPath, expectedTemp);
+  std::fputs("fixture: effective paths compared\n", stderr);
   const bool localWrite = localAppDataMatches && roundTrip(localAppData + L"\\local-proof.txt");
   const bool tempWrite = tempMatches && roundTrip(temp + L"\\temp-proof.txt");
   const bool tmpWrite = tmpMatches && roundTrip(tmp + L"\\tmp-proof.txt");
   const bool apiWrite = apiMatches && roundTrip(apiPath + L"api-proof.txt");
+  std::fprintf(stderr, "fixture: round trips %d%d%d%d\n", localWrite, tempWrite, tmpWrite, apiWrite);
   JOBOBJECT_EXTENDED_LIMIT_INFORMATION job{};
   const BOOL readJob = QueryInformationJobObject(nullptr, JobObjectExtendedLimitInformation, &job, sizeof(job), nullptr);
   const DWORD jobResult = readJob ? ERROR_SUCCESS : GetLastError();

@@ -59,6 +59,7 @@ bool sendPath(HANDLE pipe, const std::wstring& path) {
 bool relayFixtureReadiness(LaunchedProcess& process) {
   const ULONGLONG deadline = GetTickCount64() + 10000;
   unsigned lines = 0;
+  DWORD totalBytes = 0;
   while (GetTickCount64() < deadline && process.running()) {
     DWORD available = 0;
     if (!PeekNamedPipe(process.output(), nullptr, 0, nullptr, &available, nullptr)) return false;
@@ -70,6 +71,7 @@ bool relayFixtureReadiness(LaunchedProcess& process) {
     const DWORD requested = available < sizeof(buffer) ? available : static_cast<DWORD>(sizeof(buffer));
     DWORD received = 0;
     if (!ReadFile(process.output(), buffer, requested, &received, nullptr)) return false;
+    totalBytes += received;
     for (DWORD i = 0; i < received; ++i) {
       if (buffer[i] == '\r') continue;
       std::putchar(buffer[i]);
@@ -78,6 +80,7 @@ bool relayFixtureReadiness(LaunchedProcess& process) {
     std::fflush(stdout);
     if (lines == 2) return true;
   }
+  std::fprintf(stderr, "Readiness relay ended after %lu bytes and %u lines\n", totalBytes, lines);
   return false;
 }
 
@@ -165,14 +168,19 @@ int wmain(int argc, wchar_t** argv) {
     other->deleteProfileAfterDrain();
     return 27;
   }
-  const bool delivered = sendPath(process->input(), sibling) && sendPath(process->input(), otherProfile) &&
-      sendPath(process->input(), expectedProfile) && sendPath(process->input(), expectedContainer) &&
-      sendPath(process->input(), mode == L"--leader-only" ? L"leader" : L"descendant") &&
-      relayFixtureReadiness(*process);
-  if (!delivered) {
+  const std::wstring inputs[] = {sibling, otherProfile, expectedProfile, expectedContainer,
+      mode == L"--leader-only" ? L"leader" : L"descendant"};
+  size_t sent = 0, bytesSent = 0;
+  for (const auto& input : inputs) {
+    if (!sendPath(process->input(), input)) break;
+    ++sent;
+    bytesSent += (input.size() + 1) * sizeof(wchar_t);
+  }
+  if (sent != sizeof(inputs) / sizeof(inputs[0]) || !relayFixtureReadiness(*process)) {
+    std::fprintf(stderr, "Fixture inputs: %zu complete messages, %zu bytes\n", sent, bytesSent);
     DWORD available = 0;
     if (PeekNamedPipe(process->error(), nullptr, 0, nullptr, &available, nullptr) && available) {
-      char buffer[256]{};
+      char buffer[2048]{};
       DWORD received = 0;
       const DWORD requested = available < sizeof(buffer) ? available : static_cast<DWORD>(sizeof(buffer));
       if (ReadFile(process->error(), buffer, requested, &received, nullptr)) {
