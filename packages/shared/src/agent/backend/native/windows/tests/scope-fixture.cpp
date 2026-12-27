@@ -64,14 +64,10 @@ bool VerifyFixtureToken(HANDLE process, PSID expected) {
     return false;
   }
   DWORD bytes = 0;
-  DWORD lpac = 0;
   alignas(TOKEN_APPCONTAINER_INFORMATION) BYTE packageInfo[
       sizeof(TOKEN_APPCONTAINER_INFORMATION) + SECURITY_MAX_SID_SIZE]{};
   TOKEN_GROUPS capabilities{};
   const auto actual = reinterpret_cast<TOKEN_APPCONTAINER_INFORMATION*>(packageInfo);
-  const bool lpacRead = GetTokenInformation(
-      token, TokenIsLessPrivilegedAppContainer, &lpac, sizeof(lpac), &bytes) != FALSE;
-  if (!lpacRead) std::fprintf(stderr, "fixture LPAC token query error %lu\n", GetLastError());
   const bool packageRead = GetTokenInformation(
       token, TokenAppContainerSid, packageInfo, sizeof(packageInfo), &bytes) != FALSE;
   if (!packageRead) std::fprintf(stderr, "fixture package SID query error %lu\n", GetLastError());
@@ -81,9 +77,7 @@ bool VerifyFixtureToken(HANDLE process, PSID expected) {
   const bool packageMatches = packageRead && actual->TokenAppContainer &&
       EqualSid(actual->TokenAppContainer, expected);
   CloseHandle(token);
-  std::fprintf(stderr, "fixture token: LPAC %lu, package match %d, capabilities %lu\n",
-      lpac, packageMatches, capabilities.GroupCount);
-  return lpacRead && lpac && packageMatches && capabilitiesRead && capabilities.GroupCount == 0;
+  return packageMatches && capabilitiesRead && capabilities.GroupCount == 0;
 }
 
 int Launch(const std::wstring& image, PSID sid, const std::wstring& workspace,
@@ -133,7 +127,7 @@ int Launch(const std::wstring& image, PSID sid, const std::wstring& workspace,
 }
 
 int wmain(int argc, wchar_t** argv) {
-  if (argc == 5 && std::wstring(argv[1]) == L"--fixture") {
+  if (argc == 6 && std::wstring(argv[1]) == L"--fixture") {
     const std::wstring workspace(argv[2]), profile(argv[3]), otherProfile(argv[4]);
     if (!WriteMarker(workspace + L"\\written.txt")) return 11;
     if (!ReadMarker(workspace + L"\\written.txt", true)) return 12;
@@ -142,12 +136,13 @@ int wmain(int argc, wchar_t** argv) {
     if (!ReadMarker(otherProfile + L"\\cross.txt", false)) return 15;
     if (!ReadMarker(otherProfile + L"\\..\\protected.txt", false)) return 16;
     if (!RootMetadataDenied(workspace) || !RootMetadataDenied(profile)) return 23;
+    if (!ReadMarker(argv[5], false)) return 24;
     return 0;
   }
   if (argc == 2 && std::wstring(argv[1]) == L"--elevated-refusal") {
     return AdmitPreparedScope(NewId()) ? 17 : 0;
   }
-  if (argc != 1 || AdmitPreparedScope(L"..\\invalid")) return 18;
+  if (argc != 2 || !ReadMarker(argv[1], true) || AdmitPreparedScope(L"..\\invalid")) return 18;
   const auto firstId = NewId();
   auto first = AdmitPreparedScope(firstId);
   if (!first) return 19;
@@ -163,7 +158,7 @@ int wmain(int argc, wchar_t** argv) {
       const std::wstring image(executable);
       result = Launch(image, first->packageSid(), first->workspace(), L"\"" + image + L"\" --fixture \"" +
           first->workspace() + L"\" \"" + first->providerProfile() + L"\" \"" +
-          second->providerProfile() + L"\"");
+          second->providerProfile() + L"\" \"" + argv[1] + L"\"");
     }
   }
   if (result != 34) {

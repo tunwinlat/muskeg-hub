@@ -38,12 +38,15 @@ jobs:
             $scratch = New-Item -ItemType Directory -Path (Join-Path $env:SystemDrive ('MuskegScopeFixture-' + [guid]::NewGuid().ToString('N')))
             $exe = Join-Path $scratch.FullName 'scope-fixture.exe'
             Copy-Item ./scope-fixture.exe $exe
+            $sentinel = Join-Path $scratch.FullName 'all-app-packages.txt'
+            [IO.File]::WriteAllText($sentinel, 'fixture')
             $restrictedPackages = 'S-1-15-2-2'
-            foreach ($item in @($exe, $scratch.FullName)) {
+            foreach ($item in @($exe, $sentinel, $scratch.FullName)) {
               $acl = Get-Acl -LiteralPath $item
               $acl.SetAccessRuleProtection($true, $false)
-              foreach ($sid in @([Security.Principal.WindowsIdentity]::GetCurrent().User.Value, 'S-1-5-18', $user.SID.Value, $restrictedPackages)) {
-                $rights = if ($sid -in @($user.SID.Value, $restrictedPackages)) { 'ReadAndExecute' } else { 'FullControl' }
+              $packageGroup = if ($item -eq $sentinel) { 'S-1-15-2-1' } else { $restrictedPackages }
+              foreach ($sid in @([Security.Principal.WindowsIdentity]::GetCurrent().User.Value, 'S-1-5-18', $user.SID.Value, $packageGroup)) {
+                $rights = if ($sid -in @($user.SID.Value, $packageGroup)) { 'ReadAndExecute' } else { 'FullControl' }
                 $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new($sid), $rights, 'Allow'))
               }
               Set-Acl -LiteralPath $item -AclObject $acl
@@ -52,7 +55,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "Elevated caller was admitted." }
             $stdout = Join-Path $env:RUNNER_TEMP 'scope.out'
             $stderr = Join-Path $env:RUNNER_TEMP 'scope.err'
-            $child = Start-Process -FilePath $exe -WorkingDirectory $scratch.FullName -LoadUserProfile -Credential ([pscredential]::new(".\$($user.Name)", $password)) -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+            $child = Start-Process -FilePath $exe -ArgumentList ('"{0}"' -f $sentinel) -WorkingDirectory $scratch.FullName -LoadUserProfile -Credential ([pscredential]::new(".\$($user.Name)", $password)) -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
             if (-not $child.WaitForExit(60000)) { throw "Scope fixture timed out." }
             Get-Content $stdout, $stderr
             if ($child.ExitCode -ne 0) { throw "Scope fixture exit $($child.ExitCode)." }
