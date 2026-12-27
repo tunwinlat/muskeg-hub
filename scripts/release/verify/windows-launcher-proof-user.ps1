@@ -128,7 +128,8 @@ foreach ($mode in @('cancel', 'eof', 'abrupt', 'descendant')) {
             throw "All held fixture processes must signal after $mode."
         }
         $held = if ($leaf) { 'leader and descendant signaled' } else { 'leader signaled' }
-        Write-Output "PASS $mode with scoped workspace/profile read-write, protected sibling and other-profile denial, and $held"
+        $case = if ($mode -eq 'descendant' -and !$leaf) { 'leader cleanup after descendant refusal' } else { $mode }
+        Write-Output "PASS $case with scoped workspace/profile read-write, protected sibling and other-profile denial, and $held"
     } finally {
         if (!$process.HasExited) { $process.Kill(); $null = $process.WaitForExit(5000) }
         if ($leader) { $leader.Dispose() }
