@@ -12,7 +12,8 @@ The proposed control stream is bounded ASCII lines over inherited stdin/stdout:
   atomically in a no-breakaway kill-on-close unnamed job and a no-capability
   AppContainer, verifying its process identity and job membership, and resuming it.
 - `CANCEL` terminates the job. `CANCELLED` is emitted only after querying the job
-  and observing zero active processes. Unknown, oversized, or malformed input fails
+  and observing zero active processes and both retained verified process handles
+  signaling, within one 10-second deadline. Unknown, oversized, or malformed input fails
   closed; EOF also closes the job. The control wait expires after 45 seconds.
   Abrupt broker death closes its last job handle. Input and output must be pipes.
   Failure to query or drain the job and failure to delete the profile are reported
