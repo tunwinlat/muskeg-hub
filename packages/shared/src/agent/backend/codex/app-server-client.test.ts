@@ -22,9 +22,11 @@ import { createInterface } from 'node:readline';
 const send = value => console.log(JSON.stringify(value));
 let initialized = false;
 let checkId;
+const seen = [];
 createInterface({ input: process.stdin }).on('line', line => {
   const message = JSON.parse(line);
   const { id, method } = message;
+  if (method) seen.push(method);
   if (method === 'initialize') send({ id, result: {} });
   if (method === 'initialized') initialized = true;
   if (method === 'check') {
@@ -43,7 +45,8 @@ createInterface({ input: process.stdin }).on('line', line => {
   if (method === 'bad-line') console.log('not a JSON line');
   if (method === 'argv') send({ id, result: process.argv.slice(2) });
   if (method === 'turn/start') send({ id, result: 'turn accepted' });
-  if (['account/read', 'account/login/start', 'account/login/cancel', 'account/logout', 'account/rateLimits/read', 'model/list'].includes(method)) send({ id, result: method });
+  if (method === 'model/list' && message.params?.fixtureSeen) send({ id, result: seen });
+  else if (['account/read', 'account/login/start', 'account/login/cancel', 'account/logout', 'account/rateLimits/read', 'model/list'].includes(method)) send({ id, result: method });
 });
 `}`, { mode: 0o700 });
   client = await CodexAppServerClient.start({ executable, cwd: home, env: { CODEX_HOME: home }, disabledFeatures });
@@ -72,6 +75,20 @@ test('macOS refuses native thread and turn work before dispatch while allowing u
   if (process.platform !== 'darwin') {
     expect(await rpc.request('turn/start')).toBe('turn accepted');
   }
+});
+
+test.skipIf(process.platform !== 'darwin')('native macOS transport refuses work before child dispatch', async () => {
+  const rpc = await startFixture();
+  expect(await rpc.request('account/read', {})).toBe('account/read');
+  expect(await rpc.request('model/list', {})).toBe('model/list');
+  const refused = ['thread/start', 'thread/resume', 'thread/fork', 'thread/compact/start', 'turn/start', 'command/exec', 'config/write', 'future/work'];
+  for (const method of refused) {
+    await expect(rpc.request(method, {}, 100)).rejects.toThrow('Private session isolation');
+  }
+  const seen = await rpc.request('model/list', { fixtureSeen: true }) as string[];
+  expect(seen).toContain('account/read');
+  expect(seen.filter(method => method === 'model/list')).toHaveLength(2);
+  for (const method of refused) expect(seen).not.toContain(method);
 });
 
 test('redacts arbitrary server error messages', async () => {
