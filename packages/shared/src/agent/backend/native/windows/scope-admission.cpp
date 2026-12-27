@@ -108,7 +108,7 @@ bool EqualPath(const std::wstring& left, const std::wstring& right) {
 // Refuse conflicting write/delete opens before walking into a descendant.
 // Attribute-only updates are outside Win32 sharing checks.
 bool PinDirectory(const std::wstring& path, std::vector<Handle>& pins) {
-  HANDLE raw = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES,
+  HANDLE raw = CreateFileW(path.c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
       FILE_SHARE_READ, nullptr, OPEN_EXISTING,
       FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
   if (raw == INVALID_HANDLE_VALUE) {
