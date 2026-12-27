@@ -72,8 +72,25 @@ try {
   check('address and token accepted', await wait(() => fill('input[placeholder="ws://192.168.1.100:9100"]', env.QA_WSS_URL)) && await fill('input[type=password]', token))
   check('discovery started', await click('Test Connection'))
   check('trusted WSS discovery', await wait(() => page(() => /^Connected — v[0-9]+[.][0-9]+[.][0-9]+/m.test(document.body.innerText))))
-  check('fixture workspace selected', await page(() => document.querySelector('[role=combobox]')?.innerText.includes('Remote Fixture')))
-  check('connect clicked', await click('Connect'))
+  const fixtureSelected = () => page(() => [...document.querySelectorAll('[role=combobox]')].some(x => x.getClientRects().length && x.textContent.trim() === 'Remote Fixture'))
+  if (!await fixtureSelected()) {
+    check('workspace picker opened', await wait(() => page(() => {
+      const trigger = [...document.querySelectorAll('[role=combobox]')].find(x => x.getClientRects().length)
+      if (!trigger) return false
+      trigger.focus()
+      trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      return true
+    })))
+    check('matching fixture option selected', await wait(() => page(() => {
+      const item = [...document.querySelectorAll('[role=option]')].find(x => x.getClientRects().length && x.textContent.trim() === 'Remote Fixture')
+      if (!item) return false
+      item.click()
+      return true
+    })))
+  }
+  check('fixture workspace selected', await wait(fixtureSelected))
+  check('connect clicked', await wait(() => click('Connect')))
+  check('remote workspace displayed', await wait(() => page(() => [...document.querySelectorAll('[data-workspace-switcher="topbar"], [aria-label="Select Workspace"]')].some(x => x.getClientRects().length && x.textContent.includes('Remote Fixture')))))
   check('remote attachment active', await wait(() => page(async () => { const s = await window.electronAPI.getTransportConnectionState(); return s.mode === 'remote' && s.status === 'connected' && !!s.nativeSetupAttachment && !!s.nativeSetupWorkspaceId })))
   stage = 'settings'
   check('settings opened', await wait(() => page(() => { const el = [...document.querySelectorAll('nav[aria-label="Main navigation"] button')].find(x => x.querySelector('span[title="Settings"]')); if (!el) return false; el.click(); return true })))
