@@ -83,6 +83,18 @@ and zero capability count on the suspended processes. Scope admission alone
 does not qualify network,
 browser, registry, IPC, launcher image, or vendor behavior.
 
+The launcher candidate currently supplies the prepared profile as
+`LOCALAPPDATA`, `USERPROFILE`, `TEMP` and `TMP`. This does not establish where
+Windows or a vendor will actually direct profile writes. In unsigned fixture run
+52047278210, workspace I/O succeeded, but the child failed with error 3 at the
+`LOCALAPPDATA` stage. No vendor-compatible profile routing has been proved.
+Using the admitted user's token-derived LocalAppData as an input to Windows
+AppContainer redirection is a candidate for controlled testing, not a grant to
+use the user's ordinary profile or evidence that provider state is scoped.
+The effective child path and its access boundaries must be demonstrated before
+any production admission. Do not fall back to inherited environment or invent
+an alternative location when redirection fails.
+
 `scope-token-policy.h` provides `CheckPackageAccessPolicy` for the held
 suspended process and the expected user and package SIDs from trusted
 admission. It checks identity and zero capabilities, duplicates the process
