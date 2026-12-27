@@ -21,10 +21,10 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-          QA_ARTIFACT_ID: "17948342354"
-          QA_SOURCE_RUN: "52041038479"
-          QA_SOURCE_SHA: "981d222eac7c8e6bd117e12cf82b298627c6313c"
-          QA_ARCHIVE_SHA256: "c380ac00f2e48c69af11ae021e685e1d187bd157cd9f8587a8baf51d2a513acf"
+          QA_ARTIFACT_ID: "17949381162"
+          QA_SOURCE_RUN: "52042532483"
+          QA_SOURCE_SHA: "00059c83f9576de671572fd9b38f8f1311b90883"
+          QA_ARCHIVE_SHA256: "564845c4d73e280ec90e5b351a4e2bcf2aeb45bdb9757e300f3a89f802a25340"
         run: |
           $artifact = "repos/$env:GITHUB_REPOSITORY/actions/artifacts/$env:QA_ARTIFACT_ID"
           $metadata = gh api $artifact | ConvertFrom-Json

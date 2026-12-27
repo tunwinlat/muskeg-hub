@@ -24,7 +24,7 @@ for (const version of ['1.0.0', '2.0.0']) {
     child.stderr.resume()
     const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
     async function request(id, method, params) {
-      await new Promise((resolve, reject) => child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n',
+      await new Promise((resolve, reject) => child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method, params, id }) + '\n',
         error => error ? reject(error) : resolve()))
       let timer
       try {
