@@ -3,6 +3,8 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <userenv.h>
+#include <shlobj.h>
+#include <knownfolders.h>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -57,6 +59,22 @@ static std::wstring system_directory() {
   wchar_t path[32768]; UINT n = GetSystemDirectoryW(path, 32768);
   return n && n < 32768 ? std::wstring(path, n) : L"";
 }
+static bool fixture_environment(std::vector<wchar_t>& env) {
+  HANDLE raw = nullptr;
+  if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_IMPERSONATE, &raw)) {
+    std::fprintf(stderr, "broker: open token for known folder failed (%lu)\n", GetLastError()); return false;
+  }
+  Handle token(raw); PWSTR folder = nullptr;
+  HRESULT hr = SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_DEFAULT, token.h, &folder);
+  if (FAILED(hr) || !folder || !*folder) {
+    std::fprintf(stderr, "broker: local app data lookup failed (0x%08lx)\n", static_cast<unsigned long>(hr));
+    if (folder) CoTaskMemFree(folder);
+    return false;
+  }
+  std::wstring entry = L"LOCALAPPDATA="; entry += folder; CoTaskMemFree(folder);
+  env.assign(entry.begin(), entry.end()); env.push_back(0); env.push_back(0);
+  return true;
+}
 static bool acceptable_caller() {
   DWORD session = 0;
   if (!ProcessIdToSessionId(GetCurrentProcessId(), &session) || !session) return false;
@@ -101,6 +119,8 @@ static int broker() {
   }
   auto exe = self(); auto cwd = system_directory();
   if (exe.empty() || cwd.empty()) { std::fprintf(stderr, "broker: paths unavailable\n"); return 11; }
+  std::vector<wchar_t> env;
+  if (!fixture_environment(env)) return 17;
   auto name = L"Muskeg.SyntheticBroker." + std::to_wstring(GetCurrentProcessId()) + L"." + std::to_wstring(GetTickCount64());
   PSID sid = nullptr;
   if (FAILED(CreateAppContainerProfile(name.c_str(), name.c_str(), L"Synthetic broker fixture", nullptr, 0, &sid))) { std::fprintf(stderr, "broker: profile creation failed\n"); return 12; }
@@ -121,20 +141,28 @@ static int broker() {
         SIZE_T size = 0; InitializeProcThreadAttributeList(nullptr, 3, 0, &size);
         std::vector<BYTE> storage(size);
         auto attrs = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
-        if (size && InitializeProcThreadAttributeList(attrs, 3, 0, &size)) {
+        bool initialized = size && InitializeProcThreadAttributeList(attrs, 3, 0, &size);
+        if (!initialized) std::fprintf(stderr, "broker: attribute list initialization failed (%lu)\n", GetLastError());
+        if (initialized) {
           HANDLE jobs[] = {job.h}; HANDLE inherited[] = {nullIn.h, writePipe.h, nullErr.h};
           SECURITY_CAPABILITIES caps{}; caps.AppContainerSid = sid;
-          bool configured = UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, jobs, sizeof(jobs), nullptr, nullptr) &&
-            UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &caps, sizeof(caps), nullptr, nullptr) &&
-            UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited, sizeof(inherited), nullptr, nullptr);
+          bool configured = UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, jobs, sizeof(jobs), nullptr, nullptr) != FALSE;
+          if (!configured) std::fprintf(stderr, "broker: job attribute failed (%lu)\n", GetLastError());
+          if (configured && !UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &caps, sizeof(caps), nullptr, nullptr)) {
+            std::fprintf(stderr, "broker: security attribute failed (%lu)\n", GetLastError()); configured = false;
+          }
+          if (configured && !UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited, sizeof(inherited), nullptr, nullptr)) {
+            std::fprintf(stderr, "broker: handle attribute failed (%lu)\n", GetLastError()); configured = false;
+          }
           STARTUPINFOEXW si{}; si.StartupInfo.cb = sizeof(si); si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
           si.StartupInfo.hStdInput = nullIn.h; si.StartupInfo.hStdOutput = writePipe.h; si.StartupInfo.hStdError = nullErr.h; si.lpAttributeList = attrs;
           auto cmd = L"\"" + exe + L"\" --fixture-leader";
-          wchar_t env[] = {0, 0}; PROCESS_INFORMATION pi{};
+          PROCESS_INFORMATION pi{};
           stage = configured ? "fixture creation" : "attribute configuration";
           BOOL created = configured && CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, TRUE,
             EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW,
-            env, cwd.c_str(), &si.StartupInfo, &pi);
+            env.data(), cwd.c_str(), &si.StartupInfo, &pi);
+          if (configured && !created) std::fprintf(stderr, "broker: CreateProcessW failed (%lu)\n", GetLastError());
           DeleteProcThreadAttributeList(attrs);
           if (created) {
             Handle process(pi.hProcess), thread(pi.hThread);
