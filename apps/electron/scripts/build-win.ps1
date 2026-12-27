@@ -288,6 +288,12 @@ foreach ($f in $PiFiles) {
     Copy-Item -Force "$PiSource\$f" $PiDest
 }
 
+# Stage the native broker for Windows x64 only.
+$BrokerExe = "$ElectronDir\vendor\native-agent\muskeg-native-broker.exe"
+& "$ScriptDir\compile-win-x64.ps1" `
+    -Source "$RootDir\packages\shared\src\agent\backend\native\windows\broker.cpp" `
+    -Output $BrokerExe -Libraries @("userenv.lib", "advapi32.lib")
+
 # 7. Package with electron-builder
 Write-Host "Packaging app with electron-builder..."
 
@@ -440,6 +446,10 @@ if (-not (Select-String -Path $LatestYml -Pattern "^path: $([regex]::Escape($Ins
     Write-Host "ERROR: latest.yml does not reference $InstallerName" -ForegroundColor Red
     Get-Content $LatestYml
     exit 1
+}
+$PackagedBroker = "$ReleaseDir\win-unpacked\resources\native-agent\muskeg-native-broker.exe"
+if (-not (Test-Path -LiteralPath $PackagedBroker -PathType Leaf)) {
+    throw "Windows x64 broker is missing from the unpacked app."
 }
 $InstallerPath = Get-Item $InstallerFile
 

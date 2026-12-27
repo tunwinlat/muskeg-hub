@@ -3,7 +3,8 @@
 param(
     [Parameter(Mandatory)][string]$Installer,
     [Parameter(Mandatory)][string]$EvidenceDir,
-    [ValidateSet('ready', 'unavailable')][string]$Expected = 'ready'
+    [ValidateSet('ready', 'unavailable')][string]$Expected = 'ready',
+    [switch]$VerifyBroker
 )
 
 $ErrorActionPreference = 'Stop'
@@ -17,7 +18,10 @@ if ((Get-Process -Name 'Muskeg Hub' -ErrorAction SilentlyContinue) -or
 
 $Installer = (Resolve-Path -LiteralPath $Installer).Path
 $EvidenceDir = (New-Item -ItemType Directory -Force -Path $EvidenceDir).FullName
-$root = Join-Path $EvidenceDir ([guid]::NewGuid().ToString('N'))
+# A public, disposable install root lets the standard-user broker and its
+# AppContainer read the installed executable without opening the runner profile.
+$installParent = if ($VerifyBroker) { $env:PUBLIC } else { $EvidenceDir }
+$root = Join-Path $installParent ("muskeg-smoke-" + [guid]::NewGuid().ToString("N"))
 $installDir = Join-Path $root 'Installed Muskeg Hub'
 $exe = Join-Path $installDir 'Muskeg Hub.exe'
 $profile = Join-Path $root 'Electron Profile'
@@ -96,4 +100,9 @@ try {
     if (Test-Path -LiteralPath $mainLog -PathType Leaf) {
         Copy-Item -LiteralPath $mainLog -Destination (Join-Path $EvidenceDir 'app-main.log')
     }
+}
+
+if ($VerifyBroker) {
+    $broker = Join-Path $installDir "resources\native-agent\muskeg-native-broker.exe"
+    & (Join-Path $PSScriptRoot "windows-broker-user.ps1") -Broker $broker -EvidenceDir $EvidenceDir
 }

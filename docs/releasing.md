@@ -785,6 +785,23 @@ Use `-Expected unavailable` with the published v1.0.3 installer on a separate cl
 account to reproduce its missing-runtime error. The script performs a registered per-user
 install, so use separate clean Windows environments for the baseline and candidate.
 
+### Windows installed broker QA
+
+Windows x64 builds compile the broker with the Visual Studio x64 C++ tools and Windows SDK.
+The package stages it at `resources/native-agent/muskeg-native-broker.exe`. The application
+does not invoke this synthetic broker in this milestone.
+
+Push the integrated revision to `test/windows-installed-broker` to start the test-only
+workflow. Once GitHub registers the workflow on the default branch, it also accepts
+`gh workflow run windows-broker-qa.yml --ref <branch>`. It runs on a disposable
+Windows Server 2025 x64 runner. The workflow first verifies the signed-out installed Codex
+path, then checks the installed broker under a newly created standard user. The test compares
+the installed broker SHA-256 with the unpacked build and holds independent process handles
+across cancellation, abrupt broker termination, input EOF and malformed input. Expect four
+`PASS` lines in `broker.out.log`. Check the exact revision, run attempt, installer hash and
+broker hashes in the evidence artifact. A failed check should block acceptance of that build.
+The installer artifact is for testing. This workflow has no publication step.
+
 ### Stock-host launch check
 
 `scripts/release/verify/linux-stock-host.sh` ([#129](https://github.com/tunwinlat/muskeg-hub/issues/129))

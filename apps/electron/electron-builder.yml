@@ -249,6 +249,7 @@ win:
     # the top-level `files` (as on Linux and macOS). 1.0.1 also copied it to resources/vendor/bun
     # with extraResources (~108 MB twice); release.yml now fails if resources/vendor/bun exists.
     - "!vendor/bun/**/*"
+    - "!vendor/native-agent/**/*"
     # uv (when bundled) is copied by extraResources below.
     - "!**/resources/bin/win32-x64/**"
   extraResources:
@@ -262,6 +263,10 @@ win:
       to: app/node_modules/@openai/codex-win32-x64
     - from: node_modules/@vscode/ripgrep
       to: app/node_modules/@vscode/ripgrep
+    - from: vendor/native-agent
+      to: native-agent
+      filter:
+        - muskeg-native-broker.exe
     - from: resources/bin/win32-x64
       to: app/resources/bin/win32-x64
     # WhatsApp worker subprocess (self-contained; Baileys bundled in).
