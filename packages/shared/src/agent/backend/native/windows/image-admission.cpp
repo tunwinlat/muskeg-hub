@@ -6,6 +6,7 @@
 #include <wincrypt.h>
 #include <wintrust.h>
 #include <algorithm>
+#include <cstring>
 #include <vector>
 
 #pragma comment(lib, "bcrypt.lib")
@@ -21,6 +22,15 @@ struct Handle {
   Handle(const Handle&) = delete;
   Handle& operator=(const Handle&) = delete;
 };
+
+template <typename T>
+T resolve(HMODULE module, const char* name) {
+  FARPROC address = module ? GetProcAddress(module, name) : nullptr;
+  T function = nullptr;
+  static_assert(sizeof(function) == sizeof(address), "Windows function pointer size mismatch");
+  std::memcpy(&function, &address, sizeof(function));
+  return function;
+}
 
 bool identity(HANDLE h, BY_HANDLE_FILE_INFORMATION& info, bool directory) {
   if (!GetFileInformationByHandle(h, &info)) return false;
@@ -84,13 +94,13 @@ bool trusted(HANDLE h, const std::wstring& path, const VendorDescriptor& desc) {
   data.pFile = &file; data.dwStateAction = WTD_STATEACTION_VERIFY;
   data.dwProvFlags = WTD_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT;
   GUID action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
-  LONG status = WinVerifyTrust(reinterpret_cast<HWND>(INVALID_HANDLE_VALUE), &action, &data);
+  LONG status = WinVerifyTrust(nullptr, &action, &data);
   bool ok = false;
   if (status == ERROR_SUCCESS) {
     HMODULE library = LoadLibraryExW(L"wintrust.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-    auto getProvider = library ? reinterpret_cast<decltype(&WTHelperProvDataFromStateData)>(GetProcAddress(library, "WTHelperProvDataFromStateData")) : nullptr;
-    auto getSigner = library ? reinterpret_cast<decltype(&WTHelperGetProvSignerFromChain)>(GetProcAddress(library, "WTHelperGetProvSignerFromChain")) : nullptr;
-    auto getCert = library ? reinterpret_cast<decltype(&WTHelperGetProvCertFromChain)>(GetProcAddress(library, "WTHelperGetProvCertFromChain")) : nullptr;
+    auto getProvider = resolve<decltype(&WTHelperProvDataFromStateData)>(library, "WTHelperProvDataFromStateData");
+    auto getSigner = resolve<decltype(&WTHelperGetProvSignerFromChain)>(library, "WTHelperGetProvSignerFromChain");
+    auto getCert = resolve<decltype(&WTHelperGetProvCertFromChain)>(library, "WTHelperGetProvCertFromChain");
     auto provider = getProvider ? getProvider(data.hWVTStateData) : nullptr;
     auto signer = provider && getSigner ? getSigner(provider, 0, FALSE, 0) : nullptr;
     auto cert = signer && getCert ? getCert(signer, 0) : nullptr;
@@ -105,7 +115,7 @@ bool trusted(HANDLE h, const std::wstring& path, const VendorDescriptor& desc) {
     if (library) FreeLibrary(library);
   }
   data.dwStateAction = WTD_STATEACTION_CLOSE;
-  WinVerifyTrust(reinterpret_cast<HWND>(INVALID_HANDLE_VALUE), &action, &data);
+  WinVerifyTrust(nullptr, &action, &data);
   return ok;
 }
 }  // namespace
@@ -136,6 +146,11 @@ std::unique_ptr<AdmittedImage> AdmitImage(Vendor vendor, const std::wstring& pat
   if (!desc || path.size() < 4 || !((path[0] >= L'A' && path[0] <= L'Z') || (path[0] >= L'a' && path[0] <= L'z')) ||
       path[1] != L':' || path[2] != L'\\' || path.find(L'/', 3) != std::wstring::npos ||
       path.find(L':', 2) != std::wstring::npos || path.back() == L'\\') return nullptr;
+  const std::wstring rootPath = path.substr(0, 3);
+  wchar_t filesystem[MAX_PATH]{};
+  if (GetDriveTypeW(rootPath.c_str()) != DRIVE_FIXED ||
+      !GetVolumeInformationW(rootPath.c_str(), nullptr, 0, nullptr, nullptr, nullptr, filesystem, MAX_PATH) ||
+      _wcsicmp(filesystem, L"NTFS") != 0) return nullptr;
   auto state = std::make_unique<AdmittedImage::State>(); state->path = path;
   auto root = std::make_unique<Handle>(CreateFileW(path.substr(0, 3).c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
       FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr));
@@ -158,6 +173,10 @@ std::unique_ptr<AdmittedImage> AdmitImage(Vendor vendor, const std::wstring& pat
     start = end + 1;
   }
   HANDLE h = state->pins.back()->value;
+  wchar_t finalPath[32768]{};
+  DWORD finalLength = GetFinalPathNameByHandleW(h, finalPath, 32768, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+  const std::wstring expectedPath = L"\\\\?\\" + path;
+  if (!finalLength || finalLength >= 32768 || _wcsicmp(finalPath, expectedPath.c_str()) != 0) return nullptr;
   LARGE_INTEGER size{};
   if (!GetFileSizeEx(h, &size) || size.QuadPart < 0 || static_cast<std::uint64_t>(size.QuadPart) != desc->size ||
       !pe64(h, desc->size) || !digest(h, *desc) || !trusted(h, path, *desc)) return nullptr;
