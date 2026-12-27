@@ -6,6 +6,10 @@ export { findExternalRuntime, MissingRuntime, probeManagedNative, remoteAntigrav
 export { nativeArtifact } from './artifact-catalog.ts'
 
 import { supportsIsolation } from './process.ts'
+import type { NativePayloadFetch } from './native-payload.ts'
+
+// Undefined uses the normal network fetch. A QA build can bind fixture bytes.
+export const nativePayloadFetch: NativePayloadFetch | undefined = undefined
 
 export function supportsManagedIsolation(): boolean {
   return process.platform === 'linux' && supportsIsolation()
