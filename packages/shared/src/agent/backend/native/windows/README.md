@@ -56,7 +56,7 @@ folder API resolves LocalAppData independently of inherited environment.
 The supported path is short, drive-qualified, fixed NTFS. Each ancestor is
 opened with reparse traversal disabled at the final component and checked
 against the normalized handle path before opening its child. Pins refuse
-ordinary write and delete sharing. Attribute-only updates fall outside the
+ordinary write and delete sharing using directory-list handles. Attribute-only updates fall outside the
 sharing check. A same-user unrestricted process, administrative volume changes
 and kernel access remain outside this boundary.
 
@@ -86,3 +86,6 @@ Microsoft sources for the supported APIs are
 [SHGetKnownFolderPath](https://learn.microsoft.com/windows/win32/api/shlobj_core/nf-shlobj_core-shgetknownfolderpath),
 [CreateFileW](https://learn.microsoft.com/windows/win32/api/fileapi/nf-fileapi-createfilew),
 and [file access rights](https://learn.microsoft.com/windows/win32/fileio/file-access-rights-constants).
+The [file-system algorithm for setting a reparse point](https://learn.microsoft.com/openspecs/windows_protocols/ms-fsa/4aeefef8-92c3-4abc-af7a-a610caf8a165)
+requires data-write or attribute-write access. The fixture exercises denial of
+both kinds of root handle while allowing creation of files inside the roots.
