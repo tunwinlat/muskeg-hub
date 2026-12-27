@@ -6,8 +6,8 @@ permissions: {}
 
 jobs:
   replay:
-    if: github.ref == 'refs/heads/test/macos15-fd-replay'
-    name: Replay exact candidate (${{ matrix.arch }})
+    if: github.ref == 'refs/heads/test/macos15-fd-zip'
+    name: Launch exact ZIP (${{ matrix.arch }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     permissions:
@@ -18,11 +18,13 @@ jobs:
       matrix:
         include:
           - arch: arm64
+            cdhash: 2c53a9bcd1ed6f6c04672a1ba9eb7371b88ffd6d
             machine: arm64
             os: macos-15
             id: '17942419216'
-            digest: 8fa977f0a66e86030139455bfb467b4647073f54a857b008b63cb51bfa9080b6
+            digest: 8fa977f0a66e86030139455bfb767b4647073f54a857b008b63cb51bfa9080b6
           - arch: x64
+            cdhash: 25b7886e45011a536db99de818d540d1847756b7
             machine: x86_64
             os: macos-15-intel
             id: '17944340157'
@@ -33,6 +35,7 @@ jobs:
       ARCH: ${{ matrix.arch }}
       MACHINE: ${{ matrix.machine }}
       ARTIFACT_ID: ${{ matrix.id }}
+      CDHASH: ${{ matrix.cdhash }}
       DIGEST: ${{ matrix.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -43,7 +46,7 @@ jobs:
         with:
           node-version: '22'
           package-manager-cache: false
-      - name: Authenticate exact artifact and extract DMG
+      - name: Authenticate exact artifact and extract distribution ZIP
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -69,42 +72,64 @@ jobs:
           cd "$RUNNER_TEMP/exact-$ARCH"
           gh api "$endpoint/artifacts/$ARTIFACT_ID/zip" > artifact.zip
           printf '%s  artifact.zip\n' "$DIGEST" | tee "$RUNNER_TEMP/receipts/archive.sha256" | shasum -a 256 -c -
-          entry="Muskeg-Hub-$ARCH.dmg"
+          entry="Muskeg-Hub-$ARCH.zip"
           unzip -p artifact.zip "$entry" > "$entry"
           test -s "$entry"
-          shasum -a 256 "$entry" > "$RUNNER_TEMP/receipts/dmg.sha256"
-      - name: Inspect authoritative DMG before launch
+          shasum -a 256 "$entry" > "$RUNNER_TEMP/receipts/zip.sha256"
+      - name: Validate ZIP layout and verify app identity
         shell: bash
         run: |
           set -euo pipefail
-          mkdir "$RUNNER_TEMP/preflight"
-          mount="$RUNNER_TEMP/preflight"
-          hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$RUNNER_TEMP/exact-$ARCH/Muskeg-Hub-$ARCH.dmg"
-          trap 'hdiutil detach "$mount"' EXIT
-          app="$mount/Muskeg Hub.app"
-          test "$(lipo -archs "$app/Contents/MacOS/Muskeg Hub")" = "$MACHINE"
+          zip="$RUNNER_TEMP/exact-$ARCH/Muskeg-Hub-$ARCH.zip"
+          python3 apps/electron/scripts/check-macos-zip.py "$zip"
+          install="$RUNNER_TEMP/zip-install"
+          mkdir "$install"
+          ditto -x -k "$zip" "$install"
+          app="$install/Muskeg Hub.app"
+          exe="$app/Contents/MacOS/Muskeg Hub"
+          test -x "$exe"
+          test "$(lipo -archs "$exe")" = "$MACHINE"
+          plist="$app/Contents/Info.plist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")" = ca.pocotech.muskeg-hub
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist")" = 1.0.4
           codesign --verify --deep --strict "$app"
-          bash apps/electron/scripts/check-macos-bundle.sh "$ARCH" "$app" | tee "$RUNNER_TEMP/receipts/macho.txt"
           {
             sw_vers
             uname -m
-            sysctl -n hw.model
-            /usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$app/Contents/Info.plist" || true
-            /usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersionByArchitecture' "$app/Contents/Info.plist" || true
-            /usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Contents/Info.plist"
-          } 2>&1 | tee "$RUNNER_TEMP/receipts/os-plist.txt"
-      - name: Exercise exact installed app
+            codesign -dv --verbose=4 "$app"
+          } 2>&1 | tee "$RUNNER_TEMP/receipts/identity.txt"
+          grep -Fx 'Signature=adhoc' "$RUNNER_TEMP/receipts/identity.txt"
+          grep -Fx "CDHash=$CDHASH" "$RUNNER_TEMP/receipts/identity.txt"
+      - name: Launch extracted app with the default macOS update gate
         shell: bash
         run: |
-          bash scripts/release/verify/mac-installed-smoke.sh \
-            "$RUNNER_TEMP/exact-$ARCH/Muskeg-Hub-$ARCH.dmg" "$ARCH" "$RUNNER_TEMP/mac-smoke" 9223
-      - name: Upload smoke evidence
+          set -euo pipefail
+          umask 077
+          scratch="$RUNNER_TEMP/zip-smoke"
+          mkdir -p "$scratch/home" "$scratch/tmp" "$scratch/profile" "$scratch/config"
+          exe="$RUNNER_TEMP/zip-install/Muskeg Hub.app/Contents/MacOS/Muskeg Hub"
+          helper=scripts/release/verify/cdp.mjs
+          port=9223
+          ! lsof -nP -iTCP:"$port" -sTCP:LISTEN
+          env -i HOME="$scratch/home" TMPDIR="$scratch/tmp" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+            CRAFT_CONFIG_DIR="$scratch/config" \
+            "$exe" "--user-data-dir=$scratch/profile" "--remote-debugging-port=$port" \
+            > "$RUNNER_TEMP/receipts/app.stdout.log" 2> "$RUNNER_TEMP/receipts/app.stderr.log" &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; wait "$pid" || true' EXIT
+          node "$helper" "$port" wait-ready 120 | tee "$RUNNER_TEMP/receipts/ready.log"
+          node "$helper" "$port" version | tee "$RUNNER_TEMP/receipts/version.log"
+          grep -Fx '1.0.4' "$RUNNER_TEMP/receipts/version.log"
+          node "$helper" "$port" assert-mac-update-gate | tee "$RUNNER_TEMP/receipts/update-gate.log"
+          update_log="$scratch/config/logs/auto-update.log"
+          grep -F 'In-app updates unsupported (platform:' "$update_log" | tee "$RUNNER_TEMP/receipts/updater.log"
+          if grep -Eq 'In-app updates enabled|electron-updater configured|Checking for updates on launch' "$update_log"; then
+            exit 1
+          fi
+      - name: Upload ZIP launch receipts
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: macos15-replay-${{ matrix.arch }}
-          path: |
-            ${{ runner.temp }}/receipts
-            ${{ runner.temp }}/mac-smoke/*.log
-            ${{ runner.temp }}/mac-smoke/*.txt
+          name: macos15-zip-launch-${{ matrix.arch }}
+          path: ${{ runner.temp }}/receipts
           retention-days: 14
