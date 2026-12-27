@@ -39,6 +39,7 @@ $cdpJs = Join-Path $PSScriptRoot 'cdp.mjs'
 # Capture the first PATH match before isolating the installed app's environment.
 if (-not $BrokerOnly) { $node = (Get-Command node -CommandType Application -TotalCount 1).Source }
 $port = 9337
+$restartPort = 9339
 
 # NSIS requires /D to be last and unquoted, even with spaces in the path.
 $setup = Start-Process -FilePath $Installer -ArgumentList "/S /D=$installDir" -PassThru
@@ -144,7 +145,7 @@ if ($NativeSettings) {
         llmConnections = @()
         serverConfig = @{ enabled = $true; port = 9338; token = $fixtureToken }
     } | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $env:CRAFT_CONFIG_DIR 'config.json')
-    foreach ($candidatePort in @($port, 9338)) {
+    foreach ($candidatePort in @($port, 9338, $restartPort)) {
         $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $candidatePort)
         try { $listener.Start() } finally { $listener.Stop() }
     }
@@ -184,6 +185,22 @@ try {
             (Join-Path $EvidenceDir 'installed-settings-package.json') |
             Tee-Object -FilePath (Join-Path $EvidenceDir 'installed-settings.log')
         if ($LASTEXITCODE -ne 0) { throw 'Installed native provider Settings check failed.' }
+        if ($NativeSettings -eq 'synthetic') {
+            $firstPid = $app.Id
+            if ($app.HasExited) { throw 'Initial Settings app exited before the restart test.' }
+            $app.Kill($true)
+            if (-not $app.WaitForExit(30000)) { throw 'Initial Settings app did not exit.' }
+            $app = Start-Process -FilePath $exe -WorkingDirectory $installDir -PassThru `
+                -ArgumentList "--remote-debugging-port=$restartPort --user-data-dir=`"$profile`" --enable-logging=file" `
+                -RedirectStandardOutput (Join-Path $EvidenceDir 'app-restart.out.log') `
+                -RedirectStandardError (Join-Path $EvidenceDir 'app-restart.err.log')
+            if ($app.Id -eq $firstPid) { throw 'Restart did not produce a distinct app process.' }
+            & $node $cdpJs $restartPort wait-ready 120
+            if ($LASTEXITCODE -ne 0 -or $app.HasExited) { throw 'Restarted Settings app did not become ready.' }
+            & $node $cdpJs $restartPort native-settings-after-restart (Join-Path $env:CRAFT_CONFIG_DIR 'config.json') |
+                Tee-Object -FilePath (Join-Path $EvidenceDir 'installed-settings-restart.log')
+            if ($LASTEXITCODE -ne 0) { throw 'Installed Settings persistence check failed.' }
+        }
     } else {
         & $node $cdpJs $port codex-runtime $Expected | Tee-Object -FilePath (Join-Path $EvidenceDir 'codex-runtime.log')
         if ($LASTEXITCODE -ne 0) { throw 'Installed Native Codex account check failed.' }

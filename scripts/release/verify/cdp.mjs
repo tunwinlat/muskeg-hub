@@ -11,6 +11,7 @@
 //   version                           print the running app version
 //   codex-runtime <ready|unavailable> validate the installed runtime with a signed-out profile
 //   native-settings <ordinary|synthetic> <config.json> verify Windows native provider Settings
+//   native-settings-after-restart <config.json> verify saved synthetic provider connections
 //   update-info                       print getUpdateInfo() as JSON
 //   wait-update-ready <ver> <seconds> wait until the update to <ver> is downloaded (state "ready")
 //   install-update                    "Restart to update" (installUpdate -> quitAndInstall)
@@ -265,6 +266,11 @@ async function main() {
       case 'native-settings': {
         const { verifyNativeSettings } = await import('./windows-native-settings.mjs')
         await verifyNativeSettings(c, args[0], args[1], args[2])
+        break
+      }
+      case 'native-settings-after-restart': {
+        const { verifyNativeSettingsAfterRestart } = await import('./windows-native-settings.mjs')
+        await verifyNativeSettingsAfterRestart(c, args[0])
         break
       }
       case 'version':
