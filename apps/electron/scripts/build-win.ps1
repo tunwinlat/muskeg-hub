@@ -135,8 +135,11 @@ if ($IncludeSyntheticSettings) {
         try {
             ('#define FIXTURE_VERSION "{0}"' -f $version) + "`n" + (Get-Content -Raw -LiteralPath $fixtureSource) |
                 Set-Content -LiteralPath $generated
-            & "$ScriptDir\compile-win-x64.ps1" -Source $generated `
+            # MSVC's developer shell mutates PATH. Repeated in-process
+            # initialization can make the subsequent cmd/npx launch fail.
+            pwsh -NoProfile -File "$ScriptDir\compile-win-x64.ps1" -Source $generated `
                 -Output "$ElectronDir\vendor\native-agent\settings-provider-$version.exe"
+            if ($LASTEXITCODE -ne 0) { throw "Failed to build synthetic provider $version." }
         } finally {
             Remove-Item -LiteralPath $generated -Force -ErrorAction SilentlyContinue
         }

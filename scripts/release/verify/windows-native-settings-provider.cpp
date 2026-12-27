@@ -70,4 +70,5 @@ int wmain(int argc, wchar_t** argv) {
             respond(R"("error":{"code":-32601})");
         }
     }
+    return 0;
 }
