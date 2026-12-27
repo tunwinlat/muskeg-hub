@@ -16,7 +16,7 @@ enum class LaunchStatus {
 };
 
 // Internal, unrouted composition. The caller supplies only already-admitted
-// ownership, and connected stdio handles; it cannot change the trust policy.
+// ownership; it cannot change the trust policy or choose child handles.
 class LaunchedProcess {
  public:
   ~LaunchedProcess();
@@ -28,13 +28,17 @@ class LaunchedProcess {
   // independently prove that every descendant process handle has signalled.
   bool cancelAndDrain(DWORD timeoutMs);
   bool running() const;
+  // Borrowed parent ends, valid only for this object's lifetime.
+  HANDLE input() const;
+  HANDLE output() const;
+  HANDLE error() const;
 
  private:
   struct State;
   explicit LaunchedProcess(std::unique_ptr<State> state);
   std::unique_ptr<State> state_;
   friend std::unique_ptr<LaunchedProcess> LaunchPrepared(
-      std::unique_ptr<AdmittedImage>, std::unique_ptr<PreparedScope>, HANDLE, HANDLE, HANDLE, LaunchStatus&);
+      std::unique_ptr<AdmittedImage>, std::unique_ptr<PreparedScope>, LaunchStatus&);
 };
 
 // Creates suspended in the job and zero-capability LPAC, then checks process
@@ -42,5 +46,5 @@ class LaunchedProcess {
 // is integrated. No public routing or executable selection is provided here.
 std::unique_ptr<LaunchedProcess> LaunchPrepared(
     std::unique_ptr<AdmittedImage> image, std::unique_ptr<PreparedScope> scope,
-    HANDLE input, HANDLE output, HANDLE error, LaunchStatus& status);
+    LaunchStatus& status);
 }  // namespace muskeg::windows
