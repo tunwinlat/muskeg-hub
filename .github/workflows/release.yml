@@ -23,11 +23,6 @@ jobs:
             os: macos-15
             id: '17942419216'
             digest: 8fa977f0a66e86030139455bfb467b4647073f54a857b008b63cb51bfa9080b6
-          - arch: x64
-            codex_target: x86_64-apple-darwin
-            machine: x86_64
-            os: macos-15-intel
-            id: '17944340157'
             digest: da7e85b2e9175994dc5af7001becfec38afd50c0b50252733beb6d9c6f0ccd84
     env:
       BASE: fd7278369c4c7e194f39e6cfa10fde647e100c41
@@ -48,6 +43,8 @@ jobs:
           bun-version: '1.3.10'
           no-cache: true
       - name: Install exact locked dependencies
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: bun install --frozen-lockfile
       - name: Authenticate exact artifact and extract DMG
         shell: bash
