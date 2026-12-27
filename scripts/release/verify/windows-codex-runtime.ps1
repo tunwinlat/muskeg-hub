@@ -18,9 +18,9 @@ if ((Get-Process -Name 'Muskeg Hub' -ErrorAction SilentlyContinue) -or
 
 $Installer = (Resolve-Path -LiteralPath $Installer).Path
 $EvidenceDir = (New-Item -ItemType Directory -Force -Path $EvidenceDir).FullName
-# A public, disposable install root lets the standard-user broker and its
-# AppContainer read the installed executable without opening the runner profile.
-$installParent = if ($VerifyBroker) { $env:PUBLIC } else { $EvidenceDir }
+# Program Files protects the disposable install root from replacement by the
+# standard user. The broker test grants read/execute on the specific fixture path.
+$installParent = if ($VerifyBroker) { [Environment]::GetFolderPath("ProgramFiles") } else { $EvidenceDir }
 $root = Join-Path $installParent ("muskeg-smoke-" + [guid]::NewGuid().ToString("N"))
 $installDir = Join-Path $root 'Installed Muskeg Hub'
 $exe = Join-Path $installDir 'Muskeg Hub.exe'

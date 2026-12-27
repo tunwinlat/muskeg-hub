@@ -26,6 +26,10 @@ using System.Text;
 using Microsoft.Win32.SafeHandles;
 
 public static class BrokerProcessProof {
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern SafeFileHandle CreateFile(string path, uint access, uint share, IntPtr security,
+        uint creation, uint flags, IntPtr templateFile);
+
     [DllImport("kernel32.dll", SetLastError = true)]
     static extern SafeWaitHandle OpenProcess(uint access, bool inherit, uint pid);
 
@@ -40,6 +44,19 @@ public static class BrokerProcessProof {
 
     [DllImport("advapi32.dll", SetLastError = true)]
     static extern bool GetTokenInformation(SafeAccessTokenHandle token, int information, out int value, int size, out int written);
+
+    public static void RequireDenied(string path, uint access) {
+        const uint shareAll = 7;
+        const uint openExisting = 3;
+        const uint openDirectoryOrReparsePoint = 0x02200000;
+        using (var handle = CreateFile(path, access, shareAll, IntPtr.Zero, openExisting,
+                   openDirectoryOrReparsePoint, IntPtr.Zero)) {
+            if (!handle.IsInvalid)
+                throw new InvalidOperationException("Unexpected access to protected fixture: " + path + " mask " + access);
+            if (Marshal.GetLastWin32Error() != 5)
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+    }
 
     public static SafeWaitHandle HoldFixture(uint pid, string expectedPath) {
         // SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
@@ -80,6 +97,30 @@ public static class BrokerProcessProof {
     }
 }
 '@
+
+$programFiles = [Environment]::GetFolderPath('ProgramFiles')
+foreach ($path in @($Broker, $PSCommandPath)) {
+    $item = Get-Item -LiteralPath $path
+    do {
+        if ($item.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {
+            throw 'A protected fixture path contains a reparse point.'
+        }
+        # Write data/add file, append data/add directory, write EA and attributes,
+        # DELETE, WRITE_DAC and WRITE_OWNER. Check each right independently.
+        foreach ($access in @(0x2, 0x4, 0x10, 0x100, 0x10000, 0x40000, 0x80000)) {
+            [BrokerProcessProof]::RequireDenied($item.FullName, $access)
+        }
+        if ($item -is [IO.DirectoryInfo]) {
+            [BrokerProcessProof]::RequireDenied($item.FullName, 0x40) # FILE_DELETE_CHILD
+            $item = $item.Parent
+        } else {
+            $item = $item.Directory
+        }
+    } until ($item.FullName -eq $programFiles)
+    # A parent can otherwise authorize deletion even if the child denies DELETE.
+    [BrokerProcessProof]::RequireDenied($programFiles, 0x40)
+}
+Write-Output 'PASS standard user denied write, ACL changes and replacement on fixture paths'
 
 function Read-ControlLine([Diagnostics.Process]$Process) {
     $Process.StandardOutput.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(15)).GetAwaiter().GetResult()

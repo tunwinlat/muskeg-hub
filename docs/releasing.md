@@ -796,8 +796,10 @@ workflow. Once GitHub registers the workflow on the default branch, it also acce
 `gh workflow run windows-broker-qa.yml --ref <branch>`. It runs on a disposable
 Windows Server 2025 x64 runner. The workflow first verifies the signed-out installed Codex
 path, then checks the installed broker under a newly created standard user. The test compares
-the installed broker SHA-256 with the unpacked build and holds independent process handles
-across cancellation, abrupt broker termination, input EOF and malformed input. Expect four
+the installed broker SHA-256 with the unpacked build before and after the test. It grants
+the standard user and AppContainer read/execute on the protected fixture path and probes
+write and replacement rights under the standard user. It holds independent process handles
+across cancellation, abrupt broker termination, input EOF and malformed input. Expect five
 `PASS` lines in `broker.out.log`. Check the exact revision, run attempt, installer hash and
 broker hashes in the evidence artifact. A failed check should block acceptance of that build.
 The installer artifact is for testing. This workflow has no publication step.

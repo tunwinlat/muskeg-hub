@@ -5,9 +5,10 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $Broker = (Resolve-Path -LiteralPath $Broker).Path
-$publicRoot = [IO.Path]::GetFullPath($env:PUBLIC).TrimEnd([IO.Path]::DirectorySeparatorChar)
-if (-not $Broker.StartsWith($publicRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
-    throw "Use an isolated installer under the public test root."
+$programFiles = [Environment]::GetFolderPath("ProgramFiles")
+$installPrefix = Join-Path $programFiles "muskeg-smoke-"
+if (-not $Broker.StartsWith($installPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+    throw "Use a disposable install under Program Files."
 }
 $proof = Get-Content -Raw (Join-Path $EvidenceDir 'build.json') | ConvertFrom-Json
 $hash = (Get-FileHash -LiteralPath $Broker).Hash
@@ -17,7 +18,7 @@ $hash | Set-Content (Join-Path $EvidenceDir 'installed-broker-sha256.log')
 $caseId = [guid]::NewGuid().ToString('N').Substring(0, 12)
 $userName = "BrokerQA$caseId"
 $password = ConvertTo-SecureString ("QA" + [guid]::NewGuid().ToString('N') + '9!') -AsPlainText -Force
-$scratch = New-Item -ItemType Directory -Path (Join-Path $env:PUBLIC "broker-qa-$caseId")
+$scratch = New-Item -ItemType Directory -Path (Join-Path $programFiles "muskeg-broker-qa-$caseId")
 $driver = Join-Path $scratch 'windows-broker-runtime.ps1'
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'windows-broker-runtime.ps1') -Destination $driver
 $user = $null
@@ -29,15 +30,34 @@ try {
         Add-LocalGroupMember -SID $usersGroup -Member $user
     }
     $sid = $user.SID.Value
-    & icacls.exe $scratch.FullName /grant ('*{0}:(OI)(CI)(RX)' -f $sid)
-    if ($LASTEXITCODE -ne 0) { throw 'Could not grant the standard user access to the test driver.' }
-    # Grant read/execute on each installed ancestor up to the public test root.
+    $runnerSid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $trustedSids = @($runnerSid, [Security.Principal.SecurityIdentifier]::new("S-1-5-18"),
+        [Security.Principal.SecurityIdentifier]::new("S-1-5-32-544"))
+    $appPackages = [Security.Principal.SecurityIdentifier]::new("S-1-15-2-1")
+    $items = @($scratch, (Get-Item -LiteralPath $driver))
     $item = Get-Item -LiteralPath $Broker
     do {
-        & icacls.exe $item.FullName /grant ('*{0}:(RX)' -f $sid) '*S-1-15-2-1:(RX)'
-        if ($LASTEXITCODE -ne 0) { throw 'Could not set the disposable fixture ACL.' }
+        $items += $item
         $item = if ($item -is [IO.FileInfo]) { $item.Directory } else { $item.Parent }
-    } until ($item.FullName -eq $publicRoot)
+    } until ($item.FullName -eq $programFiles)
+    foreach ($item in $items) {
+        if ($item.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {
+            throw "The broker test path contains a reparse point."
+        }
+        $acl = if ($item -is [IO.DirectoryInfo]) {
+            [Security.AccessControl.DirectorySecurity]::new()
+        } else {
+            [Security.AccessControl.FileSecurity]::new()
+        }
+        $acl.SetAccessRuleProtection($true, $false)
+        $acl.SetOwner($runnerSid)
+        foreach ($trustedSid in $trustedSids) {
+            $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($trustedSid, "FullControl", "Allow"))
+        }
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($user.SID, "ReadAndExecute", "Allow"))
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($appPackages, "ReadAndExecute", "Allow"))
+        Set-Acl -LiteralPath $item.FullName -AclObject $acl
+    }
 
     $launch = @{
         FilePath = (Get-Process -Id $PID).Path
@@ -53,6 +73,9 @@ try {
     if (-not $child.WaitForExit(120000)) { throw 'The installed broker driver timed out.' }
     Get-Content (Join-Path $EvidenceDir 'broker.out.log') | Write-Host
     if ($child.ExitCode -ne 0) { throw "Installed broker checks failed (exit $($child.ExitCode))." }
+    $after = (Get-FileHash -LiteralPath $Broker).Hash
+    if ($after -ne $proof.unpackedBrokerSha256) { throw "Broker bytes changed during installed QA." }
+    $after | Set-Content (Join-Path $EvidenceDir "verified-broker-sha256.log")
 } finally {
     if ($child -and -not $child.HasExited) {
         $child.Kill()
