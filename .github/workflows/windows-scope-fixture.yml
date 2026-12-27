@@ -22,7 +22,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $vs = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           $src = "packages/shared/src/agent/backend/native/windows"
-          cmd.exe /d /c ('call "{0}\VC\Auxiliary\Build\vcvars64.bat" && cl.exe /nologo /std:c++17 /EHsc /W4 /MT /D_WIN32_WINNT=0x0A00 /DMUSKEG_SCOPE_FIXTURE_DIAGNOSTICS "{1}/scope-admission.cpp" "{1}/tests/scope-fixture.cpp" /Fe:scope-fixture.exe /link advapi32.lib secur32.lib userenv.lib shell32.lib ole32.lib uuid.lib' -f $vs, $src)
+          cmd.exe /d /c ('call "{0}\VC\Auxiliary\Build\vcvars64.bat" && cl.exe /nologo /std:c++17 /EHsc /W4 /MT /D_WIN32_WINNT=0x0A00 /DMUSKEG_SCOPE_FIXTURE_DIAGNOSTICS "{1}/scope-admission.cpp" "{1}/scope-token-policy.cpp" "{1}/tests/scope-fixture.cpp" /Fe:scope-fixture.exe /link advapi32.lib secur32.lib userenv.lib shell32.lib ole32.lib uuid.lib' -f $vs, $src)
           if ($LASTEXITCODE -ne 0) { throw "Compile failed." }
       - name: Verify scoped access under a disposable standard user
         shell: pwsh
