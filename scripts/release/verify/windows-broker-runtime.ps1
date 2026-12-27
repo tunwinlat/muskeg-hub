@@ -10,10 +10,19 @@ if ((Get-Process -Id $PID).SessionId -eq 0) { throw "Broker QA requires an inter
 if ($identity.User.Value -ne $ExpectedUserSid -or $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw 'Broker QA must run as the disposable standard Windows user.'
 }
-$localData = [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
-if (-not $localData) { throw "The disposable user profile is unavailable." }
-$env:LOCALAPPDATA = $localData
-$env:TEMP = (New-Item -ItemType Directory -Force -Path (Join-Path $localData "BrokerQA")).FullName
+# Start-Process with credentials can preserve the caller's environment,
+# including its known-folder paths. Use the loaded profile for this token SID.
+$profileKey = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$ExpectedUserSid"
+$profile = Get-ItemPropertyValue -LiteralPath $profileKey -Name ProfileImagePath
+$profile = [Environment]::ExpandEnvironmentVariables($profile)
+if (-not [IO.Path]::IsPathFullyQualified($profile) -or -not (Test-Path -LiteralPath $profile -PathType Container)) {
+    throw "The disposable user profile is unavailable."
+}
+$env:USERPROFILE = $profile
+$env:HOME = $profile
+$env:APPDATA = Join-Path $profile "AppData\Roaming"
+$env:LOCALAPPDATA = Join-Path $profile "AppData\Local"
+$env:TEMP = (New-Item -ItemType Directory -Force -Path (Join-Path $env:LOCALAPPDATA "BrokerQA")).FullName
 $env:TMP = $env:TEMP
 $env:TMPDIR = $env:TEMP
 Write-Output "Verified disposable standard user and loaded profile."
