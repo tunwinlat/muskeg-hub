@@ -1,9 +1,5 @@
-# Windows launcher fixture proof
+# Windows launcher fixture
 
-Use the branch-only Windows production launcher fixture proof workflow on GitHub-hosted Windows x64. It requires MSVC x64 with the Windows SDK, an interactive disposable standard account, and permission on the disposable runner to add and remove a temporary test certificate. The job compiles the candidate launcher and scope sources, hashes each production input, and substitutes only a fixture descriptor header in the temporary compilation directory. It compiles the harmless fixture separately and signs it with the temporary certificate. The workflow retains receipts and does not run a packaging job.
+The unsigned fixture source records the intended scope and process-tree assertions for a future composed launch. It needs a qualified benign image that can perform the workspace and profile checks and start its descendant inside the launcher. No such already-signed input has been established.
 
-Use `gh run view --repo tunwinlat/muskeg-hub <run-id>` to check the expected proof commit and conclusion. Download the `windows-production-launcher-fixture-proof` artifact with `gh run download --repo tunwinlat/muskeg-hub <run-id> --name windows-production-launcher-fixture-proof`. Compare its `build.json` source hashes with the candidate files. The trust test requires correct fixture admission, wrong publisher and same-size digest refusals, and refusal of write and rename attempts while the image is pinned. It also verifies that rename succeeds after release.
-
-For candidates with verified resume, the positive fixture path checks scoped read and write, denial of the protected sibling and other profile, and independent process-handle signals after cancel, EOF and abrupt driver death. The production launcher quarantines resumed scope profiles, and the runner retires the disposable Windows user after the tests.
-
-For a fail-closed candidate, the harness also supports a refusal check that requires the specific effective-LPAC-proof-unavailable status, complete cleanup and absence of the fixture's workspace entry marker. This fixture workflow establishes no vendor account, provider protocol, installer, or Windows release qualification.
+The hosted workflow used in the earlier experiment was disabled and removed. This branch contains only the unsigned fixture source and has no hosted launch job. The official vendor trust-only QA runs separately and does not execute the inspected files.
