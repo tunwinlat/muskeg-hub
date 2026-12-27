@@ -621,6 +621,113 @@ describe('delegation lifecycle (#23)', () => {
       await settle()
     })
 
+    it('keeps the last capped child finishing during completion cleanup', async () => {
+      const { chief, lead, m1, m2 } = tree()
+      m2.delegation = { ...m2.delegation!, status: 'delivered' }
+      m1.delegation = { ...m1.delegation!, rounds: 5 }
+      lead.isProcessing = true
+      lead.messages.push({ id: 'final', role: 'assistant', content: 'INTERIM', timestamp: 1 } as never)
+      let release!: () => void
+      let entered = false
+      ;(sm as any).getBrowserPaneManagerForSession = () => ({
+        clearVisualsForSession: () => { if (entered) return Promise.resolve(); entered = true; return new Promise<void>(resolve => { release = resolve }) },
+        unbindAllForSession: () => {},
+      })
+      sm.onSessionComplete(evt => (sm as any).onDelegatedTurnEnded(evt))
+      const done = (sm as any).onProcessingStopped(lead.id, 'complete')
+      await waitFor(() => entered, 'completion cleanup')
+      turnEnded({ sessionId: m1.id, finalText: 'done' })
+      await waitFor(() => !!lead.deferredTeamReports?.length, 'capped report')
+      release()
+      await done
+      expect(lead.delegation!.status).toBe('running')
+      expect(lead.delegation!.childReportWait).toBe('manual')
+      expect(reportsTo(chief.id)).toHaveLength(0)
+    })
+
+    it('does not suppress a final when an unrelated capped child appears after the stop boundary', async () => {
+      const { chief, lead, m1, m2 } = tree()
+      m1.delegation = { ...m1.delegation!, status: 'delivered' }
+      m2.delegation = { ...m2.delegation!, status: 'delivered' }
+      lead.isProcessing = true
+      lead.messages.push({ id: 'final', role: 'assistant', content: 'Final result', timestamp: 1 } as never)
+      let release!: () => void
+      let entered = false
+      ;(sm as any).getBrowserPaneManagerForSession = () => ({
+        clearVisualsForSession: () => { if (entered) return Promise.resolve(); entered = true; return new Promise<void>(resolve => { release = resolve }) },
+        unbindAllForSession: () => {},
+      })
+      sm.onSessionComplete(evt => (sm as any).onDelegatedTurnEnded(evt))
+      const done = (sm as any).onProcessingStopped(lead.id, 'complete')
+      await waitFor(() => entered, 'completion cleanup')
+      const late = session('late', { parent: lead, delegation: { rounds: 5 } })
+      turnEnded({ sessionId: late.id, finalText: 'late report' })
+      await waitFor(() => !!lead.deferredTeamReports?.length, 'late report')
+      release()
+      await done
+      await settle()
+      expect(lead.delegation!.status).toBe('delivered')
+      expect(reportsTo(chief.id)).toHaveLength(1)
+    })
+
+    it('passes a held report to a real continuation only once and pushes manual-wait changes', async () => {
+      const { lead, m1, m2 } = tree()
+      m2.delegation = { ...m2.delegation!, status: 'delivered' }
+      m1.delegation = { ...m1.delegation!, rounds: 5 }
+      const events: any[] = []
+      sm.setEventSink((...args: any[]) => { events.push(args[2]) })
+      turnEnded({ sessionId: lead.id, finalText: 'INTERIM' })
+      turnEnded({ sessionId: m1.id, finalText: 'unique held report' })
+      await settle()
+      const contexts: string[] = []
+      ;(sm as any).getOrCreateAgent = async () => ({
+        getModel: () => 'claude-sonnet-4-6', setAllSources: () => {}, getSessionId: () => 'sdk-session', forceAbort: () => {},
+        chat: async function* (_text: string, _attachments: unknown, options: any) { contexts.push(options?.turnContext ?? ''); yield { type: 'complete' } },
+      })
+      await sm.sendMessage(lead.id, '/compact')
+      await settle()
+      expect(lead.delegation!.childReportWait).toBe('manual')
+      await sm.sendMessage(lead.id, 'continue')
+      await settle()
+      await sm.sendMessage(lead.id, 'continue again')
+      await settle()
+      expect(contexts).toHaveLength(3)
+      expect(contexts[0]).not.toContain('unique held report')
+      expect(contexts[1]).toContain('unique held report')
+      expect(contexts[2]).not.toContain('unique held report')
+      expect(lead.delegation!.childReportWait).toBeUndefined()
+      expect(events.some(e => e?.type === 'session_metadata_changed' && e.changes?.delegation?.childReportWait === 'manual')).toBe(true)
+      expect(events.some(e => e?.type === 'session_metadata_changed' && !e.changes?.delegation?.childReportWait)).toBe(true)
+    })
+
+    it('does not include a private child identity or text in the manual-wait metadata event', async () => {
+      const chief = session('chief')
+      const lead = session('lead', { parent: chief, delegation: { kind: 'team' } })
+      const member = session('private-member-secret-id', { parent: lead, delegation: { rounds: 5 } })
+      member.isPrivate = true
+      const events: any[] = []
+      sm.setEventSink((...args: any[]) => { events.push(args[2]) })
+      turnEnded({ sessionId: lead.id, finalText: 'INTERIM' })
+      turnEnded({ sessionId: member.id, finalText: 'private survey secret' })
+      await settle()
+      const event = events.find(e => e?.type === 'session_metadata_changed' && e.sessionId === lead.id && e.changes?.delegation?.childReportWait === 'manual')
+      expect(event).toBeDefined()
+      expect(JSON.stringify(event)).not.toContain(member.id)
+      expect(JSON.stringify(event)).not.toContain('private survey secret')
+      expect(lead.deferredTeamReports![0]).not.toContain('private survey secret')
+    })
+
+    it('does not retain an old parent wait marker on a repeated child turn', async () => {
+      const { lead, m1, m2 } = tree()
+      m2.delegation = { ...m2.delegation!, status: 'delivered' }
+      turnEnded({ sessionId: lead.id, finalText: 'INTERIM' })
+      expect(m1.delegation!.parentReportWaitToken).toBe(lead.delegation!.childReportWaitToken)
+      turnEnded({ sessionId: m1.id, finalText: 'done' })
+      await settle()
+      ;(sm as any).markDelegationTurnStarted(m1)
+      expect(m1.delegation!.parentReportWaitToken).toBeUndefined()
+    })
+
     it('allows an idle manually waiting lead to be stopped', async () => {
       const { chief, lead, m1, m2 } = tree()
       m2.delegation = { ...m2.delegation!, status: 'delivered' }

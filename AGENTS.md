@@ -101,7 +101,9 @@ cards and check each source's privacy again.
 
 A delegated lead whose member report reaches the wake limit stays available for manual
 continuation when it was waiting on that work. The report cap remains in force; Stop still ends
-the assignment, and a new turn clears the manual-wait state.
+the assignment, and a new turn clears the manual-wait state. Snapshot running children before
+successful completion cleanup yields, and match held reports with an opaque wait marker so later
+unrelated reports cannot claim that wait. A compact-only turn preserves the held reports and wait.
 
 ## Queued prompts
 

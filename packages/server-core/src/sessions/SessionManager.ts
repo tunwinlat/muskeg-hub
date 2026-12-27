@@ -8871,7 +8871,7 @@ export class SessionManager implements ISessionManager {
         }
       }
       if (!_isAuthRetry) {
-        this.markDelegationTurnStarted(managed)
+        this.markDelegationTurnStarted(managed, isCompactCommand)
         // R15: a worker running above the mode or sources it was given is stopped, not run
         if (!this.workers.auditTurnStart(managed)) {
           sendSpan.end()
@@ -9464,6 +9464,13 @@ export class SessionManager implements ISessionManager {
     const reportIds = managed.lastSentReportIds
     const stoppedGeneration = managed.processingGeneration
     managed.reportActivationHint = undefined
+
+    // Capture actual running children before cleanup makes the lead idle and yields.
+    if (reason === 'complete' && managed.isProcessing && managed.delegation?.status === 'running' && managed.delegation.childReportWait !== 'manual'
+        && !managed.messageQueue.length) {
+      const lastUserIndex = managed.messages.map(m => m.role).lastIndexOf('user')
+      if (!managed.messages.slice(lastUserIndex + 1).some(m => m.role === 'error')) this.markWaitingForChildren(managed)
+    }
 
     // Backend recovery events precede complete; discard payloads already delivered.
     managed.acceptedSteers?.clear()
@@ -11266,6 +11273,18 @@ export class SessionManager implements ISessionManager {
     return false
   }
 
+  private markWaitingForChildren(parent: ManagedSession): void {
+    const children = [...this.sessions.values()].filter(child => child.parentSessionId === parent.id && child.delegation?.status === 'running')
+    if (!children.length || !parent.delegation) return
+    const token = randomUUID()
+    for (const child of children) {
+      child.delegation = { ...child.delegation!, parentReportWaitToken: token }
+      this.persistSession(child)
+    }
+    parent.delegation = { ...parent.delegation, childReportWait: 'children', childReportWaitToken: token, updatedAt: Date.now() }
+    this.persistSession(parent)
+  }
+
   /**
    * A delegated session finished a turn: deliver its final message to the parent (which wakes it),
    * or report the failure. A session still waiting on its own delegations (a lead whose members are
@@ -11284,8 +11303,9 @@ export class SessionManager implements ISessionManager {
     }
     const lastUserIndex = child.messages.map(m => m.role).lastIndexOf('user')
     const turnError = child.messages.slice(lastUserIndex + 1).reverse().find(m => m.role === 'error')?.content
-    if (evt.reason === 'complete' && !turnError && this.hasRunningDelegations(child.id)) {
-      child.delegation = { ...child.delegation, updatedAt: Date.now(), childReportWait: 'children' }
+    if (evt.reason === 'complete' && !turnError && (this.hasRunningDelegations(child.id) || child.delegation.childReportWait)) {
+      if (!child.delegation.childReportWait) this.markWaitingForChildren(child)
+      child.delegation = { ...child.delegation!, updatedAt: Date.now() }
       this.persistSession(child)
       return
     }
@@ -11399,7 +11419,7 @@ export class SessionManager implements ISessionManager {
       // A re-send after a restart. A delegation running again reports its next result instead.
       if (delegation.status === 'running' || await this.parentHasReport(parent, child)) {
         if (delegation.status !== 'running' && delegation.kind !== 'worker' && (delegation.rounds ?? 0) >= MAX_REPORT_ROUNDS && this.readDeferredTeamReports(parent).some(held => readDelegationReportHeader(held)?.sessionId === child.id)) {
-          this.markCappedReportWait(parent)
+          this.markCappedReportWait(parent, delegation.parentReportWaitToken)
           await this.flushSession(parent.id)
         }
         sessionLog.info(`[teams] ${child.id}: no report to re-send to ${parent.id} (${delegation.status === 'running' ? 'running again' : 'already delivered'})`)
@@ -11447,7 +11467,7 @@ export class SessionManager implements ISessionManager {
     const maxRounds = delegation.kind === 'worker' ? MAX_WORKER_REPORT_ROUNDS : MAX_REPORT_ROUNDS
     if (rounds >= maxRounds) {
       sessionLog.info(`[teams] ${child.id} ${report.outcome} → recorded for ${parent.id} without a turn (report limit of ${maxRounds} reached)`)
-      await this.deferTeamReport(parent, message, `${profileName} ${report.outcome} its task (session ${child.id}), but this delegation has already woken the session ${maxRounds} ${maxRounds === 1 ? 'time' : 'times'} on its own, so nothing was started automatically. Continue manually: send a message here (the report goes with it), or open that session.`, isPrivate, delegation.kind !== 'worker')
+      await this.deferTeamReport(parent, message, `${profileName} ${report.outcome} its task (session ${child.id}), but this delegation has already woken the session ${maxRounds} ${maxRounds === 1 ? 'time' : 'times'} on its own, so nothing was started automatically. Continue manually: send a message here (the report goes with it), or open that session.`, isPrivate, delegation.kind !== 'worker' ? delegation.parentReportWaitToken : undefined)
       this.clearReportPending(child, report.finishedAt)
       return
     }
@@ -11570,7 +11590,7 @@ export class SessionManager implements ISessionManager {
    * Record a team report or notice on `session` without starting a turn: a short line in its
    * transcript for the user, and the full text kept (persisted) for its next turn.
    */
-  private async deferTeamReport(session: ManagedSession, report: string, infoLine: string, alreadyPrivate = false, cappedChild = false): Promise<void> {
+  private async deferTeamReport(session: ManagedSession, report: string, infoLine: string, alreadyPrivate = false, cappedWaitToken?: string): Promise<void> {
     await this.ensureMessagesLoaded(session)
     if (this.isDeletedOrDeleting(session)) return
     const currentReport = this.redactHeldTeamReport(session, report)
@@ -11578,7 +11598,7 @@ export class SessionManager implements ISessionManager {
     const privateNotice = header ? privateDelegationReportHeader(header.sessionId, header.outcome) : '[Team update] Private delegation.'
     const content = alreadyPrivate || currentReport !== report ? privateNotice : `[Team update] ${infoLine}`
     this.writeDeferredTeamReports(session, [...this.readDeferredTeamReports(session), currentReport].slice(-SessionManager.MAX_DEFERRED_TEAM_REPORTS))
-    if (cappedChild) this.markCappedReportWait(session)
+    if (cappedWaitToken) this.markCappedReportWait(session, cappedWaitToken)
     const notice: Message = { id: generateMessageId(), role: 'info', content, timestamp: this.monotonic() }
     session.messages.push(notice)
     this.persistSession(session)
@@ -11592,11 +11612,12 @@ export class SessionManager implements ISessionManager {
     this.sendEvent({ type: 'info', sessionId: session.id, message: notice.content, level: 'info', timestamp: notice.timestamp }, session.workspace.id)
   }
 
-  private markCappedReportWait(session: ManagedSession): void {
+  private markCappedReportWait(session: ManagedSession, token?: string): void {
     if (session.delegation?.status !== 'running' || this.reportDeferral(session)) return
-    if (session.delegation.childReportWait !== 'children' || session.isProcessing || session.messageQueue.length) return
+    if (!token || session.delegation.childReportWaitToken !== token || session.delegation.childReportWait !== 'children' || session.isProcessing || session.messageQueue.length) return
     session.delegation = { ...session.delegation, childReportWait: 'manual' }
     this.persistSession(session)
+    this.sendEvent({ type: 'session_metadata_changed', sessionId: session.id, changes: { delegation: session.delegation } }, session.workspace.id)
   }
 
   /** Protect a held report if its source moved into Private after the report was written. */
@@ -12075,21 +12096,22 @@ export class SessionManager implements ISessionManager {
    * reported). A hidden system turn (a background agent's completion) doesn't revive a delegation
    * that was stopped or failed: only a message someone sent does (#23).
    */
-  private markDelegationTurnStarted(managed: ManagedSession): void {
+  private markDelegationTurnStarted(managed: ManagedSession, preserveReportWait = false): void {
     if (!managed.delegation) return
     const status = managed.delegation.status
     if ((status === 'stopped' || status === 'failed') && managed.turnFromUser === false) return
     const wasRunning = status === 'running'
+    const wasManual = managed.delegation.childReportWait === 'manual'
     managed.delegation = {
       ...managed.delegation,
       status: 'running',
       updatedAt: Date.now(),
       backgroundWorkPending: undefined,
-      childReportWait: undefined,
-      ...(wasRunning ? {} : { summary: undefined, handedOverTo: undefined, deferReport: undefined }),
+      ...(preserveReportWait ? {} : { childReportWait: undefined, childReportWaitToken: undefined }),
+      ...(wasRunning ? {} : { summary: undefined, handedOverTo: undefined, deferReport: undefined, parentReportWaitToken: undefined }),
     }
     this.persistSession(managed)
-    if (!wasRunning) {
+    if (!wasRunning || (wasManual && !preserveReportWait)) {
       this.sendEvent({ type: 'session_metadata_changed', sessionId: managed.id, changes: { delegation: managed.delegation } }, managed.workspace.id)
     }
   }
