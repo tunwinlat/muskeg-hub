@@ -178,6 +178,7 @@ struct PreparedScope::State {
   std::wstring moniker;
   std::wstring workspace;
   std::wstring providerProfile;
+  std::wstring callerLocalAppData;
   PSID sid = nullptr;
   PSID userSid = nullptr;
   bool profileLive = false;
@@ -192,6 +193,7 @@ PreparedScope::PreparedScope(std::unique_ptr<State> state) : state_(std::move(st
 PreparedScope::~PreparedScope() = default;
 const std::wstring& PreparedScope::workspace() const { return state_->workspace; }
 const std::wstring& PreparedScope::providerProfile() const { return state_->providerProfile; }
+const std::wstring& PreparedScope::callerLocalAppData() const { return state_->callerLocalAppData; }
 PSID PreparedScope::packageSid() const { return state_->sid; }
 PSID PreparedScope::userSid() const { return state_->userSid; }
 
@@ -230,6 +232,8 @@ std::unique_ptr<PreparedScope> AdmitPreparedScope(const std::wstring& id) {
     FixtureDiagnostic("known folder path policy", 0);
     return {};
   }
+
+  state.callerLocalAppData = localAppData;
 
   // One reservation, created atomically with its private ACL. An occupied
   // name stays refused after both clean termination and abrupt death.

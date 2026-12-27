@@ -11,6 +11,7 @@ class PreparedScope {
   ~PreparedScope();
   const std::wstring& workspace() const;
   const std::wstring& providerProfile() const;
+  const std::wstring& callerLocalAppData() const;
   PSID packageSid() const;
   PSID userSid() const;
 
