@@ -38,3 +38,51 @@ the process-tree guarantee does not prove profile or registry cleanup.
 The implementation is synthetic only and is not evidence of containment until tested on Windows.
 Installed Windows tests must cover denial and failure paths, cancellation, EOF, and
 abrupt broker death before this contract can be considered verified.
+
+## Dedicated launch scope candidate
+
+`scope-admission.h` exposes `AdmitPreparedScope` for the trusted launcher.
+Link Advapi32, Secur32, Userenv, Shell32, Ole32 and Uuid. The launcher provides
+a fresh 128-bit random scope ID encoded as 32 lowercase hex characters. It
+retains the scope through process drain, then calls `deleteProfileAfterDrain()`
+and reports a cleanup failure. The object holds directory handles and owns
+the package SID memory. It cannot infer process liveness and never deletes an
+AppContainer profile from its destructor.
+
+The broker accepts a non-elevated, unrestricted local interactive primary
+token in a nonzero Windows session. The authentication session SID must match
+the token user. With thread impersonation refused, the current user's known
+folder API resolves LocalAppData independently of inherited environment.
+The supported path is short, drive-qualified, fixed NTFS. Each ancestor is
+opened with reparse traversal disabled at the final component and checked
+against the normalized handle path before opening its child. Pins refuse
+ordinary write and delete sharing. Attribute-only updates fall outside the
+sharing check. A same-user unrestricted process, administrative volume changes
+and kernel access remain outside this boundary.
+
+Admission atomically creates a private reservation in LocalAppData. It refuses
+occupied names and creates fresh, empty workspace and provider-profile children
+with protected ACLs and a low integrity label. No existing workspace tree or
+credential path is staged or granted. Directory hardlinks are unavailable
+under the supported NTFS layout and no preexisting files are admitted. The
+package SID has root list/traverse/create rights and inherited file
+modification rights. Root metadata and ACL modification rights are withheld.
+The Windows profile is separately created for the same single-use package SID.
+The launcher must request LPAC with zero capability SIDs, verify the child token,
+and supply a sanitized environment using only the admitted directories and
+explicit system dependencies. Scope admission alone does not qualify network,
+browser, registry, IPC, launcher image, or vendor behavior.
+
+The reservation survives normal termination and abrupt death. Profile cleanup
+after abrupt termination, storage bounds and safe quarantine removal require
+separate recovery work. Treat all provider-created content as untrusted. A
+future staging/export flow must reverify handles, reject linked and reparsed
+entries, and enforce file and byte bounds before reading or copying. Do not
+mount or copy a live workspace or use any shared profile in this milestone.
+
+Microsoft sources for the supported APIs are
+[Launch an AppContainer](https://learn.microsoft.com/windows/win32/secauthz/implementing-an-appcontainer),
+[CreateAppContainerProfile](https://learn.microsoft.com/windows/win32/api/userenv/nf-userenv-createappcontainerprofile),
+[SHGetKnownFolderPath](https://learn.microsoft.com/windows/win32/api/shlobj_core/nf-shlobj_core-shgetknownfolderpath),
+[CreateFileW](https://learn.microsoft.com/windows/win32/api/fileapi/nf-fileapi-createfilew),
+and [file access rights](https://learn.microsoft.com/windows/win32/fileio/file-access-rights-constants).
