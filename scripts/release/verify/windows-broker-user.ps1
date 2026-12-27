@@ -115,6 +115,34 @@ try {
     if (-not $child.WaitForExit(120000)) { throw 'The installed broker driver timed out.' }
     Get-Content (Join-Path $EvidenceDir 'broker.out.log') | Write-Host
     if ($child.ExitCode -ne 0) { throw "Installed broker checks failed (exit $($child.ExitCode))." }
+
+    $taskName = "MuskegBrokerQA-$caseId"
+    $principal = New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\$userName" -LogonType S4U -RunLevel Limited
+    $taskAction = New-ScheduledTaskAction -Execute $launch.FilePath -WorkingDirectory $scratch.FullName `
+        -Argument ($launch.ArgumentList + ' -SessionZeroOnly')
+    $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 1)
+    Register-ScheduledTask -TaskName $taskName -Action $taskAction -Principal $principal -Settings $settings | Out-Null
+    try {
+        $before = (Get-ScheduledTaskInfo -TaskName $taskName).LastRunTime
+        Start-ScheduledTask -TaskName $taskName
+        $deadline = [DateTime]::UtcNow.AddSeconds(45)
+        do {
+            Start-Sleep -Milliseconds 250
+            $task = Get-ScheduledTask -TaskName $taskName
+            $info = Get-ScheduledTaskInfo -TaskName $taskName
+        } until (($info.LastRunTime -gt $before -and $task.State -eq 'Ready') -or [DateTime]::UtcNow -ge $deadline)
+        if ($info.LastRunTime -le $before -or $task.State -ne 'Ready' -or $info.LastTaskResult -ne 0) {
+            throw "Session-zero broker refusal check did not pass (task result $($info.LastTaskResult), state $($task.State))."
+        }
+        'PASS standard caller in session zero refused before broker emitted READY' |
+            Set-Content (Join-Path $EvidenceDir 'broker-session-zero.log')
+    } finally {
+        if ((Get-ScheduledTask -TaskName $taskName).State -eq 'Running') {
+            Stop-ScheduledTask -TaskName $taskName
+        }
+        Unregister-ScheduledTask -TaskName $taskName -Confirm:$false
+    }
+
     $after = (Get-FileHash -LiteralPath $Broker).Hash
     if ($after -ne $proof.unpackedBrokerSha256) { throw "Broker bytes changed during installed QA." }
     $after | Set-Content (Join-Path $EvidenceDir "verified-broker-sha256.log")

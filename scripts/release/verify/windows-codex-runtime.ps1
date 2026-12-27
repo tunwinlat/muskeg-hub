@@ -5,7 +5,10 @@ param(
     [Parameter(Mandatory)][string]$EvidenceDir,
     [ValidateSet('ready', 'unavailable')][string]$Expected = 'ready',
     [switch]$VerifyBroker,
-    [switch]$BrokerOnly
+    [switch]$BrokerOnly,
+    [ValidateSet('ordinary', 'synthetic')][string]$NativeSettings,
+    [string]$ExpectedInstallerHash,
+    [string]$ExpectedBrokerHash
 )
 
 $ErrorActionPreference = 'Stop'
@@ -19,6 +22,10 @@ if ((Get-Process -Name 'Muskeg Hub' -ErrorAction SilentlyContinue) -or
 }
 
 $Installer = (Resolve-Path -LiteralPath $Installer).Path
+$installerHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $Installer).Hash
+if ($NativeSettings -and (!$ExpectedInstallerHash -or $installerHash -ne $ExpectedInstallerHash)) {
+    throw 'Installer digest does not match the build receipt.'
+}
 $EvidenceDir = (New-Item -ItemType Directory -Force -Path $EvidenceDir).FullName
 # Program Files protects the disposable install root from replacement by the
 # standard user. The broker test grants read/execute on the specific fixture path.
@@ -40,6 +47,23 @@ if (-not $setup.WaitForExit(300000)) {
 }
 if ($setup.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $exe -PathType Leaf)) {
     throw "NSIS did not install the executable to the requested path (exit $($setup.ExitCode))."
+}
+$broker = Join-Path $installDir 'resources\native-agent\muskeg-native-broker.exe'
+if ($NativeSettings) {
+    $installedBrokerHash = if (Test-Path -LiteralPath $broker -PathType Leaf) {
+        (Get-FileHash -Algorithm SHA256 -LiteralPath $broker).Hash
+    } else { $null }
+    if ($NativeSettings -eq 'synthetic' -and (!$ExpectedBrokerHash -or $installedBrokerHash -ne $ExpectedBrokerHash)) {
+        throw 'Installed broker digest does not match the build receipt.'
+    }
+    if ($NativeSettings -eq 'ordinary' -and $installedBrokerHash) {
+        throw 'Ordinary installer contains the synthetic broker.'
+    }
+    @{
+        installerSha256 = $installerHash
+        installedBrokerSha256 = $installedBrokerHash
+        flavor = $NativeSettings
+    } | ConvertTo-Json | Set-Content (Join-Path $EvidenceDir 'installed-settings-package.json')
 }
 Write-Host "NSIS installed $exe"
 Write-Host "Installed product version: $((Get-Item -LiteralPath $exe).VersionInfo.ProductVersion)"
@@ -68,6 +92,30 @@ $env:ELECTRON_ENABLE_LOGGING = '1'
 $env:ELECTRON_LOG_FILE = Join-Path $EvidenceDir 'chromium.log'
 $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
 New-Item -ItemType Directory -Force -Path $env:HOME, $env:TEMP, $profile | Out-Null
+if ($NativeSettings) {
+    $env:CRAFT_RPC_HOST = '127.0.0.1'
+    $env:CRAFT_RPC_PORT = '9338'
+    $fixtureToken = [guid]::NewGuid().ToString('N')
+    $workspace = @{
+        id = 'settings-fixture'
+        slug = 'settings-fixture'
+        name = 'Settings Fixture'
+        rootPath = Join-Path $env:CRAFT_CONFIG_DIR 'workspaces\settings-fixture'
+        createdAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    }
+    New-Item -ItemType Directory -Force -Path $workspace.rootPath | Out-Null
+    $workspace | ConvertTo-Json | Set-Content (Join-Path $workspace.rootPath 'config.json')
+    @{
+        workspaces = @($workspace)
+        activeWorkspaceId = $workspace.id
+        llmConnections = @()
+        serverConfig = @{ enabled = $true; port = 9338; token = $fixtureToken }
+    } | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $env:CRAFT_CONFIG_DIR 'config.json')
+    foreach ($candidatePort in @($port, 9338)) {
+        $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $candidatePort)
+        try { $listener.Start() } finally { $listener.Stop() }
+    }
+}
 
 $app = Start-Process -FilePath $exe -WorkingDirectory $installDir -PassThru `
     -ArgumentList "--remote-debugging-port=$port --user-data-dir=`"$profile`" --enable-logging=file" `
@@ -97,8 +145,14 @@ try {
         }
         throw 'Installed app did not become ready.'
     }
-    & $node $cdpJs $port codex-runtime $Expected | Tee-Object -FilePath (Join-Path $EvidenceDir 'codex-runtime.log')
-    if ($LASTEXITCODE -ne 0) { throw 'Installed Native Codex account check failed.' }
+    if ($NativeSettings) {
+        & $node $cdpJs $port native-settings $NativeSettings (Join-Path $env:CRAFT_CONFIG_DIR 'config.json') |
+            Tee-Object -FilePath (Join-Path $EvidenceDir 'installed-settings.log')
+        if ($LASTEXITCODE -ne 0) { throw 'Installed native provider Settings check failed.' }
+    } else {
+        & $node $cdpJs $port codex-runtime $Expected | Tee-Object -FilePath (Join-Path $EvidenceDir 'codex-runtime.log')
+        if ($LASTEXITCODE -ne 0) { throw 'Installed Native Codex account check failed.' }
+    }
 } finally {
     if (-not $app.HasExited) {
         $app.Kill($true)

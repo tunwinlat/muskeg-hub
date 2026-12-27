@@ -10,6 +10,7 @@
 //   wait-ready <seconds>              wait until the main window exposes window.electronAPI
 //   version                           print the running app version
 //   codex-runtime <ready|unavailable> validate the installed runtime with a signed-out profile
+//   native-settings <ordinary|synthetic> <config.json> verify Windows native provider Settings
 //   update-info                       print getUpdateInfo() as JSON
 //   wait-update-ready <ver> <seconds> wait until the update to <ver> is downloaded (state "ready")
 //   install-update                    "Restart to update" (installUpdate -> quitAndInstall)
@@ -37,7 +38,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 // Hard ceiling per invocation: a socket to an app that is quitting can stay half-open, and the caller
 // must never hang on this helper. Long waits (wait-ready, wait-update-ready) get their own budget.
-const budgetSec = Math.max(60, ['wait-ready', 'wait-update-ready'].includes(cmd) ? (Number(args.at(-1)) || 120) + 60 : 0, cmd === 'whats-new' ? 120 : 0)
+const budgetSec = Math.max(60, ['wait-ready', 'wait-update-ready'].includes(cmd) ? (Number(args.at(-1)) || 120) + 60 : 0, cmd === 'whats-new' ? 120 : 0, cmd === 'native-settings' ? 300 : 0)
 setTimeout(() => {
   console.error(`error: cdp.mjs ${cmd} exceeded ${budgetSec}s; giving up`)
   process.exit(2)
@@ -261,6 +262,11 @@ async function main() {
   const c = await waitReady(30)
   try {
     switch (cmd) {
+      case 'native-settings': {
+        const { verifyNativeSettings } = await import('./windows-native-settings.mjs')
+        await verifyNativeSettings(c, args[0], args[1])
+        break
+      }
       case 'version':
         console.log(await c.eval(api(`return (await a.getUpdateInfo()).currentVersion`)))
         break

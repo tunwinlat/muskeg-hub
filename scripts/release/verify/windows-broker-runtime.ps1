@@ -1,15 +1,38 @@
 param(
     [Parameter(Mandatory)][string]$Broker,
-    [Parameter(Mandatory)][string]$ExpectedUserSid
+    [Parameter(Mandatory)][string]$ExpectedUserSid,
+    [switch]$SessionZeroOnly
 )
 
 $ErrorActionPreference = 'Stop'
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $principal = [Security.Principal.WindowsPrincipal]::new($identity)
-if ((Get-Process -Id $PID).SessionId -eq 0) { throw "Broker QA requires an interactive Windows session." }
 if ($identity.User.Value -ne $ExpectedUserSid -or $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw 'Broker QA must run as the disposable standard Windows user.'
 }
+$sessionId = (Get-Process -Id $PID).SessionId
+if ($SessionZeroOnly) {
+    if ($sessionId -ne 0) { throw 'The scheduled refusal check must run in session zero.' }
+    $start = [Diagnostics.ProcessStartInfo]::new($Broker)
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardInput = $true
+    $start.RedirectStandardOutput = $true
+    $process = [Diagnostics.Process]::Start($start)
+    try {
+        if (-not $process.WaitForExit(5000) -or $process.ExitCode -ne 10 -or $process.StandardOutput.ReadToEnd()) {
+            throw 'The broker did not refuse the session-zero standard-user caller.'
+        }
+    } finally {
+        if (-not $process.HasExited) {
+            $process.Kill()
+            $null = $process.WaitForExit(5000)
+        }
+        $process.Dispose()
+    }
+    exit 0
+}
+if ($sessionId -eq 0) { throw 'Broker QA requires an interactive Windows session.' }
 # Start-Process with credentials can preserve the caller's environment,
 # including its known-folder paths. Use the loaded profile for this token SID.
 $profileKey = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$ExpectedUserSid"
@@ -159,7 +182,7 @@ function Read-ControlLine([Diagnostics.Process]$Process) {
     $Process.StandardOutput.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(15)).GetAwaiter().GetResult()
 }
 
-foreach ($case in @('cancel', 'kill', 'eof', 'malformed', 'partial-timeout')) {
+foreach ($case in @('cancel', 'kill', 'eof', 'malformed', 'oversized', 'partial-timeout')) {
     $start = [Diagnostics.ProcessStartInfo]::new($Broker)
     $start.WorkingDirectory = Split-Path -Parent $Broker
     $start.UseShellExecute = $false
@@ -196,6 +219,13 @@ foreach ($case in @('cancel', 'kill', 'eof', 'malformed', 'partial-timeout')) {
             kill { $process.Kill() }
             eof { $process.StandardInput.Close() }
             malformed { $process.StandardInput.WriteLine('INVALID') }
+            oversized {
+                # Flush exactly one byte beyond the read limit without a delimiter.
+                # An accepted command or a parser waiting for LF both fail this check.
+                $process.StandardInput.Write('CANCEL01234567890')
+                $process.StandardInput.Flush()
+                if (-not $process.WaitForExit(5000)) { throw 'Oversized control frame was not refused promptly.' }
+            }
             partial-timeout {
                 # Leave stdin open after an incomplete valid prefix. The
                 # control deadline, rather than EOF, must close the tree.
@@ -212,7 +242,7 @@ foreach ($case in @('cancel', 'kill', 'eof', 'malformed', 'partial-timeout')) {
         if (-not $process.WaitForExit(5000)) { throw "Broker remained running after $case." }
         if ($null -ne (Read-ControlLine $process)) { throw "Broker emitted unexpected control output after $case." }
         if ($case -eq 'cancel' -and $process.ExitCode -ne 0) { throw 'Cancellation exited with an error.' }
-        if ($case -in @('malformed', 'partial-timeout') -and $process.ExitCode -eq 0) {
+        if ($case -in @('malformed', 'oversized', 'partial-timeout') -and $process.ExitCode -eq 0) {
             throw "Invalid command was accepted in $case."
         }
         Write-Output "PASS $case held leader and descendant handles signaled"
