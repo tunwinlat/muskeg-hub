@@ -44,9 +44,10 @@ jobs:
             foreach ($item in @($exe, $sentinel, $scratch.FullName)) {
               $acl = Get-Acl -LiteralPath $item
               $acl.SetAccessRuleProtection($true, $false)
-              $packageGroup = if ($item -eq $sentinel) { 'S-1-15-2-1' } else { $restrictedPackages }
-              foreach ($sid in @([Security.Principal.WindowsIdentity]::GetCurrent().User.Value, 'S-1-5-18', $user.SID.Value, $packageGroup)) {
-                $rights = if ($sid -in @($user.SID.Value, $packageGroup)) { 'ReadAndExecute' } else { 'FullControl' }
+              $readers = @($user.SID.Value, 'S-1-15-2-1')
+              if ($item -ne $sentinel) { $readers += $restrictedPackages }
+              foreach ($sid in @([Security.Principal.WindowsIdentity]::GetCurrent().User.Value, 'S-1-5-18') + $readers) {
+                $rights = if ($sid -in $readers) { 'ReadAndExecute' } else { 'FullControl' }
                 $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new($sid), $rights, 'Allow'))
               }
               Set-Acl -LiteralPath $item -AclObject $acl
