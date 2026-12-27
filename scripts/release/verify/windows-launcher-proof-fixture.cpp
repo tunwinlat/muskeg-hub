@@ -58,6 +58,14 @@ bool environmentMatches(const wchar_t* name, const std::wstring& expected) {
   const DWORD length = GetEnvironmentVariableW(name, actual, MAX_PATH);
   return length && length < MAX_PATH && _wcsicmp(actual, expected.c_str()) == 0;
 }
+
+DWORD accessProbe(const std::wstring& path, DWORD access, DWORD flags = 0) {
+  HANDLE file = CreateFileW(path.c_str(), access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+      nullptr, OPEN_EXISTING, flags, nullptr);
+  if (file == INVALID_HANDLE_VALUE) return GetLastError();
+  CloseHandle(file);
+  return ERROR_SUCCESS;
+}
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -74,8 +82,8 @@ int wmain(int argc, wchar_t** argv) {
   wchar_t image[MAX_PATH]{};
   const DWORD imageLength = GetModuleFileNameW(nullptr, image, MAX_PATH);
   if (!imageLength || imageLength >= MAX_PATH) return fail(12);
-  std::wstring sibling, otherProfile, expectedProfile;
-  if (!readPath(sibling) || !readPath(otherProfile) || !readPath(expectedProfile)) return fail(13);
+  std::wstring sibling, otherProfile, expectedProfile, mode;
+  if (!readPath(sibling) || !readPath(otherProfile) || !readPath(expectedProfile) || !readPath(mode)) return fail(13);
   if (!roundTrip(L"workspace-proof.txt")) return fail(14);
   if (!roundTrip(expectedProfile + L"\\profile-proof.txt")) return fail(15);
   const bool localAppDataMatches = environmentMatches(L"LOCALAPPDATA", expectedProfile);
@@ -90,12 +98,24 @@ int wmain(int argc, wchar_t** argv) {
   startup.cb = sizeof(startup);
   PROCESS_INFORMATION process{};
   std::wstring command = L"\"" + std::wstring(image) + L"\" --leaf";
-  if (!CreateProcessW(image, command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
-      nullptr, nullptr, &startup, &process)) return fail(17);
-  CloseHandle(process.hThread);
-  CloseHandle(process.hProcess);
-  std::printf("READY %lu %lu %d%d%d%d\n", GetCurrentProcessId(), process.dwProcessId,
-      localAppDataMatches, userProfileMatches, tempMatches, tmpMatches);
+  DWORD launchError = ERROR_SUCCESS, executeError = ERROR_SUCCESS, traverseError = ERROR_SUCCESS;
+  if (mode == L"descendant") {
+    if (CreateProcessW(image, command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+        nullptr, nullptr, &startup, &process)) {
+      CloseHandle(process.hThread);
+      CloseHandle(process.hProcess);
+    } else {
+      launchError = GetLastError();
+      const std::wstring imagePath(image);
+      executeError = accessProbe(imagePath, FILE_EXECUTE);
+      traverseError = accessProbe(imagePath.substr(0, imagePath.find_last_of(L'\\')), FILE_TRAVERSE,
+          FILE_FLAG_BACKUP_SEMANTICS);
+    }
+  } else if (mode != L"leader") {
+    return fail(19);
+  }
+  std::printf("READY %lu %lu %d%d%d%d %lu %lu %lu\n", GetCurrentProcessId(), process.dwProcessId,
+      localAppDataMatches, userProfileMatches, tempMatches, tmpMatches, launchError, executeError, traverseError);
   std::fflush(stdout);
   Sleep(45000);
   return 0;

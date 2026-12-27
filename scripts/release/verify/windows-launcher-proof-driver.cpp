@@ -117,7 +117,7 @@ int wmain(int argc, wchar_t** argv) {
     std::puts("PASS writable copy refused mutation and replacement while admitted, then released");
     return 0;
   }
-  if (!mode.empty() && mode != L"--expect-refusal") return 13;
+  if (!mode.empty() && mode != L"--expect-refusal" && mode != L"--leader-only") return 13;
 
   auto image = AdmitImage(Vendor::Antigravity, fixture);
   if (!image) return 20;
@@ -149,6 +149,7 @@ int wmain(int argc, wchar_t** argv) {
   }
   const bool delivered = sendPath(process->input(), sibling) && sendPath(process->input(), otherProfile) &&
       sendPath(process->input(), expectedProfile) &&
+      sendPath(process->input(), mode == L"--leader-only" ? L"leader" : L"descendant") &&
       relayFixtureReadiness(*process);
   if (!delivered) {
     DWORD available = 0;

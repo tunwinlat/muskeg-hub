@@ -75,13 +75,15 @@ if ($ExpectRefusal) {
 }
 
 $profileEnvironmentMismatch = $false
-foreach ($mode in @('cancel', 'eof', 'abrupt')) {
+$descendantRefused = $false
+foreach ($mode in @('cancel', 'eof', 'abrupt', 'descendant')) {
     $started = [Diagnostics.ProcessStartInfo]::new($exe)
     $started.UseShellExecute = $false
     $started.CreateNoWindow = $true
     $started.RedirectStandardInput = $true
     $started.RedirectStandardOutput = $true
     $started.RedirectStandardError = $true
+    if ($mode -ne 'descendant') { $started.ArgumentList.Add('--leader-only') }
     $process = [Diagnostics.Process]::Start($started)
     $leader = $null
     $leaf = $null
@@ -93,12 +95,16 @@ foreach ($mode in @('cancel', 'eof', 'abrupt')) {
             throw "The launcher did not enter the fixture ($mode)."
         }
         $ready = $process.StandardOutput.ReadLineAsync()
-        if (!$ready.Wait(15000) -or $ready.Result -cnotmatch '^READY ([1-9][0-9]*) ([1-9][0-9]*) ([01])([01])([01])([01])$') {
+        if (!$ready.Wait(15000) -or $ready.Result -cnotmatch '^READY ([1-9][0-9]*) ([0-9]+) ([01])([01])([01])([01]) ([0-9]+) ([0-9]+) ([0-9]+)$') {
             if ($process.HasExited) { throw "Missing fixture proof ($mode), driver exit $($process.ExitCode): $($stderr.Result)" }
             throw "Timed out waiting for fixture proof ($mode)."
         }
         $leader = [ProofHandles]::Hold([uint32]$Matches[1], $fixture)
-        $leaf = [ProofHandles]::Hold([uint32]$Matches[2], $fixture)
+        if ($Matches[2] -ne '0') { $leaf = [ProofHandles]::Hold([uint32]$Matches[2], $fixture) }
+        if ($mode -eq 'descendant' -and !$leaf) {
+            $descendantRefused = $true
+            Write-Output "Descendant refused: CreateProcessW=$($Matches[7]) FILE_EXECUTE=$($Matches[8]) FILE_TRAVERSE=$($Matches[9])"
+        }
         Write-Output "Profile environment matches ($mode): LOCALAPPDATA=$($Matches[3]) USERPROFILE=$($Matches[4]) TEMP=$($Matches[5]) TMP=$($Matches[6])"
         if (($Matches[3] + $Matches[4] + $Matches[5] + $Matches[6]) -ne '1111') {
             $profileEnvironmentMismatch = $true
@@ -118,10 +124,11 @@ foreach ($mode in @('cancel', 'eof', 'abrupt')) {
             }
         }
         if ([ProofHandles]::WaitForSingleObject($leader, 10000) -ne 0 -or
-            [ProofHandles]::WaitForSingleObject($leaf, 10000) -ne 0) {
-            throw "Both retained fixture processes must signal after $mode."
+            ($leaf -and [ProofHandles]::WaitForSingleObject($leaf, 10000) -ne 0)) {
+            throw "All held fixture processes must signal after $mode."
         }
-        Write-Output "PASS $mode with scoped workspace/profile read-write, protected sibling and other-profile denial, and both verified process handles signaled"
+        $held = if ($leaf) { 'leader and descendant signaled' } else { 'leader signaled' }
+        Write-Output "PASS $mode with scoped workspace/profile read-write, protected sibling and other-profile denial, and $held"
     } finally {
         if (!$process.HasExited) { $process.Kill(); $null = $process.WaitForExit(5000) }
         if ($leader) { $leader.Dispose() }
@@ -131,3 +138,4 @@ foreach ($mode in @('cancel', 'eof', 'abrupt')) {
 }
 if ($imageProofExit -ne 0) { throw 'Image admission proof failed.' }
 if ($profileEnvironmentMismatch) { throw 'The admitted profile is writable, but some profile environment variables did not point to it.' }
+if ($descendantRefused) { throw 'The fixture could not create a descendant.' }
