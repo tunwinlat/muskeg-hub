@@ -60,7 +60,7 @@ jobs:
           git merge-base --is-ancestor "$BASE" HEAD
           fixture=packages/shared/src/agent/backend/codex/credential-sandbox.test.ts
           test "$(git diff --name-only "$BASE" HEAD)" = "$(printf '%s\n' .github/workflows/release.yml "$fixture")"
-          test "$(git hash-object "$fixture")" = "add8a202f4644e27418ba47a68f45ad0a0a12cc8"
+          test "$(git hash-object "$fixture")" = "87a4ce55dec074caf5747cebd198b3ab3409e725"
           endpoint="repos/$GITHUB_REPOSITORY/actions"
           gh api "$endpoint/runs/$SOURCE_RUN" | jq -e --arg sha "$BASE" '
             .head_sha == $sha and .event == "workflow_dispatch" and .status == "completed"
@@ -115,9 +115,13 @@ jobs:
           bun_path=$(command -v bun)
           binary=$(cat "$RUNNER_TEMP/codex-path")
           env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$scratch/home" TMPDIR="$scratch/tmp" \
-            LANG=en_US.UTF-8 MUSKEG_TEST_INSTALLED_CODEX=1 CRAFT_CODEX_BINARY="$binary" \
+            LANG=en_US.UTF-8 CRAFT_TEST_INSTALLED_CODEX=1 CRAFT_CODEX_BINARY="$binary" \
             "$bun_path" test packages/shared/src/agent/backend/codex/credential-sandbox.test.ts \
             2>&1 | tee "$RUNNER_TEMP/receipts/sandbox.log"
+          grep -F "(pass) installed macOS Codex probe prerequisites" "$RUNNER_TEMP/receipts/sandbox.log"
+          for mode in safe ask guarded; do
+            grep -E "^\(pass\).*> $mode \(" "$RUNNER_TEMP/receipts/sandbox.log"
+          done
       - name: Upload probe receipts
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

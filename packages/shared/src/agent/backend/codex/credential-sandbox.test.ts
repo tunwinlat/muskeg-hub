@@ -43,7 +43,7 @@ import { NATIVE_CODEX_SESSION_DISABLED_FEATURES } from './session-runtime.ts';
 
 const SECRET = 'dummy-refresh-token-for-tests';
 const WINDOWS = process.platform === 'win32';
-const macInstalledProbe = process.platform === 'darwin' && process.env.MUSKEG_TEST_INSTALLED_CODEX === '1';
+const macInstalledProbe = process.platform === 'darwin' && process.env.CRAFT_TEST_INSTALLED_CODEX === '1';
 const runtime = macInstalledProbe
   ? (process.env.CRAFT_CODEX_BINARY ? resolveCodexRuntime({ CRAFT_CODEX_BINARY: process.env.CRAFT_CODEX_BINARY }) : undefined)
   : process.platform === 'linux' || WINDOWS ? resolveCodexRuntime({}) : undefined;
