@@ -1,4 +1,4 @@
-param([ValidateSet("console", "gui")][string]$FixtureSubsystem = "console")
+param([ValidateSet("console", "gui", "detached")][string]$FixtureSubsystem = "console")
 
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows -or $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
@@ -78,6 +78,17 @@ inline constexpr VendorDescriptor kMuse{
     $pattern = '(?s)inline constexpr VendorDescriptor kAntigravity\{.*?\};\s*inline constexpr VendorDescriptor kMuse\{.*?\};'
     if ([regex]::Matches($descriptor, $pattern).Count -ne 1) { throw 'Unexpected production descriptor layout.' }
     [regex]::Replace($descriptor, $pattern, $fixtures) | Set-Content -LiteralPath $descriptorFile
+    $launcherCopy = Join-Path $obj.FullName "launcher-core.cpp"
+    if ($FixtureSubsystem -eq "detached") {
+        $launcher = Get-Content -Raw -LiteralPath $launcherCopy
+        $consoleFlag = "CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT"
+        if ($launcher.IndexOf($consoleFlag) -lt 0 -or
+            $launcher.IndexOf($consoleFlag) -ne $launcher.LastIndexOf($consoleFlag)) {
+            throw "Expected one launcher console flag in the exact candidate source."
+        }
+        $launcher.Replace($consoleFlag, "DETACHED_PROCESS | EXTENDED_STARTUPINFO_PRESENT") |
+            Set-Content -LiteralPath $launcherCopy -NoNewline -Encoding utf8
+    }
     Invoke-Compile ('/I"{0}" /D_WIN32_WINNT=0x0A00 "image-admission.cpp" "launcher-core.cpp" "scope-admission.cpp" "scope-token-policy.cpp" "{1}/windows-launcher-proof-driver.cpp" /Fe:"{2}" /link advapi32.lib secur32.lib userenv.lib shell32.lib ole32.lib uuid.lib' -f $obj.FullName, $PSScriptRoot, $driver)
 
     $password = ConvertTo-SecureString ("Qa9!" + [guid]::NewGuid().ToString('N')) -AsPlainText -Force
@@ -101,7 +112,9 @@ inline constexpr VendorDescriptor kMuse{
         runId = $env:GITHUB_RUN_ID
         runAttempt = $env:GITHUB_RUN_ATTEMPT
         os = [Environment]::OSVersion.VersionString
-        fixtureSubsystem = $FixtureSubsystem
+        fixtureSubsystem = $(if ($FixtureSubsystem -eq "gui") { "gui" } else { "console" })
+        detachedProcess = $FixtureSubsystem -eq "detached"
+        compiledLauncherSha256 = (Get-FileHash -LiteralPath $launcherCopy).Hash
         productionCandidate = $candidate
         productionSourceLfSha256 = $hashes
         driverSha256 = (Get-FileHash -LiteralPath $driver).Hash

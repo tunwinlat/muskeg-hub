@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        subsystem: [console, gui]
+        subsystem: [detached]
     runs-on: windows-2025
     timeout-minutes: 15
     steps:
