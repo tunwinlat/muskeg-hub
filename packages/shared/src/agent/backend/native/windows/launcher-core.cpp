@@ -1,0 +1,148 @@
+#define WIN32_LEAN_AND_MEAN
+#define _WIN32_WINNT 0x0A00
+#include "launcher-core.h"
+#include "scope-admission.h"
+#include <algorithm>
+#include <string>
+#include <vector>
+
+namespace muskeg::windows {
+namespace {
+struct Handle {
+  HANDLE value = nullptr;
+  ~Handle() { if (value && value != INVALID_HANDLE_VALUE) CloseHandle(value); }
+  Handle() = default;
+  Handle(const Handle&) = delete;
+  Handle& operator=(const Handle&) = delete;
+};
+struct Attributes {
+  std::vector<BYTE> storage;
+  LPPROC_THREAD_ATTRIBUTE_LIST value = nullptr;
+  ~Attributes() { if (value) DeleteProcThreadAttributeList(value); }
+  bool init() {
+    SIZE_T size = 0;
+    InitializeProcThreadAttributeList(nullptr, 3, 0, &size);
+    if (!size) return false;
+    storage.resize(size);
+    auto p = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
+    if (!InitializeProcThreadAttributeList(p, 3, 0, &size)) return false;
+    value = p; return true;
+  }
+};
+bool duplicatePipe(HANDLE source, Handle& target) {
+  return source && source != INVALID_HANDLE_VALUE && GetFileType(source) == FILE_TYPE_PIPE &&
+      DuplicateHandle(GetCurrentProcess(), source, GetCurrentProcess(), &target.value, 0, TRUE, DUPLICATE_SAME_ACCESS);
+}
+bool tokenMatches(HANDLE process, PSID expected) {
+  Handle token;
+  if (!expected || !IsValidSid(expected) || !OpenProcessToken(process, TOKEN_QUERY, &token.value)) return false;
+  DWORD size = 0;
+  GetTokenInformation(token.value, TokenAppContainerSid, nullptr, 0, &size);
+  if (!size) return false;
+  std::vector<BYTE> bytes(size);
+  if (!GetTokenInformation(token.value, TokenAppContainerSid, bytes.data(), size, &size)) return false;
+  auto sid = reinterpret_cast<TOKEN_APPCONTAINER_INFORMATION*>(bytes.data())->TokenAppContainer;
+  if (!sid || !EqualSid(sid, expected)) return false;
+  size = 0; GetTokenInformation(token.value, TokenCapabilities, nullptr, 0, &size);
+  if (!size) return false;
+  bytes.resize(size);
+  return GetTokenInformation(token.value, TokenCapabilities, bytes.data(), size, &size) &&
+      reinterpret_cast<TOKEN_GROUPS*>(bytes.data())->GroupCount == 0;
+}
+bool environment(const PreparedScope& scope, std::vector<wchar_t>& out) {
+  wchar_t windows[32768]; UINT n = GetWindowsDirectoryW(windows, 32768);
+  if (!n || n >= 32768 || scope.providerProfile().empty() || scope.workspace().empty()) return false;
+  // An explicit block prevents inheritance of host credentials or switches.
+  const std::wstring profile = scope.providerProfile();
+  const std::wstring entries[] = {L"LOCALAPPDATA=" + profile, L"SystemRoot=" + std::wstring(windows, n),
+      L"TEMP=" + profile, L"TMP=" + profile, L"USERPROFILE=" + profile};
+  for (const auto& entry : entries) { out.insert(out.end(), entry.begin(), entry.end()); out.push_back(0); }
+  out.push_back(0); return true;
+}
+bool jobEmpty(HANDLE job) {
+  JOBOBJECT_BASIC_ACCOUNTING_INFORMATION info{};
+  return QueryInformationJobObject(job, JobObjectBasicAccountingInformation, &info, sizeof(info), nullptr) && !info.ActiveProcesses;
+}
+}  // namespace
+
+struct LaunchedProcess::State {
+  std::unique_ptr<AdmittedImage> image;
+  std::unique_ptr<PreparedScope> scope;
+  Handle job;
+  Handle process;
+  Handle thread;
+  bool drained = false;
+  bool profileDeleted = false;
+};
+LaunchedProcess::LaunchedProcess(std::unique_ptr<State> state) : state_(std::move(state)) {}
+LaunchedProcess::~LaunchedProcess() { if (state_) cancelAndDrain(10000); }
+bool LaunchedProcess::running() const {
+  return state_ && state_->process.value && WaitForSingleObject(state_->process.value, 0) == WAIT_TIMEOUT;
+}
+bool LaunchedProcess::cancelAndDrain(DWORD timeoutMs) {
+  if (!state_) return false;
+  if (state_->profileDeleted) return true;
+  const ULONGLONG end = GetTickCount64() + timeoutMs;
+  if (state_->job.value && !state_->drained) {
+    if (!TerminateJobObject(state_->job.value, 1)) return false;
+    // The creation attribute should already place the process in the job.
+    // If that invariant failed, terminate the separately held process too.
+    BOOL member = FALSE;
+    if (state_->process.value && (!IsProcessInJob(state_->process.value, state_->job.value, &member) || !member)) {
+      if (WaitForSingleObject(state_->process.value, 0) == WAIT_TIMEOUT && !TerminateProcess(state_->process.value, 1)) return false;
+    }
+    for (;;) {
+      if (jobEmpty(state_->job.value) && (!state_->process.value || WaitForSingleObject(state_->process.value, 0) == WAIT_OBJECT_0)) {
+        state_->drained = true; break;
+      }
+      if (GetTickCount64() >= end) return false;
+      Sleep(static_cast<DWORD>(std::min<ULONGLONG>(10, end - GetTickCount64())));
+    }
+  } else if (!state_->job.value) state_->drained = true;
+  if (!state_->drained || !state_->scope || !state_->scope->deleteProfileAfterDrain()) return false;
+  state_->profileDeleted = true;
+  return true;
+}
+
+std::unique_ptr<LaunchedProcess> LaunchPrepared(std::unique_ptr<AdmittedImage> image,
+    std::unique_ptr<PreparedScope> scope, HANDLE input, HANDLE output, HANDLE error) {
+  if (!image || !scope) return nullptr;
+  auto state = std::make_unique<LaunchedProcess::State>();
+  state->image = std::move(image); state->scope = std::move(scope);
+  // The guard terminates any created process and attempts profile cleanup on
+  // every failure, including failed verification or thread resume.
+  auto result = std::unique_ptr<LaunchedProcess>(new LaunchedProcess(std::move(state)));
+  auto& s = *result->state_;
+  std::vector<wchar_t> env;
+  Handle in, out, err;
+  if (!environment(*s.scope, env) || !duplicatePipe(input, in) || !duplicatePipe(output, out) || !duplicatePipe(error, err)) return nullptr;
+  s.job.value = CreateJobObjectW(nullptr, nullptr);
+  JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+  limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+  if (!s.job.value || !SetInformationJobObject(s.job.value, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) return nullptr;
+  Attributes attrs;
+  if (!attrs.init()) return nullptr;
+  HANDLE jobs[] = {s.job.value}; HANDLE inherited[] = {in.value, out.value, err.value};
+  SECURITY_CAPABILITIES caps{}; caps.AppContainerSid = s.scope->packageSid();
+  if (!caps.AppContainerSid || !IsValidSid(caps.AppContainerSid) ||
+      !UpdateProcThreadAttribute(attrs.value, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, jobs, sizeof(jobs), nullptr, nullptr) ||
+      !UpdateProcThreadAttribute(attrs.value, 0, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &caps, sizeof(caps), nullptr, nullptr) ||
+      !UpdateProcThreadAttribute(attrs.value, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited, sizeof(inherited), nullptr, nullptr)) return nullptr;
+  STARTUPINFOEXW startup{}; startup.StartupInfo.cb = sizeof(startup);
+  startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+  startup.StartupInfo.hStdInput = in.value; startup.StartupInfo.hStdOutput = out.value; startup.StartupInfo.hStdError = err.value;
+  startup.lpAttributeList = attrs.value;
+  std::wstring command = L"\"" + s.image->path() + L"\"";
+  PROCESS_INFORMATION process{};
+  if (!CreateProcessW(s.image->path().c_str(), command.data(), nullptr, nullptr, TRUE,
+      CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
+      env.data(), s.scope->workspace().c_str(), &startup.StartupInfo, &process)) return nullptr;
+  s.process.value = process.hProcess; s.thread.value = process.hThread;
+  BOOL inJob = FALSE;
+  if (WaitForSingleObject(s.process.value, 0) != WAIT_TIMEOUT ||
+      !IsProcessInJob(s.process.value, s.job.value, &inJob) || !inJob ||
+      !tokenMatches(s.process.value, s.scope->packageSid()) || !s.image->matchesProcess(s.process.value) ||
+      ResumeThread(s.thread.value) != 1) return nullptr;
+  return result;
+}
+}  // namespace muskeg::windows
