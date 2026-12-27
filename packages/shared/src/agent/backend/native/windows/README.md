@@ -70,7 +70,14 @@ modification rights. Root metadata and ACL modification rights are withheld.
 The Windows profile is separately created for the same single-use package SID.
 The launcher must request LPAC with zero capability SIDs, verify the child token,
 and supply a sanitized environment using only the admitted directories and
-explicit system dependencies. Scope admission alone does not qualify network,
+explicit system dependencies. Windows process creation uses the admitted
+token's actual LocalAppData as the input LOCALAPPDATA for AppContainer
+redirection. The fixture separately passes absolute scope paths for the file
+checks. The hosted Windows build refused `GetTokenInformation` for
+`TokenIsLessPrivilegedAppContainer` with error 87. The fixture exercises
+effective access through a disposable file readable to the ordinary account
+and All Application Packages, and checks the package SID and zero capability
+count on the suspended process. Scope admission alone does not qualify network,
 browser, registry, IPC, launcher image, or vendor behavior.
 
 The reservation survives normal termination and abrupt death. Profile cleanup
