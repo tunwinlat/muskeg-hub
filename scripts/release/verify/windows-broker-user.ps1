@@ -120,11 +120,13 @@ try {
     if ($child.ExitCode -ne 0) { throw "Installed broker checks failed (exit $($child.ExitCode))." }
 
     $taskName = "MuskegBrokerQA-$caseId"
-    $principal = New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\$userName" -LogonType S4U -RunLevel Limited
     $taskAction = New-ScheduledTaskAction -Execute $launch.FilePath -WorkingDirectory $scratch.FullName `
         -Argument $taskArguments
     $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 1)
-    Register-ScheduledTask -TaskName $taskName -Action $taskAction -Principal $principal -Settings $settings | Out-Null
+    # Use the disposable account's password-backed batch token. The hosted
+    # scheduler denied registration of this standard account with S4U.
+    Register-ScheduledTask -TaskName $taskName -Action $taskAction -Settings $settings -RunLevel Limited `
+        -User "$env:COMPUTERNAME\$userName" -Password ($launch.Credential.GetNetworkCredential().Password) | Out-Null
     try {
         $before = (Get-ScheduledTaskInfo -TaskName $taskName).LastRunTime
         Start-ScheduledTask -TaskName $taskName
