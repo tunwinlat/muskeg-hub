@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 
@@ -63,6 +63,28 @@ async function verifyForeignClient(config, mode) {
   }
 }
 
+async function openAi(page, click) {
+  await until('workspace opened', async () => {
+    await click('Get Started', 'button')
+    await click('Setup later', 'button, a')
+    return page(() => !!document.querySelector('[aria-label="Select Workspace"]'))
+  })
+  await until('Settings opened', () => page(() => {
+    const button = document.querySelector('nav[aria-label="Main navigation"] button:has(span[title="Settings"])')
+    if (!button) return false
+    button.click()
+    return true
+  }))
+  await until('AI opened', () => page(() => {
+    const title = [...document.querySelectorAll('.settings-item [data-slot="entity-row-title"]')]
+      .find(element => element.textContent.trim() === 'AI')
+    const button = title?.closest('button')
+    if (!button) return false
+    button.click()
+    return true
+  }))
+}
+
 export async function verifyNativeSettings(cdp, mode, configFile, receiptFile) {
   assert.equal(process.platform, 'win32')
   assert.ok(['ordinary', 'synthetic'].includes(mode))
@@ -89,25 +111,7 @@ export async function verifyNativeSettings(cdp, mode, configFile, receiptFile) {
 
   await verifyForeignClient(config, mode)
   assert.equal(existsSync(runtimeRoot), false, 'Foreign socket must leave the runtime directory absent')
-  await until('workspace opened', async () => {
-    await click('Get Started', 'button')
-    await click('Setup later', 'button, a')
-    return page(() => !!document.querySelector('[aria-label="Select Workspace"]'))
-  })
-  await until('Settings opened', () => page(() => {
-    const button = document.querySelector('nav[aria-label="Main navigation"] button:has(span[title="Settings"])')
-    if (!button) return false
-    button.click()
-    return true
-  }))
-  await until('AI opened', () => page(() => {
-    const title = [...document.querySelectorAll('.settings-item [data-slot="entity-row-title"]')]
-      .find(element => element.textContent.trim() === 'AI')
-    const button = title?.closest('button')
-    if (!button) return false
-    button.click()
-    return true
-  }))
+  await openAi(page, click)
 
   async function openProvider(providerName) {
     await until('Add connection menu', () => page(() => {
@@ -123,6 +127,8 @@ export async function verifyNativeSettings(cdp, mode, configFile, receiptFile) {
   }
 
   const providers = [['antigravity', 'Google Antigravity'], ['muse', 'Meta Muse Code']]
+  const names = {}
+  const runId = crypto.randomUUID()
   for (const [provider, providerName] of providers) {
     await openProvider(providerName)
     if (mode === 'ordinary') {
@@ -151,8 +157,57 @@ export async function verifyNativeSettings(cdp, mode, configFile, receiptFile) {
         throw error
       }
     }
-    await dialogButton('Close')
+    if (mode === 'synthetic') {
+      await dialogButton('Save')
+      await until('saved dialog closed', () => page(() => !document.querySelector('[role=dialog]')))
+      await until('saved connection menu', () => page(name => {
+        const row = [...document.querySelectorAll('[data-layout="settings-row"]')]
+          .find(element => [...element.querySelectorAll('span')].some(span => span.textContent.trim() === name))
+        const button = row?.querySelector('button[aria-label="More"]')
+        if (!button) return false
+        button.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerType: 'mouse' }))
+        return true
+      }, providerName))
+      await until('Rename', () => click('Rename', '[role=menuitem]'))
+      const name = `QA ${provider} ${runId}`
+      await until('rename input', () => page(value => {
+        const input = document.querySelector('[role=dialog] input')
+        if (!input) return false
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, value)
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+        return true
+      }, name))
+      await dialogButton('Save')
+      await until('renamed connection displayed', () => page(value => [...document.querySelectorAll('[data-layout="settings-row"]')].some(row => row.innerText.includes(value)), name))
+      names[provider] = name
+    } else await dialogButton('Close')
     await until('native Settings dialog closed', () => page(() => !document.querySelector('[role=dialog]')))
   }
   if (mode === 'ordinary') assert.equal(existsSync(runtimeRoot), false)
+  else writeFileSync(join(dirname(configFile), 'settings-persistence-expected.json'), JSON.stringify(names))
+}
+
+// Called only after the lifecycle harness has terminated and relaunched the installed app.
+export async function verifyNativeSettingsAfterRestart(cdp, configFile) {
+  const names = JSON.parse(readFileSync(join(dirname(configFile), 'settings-persistence-expected.json'), 'utf8'))
+  const config = JSON.parse(readFileSync(configFile, 'utf8'))
+  for (const provider of ['antigravity', 'muse']) {
+    const matches = config.llmConnections.filter(item => item.name === names[provider])
+    assert.equal(matches.length, 1)
+    assert.equal(matches[0].providerType, provider)
+    assert.equal(matches[0].authType, 'none')
+    assert.equal(matches[0].defaultModel, 'fixture-model')
+    assert.ok(matches[0].models.includes('fixture-model'))
+  }
+  const page = (fn, ...args) => cdp.eval(`(${fn.toString()})(...${JSON.stringify(args)})`, 10000)
+  const click = (name, scope) => page((label, selector) => {
+    const item = [...document.querySelectorAll(selector)].find(element => element.getClientRects().length && element.textContent.trim() === label && !element.disabled)
+    if (!item) return false
+    item.click(); return true
+  }, name, scope)
+  await openAi(page, click)
+  for (const name of Object.values(names)) {
+    await until(`restored connection ${name}`, () => page(value => [...document.querySelectorAll('[data-layout="settings-row"]')].some(row => row.innerText.includes(value)), name))
+  }
+  console.log('PASS both synthetic connections and model metadata persisted across app restart')
 }
