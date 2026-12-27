@@ -22,7 +22,7 @@ jobs:
             machine: arm64
             os: macos-15
             id: '17942419216'
-            digest: 8fa977f0a66e86030139455bfb467b4647073f54a857b008b63cb51bfa9080b6
+            digest: 8fa977f0a66e86030139455bfb767b4647073f54a857b008b63cb51bfa9080b6
     env:
       BASE: fd7278369c4c7e194f39e6cfa10fde647e100c41
       SOURCE_RUN: '52027778353'
