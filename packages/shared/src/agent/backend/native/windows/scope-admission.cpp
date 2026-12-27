@@ -1,0 +1,210 @@
+#include "scope-admission.h"
+
+#define SECURITY_WIN32
+#include <ntsecapi.h>
+#include <sddl.h>
+#include <shlobj.h>
+#include <userenv.h>
+
+#include <algorithm>
+#include <iterator>
+#include <vector>
+
+namespace muskeg::windows {
+namespace {
+
+struct CloseHandleDeleter {
+  void operator()(void* handle) const { CloseHandle(handle); }
+};
+using Handle = std::unique_ptr<void, CloseHandleDeleter>;
+
+template <typename T>
+bool QueryToken(HANDLE token, TOKEN_INFORMATION_CLASS field, T& value) {
+  DWORD size = 0;
+  return GetTokenInformation(token, field, &value, sizeof(value), &size) != FALSE;
+}
+
+Handle OpenInteractiveToken() {
+  HANDLE raw = nullptr;
+  if (OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &raw)) {
+    CloseHandle(raw);
+    return {};
+  }
+  if (GetLastError() != ERROR_NO_TOKEN ||
+      !OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw)) return {};
+  Handle token(raw);
+  TOKEN_ELEVATION_TYPE elevationType{};
+  TOKEN_ELEVATION elevation{};
+  TOKEN_STATISTICS statistics{};
+  DWORD session = 0;
+  DWORD processSession = 0;
+  DWORD appContainer = 0;
+  if (!QueryToken(raw, TokenElevationType, elevationType) ||
+      elevationType != TokenElevationTypeDefault ||
+      !QueryToken(raw, TokenElevation, elevation) || elevation.TokenIsElevated ||
+      !QueryToken(raw, TokenIsAppContainer, appContainer) || appContainer ||
+      !QueryToken(raw, TokenSessionId, session) || session == 0 ||
+      !ProcessIdToSessionId(GetCurrentProcessId(), &processSession) ||
+      session != processSession || IsTokenRestricted(raw) ||
+      !QueryToken(raw, TokenStatistics, statistics)) return {};
+  PSECURITY_LOGON_SESSION_DATA logon = nullptr;
+  if (LsaGetLogonSessionData(&statistics.AuthenticationId, &logon) != 0 || !logon) return {};
+  const bool interactive = logon->Size >= sizeof(*logon) && logon->Sid &&
+      logon->Session == session &&
+      (logon->LogonType == Interactive || logon->LogonType == CachedInteractive);
+  LsaFreeReturnBuffer(logon);
+  return interactive ? std::move(token) : Handle{};
+}
+
+std::wstring SidString(PSID sid) {
+  LPWSTR raw = nullptr;
+  if (!ConvertSidToStringSidW(sid, &raw)) return {};
+  std::wstring result(raw);
+  LocalFree(raw);
+  return result;
+}
+
+std::wstring UserSid(HANDLE token) {
+  alignas(TOKEN_USER) BYTE storage[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE]{};
+  DWORD size = 0;
+  if (!GetTokenInformation(token, TokenUser, storage, sizeof(storage), &size)) return {};
+  return SidString(reinterpret_cast<TOKEN_USER*>(storage)->User.Sid);
+}
+
+bool EqualPath(const std::wstring& left, const std::wstring& right) {
+  return CompareStringOrdinal(left.c_str(), -1, right.c_str(), -1, TRUE) == CSTR_EQUAL;
+}
+
+// Pin each ancestor without delete sharing before opening its descendant.
+bool PinDirectory(const std::wstring& path, std::vector<Handle>& pins) {
+  HANDLE raw = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES,
+      FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+      FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+  if (raw == INVALID_HANDLE_VALUE) return false;
+  Handle handle(raw);
+  BY_HANDLE_FILE_INFORMATION info{};
+  wchar_t finalPath[MAX_PATH + 5]{};
+  const DWORD length = GetFinalPathNameByHandleW(raw, finalPath,
+      static_cast<DWORD>(std::size(finalPath)), FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+  if (!GetFileInformationByHandle(raw, &info) ||
+      !(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+      (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
+      length == 0 || length >= std::size(finalPath) ||
+      !EqualPath(finalPath, LR"(\\?\)" + path)) return false;
+  pins.push_back(std::move(handle));
+  return true;
+}
+
+bool PinLocalAppData(const std::wstring& path, std::vector<Handle>& pins) {
+  if (path.size() < 4 || path.size() >= MAX_PATH ||
+      !((path[0] >= L'A' && path[0] <= L'Z') || (path[0] >= L'a' && path[0] <= L'z')) ||
+      path[1] != L':' || path[2] != L'\\' ||
+      path.find_first_of(L":/*?<>|\"", 2) != std::wstring::npos) return false;
+  const auto drive = path.substr(0, 3);
+  wchar_t filesystem[16]{};
+  if (GetDriveTypeW(drive.c_str()) != DRIVE_FIXED ||
+      !GetVolumeInformationW(drive.c_str(), nullptr, 0, nullptr, nullptr, nullptr,
+          filesystem, static_cast<DWORD>(std::size(filesystem))) ||
+      !EqualPath(filesystem, L"NTFS") || !PinDirectory(drive, pins)) return false;
+  for (size_t start = 3; start < path.size();) {
+    const size_t end = path.find(L'\\', start);
+    const auto component = path.substr(start, end == std::wstring::npos ? end : end - start);
+    if (component.empty() || component.back() == L'.' || component.back() == L' ' ||
+        !PinDirectory(path.substr(0, end), pins)) return false;
+    if (end == std::wstring::npos) return true;
+    start = end + 1;
+  }
+  return false;
+}
+
+bool CreatePinnedDirectory(const std::wstring& path, const std::wstring& sddl,
+                           std::vector<Handle>& pins) {
+  if (path.size() >= MAX_PATH) return false;
+  PSECURITY_DESCRIPTOR descriptor = nullptr;
+  if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+          sddl.c_str(), SDDL_REVISION_1, &descriptor, nullptr)) return false;
+  SECURITY_ATTRIBUTES attributes{sizeof(attributes), descriptor, FALSE};
+  const BOOL created = CreateDirectoryW(path.c_str(), &attributes);
+  LocalFree(descriptor);
+  return created && PinDirectory(path, pins);
+}
+
+}  // namespace
+
+struct PreparedScope::State {
+  std::vector<Handle> pins;
+  std::wstring moniker;
+  std::wstring workspace;
+  std::wstring providerProfile;
+  PSID sid = nullptr;
+  bool profileLive = false;
+
+  ~State() {
+    if (sid) FreeSid(sid);
+  }
+};
+
+PreparedScope::PreparedScope(std::unique_ptr<State> state) : state_(std::move(state)) {}
+PreparedScope::~PreparedScope() = default;
+const std::wstring& PreparedScope::workspace() const { return state_->workspace; }
+const std::wstring& PreparedScope::providerProfile() const { return state_->providerProfile; }
+PSID PreparedScope::packageSid() const { return state_->sid; }
+
+bool PreparedScope::deleteProfileAfterDrain() {
+  if (!state_->profileLive) return true;
+  if (FAILED(DeleteAppContainerProfile(state_->moniker.c_str()))) return false;
+  state_->profileLive = false;
+  return true;
+}
+
+std::unique_ptr<PreparedScope> AdmitPreparedScope(const std::wstring& id) {
+  if (id.size() != 32 || !std::all_of(id.begin(), id.end(), [](wchar_t c) {
+        return (c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'f');
+      })) return {};
+  const Handle token = OpenInteractiveToken();
+  if (!token) return {};
+  const auto user = UserSid(token.get());
+  if (user.empty()) return {};
+  PWSTR knownFolder = nullptr;
+  if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &knownFolder))) return {};
+  const std::wstring localAppData(knownFolder);
+  CoTaskMemFree(knownFolder);
+
+  auto scope = std::unique_ptr<PreparedScope>(new PreparedScope(
+      std::make_unique<PreparedScope::State>()));
+  auto& state = *scope->state_;
+  if (!PinLocalAppData(localAppData, state.pins)) return {};
+
+  // One reservation, created atomically with its private ACL. An occupied
+  // name stays refused after both clean termination and abrupt death.
+  const auto scopePath = localAppData + L"\\MuskegHubNativeScope-" + id;
+  const auto ownerAcl = L"O:" + user + L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;" + user + L")";
+  if (!CreatePinnedDirectory(scopePath, ownerAcl, state.pins)) return {};
+
+  state.moniker = L"MuskegHub.Native." + id;
+  PSID derived = nullptr;
+  if (FAILED(DeriveAppContainerSidFromAppContainerName(state.moniker.c_str(), &derived))) return {};
+  const auto package = SidString(derived);
+  FreeSid(derived);
+  if (package.empty()) return {};
+
+  state.workspace = scopePath + L"\\workspace";
+  state.providerProfile = scopePath + L"\\profile";
+  // Package access permits read/write/traverse without root deletion or
+  // administrative ACL rights. Owner Rights suppresses implicit WRITE_DAC.
+  const auto rootAcl = ownerAcl + L"(A;OICI;RC;;;OW)(A;OICI;0x1201bf;;;" + package +
+      L")(A;OICIIO;SD;;;" + package + L")S:(ML;OICI;NW;;;LW)";
+  if (!CreatePinnedDirectory(state.workspace, rootAcl, state.pins) ||
+      !CreatePinnedDirectory(state.providerProfile, rootAcl, state.pins)) return {};
+  // Never adopt existing profiles or call Delete on a profile we didn't create.
+  if (FAILED(CreateAppContainerProfile(state.moniker.c_str(), L"Muskeg Hub Native Scope",
+          L"Single-use native provider scope", nullptr, 0, &state.sid))) return {};
+  state.profileLive = true;
+  if (SidString(state.sid) != package) {
+    scope->deleteProfileAfterDrain();
+    return {};
+  }
+  return scope;
+}
+
+}  // namespace muskeg::windows
