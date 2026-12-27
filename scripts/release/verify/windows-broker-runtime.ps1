@@ -99,10 +99,10 @@ public static class BrokerProcessProof {
         }
     }
 
-    public static void RequireExited(SafeWaitHandle process, uint milliseconds) {
+    public static void RequireExited(SafeWaitHandle process, uint milliseconds, string label) {
         uint state = WaitForSingleObject(process, milliseconds);
         if (state != 0)
-            throw new InvalidOperationException("Held fixture process did not exit; wait result " + state);
+            throw new InvalidOperationException(label + " did not exit; wait result " + state);
     }
 }
 '@
@@ -207,8 +207,8 @@ foreach ($case in @('cancel', 'kill', 'eof', 'malformed', 'partial-timeout')) {
                 }
             }
         }
-        [BrokerProcessProof]::RequireExited($leader, $deadlineMs)
-        [BrokerProcessProof]::RequireExited($descendant, $deadlineMs)
+        [BrokerProcessProof]::RequireExited($leader, $deadlineMs, "$case leader")
+        [BrokerProcessProof]::RequireExited($descendant, $deadlineMs, "$case descendant")
         if (-not $process.WaitForExit(5000)) { throw "Broker remained running after $case." }
         if ($null -ne (Read-ControlLine $process)) { throw "Broker emitted unexpected control output after $case." }
         if ($case -eq 'cancel' -and $process.ExitCode -ne 0) { throw 'Cancellation exited with an error.' }
