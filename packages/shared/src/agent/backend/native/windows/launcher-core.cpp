@@ -4,11 +4,19 @@
 #include "scope-admission.h"
 #include "scope-token-policy.h"
 #include <algorithm>
+#include <cstdio>
 #include <string>
 #include <vector>
 
 namespace muskeg::windows {
 namespace {
+void FixtureDiagnostic(const char* stage) {
+#ifdef MUSKEG_LAUNCHER_FIXTURE_DIAGNOSTICS
+  std::fprintf(stderr, "launcher fixture: %s\n", stage);
+#else
+  static_cast<void>(stage);
+#endif
+}
 struct Handle {
   HANDLE value = nullptr;
   ~Handle() { if (value && value != INVALID_HANDLE_VALUE) CloseHandle(value); }
@@ -20,13 +28,13 @@ struct Attributes {
   std::vector<BYTE> storage;
   LPPROC_THREAD_ATTRIBUTE_LIST value = nullptr;
   ~Attributes() { if (value) DeleteProcThreadAttributeList(value); }
-  bool init() {
+  bool init(DWORD count) {
     SIZE_T size = 0;
-    InitializeProcThreadAttributeList(nullptr, 4, 0, &size);
+    InitializeProcThreadAttributeList(nullptr, count, 0, &size);
     if (!size) return false;
     storage.resize(size);
     auto p = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
-    if (!InitializeProcThreadAttributeList(p, 4, 0, &size)) return false;
+    if (!InitializeProcThreadAttributeList(p, count, 0, &size)) return false;
     value = p; return true;
   }
 };
@@ -54,10 +62,10 @@ bool tokenMatches(HANDLE process, PSID expected) {
 }
 bool environment(const PreparedScope& scope, std::vector<wchar_t>& out) {
   wchar_t windows[32768]; UINT n = GetWindowsDirectoryW(windows, 32768);
-  if (!n || n >= 32768 || scope.providerProfile().empty() || scope.workspace().empty()) return false;
+  if (!n || n >= 32768 || scope.providerProfile().empty() || scope.workspace().empty() || scope.callerLocalAppData().empty()) return false;
   // An explicit block prevents inheritance of host credentials or switches.
   const std::wstring profile = scope.providerProfile();
-  const std::wstring entries[] = {L"LOCALAPPDATA=" + profile, L"SystemRoot=" + std::wstring(windows, n),
+  const std::wstring entries[] = {L"LOCALAPPDATA=" + scope.callerLocalAppData(), L"SystemRoot=" + std::wstring(windows, n),
       L"TEMP=" + profile, L"TMP=" + profile, L"USERPROFILE=" + profile};
   for (const auto& entry : entries) { out.insert(out.end(), entry.begin(), entry.end()); out.push_back(0); }
   out.push_back(0); return true;
@@ -80,6 +88,7 @@ struct LaunchedProcess::State {
   bool drained = false;
   bool profileDeleted = false;
   bool resumed = false;
+  bool singleProcessAttested = false;
 };
 LaunchedProcess::LaunchedProcess(std::unique_ptr<State> state) : state_(std::move(state)) {}
 LaunchedProcess::~LaunchedProcess() { if (state_) cancelAndDrain(10000); }
@@ -110,17 +119,21 @@ bool LaunchedProcess::cancelAndDrain(DWORD timeoutMs) {
       Sleep(static_cast<DWORD>(std::min<ULONGLONG>(10, end - now)));
     }
   } else if (!state_->job.value) state_->drained = true;
-  // ActiveProcesses == 0 can precede descendant process-handle signals. Until
-  // independent descendant tracking exists, never delete a resumed scope.
-  if (state_->resumed || !state_->drained || !state_->scope || !state_->scope->deleteProfileAfterDrain()) return false;
+  // Active-zero is not a descendant handle barrier. Only the attested
+  // single-process policy permits cleanup after the held leader signals.
+  if ((state_->resumed && !state_->singleProcessAttested) || !state_->drained || !state_->scope || !state_->scope->deleteProfileAfterDrain()) return false;
   state_->profileDeleted = true;
   return true;
 }
 
 std::unique_ptr<LaunchedProcess> LaunchPrepared(std::unique_ptr<AdmittedImage> image,
-    std::unique_ptr<PreparedScope> scope, LaunchStatus& status) {
+    std::unique_ptr<PreparedScope> scope, LaunchStatus& status, ProcessPolicy processPolicy) {
   status = LaunchStatus::InvalidInput;
   if (!scope) return nullptr;
+  if (processPolicy != ProcessPolicy::UnrestrictedTree && processPolicy != ProcessPolicy::SingleProcess) {
+    status = scope->deleteProfileAfterDrain() ? LaunchStatus::FailedCleanupComplete : LaunchStatus::FailedCleanupIncomplete;
+    return nullptr;
+  }
   if (!image) {
     status = scope->deleteProfileAfterDrain() ? LaunchStatus::FailedCleanupComplete : LaunchStatus::FailedCleanupIncomplete;
     return nullptr;
@@ -147,14 +160,22 @@ std::unique_ptr<LaunchedProcess> LaunchPrepared(std::unique_ptr<AdmittedImage> i
   s.job.value = CreateJobObjectW(nullptr, nullptr);
   JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
   limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+  if (processPolicy == ProcessPolicy::SingleProcess) {
+    limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+    limits.BasicLimitInformation.ActiveProcessLimit = 1;
+  }
   if (!s.job.value || !SetInformationJobObject(s.job.value, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) return fail();
   HANDLE jobs[] = {s.job.value}; HANDLE inherited[] = {in.value, out.value, err.value};
   SECURITY_CAPABILITIES caps{}; caps.AppContainerSid = s.scope->packageSid();
   DWORD policy = PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT;
+  DWORD childPolicy = PROCESS_CREATION_CHILD_PROCESS_RESTRICTED;
   // Attribute values are borrowed until DeleteProcThreadAttributeList.
   // Declare their owner after the backing storage so it is destroyed first.
   Attributes attrs;
-  if (!attrs.init()) return fail();
+  if (!attrs.init(processPolicy == ProcessPolicy::SingleProcess ? 5 : 4)) return fail();
+  if (processPolicy == ProcessPolicy::SingleProcess &&
+      !UpdateProcThreadAttribute(attrs.value, 0, PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY,
+          &childPolicy, sizeof(childPolicy), nullptr, nullptr)) return fail();
   if (!caps.AppContainerSid || !IsValidSid(caps.AppContainerSid) ||
       !UpdateProcThreadAttribute(attrs.value, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, jobs, sizeof(jobs), nullptr, nullptr) ||
       !UpdateProcThreadAttribute(attrs.value, 0, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &caps, sizeof(caps), nullptr, nullptr) ||
@@ -171,13 +192,29 @@ std::unique_ptr<LaunchedProcess> LaunchPrepared(std::unique_ptr<AdmittedImage> i
       env.data(), s.scope->workspace().c_str(), &startup.StartupInfo, &process)) return fail();
   s.process.value = process.hProcess; s.thread.value = process.hThread;
   BOOL inJob = FALSE;
-  if (WaitForSingleObject(s.process.value, 0) != WAIT_TIMEOUT ||
+  if (!process.dwProcessId || GetProcessId(s.process.value) != process.dwProcessId ||
+      WaitForSingleObject(s.process.value, 0) != WAIT_TIMEOUT ||
       !IsProcessInJob(s.process.value, s.job.value, &inJob) || !inJob ||
       !tokenMatches(s.process.value, s.scope->packageSid()) || !s.image->matchesProcess(s.process.value)) return fail();
   const auto access = CheckPackageAccessPolicy(s.process.value, s.scope->packageSid(), s.scope->userSid());
   if (access != PackageAccessPolicy::Match) return fail(access);
+  if (processPolicy == ProcessPolicy::SingleProcess) {
+    PROCESS_MITIGATION_CHILD_PROCESS_POLICY child{};
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION observed{};
+    if (!GetProcessMitigationPolicy(s.process.value, ProcessChildProcessPolicy, &child, sizeof(child)) ||
+        !child.NoChildProcessCreation ||
+        !QueryInformationJobObject(s.job.value, JobObjectExtendedLimitInformation, &observed, sizeof(observed), nullptr) ||
+        !(observed.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_ACTIVE_PROCESS) ||
+        (observed.BasicLimitInformation.LimitFlags & (JOB_OBJECT_LIMIT_BREAKAWAY_OK | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK)) ||
+        observed.BasicLimitInformation.ActiveProcessLimit != 1) {
+      FixtureDiagnostic("single-process attestation failed");
+      return fail();
+    }
+    s.singleProcessAttested = true;
+    FixtureDiagnostic("single-process policy attested");
+  }
   // Treat even an unexpected resume result as possibly running: its scope must
-  // remain quarantined until independent descendant-exit tracking exists.
+  // remain quarantined unless the bounded single-process policy was attested.
   s.resumed = true;
   if (ResumeThread(s.thread.value) != 1) return fail();
   status = LaunchStatus::Started;

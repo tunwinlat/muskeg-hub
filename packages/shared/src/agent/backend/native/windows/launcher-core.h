@@ -6,6 +6,8 @@
 
 namespace muskeg::windows {
 class PreparedScope;
+// Internal fixture-only choice; production callers retain unrestricted tree semantics.
+enum class ProcessPolicy { UnrestrictedTree, SingleProcess };
 enum class LaunchStatus {
   Started,
   InvalidInput,
@@ -28,6 +30,9 @@ class LaunchedProcess {
   // Returns true only after the job reports zero active processes, the held
   // primary process signals, and profile deletion succeeds. This does not
   // independently prove that every descendant process handle has signalled.
+  // Resumed unrestricted trees remain quarantined. Single-process cleanup
+  // requires pre-resume kernel policy attestation and the held leader signal.
+  // Abrupt host death has no asynchronous profile recovery.
   bool cancelAndDrain(DWORD timeoutMs);
   bool running() const;
   // Borrowed parent ends, valid only for this object's lifetime.
@@ -40,7 +45,7 @@ class LaunchedProcess {
   explicit LaunchedProcess(std::unique_ptr<State> state);
   std::unique_ptr<State> state_;
   friend std::unique_ptr<LaunchedProcess> LaunchPrepared(
-      std::unique_ptr<AdmittedImage>, std::unique_ptr<PreparedScope>, LaunchStatus&);
+      std::unique_ptr<AdmittedImage>, std::unique_ptr<PreparedScope>, LaunchStatus&, ProcessPolicy);
 };
 
 // Creates suspended in the job and zero-capability LPAC, then checks process
@@ -48,5 +53,5 @@ class LaunchedProcess {
 // executable selection is provided here; this remains an unqualified candidate.
 std::unique_ptr<LaunchedProcess> LaunchPrepared(
     std::unique_ptr<AdmittedImage> image, std::unique_ptr<PreparedScope> scope,
-    LaunchStatus& status);
+    LaunchStatus& status, ProcessPolicy policy = ProcessPolicy::UnrestrictedTree);
 }  // namespace muskeg::windows
