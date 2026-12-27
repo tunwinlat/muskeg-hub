@@ -57,6 +57,32 @@ try {
         $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($user.SID, "ReadAndExecute", "Allow"))
         $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($appPackages, "ReadAndExecute", "Allow"))
         Set-Acl -LiteralPath $item.FullName -AclObject $acl
+        $actual = Get-Acl -LiteralPath $item.FullName
+        if ($actual.GetSecurityDescriptorSddlForm('Access') -ne $acl.GetSecurityDescriptorSddlForm('Access') -or
+            $actual.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $runnerSid.Value) {
+            throw 'The verified fixture owner or access rules differ from the requested ACL.'
+        }
+    }
+
+    $runner = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+    if (-not $runner.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        throw 'The elevated caller refusal check requires an elevated runner.'
+    }
+    $start = [Diagnostics.ProcessStartInfo]::new($Broker)
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $elevated = [Diagnostics.Process]::Start($start)
+    try {
+        if (-not $elevated.WaitForExit(5000) -or $elevated.ExitCode -ne 10) {
+            throw 'Broker failed to refuse the elevated caller.'
+        }
+        'PASS elevated caller refused' | Set-Content (Join-Path $EvidenceDir 'broker-elevated.log')
+    } finally {
+        if (-not $elevated.HasExited) {
+            $elevated.Kill()
+            $null = $elevated.WaitForExit(5000)
+        }
+        $elevated.Dispose()
     }
 
     $launch = @{

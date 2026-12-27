@@ -263,10 +263,6 @@ win:
       to: app/node_modules/@openai/codex-win32-x64
     - from: node_modules/@vscode/ripgrep
       to: app/node_modules/@vscode/ripgrep
-    - from: vendor/native-agent
-      to: native-agent
-      filter:
-        - muskeg-native-broker.exe
     - from: resources/bin/win32-x64
       to: app/resources/bin/win32-x64
     # WhatsApp worker subprocess (self-contained; Baileys bundled in).

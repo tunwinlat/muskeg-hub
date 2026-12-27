@@ -122,6 +122,26 @@ foreach ($path in @($Broker, $PSCommandPath)) {
 }
 Write-Output 'PASS standard user denied write, ACL changes and replacement on fixture paths'
 
+foreach ($mode in @('--fixture-leader', '--fixture-leaf')) {
+    $start = [Diagnostics.ProcessStartInfo]::new($Broker)
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.ArgumentList.Add($mode)
+    $process = [Diagnostics.Process]::Start($start)
+    try {
+        if (-not $process.WaitForExit(5000) -or $process.ExitCode -ne 15) {
+            throw "Direct fixture invocation was not refused: $mode"
+        }
+        Write-Output "PASS direct invocation refused: $mode"
+    } finally {
+        if (-not $process.HasExited) {
+            $process.Kill()
+            $null = $process.WaitForExit(5000)
+        }
+        $process.Dispose()
+    }
+}
+
 function Read-ControlLine([Diagnostics.Process]$Process) {
     $Process.StandardOutput.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(15)).GetAwaiter().GetResult()
 }

@@ -78,7 +78,7 @@ jobs:
       - name: Build Windows installer
         id: build_windows
         shell: pwsh
-        run: pwsh -NoProfile -ExecutionPolicy Bypass -File apps/electron/scripts/build-win.ps1
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File apps/electron/scripts/build-win.ps1 -IncludeSyntheticBroker
 
       - name: Scan packaged app for secrets
         run: bun run --silent release:check-env --scan apps/electron/release/win-unpacked/resources
