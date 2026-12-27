@@ -100,7 +100,7 @@ if ($IncludeSyntheticBroker) {
     $compile = @{
         Source = "$RootDir\packages\shared\src\agent\backend\native\windows\broker.cpp"
         Output = $BrokerExe
-        Libraries = @("userenv.lib", "advapi32.lib")
+        Libraries = @("userenv.lib", "advapi32.lib", "shell32.lib", "ole32.lib", "uuid.lib")
     }
     & "$ScriptDir\compile-win-x64.ps1" @compile
     $builderArgs += @("--config", "scripts/windows-broker-builder.cjs")

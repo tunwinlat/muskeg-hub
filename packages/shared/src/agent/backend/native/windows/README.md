@@ -20,10 +20,11 @@ The proposed control stream is bounded ASCII lines over inherited stdin/stdout:
 
 The fixture process tree must not inherit the broker job handle. Standard handles
 must be limited by an explicit handle list; the child receives a sanitized environment.
-The current fixture receives an empty environment and uses the system directory as
-its working directory. The earlier abrupt-death probe included LOCALAPPDATA, but did
-not establish that this inert fixture needs it. Installed tests must establish whether
-the empty environment works; do not fall back to inheriting the host environment.
+The fixture receives only LOCALAPPDATA, resolved with the Windows known-folder API
+for the broker process token, and uses the system directory as its working directory.
+This follows the earlier synthetic probe; installed tests must verify it works. Do not
+fall back to inheriting the host environment. The broker links shell32, ole32 and uuid
+in addition to userenv and advapi32 for known-folder lookup and memory cleanup.
 Direct fixture entry requires a no-capability AppContainer and job membership, and
 both fixture modes expire after 60 seconds. Entry does not authenticate the synthetic
 profile name: the broker independently verifies the expected profile SID and job
