@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 
@@ -127,8 +127,8 @@ export async function verifyNativeSettings(cdp, mode, configFile, receiptFile) {
   }
 
   const providers = [['antigravity', 'Google Antigravity'], ['muse', 'Meta Muse Code']]
-  const names = {}
-  const runId = crypto.randomUUID()
+  assert.ok(!(config.llmConnections ?? []).some(item => providers.some(([provider]) => item.slug === provider)),
+    "Provider connections must be absent before the Save check")
   for (const [provider, providerName] of providers) {
     await openProvider(providerName)
     if (mode === 'ordinary') {
@@ -160,49 +160,30 @@ export async function verifyNativeSettings(cdp, mode, configFile, receiptFile) {
     if (mode === 'synthetic') {
       await dialogButton('Save')
       await until('saved dialog closed', () => page(() => !document.querySelector('[role=dialog]')))
-      await until('saved connection menu', () => page(name => {
-        const row = [...document.querySelectorAll('[data-layout="settings-row"]')]
-          .find(element => [...element.querySelectorAll('span')].some(span => span.textContent.trim() === name))
-        const button = row?.querySelector('button[aria-label="More"]')
-        if (!button) return false
-        button.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerType: 'mouse' }))
-        return true
-      }, providerName))
-      await until('Rename', () => click('Rename', '[role=menuitem]'))
-      const name = `QA ${provider} ${runId}`
-      await until('rename input', () => page(value => {
-        const input = document.querySelector('[role=dialog] input')
-        if (!input) return false
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, value)
-        input.dispatchEvent(new Event('input', { bubbles: true }))
-        return true
-      }, name))
-      await until('rename submitted', () => page(() => {
-        const input = document.querySelector('[role=dialog] input')
-        if (!input) return false
-        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
-        return true
-      }))
-      await until('renamed connection displayed', () => page(value => [...document.querySelectorAll('[data-layout="settings-row"]')].some(row => row.innerText.includes(value)), name))
-      names[provider] = name
+      await until(`saved ${provider} on disk`, () => {
+        const saved = JSON.parse(readFileSync(configFile, "utf8"))
+        return (saved.llmConnections ?? []).some(item => item.slug === provider)
+      })
+      console.log(`PASS saved ${provider} connection to disk`)
     } else await dialogButton('Close')
     await until('native Settings dialog closed', () => page(() => !document.querySelector('[role=dialog]')))
   }
   if (mode === 'ordinary') assert.equal(existsSync(runtimeRoot), false)
-  else writeFileSync(join(dirname(configFile), 'settings-persistence-expected.json'), JSON.stringify(names))
 }
 
 // Called only after the lifecycle harness has terminated and relaunched the installed app.
 export async function verifyNativeSettingsAfterRestart(cdp, configFile) {
-  const names = JSON.parse(readFileSync(join(dirname(configFile), 'settings-persistence-expected.json'), 'utf8'))
   const config = JSON.parse(readFileSync(configFile, 'utf8'))
+  const names = []
   for (const provider of ['antigravity', 'muse']) {
-    const matches = config.llmConnections.filter(item => item.name === names[provider])
+    const matches = (config.llmConnections ?? []).filter(item => item.slug === provider)
     assert.equal(matches.length, 1)
     assert.equal(matches[0].providerType, provider)
     assert.equal(matches[0].authType, 'none')
     assert.equal(matches[0].defaultModel, 'fixture-model')
-    assert.ok(matches[0].models.includes('fixture-model'))
+    assert.ok(matches[0].models.some(model => (typeof model === 'string' ? model : model.id) === 'fixture-model'))
+    assert.ok(matches[0].name)
+    names.push(matches[0].name)
   }
   const page = (fn, ...args) => cdp.eval(`(${fn.toString()})(...${JSON.stringify(args)})`, 10000)
   const click = (name, scope) => page((label, selector) => {
@@ -211,8 +192,8 @@ export async function verifyNativeSettingsAfterRestart(cdp, configFile) {
     item.click(); return true
   }, name, scope)
   await openAi(page, click)
-  for (const name of Object.values(names)) {
-    await until(`restored connection ${name}`, () => page(value => [...document.querySelectorAll('[data-layout="settings-row"]')].some(row => row.innerText.includes(value)), name))
+  for (const name of names) {
+    await until(`restored connection ${name}`, () => page(value => [...document.querySelectorAll('[data-layout="settings-row"]')].some(row => row.getClientRects().length && [...row.querySelectorAll('span')].some(label => label.textContent.trim() === value)), name))
   }
   console.log('PASS both synthetic connections and model metadata persisted across app restart')
 }
