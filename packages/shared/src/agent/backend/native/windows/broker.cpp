@@ -101,15 +101,20 @@ static bool job_count(HANDLE job, DWORD& count) {
   if (!QueryInformationJobObject(job, JobObjectBasicAccountingInformation, &info, sizeof(info), nullptr)) return false;
   count = info.ActiveProcesses; return true;
 }
-static bool drain_job(HANDLE job) {
-  ULONGLONG end = GetTickCount64() + 10000;
+static bool drain_job(HANDLE job, ULONGLONG end) {
   do {
     DWORD count = 0;
     if (!job_count(job, count)) { std::fprintf(stderr, "broker: job query failed\n"); return false; }
-    if (!count) return true;
+    if (!count) return GetTickCount64() <= end;
     Sleep(10);
   } while (GetTickCount64() < end);
   std::fprintf(stderr, "broker: job drain timed out\n"); return false;
+}
+static bool wait_exit(HANDLE process, ULONGLONG end) {
+  ULONGLONG now = GetTickCount64();
+  DWORD remaining = now < end ? static_cast<DWORD>(end - now) : 0;
+  if (WaitForSingleObject(process, remaining) == WAIT_OBJECT_0 && GetTickCount64() <= end) return true;
+  std::fprintf(stderr, "broker: verified process exit wait failed\n"); return false;
 }
 static int broker() {
   if (!acceptable_caller()) { std::fprintf(stderr, "broker: caller refused\n"); return 10; }
@@ -204,8 +209,11 @@ static int broker() {
                   if (c == '\n') { commandComplete = true; break; }
                   request += c;
                 }
-                if (commandComplete && request == "CANCEL" && TerminateJobObject(job.h, 1)) {
-                  if (drain_job(job.h) && write_line(GetStdHandle(STD_OUTPUT_HANDLE), "CANCELLED\n")) result = 0;
+                if (commandComplete && request == "CANCEL") {
+                  ULONGLONG end = GetTickCount64() + 10000;
+                  if (TerminateJobObject(job.h, 1) && drain_job(job.h, end) &&
+                      wait_exit(process.h, end) && wait_exit(descendant.h, end) &&
+                      write_line(GetStdHandle(STD_OUTPUT_HANDLE), "CANCELLED\n")) result = 0;
                 }
               }
             }
@@ -215,7 +223,7 @@ static int broker() {
     }
     if (job.h && result != 0) {
       if (!TerminateJobObject(job.h, 1)) std::fprintf(stderr, "broker: job termination failed\n");
-      if (!drain_job(job.h)) std::fprintf(stderr, "broker: failure cleanup incomplete\n");
+      if (!drain_job(job.h, GetTickCount64() + 10000)) std::fprintf(stderr, "broker: failure cleanup incomplete\n");
     }
   } // Closing the only job handle kills the process tree on all failure paths.
   FreeSid(sid);
