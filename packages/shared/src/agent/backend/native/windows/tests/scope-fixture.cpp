@@ -67,6 +67,7 @@ bool VerifyFixtureToken(HANDLE process, PSID expected, PSID expectedUser) {
     return false;
   }
   DWORD bytes = 0;
+  DWORD isContainer = 0;
   alignas(TOKEN_APPCONTAINER_INFORMATION) BYTE packageInfo[
       sizeof(TOKEN_APPCONTAINER_INFORMATION) + SECURITY_MAX_SID_SIZE]{};
   TOKEN_GROUPS capabilities{};
@@ -83,8 +84,10 @@ bool VerifyFixtureToken(HANDLE process, PSID expected, PSID expectedUser) {
   const bool userMatches = GetTokenInformation(
       token, TokenUser, userInfo, sizeof(userInfo), &bytes) &&
       EqualSid(reinterpret_cast<const TOKEN_USER*>(userInfo)->User.Sid, expectedUser);
+  const bool container = GetTokenInformation(
+      token, TokenIsAppContainer, &isContainer, sizeof(isContainer), &bytes) && isContainer;
   CloseHandle(token);
-  return packageMatches && userMatches && capabilitiesRead && capabilities.GroupCount == 0;
+  return container && packageMatches && userMatches && capabilitiesRead && capabilities.GroupCount == 0;
 }
 
 int Launch(const std::wstring& image, PSID sid, const std::wstring& workspace,

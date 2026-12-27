@@ -60,7 +60,10 @@ jobs:
             if (-not $child.WaitForExit(60000)) { throw "Scope fixture timed out." }
             Get-Content $stdout, $stderr
             if ($child.ExitCode -ne 0) { throw "Scope fixture exit $($child.ExitCode)." }
-            if (-not (Select-String -LiteralPath $stdout -SimpleMatch 'PASS: LPAC scoped writes')) { throw "Missing runtime receipt." }
+            foreach ($receipt in @('PASS: suspended opt-out token effective AAP denial',
+                'PASS: suspended ordinary token effective AAP allowance', 'PASS: LPAC scoped writes')) {
+              if (-not (Select-String -LiteralPath $stdout -SimpleMatch $receipt)) { throw "Missing runtime receipt." }
+            }
           } finally {
             if ($child -and -not $child.HasExited) { $child.Kill(); $child.WaitForExit() }
             try {
