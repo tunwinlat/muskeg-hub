@@ -177,7 +177,12 @@ export async function verifyNativeSettings(cdp, mode, configFile, receiptFile) {
         input.dispatchEvent(new Event('input', { bubbles: true }))
         return true
       }, name))
-      await dialogButton('Save')
+      await until('rename submitted', () => page(() => {
+        const input = document.querySelector('[role=dialog] input')
+        if (!input) return false
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+        return true
+      }))
       await until('renamed connection displayed', () => page(value => [...document.querySelectorAll('[data-layout="settings-row"]')].some(row => row.innerText.includes(value)), name))
       names[provider] = name
     } else await dialogButton('Close')
