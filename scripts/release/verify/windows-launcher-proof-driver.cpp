@@ -42,6 +42,30 @@ bool sendPath(HANDLE pipe, const std::wstring& path) {
   return WriteFile(pipe, path.c_str(), size, &bytes, nullptr) && bytes == size;
 }
 
+bool relayFixtureReadiness(LaunchedProcess& process) {
+  const ULONGLONG deadline = GetTickCount64() + 10000;
+  unsigned lines = 0;
+  while (GetTickCount64() < deadline && process.running()) {
+    DWORD available = 0;
+    if (!PeekNamedPipe(process.output(), nullptr, 0, nullptr, &available, nullptr)) return false;
+    if (!available) {
+      Sleep(10);
+      continue;
+    }
+    char buffer[256]{};
+    const DWORD requested = available < sizeof(buffer) ? available : static_cast<DWORD>(sizeof(buffer));
+    DWORD received = 0;
+    if (!ReadFile(process.output(), buffer, requested, &received, nullptr)) return false;
+    for (DWORD i = 0; i < received; ++i) {
+      std::putchar(buffer[i]);
+      if (buffer[i] == '\n') ++lines;
+    }
+    std::fflush(stdout);
+    if (lines == 2) return true;
+  }
+  return false;
+}
+
 bool pinsWritableCopy(const std::wstring& fixture) {
   wchar_t temp[MAX_PATH]{}, copy[MAX_PATH]{};
   const DWORD length = GetTempPathW(MAX_PATH, temp);
@@ -89,25 +113,23 @@ int wmain(int argc, wchar_t** argv) {
   if (!selected || !other) return 21;
   const auto sibling = selected->workspace() + L"\\..\\protected.txt";
   const auto otherProfile = other->providerProfile() + L"\\protected.txt";
+  const auto entryMarker = selected->workspace() + L"\\fixture-entered.txt";
   if (!marker(sibling) || !marker(otherProfile)) return 22;
-  HANDLE providerInput = nullptr, driverOutput = nullptr;
-  if (!CreatePipe(&providerInput, &driverOutput, nullptr, 0)) return 23;
   LaunchStatus status = LaunchStatus::InvalidInput;
-  auto process = LaunchPrepared(std::move(image), std::move(selected), providerInput,
-      GetStdHandle(STD_OUTPUT_HANDLE), GetStdHandle(STD_ERROR_HANDLE), status);
-  CloseHandle(providerInput);
+  auto process = LaunchPrepared(std::move(image), std::move(selected), status);
   if (mode == L"--expect-refusal") {
-    CloseHandle(driverOutput);
     const bool cleaned = other->deleteProfileAfterDrain();
-    if (process || status != LaunchStatus::LpacProofUnavailableCleanupComplete || !cleaned) {
+    const bool neverEntered = GetFileAttributesW(entryMarker.c_str()) == INVALID_FILE_ATTRIBUTES &&
+        GetLastError() == ERROR_FILE_NOT_FOUND;
+    if (process || status != LaunchStatus::LpacProofUnavailableCleanupComplete || !cleaned || !neverEntered) {
       std::fprintf(stderr, "Launcher refusal status %d\n", static_cast<int>(status));
       return 26;
     }
     std::puts("PASS suspended launcher refused resume pending effective LPAC proof and cleaned the profiles");
     return 0;
   }
-  const bool delivered = process && sendPath(driverOutput, sibling) && sendPath(driverOutput, otherProfile);
-  CloseHandle(driverOutput);
+  const bool delivered = process && sendPath(process->input(), sibling) && sendPath(process->input(), otherProfile) &&
+      relayFixtureReadiness(*process);
   if (!delivered) {
     other->deleteProfileAfterDrain();
     return 24;

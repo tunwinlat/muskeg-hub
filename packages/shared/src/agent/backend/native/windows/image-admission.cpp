@@ -87,9 +87,13 @@ bool trusted(HANDLE h, const std::wstring& path, const VendorDescriptor& desc) {
   LONG status = WinVerifyTrust(reinterpret_cast<HWND>(INVALID_HANDLE_VALUE), &action, &data);
   bool ok = false;
   if (status == ERROR_SUCCESS) {
-    auto provider = WTHelperProvDataFromStateData(data.hWVTStateData);
-    auto signer = provider ? WTHelperGetProvSignerFromChain(provider, 0, FALSE, 0) : nullptr;
-    auto cert = signer ? WTHelperGetProvCertFromChain(signer, 0) : nullptr;
+    HMODULE library = LoadLibraryExW(L"wintrust.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    auto getProvider = library ? reinterpret_cast<decltype(&WTHelperProvDataFromStateData)>(GetProcAddress(library, "WTHelperProvDataFromStateData")) : nullptr;
+    auto getSigner = library ? reinterpret_cast<decltype(&WTHelperGetProvSignerFromChain)>(GetProcAddress(library, "WTHelperGetProvSignerFromChain")) : nullptr;
+    auto getCert = library ? reinterpret_cast<decltype(&WTHelperGetProvCertFromChain)>(GetProcAddress(library, "WTHelperGetProvCertFromChain")) : nullptr;
+    auto provider = getProvider ? getProvider(data.hWVTStateData) : nullptr;
+    auto signer = provider && getSigner ? getSigner(provider, 0, FALSE, 0) : nullptr;
+    auto cert = signer && getCert ? getCert(signer, 0) : nullptr;
     if (cert && cert->pCert) {
       DWORD n = CertGetNameStringW(cert->pCert, CERT_NAME_ATTR_TYPE, 0,
           const_cast<char*>(szOID_ORGANIZATION_NAME), nullptr, 0);
@@ -98,6 +102,7 @@ bool trusted(HANDLE h, const std::wstring& path, const VendorDescriptor& desc) {
           const_cast<char*>(szOID_ORGANIZATION_NAME), org.data(), n) == n &&
           std::wstring(org.data()) == desc.publisher;
     }
+    if (library) FreeLibrary(library);
   }
   data.dwStateAction = WTD_STATEACTION_CLOSE;
   WinVerifyTrust(reinterpret_cast<HWND>(INVALID_HANDLE_VALUE), &action, &data);
@@ -132,7 +137,7 @@ std::unique_ptr<AdmittedImage> AdmitImage(Vendor vendor, const std::wstring& pat
       path[1] != L':' || path[2] != L'\\' || path.find(L'/', 3) != std::wstring::npos ||
       path.find(L':', 2) != std::wstring::npos || path.back() == L'\\') return nullptr;
   auto state = std::make_unique<AdmittedImage::State>(); state->path = path;
-  auto root = std::make_unique<Handle>(CreateFileW(path.substr(0, 3).c_str(), FILE_READ_ATTRIBUTES,
+  auto root = std::make_unique<Handle>(CreateFileW(path.substr(0, 3).c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
       FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr));
   BY_HANDLE_FILE_INFORMATION rootInfo{};
   if (root->value == INVALID_HANDLE_VALUE || !identity(root->value, rootInfo, true)) return nullptr;
@@ -143,7 +148,7 @@ std::unique_ptr<AdmittedImage> AdmitImage(Vendor vendor, const std::wstring& pat
     auto part = path.substr(start, last ? std::wstring::npos : end - start);
     if (part.empty() || part == L"." || part == L".." || part.back() == L' ' || part.back() == L'.') return nullptr;
     std::wstring current = last ? path : path.substr(0, end);
-    auto pin = std::make_unique<Handle>(CreateFileW(current.c_str(), last ? GENERIC_READ : FILE_READ_ATTRIBUTES,
+    auto pin = std::make_unique<Handle>(CreateFileW(current.c_str(), last ? GENERIC_READ : (FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES),
         FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | (last ? 0 : FILE_FLAG_BACKUP_SEMANTICS), nullptr));
     BY_HANDLE_FILE_INFORMATION info{};
     if (pin->value == INVALID_HANDLE_VALUE || !identity(pin->value, info, !last)) return nullptr;

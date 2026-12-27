@@ -29,9 +29,11 @@ struct Attributes {
     value = p; return true;
   }
 };
-bool duplicatePipe(HANDLE source, Handle& target) {
-  return source && source != INVALID_HANDLE_VALUE && GetFileType(source) == FILE_TYPE_PIPE &&
-      DuplicateHandle(GetCurrentProcess(), source, GetCurrentProcess(), &target.value, 0, TRUE, DUPLICATE_SAME_ACCESS);
+bool makePipe(Handle& read, Handle& write, bool parentReads) {
+  SECURITY_ATTRIBUTES sa{}; sa.nLength = sizeof(sa); sa.bInheritHandle = TRUE;
+  if (!CreatePipe(&read.value, &write.value, &sa, 0)) return false;
+  HANDLE parent = parentReads ? read.value : write.value;
+  return SetHandleInformation(parent, HANDLE_FLAG_INHERIT, 0) != FALSE;
 }
 bool tokenMatches(HANDLE process, PSID expected) {
   Handle token;
@@ -71,6 +73,9 @@ struct LaunchedProcess::State {
   Handle job;
   Handle process;
   Handle thread;
+  Handle parentInput;
+  Handle parentOutput;
+  Handle parentError;
   bool drained = false;
   bool profileDeleted = false;
   bool resumed = false;
@@ -80,6 +85,9 @@ LaunchedProcess::~LaunchedProcess() { if (state_) cancelAndDrain(10000); }
 bool LaunchedProcess::running() const {
   return state_ && state_->process.value && WaitForSingleObject(state_->process.value, 0) == WAIT_TIMEOUT;
 }
+HANDLE LaunchedProcess::input() const { return state_ ? state_->parentInput.value : nullptr; }
+HANDLE LaunchedProcess::output() const { return state_ ? state_->parentOutput.value : nullptr; }
+HANDLE LaunchedProcess::error() const { return state_ ? state_->parentError.value : nullptr; }
 bool LaunchedProcess::cancelAndDrain(DWORD timeoutMs) {
   if (!state_) return false;
   if (state_->profileDeleted) return true;
@@ -108,7 +116,7 @@ bool LaunchedProcess::cancelAndDrain(DWORD timeoutMs) {
 }
 
 std::unique_ptr<LaunchedProcess> LaunchPrepared(std::unique_ptr<AdmittedImage> image,
-    std::unique_ptr<PreparedScope> scope, HANDLE input, HANDLE output, HANDLE error, LaunchStatus& status) {
+    std::unique_ptr<PreparedScope> scope, LaunchStatus& status) {
   status = LaunchStatus::InvalidInput;
   if (!scope) return nullptr;
   if (!image) {
@@ -129,7 +137,8 @@ std::unique_ptr<LaunchedProcess> LaunchPrepared(std::unique_ptr<AdmittedImage> i
   };
   std::vector<wchar_t> env;
   Handle in, out, err;
-  if (!environment(*s.scope, env) || !duplicatePipe(input, in) || !duplicatePipe(output, out) || !duplicatePipe(error, err)) return fail();
+  if (!environment(*s.scope, env) || !makePipe(in, s.parentInput, false) ||
+      !makePipe(s.parentOutput, out, true) || !makePipe(s.parentError, err, true)) return fail();
   s.job.value = CreateJobObjectW(nullptr, nullptr);
   JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
   limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;

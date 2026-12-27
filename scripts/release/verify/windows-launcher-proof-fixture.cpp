@@ -57,6 +57,7 @@ int wmain(int argc, wchar_t** argv) {
     return 0;
   }
   if (argc != 1) return 11;
+  if (!roundTrip(L"fixture-entered.txt")) return 18;
   std::puts("FIXTURE-ENTERED");
   std::fflush(stdout);
   wchar_t profile[MAX_PATH]{}, image[MAX_PATH]{};
