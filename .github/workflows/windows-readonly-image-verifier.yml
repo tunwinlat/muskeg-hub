@@ -34,8 +34,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $scratch = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ('readonly-image-' + [guid]::NewGuid().ToString('N')))
           $managed = New-Item -ItemType Directory -Path (Join-Path $scratch.FullName 'managed')
-          $google = Join-Path $managed.FullName 'antigravity.exe'
-          $meta = Join-Path $managed.FullName 'muse.exe'
+          $google = Join-Path $scratch.FullName 'antigravity.exe'
+          $meta = Join-Path $scratch.FullName 'muse.exe'
           $googleUrl = 'https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.4-4620199824064512/windows-x64/cli_windows_x64.exe'
           $metaUrl = 'https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.5.5-R11585.1&file=muse-x86-windows.exe'
           curl.exe --silent --show-error --fail --location --proto '=https' --proto-redir '=https' --max-time 240 --max-filesize 335365632 --output $google $googleUrl
@@ -46,8 +46,12 @@ jobs:
           $metaHash = '99312f8592c9cc94ff487e289b81b4828487a3832cbc926ccb214e3dec9445a4'
           if ((Get-FileHash $google -Algorithm SHA512).Hash -ne $googleHash -or
               (Get-FileHash $meta -Algorithm SHA256).Hash -ne $metaHash) { throw 'Downloaded pin mismatch.' }
+          $googleCopy = Join-Path $managed.FullName 'antigravity.exe'
+          $metaCopy = Join-Path $managed.FullName 'muse.exe'
+          Copy-Item -LiteralPath $google -Destination $googleCopy
+          Copy-Item -LiteralPath $meta -Destination $metaCopy
           $junction = New-Item -ItemType Junction -Path (Join-Path $scratch.FullName 'junction') -Target $managed.FullName
-          ./readonly-verifier.exe $google $meta $junction.FullName
+          ./readonly-verifier.exe $googleCopy $metaCopy $junction.FullName
           if ($LASTEXITCODE -ne 0) { throw "Native verifier fixture exit $LASTEXITCODE." }
           if ((Get-FileHash $google -Algorithm SHA512).Hash -ne $googleHash -or
               (Get-FileHash $meta -Algorithm SHA256).Hash -ne $metaHash) { throw 'Original download changed.' }
