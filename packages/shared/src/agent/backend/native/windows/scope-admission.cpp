@@ -7,11 +7,22 @@
 #include <userenv.h>
 
 #include <algorithm>
+#include <cstddef>
+#include <cstdio>
 #include <iterator>
 #include <vector>
 
 namespace muskeg::windows {
 namespace {
+
+void FixtureDiagnostic(const char* stage, unsigned long code) {
+#ifdef MUSKEG_SCOPE_FIXTURE_DIAGNOSTICS
+  std::fprintf(stderr, "scope fixture: %s (%lu)\n", stage, code);
+#else
+  static_cast<void>(stage);
+  static_cast<void>(code);
+#endif
+}
 
 struct CloseHandleDeleter {
   void operator()(void* handle) const { CloseHandle(handle); }
@@ -56,13 +67,22 @@ Handle OpenInteractiveToken() {
       !ProcessIdToSessionId(GetCurrentProcessId(), &processSession) ||
       session != processSession || IsTokenRestricted(raw) ||
       !QueryToken(raw, TokenStatistics, statistics) ||
-      !QueryTokenUser(raw, user, storage, sizeof(storage))) return {};
+      !QueryTokenUser(raw, user, storage, sizeof(storage))) {
+    FixtureDiagnostic("token policy", session);
+    return {};
+  }
   PSECURITY_LOGON_SESSION_DATA logon = nullptr;
-  if (LsaGetLogonSessionData(&statistics.AuthenticationId, &logon) != 0 || !logon) return {};
-  const bool interactive = logon->Size >= sizeof(*logon) && logon->Sid &&
+  const auto status = LsaGetLogonSessionData(&statistics.AuthenticationId, &logon);
+  if (status != 0 || !logon) {
+    FixtureDiagnostic("logon session query", static_cast<unsigned long>(status));
+    return {};
+  }
+  const bool interactive = logon->Size >= offsetof(SECURITY_LOGON_SESSION_DATA, Sid) + sizeof(logon->Sid) &&
+      logon->Sid &&
       EqualSid(logon->Sid, user->User.Sid) &&
       logon->Session == session &&
       (logon->LogonType == Interactive || logon->LogonType == CachedInteractive);
+  if (!interactive) FixtureDiagnostic("logon session policy", logon->LogonType);
   LsaFreeReturnBuffer(logon);
   return interactive ? std::move(token) : Handle{};
 }
@@ -92,7 +112,10 @@ bool PinDirectory(const std::wstring& path, std::vector<Handle>& pins) {
   HANDLE raw = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES,
       FILE_SHARE_READ, nullptr, OPEN_EXISTING,
       FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-  if (raw == INVALID_HANDLE_VALUE) return false;
+  if (raw == INVALID_HANDLE_VALUE) {
+    FixtureDiagnostic("directory open", GetLastError());
+    return false;
+  }
   Handle handle(raw);
   BY_HANDLE_FILE_INFORMATION info{};
   wchar_t finalPath[MAX_PATH + 5]{};
@@ -102,7 +125,10 @@ bool PinDirectory(const std::wstring& path, std::vector<Handle>& pins) {
       !(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
       (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
       length == 0 || length >= std::size(finalPath) ||
-      !EqualPath(finalPath, LR"(\\?\)" + path)) return false;
+      !EqualPath(finalPath, LR"(\\?\)" + path)) {
+    FixtureDiagnostic("directory identity", length);
+    return false;
+  }
   pins.push_back(std::move(handle));
   return true;
 }
@@ -137,6 +163,7 @@ bool CreatePinnedDirectory(const std::wstring& path, const std::wstring& sddl,
           sddl.c_str(), SDDL_REVISION_1, &descriptor, nullptr)) return false;
   SECURITY_ATTRIBUTES attributes{sizeof(attributes), descriptor, FALSE};
   const BOOL created = CreateDirectoryW(path.c_str(), &attributes);
+  if (!created) FixtureDiagnostic("directory creation", GetLastError());
   LocalFree(descriptor);
   return created && PinDirectory(path, pins);
 }
@@ -178,14 +205,22 @@ std::unique_ptr<PreparedScope> AdmitPreparedScope(const std::wstring& id) {
   const auto user = UserSid(token.get());
   if (user.empty()) return {};
   PWSTR knownFolder = nullptr;
-  if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &knownFolder))) return {};
+  const auto folderResult = SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &knownFolder);
+  if (FAILED(folderResult)) {
+    FixtureDiagnostic("known folder", static_cast<unsigned long>(folderResult));
+    CoTaskMemFree(knownFolder);
+    return {};
+  }
   const std::wstring localAppData(knownFolder);
   CoTaskMemFree(knownFolder);
 
   auto scope = std::unique_ptr<PreparedScope>(new PreparedScope(
       std::make_unique<PreparedScope::State>()));
   auto& state = *scope->state_;
-  if (!PinLocalAppData(localAppData, state.pins)) return {};
+  if (!PinLocalAppData(localAppData, state.pins)) {
+    FixtureDiagnostic("known folder path policy", 0);
+    return {};
+  }
 
   // One reservation, created atomically with its private ACL. An occupied
   // name stays refused after both clean termination and abrupt death.
@@ -211,8 +246,12 @@ std::unique_ptr<PreparedScope> AdmitPreparedScope(const std::wstring& id) {
   if (!CreatePinnedDirectory(state.workspace, rootAcl, state.pins) ||
       !CreatePinnedDirectory(state.providerProfile, rootAcl, state.pins)) return {};
   // Never adopt existing profiles or call Delete on a profile we didn't create.
-  if (FAILED(CreateAppContainerProfile(state.moniker.c_str(), L"Muskeg Hub Native Scope",
-          L"Single-use native provider scope", nullptr, 0, &state.sid))) return {};
+  const auto profileResult = CreateAppContainerProfile(state.moniker.c_str(), L"Muskeg Hub Native Scope",
+      L"Single-use native provider scope", nullptr, 0, &state.sid);
+  if (FAILED(profileResult)) {
+    FixtureDiagnostic("profile creation", static_cast<unsigned long>(profileResult));
+    return {};
+  }
   state.profileLive = true;
   if (SidString(state.sid) != package) {
     scope->deleteProfileAfterDrain();
