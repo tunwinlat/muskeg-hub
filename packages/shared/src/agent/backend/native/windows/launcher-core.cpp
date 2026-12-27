@@ -213,7 +213,7 @@ std::unique_ptr<LaunchedProcess> LaunchPrepared(std::unique_ptr<AdmittedImage> i
     PROCESS_MITIGATION_CHILD_PROCESS_POLICY child{};
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION observed{};
     if (!GetProcessMitigationPolicy(s.process.value, ProcessChildProcessPolicy, &child, sizeof(child)) ||
-        !child.NoChildProcessCreation || child.AllowSecureProcess ||
+        !child.NoChildProcessCreation || child.AllowSecureProcessCreation ||
         !QueryInformationJobObject(s.job.value, JobObjectExtendedLimitInformation, &observed, sizeof(observed), nullptr) ||
         (observed.BasicLimitInformation.LimitFlags & (JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)) !=
             (JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE) ||
