@@ -34,4 +34,3 @@ test('Windows production setup refuses discovered runtimes and fixture environme
   expect(child.status).toBe(0)
   expect(child.stdout.trim()).toBe('windows-refusal-verified')
 })
-
