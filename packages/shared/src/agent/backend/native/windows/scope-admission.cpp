@@ -94,11 +94,15 @@ std::wstring SidString(PSID sid) {
   return result;
 }
 
-std::wstring UserSid(HANDLE token) {
+PSID CopyUserSid(HANDLE token) {
   alignas(TOKEN_USER) BYTE storage[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE]{};
   TOKEN_USER* user = nullptr;
   if (!QueryTokenUser(token, user, storage, sizeof(storage))) return {};
-  return SidString(user->User.Sid);
+  const DWORD bytes = GetLengthSid(user->User.Sid);
+  PSID sid = LocalAlloc(LMEM_FIXED, bytes);
+  if (sid && CopySid(bytes, sid, user->User.Sid)) return sid;
+  if (sid) LocalFree(sid);
+  return nullptr;
 }
 
 bool EqualPath(const std::wstring& left, const std::wstring& right) {
@@ -175,10 +179,12 @@ struct PreparedScope::State {
   std::wstring workspace;
   std::wstring providerProfile;
   PSID sid = nullptr;
+  PSID userSid = nullptr;
   bool profileLive = false;
 
   ~State() {
     if (sid) FreeSid(sid);
+    if (userSid) LocalFree(userSid);
   }
 };
 
@@ -187,6 +193,7 @@ PreparedScope::~PreparedScope() = default;
 const std::wstring& PreparedScope::workspace() const { return state_->workspace; }
 const std::wstring& PreparedScope::providerProfile() const { return state_->providerProfile; }
 PSID PreparedScope::packageSid() const { return state_->sid; }
+PSID PreparedScope::userSid() const { return state_->userSid; }
 
 bool PreparedScope::deleteProfileAfterDrain() {
   if (!state_->profileLive) return true;
@@ -201,7 +208,12 @@ std::unique_ptr<PreparedScope> AdmitPreparedScope(const std::wstring& id) {
       })) return {};
   const Handle token = OpenInteractiveToken();
   if (!token) return {};
-  const auto user = UserSid(token.get());
+  auto scope = std::unique_ptr<PreparedScope>(new PreparedScope(
+      std::make_unique<PreparedScope::State>()));
+  auto& state = *scope->state_;
+  state.userSid = CopyUserSid(token.get());
+  if (!state.userSid) return {};
+  const auto user = SidString(state.userSid);
   if (user.empty()) return {};
   PWSTR knownFolder = nullptr;
   const auto folderResult = SHGetKnownFolderPath(
@@ -214,9 +226,6 @@ std::unique_ptr<PreparedScope> AdmitPreparedScope(const std::wstring& id) {
   const std::wstring localAppData(knownFolder);
   CoTaskMemFree(knownFolder);
 
-  auto scope = std::unique_ptr<PreparedScope>(new PreparedScope(
-      std::make_unique<PreparedScope::State>()));
-  auto& state = *scope->state_;
   if (!PinLocalAppData(localAppData, state.pins)) {
     FixtureDiagnostic("known folder path policy", 0);
     return {};

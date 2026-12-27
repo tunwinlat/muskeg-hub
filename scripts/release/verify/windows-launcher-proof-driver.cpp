@@ -141,6 +141,11 @@ int wmain(int argc, wchar_t** argv) {
     std::puts("PASS suspended launcher refused resume pending effective LPAC proof and cleaned the profiles");
     return 0;
   }
+  if (status != LaunchStatus::Started || !process) {
+    std::fprintf(stderr, "Expected successful launch, launcher status %d\n", static_cast<int>(status));
+    other->deleteProfileAfterDrain();
+    return 27;
+  }
   const bool delivered = process && sendPath(process->input(), sibling) && sendPath(process->input(), otherProfile) &&
       relayFixtureReadiness(*process);
   if (!delivered) {
@@ -150,9 +155,11 @@ int wmain(int argc, wchar_t** argv) {
   char line[32]{};
   const bool eof = std::fgets(line, sizeof(line), stdin) == nullptr && std::feof(stdin);
   const bool cancel = std::string(line) == "CANCEL\n";
-  const bool drained = process->cancelAndDrain(10000);
+  const bool deleted = process->cancelAndDrain(10000);
   const bool cleaned = other->deleteProfileAfterDrain();
-  if (!(eof || cancel) || !drained || !cleaned) return 25;
-  std::puts(eof ? "EOF-DRAINED" : "CANCELLED");
+  // This candidate quarantines resumed profiles. The outer test verifies
+  // both independently retained process handles before giving a pass.
+  if (!(eof || cancel) || deleted || process->running() || !cleaned) return 25;
+  std::puts(eof ? "EOF-PRIMARY-EXITED" : "CANCEL-PRIMARY-EXITED");
   return 0;
 }

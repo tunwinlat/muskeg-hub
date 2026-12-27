@@ -46,7 +46,8 @@ Link Advapi32, Secur32, Userenv, Shell32, Ole32 and Uuid. The launcher provides
 a fresh 128-bit random scope ID encoded as 32 lowercase hex characters. It
 retains the scope through process drain, then calls `deleteProfileAfterDrain()`
 and reports a cleanup failure. The object holds directory handles and owns
-the package SID memory. It cannot infer process liveness and never deletes an
+the package SID and admitted user SID returned by `packageSid()` and
+`userSid()`. It cannot infer process liveness and never deletes an
 AppContainer profile from its destructor.
 
 The broker accepts a non-elevated, unrestricted local interactive primary
@@ -81,6 +82,22 @@ opt-out AppContainer must be denied. The fixture also checks the package SID
 and zero capability count on the suspended processes. Scope admission alone
 does not qualify network,
 browser, registry, IPC, launcher image, or vendor behavior.
+
+`scope-token-policy.h` provides `CheckPackageAccessPolicy` for the held
+suspended process and the expected user and package SIDs from trusted
+admission. It checks identity and zero capabilities, duplicates the process
+token for `AccessCheck`, and measures one read right against three in-memory
+DACLs. User plus package must allow. User alone must deny. With both controls
+satisfied, user plus All Application Packages denial returns `Match` and
+allowance returns `Mismatch`. A contradicted control or failed API call
+returns `Unavailable`. Only `Match` qualifies. The fixture checks the
+ordinary and opt-out processes before resume, then corroborates the decisions
+with a real file. Validate the comparison on each target Windows build before
+using it as an admission criterion. This measures effective access on the
+tested descriptor and build.
+
+[Microsoft's AccessCheck contract](https://learn.microsoft.com/windows/win32/api/securitybaseapi/nf-securitybaseapi-accesscheck)
+specifies the impersonation token and separate operation and access results.
 
 The reservation survives normal termination and abrupt death. Profile cleanup
 after abrupt termination, storage bounds and safe quarantine removal require

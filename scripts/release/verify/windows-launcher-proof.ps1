@@ -37,7 +37,7 @@ try {
     $altered[64] = $altered[64] -bxor 1
     [IO.File]::WriteAllBytes((Join-Path $stage.FullName 'proof-fixture-altered.exe'), $altered)
 
-    $files = @('image-admission.cpp', 'image-admission.h', 'launcher-core.cpp', 'launcher-core.h', 'scope-admission.cpp', 'scope-admission.h', 'vendor-descriptors.h')
+    $files = @('image-admission.cpp', 'image-admission.h', 'launcher-core.cpp', 'launcher-core.h', 'scope-admission.cpp', 'scope-admission.h', 'scope-token-policy.cpp', 'scope-token-policy.h', 'vendor-descriptors.h')
     $hashes = @{}
     foreach ($file in $files) {
         $path = Join-Path $source $file
@@ -59,7 +59,7 @@ inline constexpr VendorDescriptor kMuse{
     $pattern = '(?s)inline constexpr VendorDescriptor kAntigravity\{.*?\};\s*inline constexpr VendorDescriptor kMuse\{.*?\};'
     if ([regex]::Matches($descriptor, $pattern).Count -ne 1) { throw 'Unexpected production descriptor layout.' }
     [regex]::Replace($descriptor, $pattern, $fixtures) | Set-Content -LiteralPath $descriptorFile
-    Invoke-Compile ('/I"{0}" /D_WIN32_WINNT=0x0A00 "image-admission.cpp" "launcher-core.cpp" "scope-admission.cpp" "{1}/windows-launcher-proof-driver.cpp" /Fe:"{2}" /link advapi32.lib secur32.lib userenv.lib shell32.lib ole32.lib uuid.lib' -f $obj.FullName, $PSScriptRoot, $driver)
+    Invoke-Compile ('/I"{0}" /D_WIN32_WINNT=0x0A00 "image-admission.cpp" "launcher-core.cpp" "scope-admission.cpp" "scope-token-policy.cpp" "{1}/windows-launcher-proof-driver.cpp" /Fe:"{2}" /link advapi32.lib secur32.lib userenv.lib shell32.lib ole32.lib uuid.lib' -f $obj.FullName, $PSScriptRoot, $driver)
 
     $password = ConvertTo-SecureString ("Qa9!" + [guid]::NewGuid().ToString('N')) -AsPlainText -Force
     $user = New-LocalUser -Name ('LaunchQA' + [guid]::NewGuid().ToString('N').Substring(0, 10)) -Password $password
@@ -88,7 +88,7 @@ inline constexpr VendorDescriptor kMuse{
         testDescriptorSha256 = (Get-FileHash -LiteralPath $descriptorFile).Hash
     } | ConvertTo-Json | Set-Content (Join-Path $receipts.FullName 'build.json')
     $pwsh = (Get-Command pwsh -CommandType Application -TotalCount 1).Source
-    $test = Start-Process -FilePath $pwsh -ArgumentList "-NoProfile -File `"$runner`" -ProofDirectory `"$($stage.FullName)`" -UserSid $($user.SID.Value) -ExpectRefusal" `
+    $test = Start-Process -FilePath $pwsh -ArgumentList "-NoProfile -File `"$runner`" -ProofDirectory `"$($stage.FullName)`" -UserSid $($user.SID.Value)" `
         -WorkingDirectory $stage.FullName -Credential ([pscredential]::new(".\$($user.Name)", $password)) -LoadUserProfile -PassThru `
         -RedirectStandardOutput (Join-Path $receipts.FullName 'proof.log') `
         -RedirectStandardError (Join-Path $receipts.FullName 'proof-errors.log')
@@ -98,7 +98,7 @@ inline constexpr VendorDescriptor kMuse{
         Get-Content (Join-Path $receipts.FullName 'proof-errors.log')
         throw "Hosted launcher proof failed with exit $($test.ExitCode)."
     }
-    foreach ($check in @('correct fixture trust', 'writable copy refused mutation', 'suspended launcher refused resume')) {
+    foreach ($check in @('correct fixture trust', 'writable copy refused mutation', 'cancel with scoped', 'eof with scoped', 'abrupt with scoped')) {
         if (!(Select-String -LiteralPath (Join-Path $receipts.FullName 'proof.log') -SimpleMatch "PASS $check" -Quiet)) {
             throw "Missing launcher proof receipt: $check"
         }

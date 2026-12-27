@@ -2,6 +2,7 @@
 #define _WIN32_WINNT 0x0A00
 #include "launcher-core.h"
 #include "scope-admission.h"
+#include "scope-token-policy.h"
 #include <algorithm>
 #include <string>
 #include <vector>
@@ -129,10 +130,13 @@ std::unique_ptr<LaunchedProcess> LaunchPrepared(std::unique_ptr<AdmittedImage> i
   // every failure, including failed verification or thread resume.
   auto result = std::unique_ptr<LaunchedProcess>(new LaunchedProcess(std::move(state)));
   auto& s = *result->state_;
-  auto fail = [&](bool proofUnavailable = false) -> std::unique_ptr<LaunchedProcess> {
+  auto fail = [&](PackageAccessPolicy policy = PackageAccessPolicy::Match) -> std::unique_ptr<LaunchedProcess> {
     const bool clean = result->cancelAndDrain(10000);
-    status = proofUnavailable ? (clean ? LaunchStatus::LpacProofUnavailableCleanupComplete : LaunchStatus::LpacProofUnavailableCleanupIncomplete)
-        : (clean ? LaunchStatus::FailedCleanupComplete : LaunchStatus::FailedCleanupIncomplete);
+    if (policy == PackageAccessPolicy::Unavailable)
+      status = clean ? LaunchStatus::LpacProofUnavailableCleanupComplete : LaunchStatus::LpacProofUnavailableCleanupIncomplete;
+    else if (policy == PackageAccessPolicy::Mismatch)
+      status = clean ? LaunchStatus::LpacPolicyMismatchCleanupComplete : LaunchStatus::LpacPolicyMismatchCleanupIncomplete;
+    else status = clean ? LaunchStatus::FailedCleanupComplete : LaunchStatus::FailedCleanupIncomplete;
     return nullptr;
   };
   std::vector<wchar_t> env;
@@ -167,9 +171,13 @@ std::unique_ptr<LaunchedProcess> LaunchPrepared(std::unique_ptr<AdmittedImage> i
   if (WaitForSingleObject(s.process.value, 0) != WAIT_TIMEOUT ||
       !IsProcessInJob(s.process.value, s.job.value, &inJob) || !inJob ||
       !tokenMatches(s.process.value, s.scope->packageSid()) || !s.image->matchesProcess(s.process.value)) return fail();
-  // The scope ABI does not yet provide the independent effective ACL proof.
-  // TokenIsLessPrivilegedAppContainer is unsupported on the qualified build;
-  // never infer LPAC merely from successful attribute setup.
-  return fail(true);
+  const auto access = CheckPackageAccessPolicy(s.process.value, s.scope->packageSid(), s.scope->userSid());
+  if (access != PackageAccessPolicy::Match) return fail(access);
+  // Treat even an unexpected resume result as possibly running: its scope must
+  // remain quarantined until independent descendant-exit tracking exists.
+  s.resumed = true;
+  if (ResumeThread(s.thread.value) != 1) return fail();
+  status = LaunchStatus::Started;
+  return result;
 }
 }  // namespace muskeg::windows

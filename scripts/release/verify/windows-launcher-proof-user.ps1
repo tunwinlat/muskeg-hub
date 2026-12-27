@@ -45,7 +45,8 @@ public static class ProofHandles {
 '@
 
 & $exe --image-refusals
-if ($LASTEXITCODE -ne 0) { throw "Image admission proof failed with exit $LASTEXITCODE." }
+$imageProofExit = $LASTEXITCODE
+if ($imageProofExit -ne 0) { Write-Warning "Image admission proof failed with exit $imageProofExit." }
 
 if ($ExpectRefusal) {
     $start = [Diagnostics.ProcessStartInfo]::new($exe)
@@ -68,6 +69,7 @@ if ($ExpectRefusal) {
         if (!$process.HasExited) { $process.Kill(); $null = $process.WaitForExit(5000) }
         $process.Dispose()
     }
+    if ($imageProofExit -ne 0) { throw 'Image admission proof failed.' }
     return
 }
 
@@ -103,7 +105,7 @@ foreach ($mode in @('cancel', 'eof', 'abrupt')) {
         }
         if (!$process.WaitForExit(15000)) { throw "Launcher driver did not exit ($mode)." }
         if ($mode -ne 'abrupt') {
-            $expected = if ($mode -eq 'eof') { 'EOF-DRAINED' } else { 'CANCELLED' }
+            $expected = if ($mode -eq 'eof') { 'EOF-PRIMARY-EXITED' } else { 'CANCEL-PRIMARY-EXITED' }
             if ($process.ExitCode -ne 0 -or $process.StandardOutput.ReadToEnd().Trim() -cne $expected) {
                 throw "Cleanup was not acknowledged ($mode), driver exit $($process.ExitCode): $($stderr.Result)"
             }
@@ -120,3 +122,4 @@ foreach ($mode in @('cancel', 'eof', 'abrupt')) {
         $process.Dispose()
     }
 }
+if ($imageProofExit -ne 0) { throw 'Image admission proof failed.' }

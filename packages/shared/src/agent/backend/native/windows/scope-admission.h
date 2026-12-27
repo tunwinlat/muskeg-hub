@@ -12,6 +12,7 @@ class PreparedScope {
   const std::wstring& workspace() const;
   const std::wstring& providerProfile() const;
   PSID packageSid() const;
+  PSID userSid() const;
 
   // Call once launch is abandoned or the job and its processes have drained.
   // Reports profile cleanup failure. The scope directories remain quarantined.

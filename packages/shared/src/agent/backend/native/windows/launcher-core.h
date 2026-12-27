@@ -13,6 +13,8 @@ enum class LaunchStatus {
   FailedCleanupIncomplete,
   LpacProofUnavailableCleanupComplete,
   LpacProofUnavailableCleanupIncomplete,
+  LpacPolicyMismatchCleanupComplete,
+  LpacPolicyMismatchCleanupIncomplete,
 };
 
 // Internal, unrouted composition. The caller supplies only already-admitted
@@ -42,8 +44,8 @@ class LaunchedProcess {
 };
 
 // Creates suspended in the job and zero-capability LPAC, then checks process
-// identity. Always refuses before resume until independent effective-ACL proof
-// is integrated. No public routing or executable selection is provided here.
+// identity and effective access policy before resume. No public routing or
+// executable selection is provided here; this remains an unqualified candidate.
 std::unique_ptr<LaunchedProcess> LaunchPrepared(
     std::unique_ptr<AdmittedImage> image, std::unique_ptr<PreparedScope> scope,
     LaunchStatus& status);

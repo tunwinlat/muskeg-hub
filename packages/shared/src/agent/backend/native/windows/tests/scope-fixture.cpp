@@ -1,10 +1,13 @@
 #include "../scope-admission.h"
+#include "../scope-token-policy.h"
 
 #include <objbase.h>
 #include <cstdio>
 #include <vector>
 
 using muskeg::windows::AdmitPreparedScope;
+using muskeg::windows::CheckPackageAccessPolicy;
+using muskeg::windows::PackageAccessPolicy;
 
 std::wstring NewId() {
   GUID guid{};
@@ -57,16 +60,18 @@ bool RootMetadataDenied(const std::wstring& path) {
   return false;
 }
 
-bool VerifyFixtureToken(HANDLE process, PSID expected) {
+bool VerifyFixtureToken(HANDLE process, PSID expected, PSID expectedUser) {
   HANDLE token = nullptr;
   if (!OpenProcessToken(process, TOKEN_QUERY, &token)) {
     std::fprintf(stderr, "fixture token open error %lu\n", GetLastError());
     return false;
   }
   DWORD bytes = 0;
+  DWORD isContainer = 0;
   alignas(TOKEN_APPCONTAINER_INFORMATION) BYTE packageInfo[
       sizeof(TOKEN_APPCONTAINER_INFORMATION) + SECURITY_MAX_SID_SIZE]{};
   TOKEN_GROUPS capabilities{};
+  alignas(TOKEN_USER) BYTE userInfo[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE]{};
   const auto actual = reinterpret_cast<TOKEN_APPCONTAINER_INFORMATION*>(packageInfo);
   const bool packageRead = GetTokenInformation(
       token, TokenAppContainerSid, packageInfo, sizeof(packageInfo), &bytes) != FALSE;
@@ -76,11 +81,16 @@ bool VerifyFixtureToken(HANDLE process, PSID expected) {
   if (!capabilitiesRead) std::fprintf(stderr, "fixture capabilities query error %lu\n", GetLastError());
   const bool packageMatches = packageRead && actual->TokenAppContainer &&
       EqualSid(actual->TokenAppContainer, expected);
+  const bool userMatches = GetTokenInformation(
+      token, TokenUser, userInfo, sizeof(userInfo), &bytes) &&
+      EqualSid(reinterpret_cast<const TOKEN_USER*>(userInfo)->User.Sid, expectedUser);
+  const bool container = GetTokenInformation(
+      token, TokenIsAppContainer, &isContainer, sizeof(isContainer), &bytes) && isContainer;
   CloseHandle(token);
-  return packageMatches && capabilitiesRead && capabilities.GroupCount == 0;
+  return container && packageMatches && userMatches && capabilitiesRead && capabilities.GroupCount == 0;
 }
 
-int Launch(const std::wstring& image, PSID sid, const std::wstring& workspace,
+int Launch(const std::wstring& image, PSID sid, PSID expectedUser, const std::wstring& workspace,
            std::wstring command, bool lpac) {
   SIZE_T bytes = 0;
   const DWORD attributeCount = lpac ? 2 : 1;
@@ -114,8 +124,25 @@ int Launch(const std::wstring& image, PSID sid, const std::wstring& workspace,
   DeleteProcThreadAttributeList(attributes);
   if (!started) return 31;
   DWORD result = 32;
-  const bool ran = VerifyFixtureToken(process.hProcess, sid) &&
+  alignas(TOKEN_USER) BYTE userInfo[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE]{};
+  DWORD userBytes = 0;
+  const bool gotUser = GetTokenInformation(GetCurrentProcessToken(),
+      TokenUser, userInfo, sizeof(userInfo), &userBytes) != FALSE;
+  const auto user = reinterpret_cast<const TOKEN_USER*>(userInfo)->User.Sid;
+  const auto measured = gotUser && EqualSid(expectedUser, user) ?
+      CheckPackageAccessPolicy(process.hProcess, sid, expectedUser) :
+      PackageAccessPolicy::Unavailable;
+  const auto expected = lpac ? PackageAccessPolicy::Match : PackageAccessPolicy::Mismatch;
+  const bool ran = measured == expected && VerifyFixtureToken(process.hProcess, sid, expectedUser) &&
+      CheckPackageAccessPolicy(process.hProcess, user, user) == PackageAccessPolicy::Mismatch &&
       ResumeThread(process.hThread) == 1;
+  if (ran) {
+    std::puts(lpac ? "PASS: suspended opt-out token effective AAP denial" :
+        "PASS: suspended ordinary token effective AAP allowance");
+  } else {
+    std::fprintf(stderr, "fixture access policy: opt-out %d, observed %d, expected %d\n",
+        lpac, static_cast<int>(measured), static_cast<int>(expected));
+  }
   CloseHandle(process.hThread);
   if (ran && WaitForSingleObject(process.hProcess, 15000) == WAIT_OBJECT_0) {
     if (!GetExitCodeProcess(process.hProcess, &result)) result = 33;
@@ -148,6 +175,7 @@ int wmain(int argc, wchar_t** argv) {
     return AdmitPreparedScope(NewId()) ? 17 : 0;
   }
   if (argc != 2 || !ReadMarker(argv[1], true) || AdmitPreparedScope(L"..\\invalid")) return 18;
+  if (CheckPackageAccessPolicy(nullptr, nullptr, nullptr) != PackageAccessPolicy::Unavailable) return 26;
   const auto firstId = NewId();
   auto first = AdmitPreparedScope(firstId);
   if (!first) return 19;
@@ -161,11 +189,12 @@ int wmain(int argc, wchar_t** argv) {
     const DWORD length = GetModuleFileNameW(nullptr, executable, MAX_PATH);
     if (length && length < MAX_PATH) {
       const std::wstring image(executable);
-      result = Launch(image, first->packageSid(), first->workspace(), L"\"" + image + L"\" --fixture \"" +
+      result = Launch(image, first->packageSid(), first->userSid(), first->workspace(),
+          L"\"" + image + L"\" --fixture \"" +
           first->workspace() + L"\" \"" + first->providerProfile() + L"\" \"" +
           second->providerProfile() + L"\" \"" + argv[1] + L"\"", true);
       if (result == 0) {
-        result = Launch(image, first->packageSid(), first->workspace(),
+        result = Launch(image, first->packageSid(), first->userSid(), first->workspace(),
             L"\"" + image + L"\" --positive-control \"" + argv[1] + L"\"", false);
       }
     }
