@@ -4,10 +4,12 @@ param(
     [Parameter(Mandatory)][string]$Installer,
     [Parameter(Mandatory)][string]$EvidenceDir,
     [ValidateSet('ready', 'unavailable')][string]$Expected = 'ready',
-    [switch]$VerifyBroker
+    [switch]$VerifyBroker,
+    [switch]$BrokerOnly
 )
 
 $ErrorActionPreference = 'Stop'
+if ($BrokerOnly -and -not $VerifyBroker) { throw "BrokerOnly requires VerifyBroker." }
 if (-not $IsWindows) { throw 'This check requires Windows.' }
 $existingInstall = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue |
     Where-Object DisplayName -EQ 'Muskeg Hub'
@@ -27,7 +29,7 @@ $exe = Join-Path $installDir 'Muskeg Hub.exe'
 $profile = Join-Path $root 'Electron Profile'
 $cdpJs = Join-Path $PSScriptRoot 'cdp.mjs'
 # Capture the first PATH match before isolating the installed app's environment.
-$node = (Get-Command node -CommandType Application -TotalCount 1).Source
+if (-not $BrokerOnly) { $node = (Get-Command node -CommandType Application -TotalCount 1).Source }
 $port = 9337
 
 # NSIS requires /D to be last and unquoted, even with spaces in the path.
@@ -43,6 +45,12 @@ Write-Host "NSIS installed $exe"
 Write-Host "Installed product version: $((Get-Item -LiteralPath $exe).VersionInfo.ProductVersion)"
 Get-FileHash -Algorithm SHA256 $Installer | Format-List | Out-String |
     Set-Content (Join-Path $EvidenceDir 'installer.log')
+
+if ($BrokerOnly) {
+    $broker = Join-Path $installDir "resources\native-agent\muskeg-native-broker.exe"
+    & (Join-Path $PSScriptRoot "windows-broker-user.ps1") -Broker $broker -EvidenceDir $EvidenceDir
+    return
+}
 
 # Isolate the app from account profiles, inherited runtime overrides and checkout tools.
 Get-ChildItem Env: | Where-Object Name -Match '^(CRAFT_|MUSKEG_|CODEX_|OPENAI_|NODE_PATH$|ELECTRON_RUN_AS_NODE$)' |

@@ -23,6 +23,7 @@ $driver = Join-Path $scratch 'windows-broker-runtime.ps1'
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'windows-broker-runtime.ps1') -Destination $driver
 $user = $null
 $child = $null
+$primaryError = $null
 try {
     $user = New-LocalUser -Name $userName -Password $password
     $usersGroup = "S-1-5-32-545"
@@ -34,7 +35,7 @@ try {
     $trustedSids = @($runnerSid, [Security.Principal.SecurityIdentifier]::new("S-1-5-18"),
         [Security.Principal.SecurityIdentifier]::new("S-1-5-32-544"))
     $appPackages = [Security.Principal.SecurityIdentifier]::new("S-1-15-2-1")
-    $items = @($scratch, (Get-Item -LiteralPath $driver))
+    $items = @((Get-Item -LiteralPath $driver), $scratch)
     $item = Get-Item -LiteralPath $Broker
     do {
         $items += $item
@@ -60,7 +61,7 @@ try {
         $actual = Get-Acl -LiteralPath $item.FullName
         if ($actual.GetSecurityDescriptorSddlForm('Access') -ne $acl.GetSecurityDescriptorSddlForm('Access') -or
             $actual.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $runnerSid.Value) {
-            throw 'The verified fixture owner or access rules differ from the requested ACL.'
+            throw "The verified fixture owner or access rules differ from the requested ACL on $($item.Name)."
         }
     }
 
@@ -102,19 +103,34 @@ try {
     $after = (Get-FileHash -LiteralPath $Broker).Hash
     if ($after -ne $proof.unpackedBrokerSha256) { throw "Broker bytes changed during installed QA." }
     $after | Set-Content (Join-Path $EvidenceDir "verified-broker-sha256.log")
+} catch {
+    $primaryError = $_
+    ($_ | Out-String) | Set-Content (Join-Path $EvidenceDir "broker-driver-error.log")
+    throw
 } finally {
-    if ($child -and -not $child.HasExited) {
-        $child.Kill()
-        $null = $child.WaitForExit(10000)
-    }
     try {
-        if ($user) {
-            # Abrupt termination can leave an AppContainer profile. Delete its
-            # disposable owning Windows user profile after all processes exit.
-            Get-CimInstance Win32_UserProfile -Filter "SID='$($user.SID.Value)'" | Remove-CimInstance
+        if ($child -and -not $child.HasExited) {
+            $child.Kill()
+            $null = $child.WaitForExit(10000)
         }
+        try {
+            if ($user) {
+                # Abrupt termination can leave an AppContainer profile. Delete
+                # its disposable owning Windows profile after all processes exit.
+                Get-CimInstance Win32_UserProfile -Filter "SID='$($user.SID.Value)'" | Remove-CimInstance
+            }
+        } finally {
+            if ($user) { Remove-LocalUser -SID $user.SID }
+        }
+    } catch {
+        if (-not $primaryError) { throw }
+        Write-Warning "Broker user cleanup failed: $($_.Exception.Message)"
     } finally {
-        if ($user) { Remove-LocalUser -SID $user.SID }
-        Remove-Item -LiteralPath $scratch.FullName -Recurse -Force
+        try {
+            Remove-Item -LiteralPath $scratch.FullName -Recurse -Force
+        } catch {
+            if (-not $primaryError) { throw }
+            Write-Warning "Broker scratch cleanup failed: $($_.Exception.Message)"
+        }
     }
 }
