@@ -1,0 +1,56 @@
+name: Windows native broker diagnostic
+
+on:
+  push:
+    branches: [test/windows-installed-broker-native]
+
+permissions:
+  contents: read
+
+jobs:
+  native-diagnostic:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Compile and exercise the broker in a protected diagnostic path
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $revision = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $revision -ne $env:GITHUB_SHA) {
+              throw 'Unexpected source revision.'
+          }
+          $evidence = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/broker-evidence"
+          $programFiles = [Environment]::GetFolderPath('ProgramFiles')
+          $root = Join-Path $programFiles ('muskeg-smoke-native-diagnostic-' + [guid]::NewGuid().ToString('N'))
+          $broker = Join-Path $root 'Installed Muskeg Hub/resources/native-agent/muskeg-native-broker.exe'
+          $compile = @{
+              Source = 'packages/shared/src/agent/backend/native/windows/broker.cpp'
+              Output = $broker
+              Libraries = @('userenv.lib', 'advapi32.lib')
+          }
+          ./apps/electron/scripts/compile-win-x64.ps1 @compile
+          @{
+              kind = 'standalone-native-diagnostic'
+              revision = $revision
+              runId = $env:GITHUB_RUN_ID
+              runAttempt = $env:GITHUB_RUN_ATTEMPT
+              os = [Environment]::OSVersion.VersionString
+              unpackedBrokerSha256 = (Get-FileHash -LiteralPath $broker).Hash
+          } | ConvertTo-Json | Set-Content (Join-Path $evidence.FullName 'build.json')
+
+          ./scripts/release/verify/windows-broker-user.ps1 -Broker $broker -EvidenceDir $evidence.FullName
+
+      - name: Upload native diagnostic logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-native-broker-diagnostic
+          path: |
+            ${{ runner.temp }}/broker-evidence/*.json
+            ${{ runner.temp }}/broker-evidence/*.log
+          retention-days: 7
