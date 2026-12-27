@@ -12,7 +12,7 @@ test('Windows production setup refuses discovered runtimes and fixture environme
   const child = spawnSync(process.execPath, ['-e', `
     Object.defineProperty(process, 'platform', { value: 'win32' })
     Object.defineProperty(process, 'arch', { value: 'x64' })
-    const { nativeSetup, nativeSetupRuntime } = await import(${JSON.stringify(join(import.meta.dir, 'service.ts'))})
+    const { nativeSetup, nativeSetupRuntime, nativeTurn } = await import(${JSON.stringify(join(import.meta.dir, 'service.ts'))})
     const assert = await import('node:assert/strict')
     for (const provider of ['antigravity', 'muse']) {
       for (const action of ['status', 'install', 'update']) {
@@ -25,6 +25,8 @@ test('Windows production setup refuses discovered runtimes and fixture environme
       for (const action of ['status', 'login'])
         assert.equal((await nativeSetup(provider, action, 'owner')).state, 'unsupported')
     }
+    const turn = { get permissionMode() { throw new Error('turn admission reached') } }
+    await assert.rejects(nativeTurn('antigravity', turn), /Native agent turn unavailable/)
     console.log('windows-refusal-verified')
   `], { env: { HOME: home, USERPROFILE: home, TMPDIR: home, PATH: process.env.PATH,
     CRAFT_TEST_INSTALLED_CODEX: '1', MUSKEG_TEST_NATIVE_BROKER: '1' }, encoding: 'utf8', timeout: 15000 })
@@ -32,3 +34,4 @@ test('Windows production setup refuses discovered runtimes and fixture environme
   expect(child.status).toBe(0)
   expect(child.stdout.trim()).toBe('windows-refusal-verified')
 })
+

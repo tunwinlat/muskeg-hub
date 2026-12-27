@@ -5,7 +5,7 @@ import { antigravity } from './antigravity.ts'
 import { runAntigravityAuthorization } from './antigravity-authorization.ts'
 import { muse } from './muse.ts'
 import { findExternalRuntime, MissingRuntime, probeManagedNative, remoteAntigravityRuntime, UnsupportedHost, retire, startManagedProbe, startNative, startRemoteAntigravityLogin, supportsIsolation, supportsManagedIsolation, nativeArtifact, nativePayloadFetch } from './setup-host.ts'
-import { startNative as startProductionTurn } from './process.ts'
+import { startNative as startProductionTurn, supportsIsolation as supportsProductionIsolation } from './process.ts'
 import { managedRuntimeStatus, manageNativeRuntime } from './managed-runtime.ts'
 import { nativeRuntimeAdmission } from './managed-runtime-lock.ts'
 import { NativeTransport } from './transport.ts'
@@ -270,7 +270,7 @@ export async function nativeSetup(provider: NativeProvider, action: NativeAccoun
 }
 
 export async function nativeTurn(provider: NativeProvider, turn: NativeTurn) {
-  if (!supportsIsolation() || !Object.hasOwn(adapters, provider) || turn.permissionMode !== 'allow-all' ||
+  if (!supportsProductionIsolation() || !Object.hasOwn(adapters, provider) || turn.permissionMode !== 'allow-all' ||
     !turn.cwd || logins.get(provider)?.status.state === 'pending' || draining.get(provider)?.size ||
     [...(active.get(provider) ?? [])].some(op => op.signal.aborted)) throw new Error('Native agent turn unavailable')
   const controller = new AbortController()
