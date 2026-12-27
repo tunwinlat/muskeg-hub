@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 umask 077
-root=/tmp/muskeg-product-handoff
+root=/root/muskeg-product-handoff
 
 if [[ "$1" == prepare ]]; then
   mkdir -m 700 "$root"
@@ -59,7 +59,7 @@ cd "$root/product"
 export HOME="$root/home" TMPDIR="$root/home" CRAFT_CONFIG_DIR="$root/config"
 export CRAFT_SERVER_TOKEN="$(cat "$root/token")" CRAFT_PRINT_SERVER_TOKEN=0 CRAFT_HEALTH_PORT=0
 export CRAFT_RPC_HOST=127.0.0.1 CRAFT_RPC_PORT="$(cat "$root/port")"
-export CRAFT_RPC_TLS_CERT=/tmp/muskeg-wss-preflight/server.pem CRAFT_RPC_TLS_KEY=/tmp/muskeg-wss-preflight/server.key
+export CRAFT_RPC_TLS_CERT=/root/muskeg-wss-preflight/server.pem CRAFT_RPC_TLS_KEY=/root/muskeg-wss-preflight/server.key
 export CRAFT_NATIVE_AGENT_MANAGEMENT_WORKSPACE=fixture QA_HANDOFF_WORKSPACE=fixture
 export QA_PRODUCT_ROOT="$root/product" QA_HANDOFF_EVIDENCE="$root/events.jsonl"
 exec "$root/bun/package/bin/bun" test "$root/fixture.test.ts" > "$root/server.log" 2>&1

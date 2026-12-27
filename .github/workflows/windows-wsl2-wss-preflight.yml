@@ -50,14 +50,14 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          $guest = '/tmp/muskeg-wss-preflight'
+          $guest = '/root/muskeg-wss-preflight'
           wsl.exe -d $env:DISTRO -u root -- mkdir -m 700 $guest
           $fixture = (Get-Content -Raw scripts/qa/wsl-wss-fixture.py).Replace("`r", '')
           $fixture | wsl.exe -d $env:DISTRO -u root -- tee "$guest/server.py" | Out-Null
           $prepare = @'
           set -eu
           umask 077
-          cd /tmp/muskeg-wss-preflight
+          cd /root/muskeg-wss-preflight
           openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=Disposable WSL QA' -keyout ca.key -out ca.pem -addext 'basicConstraints=critical,CA:TRUE' 2>/dev/null
           openssl req -new -newkey rsa:2048 -nodes -subj '/CN=localhost' -keyout server.key -out server.csr 2>/dev/null
           printf '%s\n' 'basicConstraints=critical,CA:FALSE' 'extendedKeyUsage=serverAuth' 'subjectAltName=IP:127.0.0.1' > server.ext
@@ -67,7 +67,7 @@ jobs:
           wsl.exe -d $env:DISTRO -u root -- bash -lc $prepare.Replace("`r", '')
           $server = Start-Process wsl.exe -ArgumentList "-d $env:DISTRO -u root --cd $guest -- python3 server.py" -PassThru -NoNewWindow
           try {
-            wsl.exe -d $env:DISTRO -u root -- bash -lc 'for i in {1..30}; do test -s /tmp/muskeg-wss-preflight/port && exit 0; sleep 1; done; exit 1'
+            wsl.exe -d $env:DISTRO -u root -- bash -lc 'for i in {1..30}; do test -s /root/muskeg-wss-preflight/port && exit 0; sleep 1; done; exit 1'
             $port = (wsl.exe -d $env:DISTRO -u root -- cat "$guest/port" | Out-String).Trim()
             if ($port -notmatch '^[0-9]{1,5}$') { throw 'Missing fixture port.' }
             $ca = "$env:RUNNER_TEMP/wsl-preflight-ca.pem"
@@ -135,8 +135,8 @@ jobs:
             $unix
           }
           (Get-Content -Raw scripts/qa/windows-linux-handoff/guest.sh).Replace("`r", '') |
-            wsl.exe -d $env:DISTRO -u root -- tee /tmp/muskeg-handoff-guest.sh | Out-Null
-          wsl.exe -d $env:DISTRO -u root -- bash /tmp/muskeg-handoff-guest.sh prepare (Guest-Path $archive) (Guest-Path "$env:RUNNER_TEMP/$bun") (Guest-Path (Resolve-Path scripts/qa/windows-linux-handoff/server.test.ts).Path)
+            wsl.exe -d $env:DISTRO -u root -- tee /root/muskeg-handoff-guest.sh | Out-Null
+          wsl.exe -d $env:DISTRO -u root -- bash /root/muskeg-handoff-guest.sh prepare (Guest-Path $archive) (Guest-Path "$env:RUNNER_TEMP/$bun") (Guest-Path (Resolve-Path scripts/qa/windows-linux-handoff/server.test.ts).Path)
           [ordered]@{
             linuxProduct = $env:QA_PRODUCT_SHA
             serverFixtureCommit = '4a6a96368eee93dab02c6cb63a34d30ea9835795'
@@ -149,7 +149,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          $guestRoot = '/tmp/muskeg-product-handoff'
+          $guestRoot = '/root/muskeg-product-handoff'
           $port = (wsl.exe -d $env:DISTRO -u root -- cat "$guestRoot/port" | Out-String).Trim()
           if ($port -notmatch '^[0-9]{1,5}$') { throw 'Missing Linux server port.' }
           $env:QA_TOKEN_FILE = "$env:RUNNER_TEMP/handoff-fixture-token"
@@ -159,14 +159,14 @@ jobs:
           $env:QA_WSS_URL = "wss://127.0.0.1:$port/"
           $env:QA_SYNTHETIC_SERVER = 'yes'
           $env:QA_EVIDENCE_FILE = "$env:WSL_EVIDENCE/installed-handoff.json"
-          $server = Start-Process wsl.exe -ArgumentList "-d $env:DISTRO -u root -- bash /tmp/muskeg-handoff-guest.sh serve" -PassThru -NoNewWindow
+          $server = Start-Process wsl.exe -ArgumentList "-d $env:DISTRO -u root -- bash /root/muskeg-handoff-guest.sh serve" -PassThru -NoNewWindow
           try {
             node scripts/qa/windows-linux-handoff/ready.mjs |
               Tee-Object -FilePath "$env:WSL_EVIDENCE/product-tls-readiness.json"
             node scripts/qa/windows-linux-handoff/driver.mjs
           } finally {
             $PSNativeCommandUseErrorActionPreference = $false
-            wsl.exe -d $env:DISTRO -u root -- bash /tmp/muskeg-handoff-guest.sh diagnose |
+            wsl.exe -d $env:DISTRO -u root -- bash /root/muskeg-handoff-guest.sh diagnose |
               Set-Content "$env:WSL_EVIDENCE/guest-startup.json"
             $events = wsl.exe -d $env:DISTRO -u root -- cat "$guestRoot/events.jsonl" 2>$null
             $records = @($events | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json })
