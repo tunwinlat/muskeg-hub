@@ -67,6 +67,7 @@ export const nativePayloadFetch: NativePayloadFetch = async (url, options) => {
   if (!supportsIsolation() || source.origin !== fixtureOrigin || (provider !== 'muse' && provider !== 'antigravity') ||
       !versions.some(candidate => candidate === version)) throw new UnsupportedHost()
   const { payload } = scenario(provider)
+  console.error(`[settings-qa] ${provider} ${version} fixture download ${payload}`)
   if (payload === 'hold') {
     await delay(45000, undefined, { signal: options.signal ?? undefined })
     throw new Error('Fixture download was not cancelled')
@@ -85,8 +86,10 @@ function checkFixture(executable: string, expectedVersion?: string) {
 
 export async function probeManagedNative(executable: string, artifact: NativeArtifact, signal: AbortSignal) {
   checkFixture(executable, artifact.version)
+  console.error(`[settings-qa] ${artifact.version} version probe started`)
   const { stdout } = await promisify(execFile)(executable, ['--version'], { signal, timeout: 5000, windowsHide: true })
   if (stdout.trim() !== artifact.version) throw new UnsupportedHost()
+  console.error(`[settings-qa] ${artifact.version} version probe passed`)
 }
 
 function launch(provider: NativeProvider, executable: string, cwd: string, login: Scenario['login']) {
@@ -97,6 +100,7 @@ function launch(provider: NativeProvider, executable: string, cwd: string, login
 
 export function startManagedProbe(provider: NativeProvider, executable: string) {
   checkFixture(executable)
+  console.error(`[settings-qa] ${provider} protocol probe started`)
   return launch(provider, executable, tmpdir(), 'hold')
 }
 

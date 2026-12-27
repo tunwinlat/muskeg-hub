@@ -154,6 +154,7 @@ $app = Start-Process -FilePath $exe -WorkingDirectory $installDir -PassThru `
     -ArgumentList "--remote-debugging-port=$port --user-data-dir=`"$profile`" --enable-logging=file" `
     -RedirectStandardOutput (Join-Path $EvidenceDir 'app.out.log') `
     -RedirectStandardError (Join-Path $EvidenceDir 'app.err.log')
+$settingsError = $null
 try {
     & $node $cdpJs $port wait-ready 120
     if ($LASTEXITCODE -ne 0) {
@@ -187,6 +188,9 @@ try {
         & $node $cdpJs $port codex-runtime $Expected | Tee-Object -FilePath (Join-Path $EvidenceDir 'codex-runtime.log')
         if ($LASTEXITCODE -ne 0) { throw 'Installed Native Codex account check failed.' }
     }
+} catch {
+    if ($NativeSettings -ne 'synthetic') { throw }
+    $settingsError = $_
 } finally {
     if (-not $app.HasExited) {
         $app.Kill($true)
@@ -196,10 +200,17 @@ try {
     if (Test-Path -LiteralPath $mainLog -PathType Leaf) {
         Copy-Item -LiteralPath $mainLog -Destination (Join-Path $EvidenceDir 'app-main.log')
     }
+    if ($NativeSettings -eq 'synthetic') {
+        Select-String -LiteralPath (Join-Path $EvidenceDir 'app.err.log') -Pattern '^\[settings-qa\] ' |
+            ForEach-Object { $_.Line } |
+            Set-Content -LiteralPath (Join-Path $EvidenceDir 'installed-settings-host.log')
+    }
 }
 
 if ($VerifyBroker) {
     $broker = Join-Path $installDir "resources\native-agent\muskeg-native-broker.exe"
+    if ($settingsError) { Write-Warning $settingsError.Exception.Message }
     & (Join-Path $PSScriptRoot "windows-broker-user.ps1") -Broker $broker -EvidenceDir $EvidenceDir `
         -SettingsRefusalsOnly:($NativeSettings -eq 'synthetic')
 }
+if ($settingsError) { throw $settingsError }

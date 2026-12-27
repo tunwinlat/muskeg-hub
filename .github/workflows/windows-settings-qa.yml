@@ -85,6 +85,7 @@ jobs:
           fi
 
       - name: Build Windows installer
+        id: package
         shell: pwsh
         env:
           QA_FLAVOR: ${{ matrix.flavor }}
@@ -99,7 +100,7 @@ jobs:
       - name: Scan packaged app for secrets
         run: bun run --silent release:check-env --scan apps/electron/release/win-unpacked/resources
 
-      - name: Record exact inputs and drive installed Settings
+      - name: Record exact package hashes
         shell: pwsh
         env:
           QA_FLAVOR: ${{ matrix.flavor }}
@@ -133,14 +134,37 @@ jobs:
             unpackedBrokerSha256 = $brokerHash
             fixtureSha256 = $fixtureHashes
           } | ConvertTo-Json | Set-Content "$evidence/build.json"
+
+      - name: Retain exact synthetic installer with build receipt
+        if: ${{ matrix.flavor == 'synthetic' && steps.package.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-installed-settings-qa-installer
+          path: |
+            apps/electron/release/Muskeg-Hub-Settings-QA-x64.exe
+            ${{ runner.temp }}/settings-evidence/build.json
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+
+      - name: Drive installed Settings
+        shell: pwsh
+        env:
+          QA_FLAVOR: ${{ matrix.flavor }}
+        run: |
+          $evidence = Get-Item "$env:RUNNER_TEMP/settings-evidence"
+          $receipt = Get-Content -Raw -LiteralPath "$evidence/build.json" | ConvertFrom-Json
+          $installer = if ($env:QA_FLAVOR -eq "synthetic") {
+            "apps/electron/release/Muskeg-Hub-Settings-QA-x64.exe"
+          } else { "apps/electron/release/Muskeg-Hub-x64.exe" }
           $smoke = @{
             Installer = $installer
             EvidenceDir = $evidence.FullName
             NativeSettings = $env:QA_FLAVOR
-            ExpectedInstallerHash = $installerHash
+            ExpectedInstallerHash = $receipt.installerSha256
           }
-          if ($brokerHash) {
-            $smoke.ExpectedBrokerHash = $brokerHash
+          if ($receipt.unpackedBrokerSha256) {
+            $smoke.ExpectedBrokerHash = $receipt.unpackedBrokerSha256
             $smoke.VerifyBroker = $true
           }
           ./scripts/release/verify/windows-codex-runtime.ps1 @smoke
