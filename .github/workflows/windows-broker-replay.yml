@@ -1,0 +1,69 @@
+name: Windows installed broker artifact replay
+
+on:
+  push:
+    branches: [test/windows-installed-broker-replay]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  replay:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: windows-installed-broker-test-installer
+          run-id: 52033419519
+          github-token: ${{ github.token }}
+          path: replay-installer
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: windows-installed-broker-evidence
+          run-id: 52033419519
+          github-token: ${{ github.token }}
+          path: replay-source-evidence
+
+      - name: Verify exact installer and replay installed broker checks
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $evidence = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/broker-evidence"
+          $receipt = Get-Content -Raw replay-source-evidence/build.json | ConvertFrom-Json
+          $installer = 'replay-installer/Muskeg-Hub-x64.exe'
+          $expectedInstaller = '746094E35484A54E04A726DF4625CE1D8B444FDED078FFA95D60F095833356BE'
+          $expectedBroker = '528B4CF23C0BBE088C24FAA09EF8DB10C2B224EEA9AF0ABCE453FA31E1F2CDE0'
+          if ($receipt.revision -ne '7cceb2e077dca25d80c89d180f1096e93d2c11ad' -or
+              $receipt.runId -ne '52033419519' -or $receipt.runAttempt -ne '1' -or
+              $receipt.installerSha256 -ne $expectedInstaller -or $receipt.unpackedBrokerSha256 -ne $expectedBroker -or
+              (Get-FileHash $installer).Hash -ne $expectedInstaller) {
+              throw 'Artifact bytes or product provenance did not match the pinned installer.'
+          }
+          Copy-Item replay-source-evidence/build.json "$evidence/build.json"
+          @{
+              productRevision = $receipt.revision
+              productRunId = $receipt.runId
+              installerSha256 = $expectedInstaller
+              brokerSha256 = $expectedBroker
+              harnessRevision = $env:GITHUB_SHA
+              harnessRunId = $env:GITHUB_RUN_ID
+              harnessRunAttempt = $env:GITHUB_RUN_ATTEMPT
+          } | ConvertTo-Json | Set-Content "$evidence/replay.json"
+          ./scripts/release/verify/windows-codex-runtime.ps1 -Installer $installer -EvidenceDir $evidence.FullName -VerifyBroker -BrokerOnly
+
+      - name: Upload replay receipts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-installed-broker-replay-evidence
+          path: |
+            ${{ runner.temp }}/broker-evidence/*.json
+            ${{ runner.temp }}/broker-evidence/*.log
+          retention-days: 7
