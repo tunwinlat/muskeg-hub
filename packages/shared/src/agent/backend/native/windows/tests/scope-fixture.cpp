@@ -50,6 +50,26 @@ bool RootMetadataDenied(const std::wstring& path) {
   return false;
 }
 
+bool VerifyFixtureToken(HANDLE process, PSID expected) {
+  HANDLE token = nullptr;
+  if (!OpenProcessToken(process, TOKEN_QUERY, &token)) return false;
+  DWORD bytes = 0;
+  DWORD lpac = 0;
+  alignas(TOKEN_APPCONTAINER_INFORMATION) BYTE packageInfo[
+      sizeof(TOKEN_APPCONTAINER_INFORMATION) + SECURITY_MAX_SID_SIZE]{};
+  TOKEN_GROUPS capabilities{};
+  const auto actual = reinterpret_cast<TOKEN_APPCONTAINER_INFORMATION*>(packageInfo);
+  const bool verified =
+      GetTokenInformation(token, TokenIsLessPrivilegedAppContainer, &lpac, sizeof(lpac), &bytes) &&
+      lpac &&
+      GetTokenInformation(token, TokenAppContainerSid, packageInfo, sizeof(packageInfo), &bytes) &&
+      actual->TokenAppContainer && EqualSid(actual->TokenAppContainer, expected) &&
+      GetTokenInformation(token, TokenCapabilities, &capabilities, sizeof(capabilities), &bytes) &&
+      capabilities.GroupCount == 0;
+  CloseHandle(token);
+  return verified;
+}
+
 int Launch(const std::wstring& image, PSID sid, std::wstring command) {
   SIZE_T bytes = 0;
   InitializeProcThreadAttributeList(nullptr, 2, 0, &bytes);
@@ -71,17 +91,20 @@ int Launch(const std::wstring& image, PSID sid, std::wstring command) {
       UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
           &packagesPolicy, sizeof(packagesPolicy), nullptr, nullptr) &&
       CreateProcessW(image.c_str(), command.data(), nullptr, nullptr, FALSE,
-          EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW,
+          EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW | CREATE_SUSPENDED,
           environment, system, &startup.StartupInfo, &process);
   if (!started) std::fprintf(stderr, "fixture process creation error %lu\n", GetLastError());
   DeleteProcThreadAttributeList(attributes);
   if (!started) return 31;
-  CloseHandle(process.hThread);
   DWORD result = 32;
-  if (WaitForSingleObject(process.hProcess, 15000) == WAIT_OBJECT_0) {
+  const bool ran = VerifyFixtureToken(process.hProcess, sid) &&
+      ResumeThread(process.hThread) == 1;
+  CloseHandle(process.hThread);
+  if (ran && WaitForSingleObject(process.hProcess, 15000) == WAIT_OBJECT_0) {
     if (!GetExitCodeProcess(process.hProcess, &result)) result = 33;
   } else {
-    TerminateProcess(process.hProcess, 32);
+    if (!ran) result = 35;
+    TerminateProcess(process.hProcess, result);
     if (WaitForSingleObject(process.hProcess, 10000) != WAIT_OBJECT_0) result = 34;
   }
   CloseHandle(process.hProcess);

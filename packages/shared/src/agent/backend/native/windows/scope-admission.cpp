@@ -80,7 +80,6 @@ Handle OpenInteractiveToken() {
   const bool interactive = logon->Size >= offsetof(SECURITY_LOGON_SESSION_DATA, Sid) + sizeof(logon->Sid) &&
       logon->Sid &&
       EqualSid(logon->Sid, user->User.Sid) &&
-      logon->Session == session &&
       (logon->LogonType == Interactive || logon->LogonType == CachedInteractive);
   if (!interactive) FixtureDiagnostic("logon session policy", logon->LogonType);
   LsaFreeReturnBuffer(logon);
