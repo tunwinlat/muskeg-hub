@@ -11282,14 +11282,14 @@ export class SessionManager implements ISessionManager {
       this.sendEvent({ type: 'session_metadata_changed', sessionId: child.id, changes: { delegation: child.delegation } }, child.workspace.id)
       return
     }
-    if (evt.reason === 'complete' && this.hasRunningDelegations(child.id)) {
-      child.delegation = { ...child.delegation, updatedAt: Date.now() }
+    const lastUserIndex = child.messages.map(m => m.role).lastIndexOf('user')
+    const turnError = child.messages.slice(lastUserIndex + 1).reverse().find(m => m.role === 'error')?.content
+    if (evt.reason === 'complete' && !turnError && this.hasRunningDelegations(child.id)) {
+      child.delegation = { ...child.delegation, updatedAt: Date.now(), childReportWait: 'children' }
       this.persistSession(child)
       return
     }
     // This turn's error, if it ended with one (after the last message it was sent)
-    const lastUserIndex = child.messages.map(m => m.role).lastIndexOf('user')
-    const turnError = child.messages.slice(lastUserIndex + 1).reverse().find(m => m.role === 'error')?.content
     // An error, timeout or stop also ends whatever it delegated (finishDelegation cascades), so a
     // member finishing later can't wake it into a second, conflicting report.
     if (evt.reason === 'complete' && evt.finalText?.trim()) {
@@ -11325,6 +11325,13 @@ export class SessionManager implements ISessionManager {
     }
     const parent = child.parentSessionId ? this.sessions.get(child.parentSessionId) : undefined
     const hasParent = !!parent
+    // A lead can have been idle for longer than the watchdog grace while its last child ran.
+    // Start a fresh grace period before that child stops counting as running: its report still
+    // has to be flushed and admitted asynchronously.
+    if (parent?.delegation?.status === 'running') {
+      parent.delegation = { ...parent.delegation, updatedAt: Date.now() }
+      this.persistSession(parent)
+    }
     child.delegation = {
       ...child.delegation,
       status: outcome,
@@ -11391,6 +11398,10 @@ export class SessionManager implements ISessionManager {
     if (!report) {
       // A re-send after a restart. A delegation running again reports its next result instead.
       if (delegation.status === 'running' || await this.parentHasReport(parent, child)) {
+        if (delegation.status !== 'running' && delegation.kind !== 'worker' && (delegation.rounds ?? 0) >= MAX_REPORT_ROUNDS && this.readDeferredTeamReports(parent).some(held => readDelegationReportHeader(held)?.sessionId === child.id)) {
+          this.markCappedReportWait(parent)
+          await this.flushSession(parent.id)
+        }
         sessionLog.info(`[teams] ${child.id}: no report to re-send to ${parent.id} (${delegation.status === 'running' ? 'running again' : 'already delivered'})`)
         this.clearReportPending(child)
         return
@@ -11436,7 +11447,7 @@ export class SessionManager implements ISessionManager {
     const maxRounds = delegation.kind === 'worker' ? MAX_WORKER_REPORT_ROUNDS : MAX_REPORT_ROUNDS
     if (rounds >= maxRounds) {
       sessionLog.info(`[teams] ${child.id} ${report.outcome} → recorded for ${parent.id} without a turn (report limit of ${maxRounds} reached)`)
-      await this.deferTeamReport(parent, message, `${profileName} ${report.outcome} its task (session ${child.id}), but this delegation has already woken the session ${maxRounds} ${maxRounds === 1 ? 'time' : 'times'} on its own, so nothing was started automatically. Continue manually: send a message here (the report goes with it), or open that session.`, isPrivate)
+      await this.deferTeamReport(parent, message, `${profileName} ${report.outcome} its task (session ${child.id}), but this delegation has already woken the session ${maxRounds} ${maxRounds === 1 ? 'time' : 'times'} on its own, so nothing was started automatically. Continue manually: send a message here (the report goes with it), or open that session.`, isPrivate, delegation.kind !== 'worker')
       this.clearReportPending(child, report.finishedAt)
       return
     }
@@ -11559,7 +11570,7 @@ export class SessionManager implements ISessionManager {
    * Record a team report or notice on `session` without starting a turn: a short line in its
    * transcript for the user, and the full text kept (persisted) for its next turn.
    */
-  private async deferTeamReport(session: ManagedSession, report: string, infoLine: string, alreadyPrivate = false): Promise<void> {
+  private async deferTeamReport(session: ManagedSession, report: string, infoLine: string, alreadyPrivate = false, cappedChild = false): Promise<void> {
     await this.ensureMessagesLoaded(session)
     if (this.isDeletedOrDeleting(session)) return
     const currentReport = this.redactHeldTeamReport(session, report)
@@ -11567,6 +11578,7 @@ export class SessionManager implements ISessionManager {
     const privateNotice = header ? privateDelegationReportHeader(header.sessionId, header.outcome) : '[Team update] Private delegation.'
     const content = alreadyPrivate || currentReport !== report ? privateNotice : `[Team update] ${infoLine}`
     this.writeDeferredTeamReports(session, [...this.readDeferredTeamReports(session), currentReport].slice(-SessionManager.MAX_DEFERRED_TEAM_REPORTS))
+    if (cappedChild) this.markCappedReportWait(session)
     const notice: Message = { id: generateMessageId(), role: 'info', content, timestamp: this.monotonic() }
     session.messages.push(notice)
     this.persistSession(session)
@@ -11578,6 +11590,13 @@ export class SessionManager implements ISessionManager {
       await this.flushSession(session.id)
     }
     this.sendEvent({ type: 'info', sessionId: session.id, message: notice.content, level: 'info', timestamp: notice.timestamp }, session.workspace.id)
+  }
+
+  private markCappedReportWait(session: ManagedSession): void {
+    if (session.delegation?.status !== 'running' || this.reportDeferral(session)) return
+    if (session.delegation.childReportWait !== 'children' || session.isProcessing || session.messageQueue.length) return
+    session.delegation = { ...session.delegation, childReportWait: 'manual' }
+    this.persistSession(session)
   }
 
   /** Protect a held report if its source moved into Private after the report was written. */
@@ -11974,6 +11993,15 @@ export class SessionManager implements ISessionManager {
   /** At startup: re-send the reports a crash or restart interrupted (`reportPending`). */
   private async resendPendingReports(): Promise<void> {
     const pending = [...this.sessions.values()].filter(s => s.delegation?.reportPending)
+    // Recovery can encounter an old timestamp before it has admitted the interrupted report.
+    // Give each recipient a bounded grace period, even when an earlier report takes time to flush.
+    for (const child of pending) {
+      const parent = child.parentSessionId ? this.sessions.get(child.parentSessionId) : undefined
+      if (parent?.delegation?.status === 'running') {
+        parent.delegation = { ...parent.delegation, updatedAt: Date.now() }
+        this.persistSession(parent)
+      }
+    }
     if (pending.length > 0) sessionLog.info(`[teams] re-sending ${pending.length} pending report(s)`)
     for (const child of pending) {
       try {
@@ -11994,6 +12022,7 @@ export class SessionManager implements ISessionManager {
     for (const managed of this.sessions.values()) {
       if (!managed.delegation || managed.delegation.status !== 'running') continue
       if (this.hasRunningDelegations(managed.id)) continue
+      if (managed.delegation.childReportWait === 'manual') continue
       const backgroundWorkRunning = this.countRunningBackgroundWork(managed)
       if (backgroundWorkRunning > 0) {
         // Waiting on its background work: the grace period starts when that work ends (#23)
@@ -12056,6 +12085,7 @@ export class SessionManager implements ISessionManager {
       status: 'running',
       updatedAt: Date.now(),
       backgroundWorkPending: undefined,
+      childReportWait: undefined,
       ...(wasRunning ? {} : { summary: undefined, handedOverTo: undefined, deferReport: undefined }),
     }
     this.persistSession(managed)

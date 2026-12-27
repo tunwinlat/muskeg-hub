@@ -106,6 +106,24 @@ describe('delegation state across a restart (#23)', () => {
   const turnEnded = (sm: SessionManager, sessionId: string, finalText: string) =>
     (sm as any).onDelegatedTurnEnded({ sessionId, workspaceId: 'ws-test', reason: 'complete', finalText, fromUser: true })
 
+  it('keeps a capped member report and manual wait across restart', async () => {
+    const before = manager()
+    const chief = session(before, 'chief')
+    const lead = session(before, 'lead', { parent: chief, team: ['field-research', 'pi'], delegation: { kind: 'team' } })
+    const member = session(before, 'member', { parent: lead, team: ['field-research', 'ecologist'], delegation: { rounds: 5 } })
+    turnEnded(before, lead.id, 'INTERIM')
+    turnEnded(before, member.id, 'done')
+    await settle()
+    await flushAll(before)
+    const after = await restart()
+    expect(get(after, 'lead').delegation?.childReportWait).toBe('manual')
+    expect((after as any).readDeferredTeamReports(get(after, 'lead'))).toHaveLength(1)
+    get(after, 'lead').delegation = { ...get(after, 'lead').delegation!, updatedAt: 1 }
+    ;(after as any).checkStalledDelegations()
+    expect(get(after, 'lead').delegation?.status).toBe('running')
+    expect(reportsTo('chief')).toHaveLength(0)
+  })
+
   describe('handover', () => {
     it('a member report recovered after a crash never wakes the handed-over session; the chief gets one report', async () => {
       const before = manager()
