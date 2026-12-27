@@ -94,7 +94,10 @@ inline constexpr VendorDescriptor kMuse{
         -RedirectStandardError (Join-Path $receipts.FullName 'proof-errors.log')
     if (!$test.WaitForExit(120000)) { throw 'Hosted launcher proof timed out.' }
     Get-Content (Join-Path $receipts.FullName 'proof.log')
-    if ($test.ExitCode -ne 0) { throw "Hosted launcher proof failed with exit $($test.ExitCode)." }
+    if ($test.ExitCode -ne 0) {
+        Get-Content (Join-Path $receipts.FullName 'proof-errors.log')
+        throw "Hosted launcher proof failed with exit $($test.ExitCode)."
+    }
     foreach ($check in @('correct fixture trust', 'writable copy refused mutation', 'suspended launcher refused resume')) {
         if (!(Select-String -LiteralPath (Join-Path $receipts.FullName 'proof.log') -SimpleMatch "PASS $check" -Quiet)) {
             throw "Missing launcher proof receipt: $check"

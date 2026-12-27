@@ -67,24 +67,37 @@ bool relayFixtureReadiness(LaunchedProcess& process) {
 }
 
 bool pinsWritableCopy(const std::wstring& fixture) {
-  wchar_t temp[MAX_PATH]{}, copy[MAX_PATH]{};
+  wchar_t temp[MAX_PATH]{};
   const DWORD length = GetTempPathW(MAX_PATH, temp);
-  if (!length || length >= MAX_PATH || !GetTempFileNameW(temp, L"pqa", 0, copy)) return false;
-  const std::wstring moved = std::wstring(copy) + L".moved";
+  const auto id = freshId();
+  if (!length || length >= MAX_PATH || id.empty()) return false;
+  const std::wstring copy = std::wstring(temp) + L"proof-" + id + L".exe";
+  const std::wstring moved = copy + L".moved";
+  if (!CopyFileW(fixture.c_str(), copy.c_str(), TRUE)) {
+    std::fprintf(stderr, "Writable-copy creation error %lu\n", GetLastError());
+    return false;
+  }
   bool protectedImage = false;
-  if (CopyFileW(fixture.c_str(), copy, FALSE)) {
+  {
     auto admitted = AdmitImage(Vendor::Antigravity, copy);
     if (admitted) {
-      HANDLE writable = CreateFileW(copy, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+      HANDLE writable = CreateFileW(copy.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
           nullptr, OPEN_EXISTING, 0, nullptr);
-      const bool writeRefused = writable == INVALID_HANDLE_VALUE && GetLastError() == ERROR_SHARING_VIOLATION;
+      const DWORD writeError = writable == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
       if (writable != INVALID_HANDLE_VALUE) CloseHandle(writable);
-      const bool renameRefused = !MoveFileExW(copy, moved.c_str(), 0) && GetLastError() == ERROR_SHARING_VIOLATION;
-      protectedImage = writeRefused && renameRefused;
+      const DWORD renameError = MoveFileExW(copy.c_str(), moved.c_str(), 0) ? ERROR_SUCCESS : GetLastError();
+      protectedImage = writeError == ERROR_SHARING_VIOLATION &&
+          (renameError == ERROR_SHARING_VIOLATION || renameError == ERROR_ACCESS_DENIED);
+      if (!protectedImage) std::fprintf(stderr, "Writable-copy write and rename results %lu %lu\n", writeError, renameError);
+    } else {
+      std::fputs("Writable-copy admission refused\n", stderr);
     }
   }
-  if (protectedImage) protectedImage = MoveFileExW(copy, moved.c_str(), 0) != FALSE;
-  DeleteFileW(copy);
+  if (protectedImage && !MoveFileExW(copy.c_str(), moved.c_str(), 0)) {
+    std::fprintf(stderr, "Writable-copy rename after release error %lu\n", GetLastError());
+    protectedImage = false;
+  }
+  DeleteFileW(copy.c_str());
   DeleteFileW(moved.c_str());
   return protectedImage;
 }
