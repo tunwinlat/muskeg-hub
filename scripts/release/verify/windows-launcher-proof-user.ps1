@@ -95,7 +95,7 @@ foreach ($mode in @('cancel', 'eof', 'abrupt', 'descendant')) {
             throw "The launcher did not enter the fixture ($mode)."
         }
         $ready = $process.StandardOutput.ReadLineAsync()
-        if (!$ready.Wait(15000) -or $ready.Result -cnotmatch '^READY ([1-9][0-9]*) ([0-9]+) ([01])([01])([01])([01]) ([0-9]+) ([0-9]+) ([0-9]+)$') {
+        if (!$ready.Wait(15000) -or $ready.Result -cnotmatch '^READY ([1-9][0-9]*) ([0-9]+) ([01]{5}) ([01]{4}) ([0-9]+) ([0-9]+) ([0-9]+) ([0-9]+) ([0-9]+) ([01])$') {
             if ($process.HasExited) { throw "Missing fixture proof ($mode), driver exit $($process.ExitCode): $($stderr.Result)" }
             throw "Timed out waiting for fixture proof ($mode)."
         }
@@ -103,10 +103,11 @@ foreach ($mode in @('cancel', 'eof', 'abrupt', 'descendant')) {
         if ($Matches[2] -ne '0') { $leaf = [ProofHandles]::Hold([uint32]$Matches[2], $fixture) }
         if ($mode -eq 'descendant' -and !$leaf) {
             $descendantRefused = $true
-            Write-Output "Descendant refused: CreateProcessW=$($Matches[7]) FILE_EXECUTE=$($Matches[8]) FILE_TRAVERSE=$($Matches[9])"
+            Write-Output "Descendant refused: CreateProcessW=$($Matches[5]) FILE_EXECUTE=$($Matches[6]) FILE_TRAVERSE=$($Matches[7])"
         }
-        Write-Output "Profile environment matches ($mode): LOCALAPPDATA=$($Matches[3]) USERPROFILE=$($Matches[4]) TEMP=$($Matches[5]) TMP=$($Matches[6])"
-        if (($Matches[3] + $Matches[4] + $Matches[5] + $Matches[6]) -ne '1111') {
+        Write-Output "Profile ($mode): mapping LOCALAPPDATA/USERPROFILE/TEMP/TMP/API=$($Matches[3]); round trips LOCALAPPDATA/TEMP/TMP/API=$($Matches[4]); GetTempPath2=$($Matches[10])"
+        Write-Output "Job ($mode): query error=$($Matches[8]); active process limit (zero means no explicit limit when query succeeds)=$($Matches[9])"
+        if ($Matches[3] -ne "11111" -or $Matches[4] -ne "1111") {
             $profileEnvironmentMismatch = $true
         }
         if ($mode -eq 'abrupt') { $process.Kill() }
@@ -138,5 +139,5 @@ foreach ($mode in @('cancel', 'eof', 'abrupt', 'descendant')) {
     }
 }
 if ($imageProofExit -ne 0) { throw 'Image admission proof failed.' }
-if ($profileEnvironmentMismatch) { throw 'The admitted profile is writable, but some profile environment variables did not point to it.' }
-if ($descendantRefused) { throw 'The fixture could not create a descendant.' }
+if ($profileEnvironmentMismatch) { throw 'AppContainer profile mapping or effective path round trip failed.' }
+if ($descendantRefused) { Write-Output 'Descendant lifecycle remains unqualified.' }

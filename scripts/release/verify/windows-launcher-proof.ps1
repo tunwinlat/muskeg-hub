@@ -30,11 +30,24 @@ try {
     $altered[64] = $altered[64] -bxor 1
     [IO.File]::WriteAllBytes((Join-Path $stage.FullName 'proof-fixture-altered.exe'), $altered)
 
-    $files = @('image-admission.cpp', 'image-admission.h', 'launcher-core.cpp', 'launcher-core.h', 'scope-admission.cpp', 'scope-admission.h', 'scope-token-policy.cpp', 'scope-token-policy.h', 'vendor-descriptors.h')
+    $candidate = '5bf59e4d14bb94b847b1ca2ccdc4cc3a08adaddf'
+    $expectedHashes = @{
+        'image-admission.cpp' = 'EC573E608B33305355C8A1A784228364D21355D473519BC14A641C19466E5877'
+        'image-admission.h' = 'CF435E23160E65AFD7153D847404440D6E3C9C0F045EBEF76DDEB1CAE901CD6A'
+        'launcher-core.cpp' = '738C89280653B6946747C95AA4F0D2A915832AFC0AF8F1C36E126BB9F386B6DA'
+        'launcher-core.h' = '7144B54B0B40A9CC1A5186F70B0B6F73B67629947B6011AF94AC758BBFB8F9FD'
+        'scope-admission.cpp' = '12A761B4F4C420C50D1A9A6CBD84A2F8B930CC801CDEFBEFA08258B2DEB80827'
+        'scope-admission.h' = '880B27F290BA1E602C0317D58184E38C3B16C6EAD3E8C8AA178924B6F29AD76F'
+        'scope-token-policy.cpp' = '0BFCC7914DC8270A789D749DD7223F94D846418466E2EE9C334F30602FDEB127'
+        'scope-token-policy.h' = '10F0848F5E6DE6183A2B038398CDE3C233322DB032DBB3E7D9B2B04A2A06932F'
+        'vendor-descriptors.h' = '433F0332D0720B88FCC4B5FE9BBF2AC255F93A786F311623A028D369799D0D5E'
+    }
     $hashes = @{}
-    foreach ($file in $files) {
+    foreach ($file in $expectedHashes.Keys) {
         $path = Join-Path $source $file
-        $hashes[$file] = (Get-FileHash -LiteralPath $path).Hash
+        $normalized = [IO.File]::ReadAllText($path).Replace("`r`n", "`n")
+        $hashes[$file] = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($normalized)))
+        if ($hashes[$file] -cne $expectedHashes[$file]) { throw "Production candidate source mismatch: $file" }
         Copy-Item -LiteralPath $path -Destination $obj.FullName
     }
     # This copied build admits only the compiled fixture descriptor. Skip publisher
@@ -86,7 +99,8 @@ inline constexpr VendorDescriptor kMuse{
         runId = $env:GITHUB_RUN_ID
         runAttempt = $env:GITHUB_RUN_ATTEMPT
         os = [Environment]::OSVersion.VersionString
-        productionSourceSha256 = $hashes
+        productionCandidate = $candidate
+        productionSourceLfSha256 = $hashes
         driverSha256 = (Get-FileHash -LiteralPath $driver).Hash
         fixtureSha256 = $digest
         fixtureImageSourceSha256 = (Get-FileHash -LiteralPath $imageCopy).Hash

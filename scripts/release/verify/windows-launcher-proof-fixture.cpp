@@ -53,10 +53,16 @@ int fail(int stage) {
   return stage;
 }
 
-bool environmentMatches(const wchar_t* name, const std::wstring& expected) {
+std::wstring environment(const wchar_t* name) {
   wchar_t actual[MAX_PATH]{};
   const DWORD length = GetEnvironmentVariableW(name, actual, MAX_PATH);
-  return length && length < MAX_PATH && _wcsicmp(actual, expected.c_str()) == 0;
+  return length && length < MAX_PATH ? actual : L"";
+}
+
+bool samePath(std::wstring actual, std::wstring expected) {
+  while (!actual.empty() && actual.back() == L'\\') actual.pop_back();
+  while (!expected.empty() && expected.back() == L'\\') expected.pop_back();
+  return !actual.empty() && _wcsicmp(actual.c_str(), expected.c_str()) == 0;
 }
 
 DWORD accessProbe(const std::wstring& path, DWORD access, DWORD flags = 0) {
@@ -82,16 +88,36 @@ int wmain(int argc, wchar_t** argv) {
   wchar_t image[MAX_PATH]{};
   const DWORD imageLength = GetModuleFileNameW(nullptr, image, MAX_PATH);
   if (!imageLength || imageLength >= MAX_PATH) return fail(12);
-  std::wstring sibling, otherProfile, expectedProfile, mode;
-  if (!readPath(sibling) || !readPath(otherProfile) || !readPath(expectedProfile) || !readPath(mode)) return fail(13);
+  std::wstring sibling, otherProfile, expectedProfile, expectedContainer, mode;
+  if (!readPath(sibling) || !readPath(otherProfile) || !readPath(expectedProfile) ||
+      !readPath(expectedContainer) || !readPath(mode)) return fail(13);
   if (!roundTrip(L"workspace-proof.txt")) return fail(14);
   if (!roundTrip(expectedProfile + L"\\profile-proof.txt")) return fail(15);
-  const bool localAppDataMatches = environmentMatches(L"LOCALAPPDATA", expectedProfile);
-  const bool userProfileMatches = environmentMatches(L"USERPROFILE", expectedProfile);
-  const bool tempMatches = environmentMatches(L"TEMP", expectedProfile);
-  const bool tmpMatches = environmentMatches(L"TMP", expectedProfile);
-  std::fprintf(stderr, "Profile environment matches: LOCALAPPDATA=%d USERPROFILE=%d TEMP=%d TMP=%d\n",
-      localAppDataMatches, userProfileMatches, tempMatches, tmpMatches);
+  const std::wstring expectedTemp = expectedContainer + L"\\Temp";
+  const auto localAppData = environment(L"LOCALAPPDATA");
+  const auto temp = environment(L"TEMP");
+  const auto tmp = environment(L"TMP");
+  using GetTempPathFunction = DWORD(WINAPI*)(DWORD, LPWSTR);
+  const auto tempPath2 = reinterpret_cast<GetTempPathFunction>(
+      GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetTempPath2W"));
+  wchar_t pathBuffer[MAX_PATH]{};
+  const DWORD pathLength = tempPath2 ? tempPath2(MAX_PATH, pathBuffer) : GetTempPathW(MAX_PATH, pathBuffer);
+  const std::wstring apiPath = pathLength && pathLength < MAX_PATH ? pathBuffer : L"";
+
+  const bool localAppDataMatches = samePath(localAppData, expectedContainer);
+  const bool userProfileMatches = samePath(environment(L"USERPROFILE"), expectedProfile);
+  const bool tempMatches = samePath(temp, expectedTemp);
+  const bool tmpMatches = samePath(tmp, expectedTemp);
+  const bool apiMatches = samePath(apiPath, expectedTemp);
+  const bool localWrite = localAppDataMatches && roundTrip(localAppData + L"\\local-proof.txt");
+  const bool tempWrite = tempMatches && roundTrip(temp + L"\\temp-proof.txt");
+  const bool tmpWrite = tmpMatches && roundTrip(tmp + L"\\tmp-proof.txt");
+  const bool apiWrite = apiMatches && roundTrip(expectedTemp + L"\\api-proof.txt");
+  JOBOBJECT_EXTENDED_LIMIT_INFORMATION job{};
+  const BOOL readJob = QueryInformationJobObject(nullptr, JobObjectExtendedLimitInformation, &job, sizeof(job), nullptr);
+  const DWORD jobResult = readJob ? ERROR_SUCCESS : GetLastError();
+  const DWORD activeLimit = (job.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_ACTIVE_PROCESS)
+      ? job.BasicLimitInformation.ActiveProcessLimit : 0;
   if (!denied(sibling) || !denied(otherProfile)) return fail(16);
 
   STARTUPINFOW startup{};
@@ -114,8 +140,10 @@ int wmain(int argc, wchar_t** argv) {
   } else if (mode != L"leader") {
     return fail(19);
   }
-  std::printf("READY %lu %lu %d%d%d%d %lu %lu %lu\n", GetCurrentProcessId(), process.dwProcessId,
-      localAppDataMatches, userProfileMatches, tempMatches, tmpMatches, launchError, executeError, traverseError);
+  std::printf("READY %lu %lu %d%d%d%d%d %d%d%d%d %lu %lu %lu %lu %lu %d\n", GetCurrentProcessId(), process.dwProcessId,
+      localAppDataMatches, userProfileMatches, tempMatches, tmpMatches, apiMatches,
+      localWrite, tempWrite, tmpWrite, apiWrite, launchError, executeError, traverseError,
+      jobResult, activeLimit, tempPath2 != nullptr);
   std::fflush(stdout);
   Sleep(45000);
   return 0;

@@ -3,6 +3,8 @@
 #include "launcher-core.h"
 #include "scope-admission.h"
 #include <objbase.h>
+#include <sddl.h>
+#include <userenv.h>
 #include <cstdio>
 #include <cwctype>
 #include <string>
@@ -27,6 +29,18 @@ std::wstring directory() {
   if (!size || size >= MAX_PATH) return {};
   std::wstring path(image, size);
   return path.substr(0, path.find_last_of(L'\\'));
+}
+
+std::wstring appContainerFolder(PSID package) {
+  PWSTR sid = nullptr;
+  if (!ConvertSidToStringSidW(package, &sid)) return {};
+  PWSTR path = nullptr;
+  const HRESULT result = GetAppContainerFolderPath(sid, &path);
+  LocalFree(sid);
+  const std::wstring folder = SUCCEEDED(result) && path ? path : L"";
+  CoTaskMemFree(path);
+  if (folder.empty()) std::fprintf(stderr, "AppContainer folder lookup HRESULT %08lx\n", static_cast<unsigned long>(result));
+  return folder;
 }
 
 bool marker(const std::wstring& path) {
@@ -127,6 +141,8 @@ int wmain(int argc, wchar_t** argv) {
   const auto sibling = selected->workspace() + L"\\..\\protected.txt";
   const auto otherProfile = other->providerProfile() + L"\\protected.txt";
   const auto expectedProfile = selected->providerProfile();
+  const auto expectedContainer = appContainerFolder(selected->packageSid());
+  if (expectedContainer.empty()) return 28;
   const auto entryMarker = selected->workspace() + L"\\fixture-entered.txt";
   if (!marker(sibling) || !marker(otherProfile)) return 22;
   LaunchStatus status = LaunchStatus::InvalidInput;
@@ -148,7 +164,7 @@ int wmain(int argc, wchar_t** argv) {
     return 27;
   }
   const bool delivered = sendPath(process->input(), sibling) && sendPath(process->input(), otherProfile) &&
-      sendPath(process->input(), expectedProfile) &&
+      sendPath(process->input(), expectedProfile) && sendPath(process->input(), expectedContainer) &&
       sendPath(process->input(), mode == L"--leader-only" ? L"leader" : L"descendant") &&
       relayFixtureReadiness(*process);
   if (!delivered) {

@@ -1,7 +1,7 @@
-name: Windows unsigned launcher fixture
+name: Windows unsigned profile QA
 on:
   push:
-    branches: [test/windows-unsigned-launcher-fixture]
+    branches: [test/windows-unsigned-profile-qa]
 permissions:
   contents: read
 jobs:
