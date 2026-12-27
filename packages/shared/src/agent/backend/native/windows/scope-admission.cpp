@@ -49,7 +49,7 @@ Handle OpenInteractiveToken() {
     return {};
   }
   if (GetLastError() != ERROR_NO_TOKEN ||
-      !OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw)) return {};
+      !OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_IMPERSONATE, &raw)) return {};
   Handle token(raw);
   TOKEN_ELEVATION_TYPE elevationType{};
   TOKEN_ELEVATION elevation{};
@@ -204,8 +204,9 @@ std::unique_ptr<PreparedScope> AdmitPreparedScope(const std::wstring& id) {
   const auto user = UserSid(token.get());
   if (user.empty()) return {};
   PWSTR knownFolder = nullptr;
-  const auto folderResult = SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &knownFolder);
-  if (FAILED(folderResult)) {
+  const auto folderResult = SHGetKnownFolderPath(
+      FOLDERID_LocalAppData, KF_FLAG_DEFAULT, token.get(), &knownFolder);
+  if (FAILED(folderResult) || !knownFolder || !*knownFolder) {
     FixtureDiagnostic("known folder", static_cast<unsigned long>(folderResult));
     CoTaskMemFree(knownFolder);
     return {};
