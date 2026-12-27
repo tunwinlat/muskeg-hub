@@ -1,0 +1,84 @@
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+namespace {
+bool appContainer() {
+  HANDLE token = nullptr;
+  if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return false;
+  DWORD value = 0, bytes = 0;
+  const bool ok = GetTokenInformation(token, TokenIsAppContainer, &value, sizeof(value), &bytes) && value == 1;
+  CloseHandle(token);
+  return ok;
+}
+
+bool roundTrip(const std::wstring& path) {
+  HANDLE file = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, CREATE_NEW, 0, nullptr);
+  if (file == INVALID_HANDLE_VALUE) return false;
+  constexpr char marker[] = "fixture";
+  char actual[sizeof(marker)]{};
+  DWORD bytes = 0;
+  LARGE_INTEGER start{};
+  const bool ok = WriteFile(file, marker, sizeof(marker), &bytes, nullptr) && bytes == sizeof(marker) &&
+      SetFilePointerEx(file, start, nullptr, FILE_BEGIN) &&
+      ReadFile(file, actual, sizeof(actual), &bytes, nullptr) && bytes == sizeof(actual) &&
+      std::string(actual, sizeof(actual)) == std::string(marker, sizeof(marker));
+  CloseHandle(file);
+  return ok;
+}
+
+bool denied(const std::wstring& path) {
+  HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+  if (file == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_ACCESS_DENIED;
+  CloseHandle(file);
+  return false;
+}
+
+bool readPath(std::wstring& path) {
+  HANDLE pipe = GetStdHandle(STD_INPUT_HANDLE);
+  for (size_t i = 0; i < 32767; ++i) {
+    wchar_t character = 0;
+    DWORD read = 0;
+    if (!ReadFile(pipe, &character, sizeof(character), &read, nullptr) || read != sizeof(character)) return false;
+    if (!character) return !path.empty();
+    path.push_back(character);
+  }
+  return false;
+}
+}  // namespace
+
+int wmain(int argc, wchar_t** argv) {
+  BOOL member = FALSE;
+  if (!appContainer() || !IsProcessInJob(GetCurrentProcess(), nullptr, &member) || !member) return 10;
+  if (argc == 2 && std::wstring(argv[1]) == L"--leaf") {
+    Sleep(45000);
+    return 0;
+  }
+  if (argc != 1) return 11;
+  std::puts("FIXTURE-ENTERED");
+  std::fflush(stdout);
+  wchar_t profile[MAX_PATH]{}, image[MAX_PATH]{};
+  const DWORD profileLength = GetEnvironmentVariableW(L"LOCALAPPDATA", profile, MAX_PATH);
+  const DWORD imageLength = GetModuleFileNameW(nullptr, image, MAX_PATH);
+  if (!profileLength || profileLength >= MAX_PATH || !imageLength || imageLength >= MAX_PATH) return 12;
+  std::wstring sibling, otherProfile;
+  if (!readPath(sibling) || !readPath(otherProfile)) return 13;
+  if (!roundTrip(L"workspace-proof.txt")) return 14;
+  if (!roundTrip(std::wstring(profile) + L"\\profile-proof.txt")) return 15;
+  if (!denied(sibling) || !denied(otherProfile)) return 16;
+
+  STARTUPINFOW startup{};
+  startup.cb = sizeof(startup);
+  PROCESS_INFORMATION process{};
+  std::wstring command = L"\"" + std::wstring(image) + L"\" --leaf";
+  if (!CreateProcessW(image, command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+      nullptr, nullptr, &startup, &process)) return 17;
+  CloseHandle(process.hThread);
+  CloseHandle(process.hProcess);
+  std::printf("READY %lu %lu\n", GetCurrentProcessId(), process.dwProcessId);
+  std::fflush(stdout);
+  Sleep(45000);
+  return 0;
+}

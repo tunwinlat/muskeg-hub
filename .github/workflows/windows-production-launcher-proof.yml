@@ -1,0 +1,24 @@
+name: Windows production launcher fixture proof
+on:
+  push:
+    branches: [test/windows-production-launcher-proof]
+permissions:
+  contents: read
+jobs:
+  launcher-proof:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Compile and exercise the launcher with a disposable fixture
+        shell: pwsh
+        run: ./scripts/release/verify/windows-launcher-proof.ps1
+      - name: Retain launcher proof receipts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-production-launcher-fixture-proof
+          path: ${{ runner.temp }}/launcher-proof-receipts/
+          retention-days: 7

@@ -81,12 +81,13 @@ bool VerifyFixtureToken(HANDLE process, PSID expected) {
 }
 
 int Launch(const std::wstring& image, PSID sid, const std::wstring& workspace,
-           std::wstring command) {
+           std::wstring command, bool lpac) {
   SIZE_T bytes = 0;
-  InitializeProcThreadAttributeList(nullptr, 2, 0, &bytes);
+  const DWORD attributeCount = lpac ? 2 : 1;
+  InitializeProcThreadAttributeList(nullptr, attributeCount, 0, &bytes);
   std::vector<unsigned char> storage(bytes);
   auto attributes = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
-  if (!InitializeProcThreadAttributeList(attributes, 2, 0, &bytes)) return 30;
+  if (!InitializeProcThreadAttributeList(attributes, attributeCount, 0, &bytes)) return 30;
   SECURITY_CAPABILITIES caps{};
   caps.AppContainerSid = sid;
   DWORD packagesPolicy = PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT;
@@ -103,8 +104,9 @@ int Launch(const std::wstring& image, PSID sid, const std::wstring& workspace,
   const bool started = GetSystemDirectoryW(system, MAX_PATH) &&
       UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
           &caps, sizeof(caps), nullptr, nullptr) &&
-      UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
-          &packagesPolicy, sizeof(packagesPolicy), nullptr, nullptr) &&
+      (!lpac || UpdateProcThreadAttribute(attributes, 0,
+          PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
+          &packagesPolicy, sizeof(packagesPolicy), nullptr, nullptr)) &&
       CreateProcessW(image.c_str(), command.data(), nullptr, nullptr, FALSE,
           EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW | CREATE_SUSPENDED,
           environment.data(), system, &startup.StartupInfo, &process);
@@ -127,6 +129,9 @@ int Launch(const std::wstring& image, PSID sid, const std::wstring& workspace,
 }
 
 int wmain(int argc, wchar_t** argv) {
+  if (argc == 3 && std::wstring(argv[1]) == L"--positive-control") {
+    return ReadMarker(argv[2], true) ? 0 : 25;
+  }
   if (argc == 6 && std::wstring(argv[1]) == L"--fixture") {
     const std::wstring workspace(argv[2]), profile(argv[3]), otherProfile(argv[4]);
     if (!WriteMarker(workspace + L"\\written.txt")) return 11;
@@ -158,7 +163,11 @@ int wmain(int argc, wchar_t** argv) {
       const std::wstring image(executable);
       result = Launch(image, first->packageSid(), first->workspace(), L"\"" + image + L"\" --fixture \"" +
           first->workspace() + L"\" \"" + first->providerProfile() + L"\" \"" +
-          second->providerProfile() + L"\" \"" + argv[1] + L"\"");
+          second->providerProfile() + L"\" \"" + argv[1] + L"\"", true);
+      if (result == 0) {
+        result = Launch(image, first->packageSid(), first->workspace(),
+            L"\"" + image + L"\" --positive-control \"" + argv[1] + L"\"", false);
+      }
     }
   }
   if (result != 34) {

@@ -76,8 +76,10 @@ redirection. The fixture separately passes absolute scope paths for the file
 checks. The hosted Windows build refused `GetTokenInformation` for
 `TokenIsLessPrivilegedAppContainer` with error 87. The fixture exercises
 effective access through a disposable file readable to the ordinary account
-and All Application Packages, and checks the package SID and zero capability
-count on the suspended process. Scope admission alone does not qualify network,
+and All Application Packages. The regular AppContainer can read it, while the
+opt-out AppContainer must be denied. The fixture also checks the package SID
+and zero capability count on the suspended processes. Scope admission alone
+does not qualify network,
 browser, registry, IPC, launcher image, or vendor behavior.
 
 The reservation survives normal termination and abrupt death. Profile cleanup
