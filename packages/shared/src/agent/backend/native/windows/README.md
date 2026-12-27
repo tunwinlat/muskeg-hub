@@ -88,11 +88,18 @@ Windows redirection, and the prepared profile as `USERPROFILE`, `TEMP` and
 `TMP`. In unsigned profile-control run 52049546455 on candidate 9ff75dd1f,
 all effective paths and four file round trips matched the expected fixture
 profile scope. This evidence covers that fixture and build, not vendor
-behavior or other Windows builds. The single-process fixture did not reach its
-entry marker and remains unqualified. A rejected `CreateProcess` does not
+behavior or other Windows builds. A rejected `CreateProcess` does not
 establish descendant exit or cleanup. Effective paths, access boundaries and
 lifecycle still require qualification before production admission. Do not
 fall back to inherited environment or invent a location when redirection fails.
+
+On Windows Server 2025, the console fixture with `CREATE_NO_WINDOW` did not
+reach its entry marker in single-process run 52050015044. A GUI fixture control
+reached entry in run 52050711318. With `DETACHED_PROCESS` for single-process
+launches, the console fixture reached its raw pre-CRT entry marker and passed
+the hosted checks in run 52051021176 against candidate b1871b613. These runs
+retain the LPAC, child policy, job limit and inherited stdio configuration;
+they do not establish the underlying cause or qualify vendor behavior.
 
 `scope-token-policy.h` provides `CheckPackageAccessPolicy` for the held
 suspended process and the expected user and package SIDs from trusted
