@@ -5,13 +5,140 @@
 #include <objbase.h>
 #include <sddl.h>
 #include <userenv.h>
+#include <algorithm>
 #include <cstdio>
 #include <cwctype>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <string>
+#include <string_view>
 
 using namespace muskeg::windows;
 
 namespace {
+std::string utf8(const std::wstring& value) {
+  if (value.empty()) return {};
+  const int size = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value.data(),
+      static_cast<int>(value.size()), nullptr, 0, nullptr, nullptr);
+  if (size <= 0) return {};
+  std::string result(static_cast<size_t>(size), '\0');
+  if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value.data(),
+      static_cast<int>(value.size()), result.data(), size, nullptr, nullptr) != size) return {};
+  return result;
+}
+
+std::wstring fromUtf8(const std::string& value) {
+  if (value.empty()) return {};
+  const int size = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, value.data(),
+      static_cast<int>(value.size()), nullptr, 0);
+  if (size <= 0) return {};
+  std::wstring result(static_cast<size_t>(size), L'\0');
+  if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, value.data(),
+      static_cast<int>(value.size()), result.data(), size) != size) return {};
+  return result;
+}
+
+std::string encodeIdentity(const FILE_ID_INFO& identity) {
+  static_assert(sizeof(FILE_ID_INFO) == 24, "Fixture receipt expects 48 hex digits");
+  const auto* bytes = reinterpret_cast<const unsigned char*>(&identity);
+  constexpr char hex[] = "0123456789abcdef";
+  std::string result;
+  for (size_t i = 0; i < sizeof(identity); ++i) {
+    result.push_back(hex[bytes[i] >> 4]);
+    result.push_back(hex[bytes[i] & 15]);
+  }
+  return result;
+}
+
+bool decodeIdentity(const std::string& hex, FILE_ID_INFO& identity) {
+  if (hex.size() != sizeof(identity) * 2) return false;
+  constexpr std::string_view digits = "0123456789abcdef";
+  auto* bytes = reinterpret_cast<unsigned char*>(&identity);
+  for (size_t i = 0; i < sizeof(identity); ++i) {
+    const auto high = digits.find(hex[2 * i]);
+    const auto low = digits.find(hex[2 * i + 1]);
+    if (high == digits.npos || low == digits.npos) return false;
+    bytes[i] = static_cast<unsigned char>((high << 4) | low);
+  }
+  return true;
+}
+}  // namespace
+
+namespace {
+bool publishReceipt(const ReservationReceipt& receipt) {
+  ScopeReceiptTestRecord record{};
+  if (!ScopeReceiptTestAccess::Export(receipt, record)) return false;
+  const auto id = utf8(record.id);
+  const auto owner = utf8(record.owner);
+  if (id.empty() || owner.empty()) return false;
+  std::printf("%s\n%s\n%s\n%s\n", id.c_str(), owner.c_str(),
+      encodeIdentity(record.directory).c_str(), encodeIdentity(record.lease).c_str());
+  return std::fflush(stdout) == 0;
+}
+
+bool loadReceipt(const wchar_t* path, ScopeReceiptTestRecord& record) {
+  std::ifstream file{std::filesystem::path(path)};
+  std::string id, owner, directory, lease, extra;
+  if (!std::getline(file, id) || !std::getline(file, owner) || !std::getline(file, directory) ||
+      !std::getline(file, lease) || std::getline(file, extra)) return false;
+  const auto wideId = fromUtf8(id);
+  const auto wideOwner = fromUtf8(owner);
+  if (wideId.size() != 32 || wideOwner.empty() || wideOwner.size() >= std::size(record.owner)) return false;
+  std::copy(wideId.begin(), wideId.end(), record.id);
+  std::copy(wideOwner.begin(), wideOwner.end(), record.owner);
+  return decodeIdentity(directory, record.directory) && decodeIdentity(lease, record.lease);
+}
+
+bool rejectsInvalid(const ScopeReceiptTestRecord& abandoned, const ScopeReceiptTestRecord& active) {
+  const auto refuses = [](const ScopeReceiptTestRecord& record) {
+    ReservationReceipt receipt;
+    return ScopeReceiptTestAccess::Import(record, receipt) &&
+        InspectPreparedScope(receipt) == ReservationStatus::Unknown;
+  };
+  auto badPath = abandoned;
+  badPath.id[0] = L'.';
+  badPath.id[1] = L'.';
+  badPath.id[2] = L'\\';
+  ReservationReceipt invalid;
+  if (ScopeReceiptTestAccess::Import(badPath, invalid) ||
+      InspectPreparedScope(invalid) != ReservationStatus::Unknown) return false;
+  auto wrongOwner = abandoned;
+  std::fill(std::begin(wrongOwner.owner), std::end(wrongOwner.owner), L'\0');
+  constexpr std::wstring_view systemSid = L"S-1-5-18";
+  std::copy(systemSid.begin(), systemSid.end(), wrongOwner.owner);
+  auto wrongDirectory = abandoned;
+  wrongDirectory.directory = active.directory;
+  auto wrongScope = abandoned;
+  std::copy(std::begin(active.id), std::end(active.id), wrongScope.id);
+  auto staleLease = active;
+  staleLease.lease = abandoned.lease;
+  return refuses(wrongOwner) && refuses(wrongDirectory) && refuses(wrongScope) &&
+      refuses(staleLease) && !AdmitPreparedScope(abandoned.id);
+}
+
+int checkCrash(const wchar_t* abandonedPath, const wchar_t* activePath) {
+  ScopeReceiptTestRecord abandonedRecord{}, activeRecord{};
+  ReservationReceipt abandoned, active;
+  if (!loadReceipt(abandonedPath, abandonedRecord) || !loadReceipt(activePath, activeRecord) ||
+      !ScopeReceiptTestAccess::Import(abandonedRecord, abandoned) ||
+      !ScopeReceiptTestAccess::Import(activeRecord, active)) return 30;
+  const auto abandonedStatus = InspectPreparedScope(abandoned);
+  const auto activeStatus = InspectPreparedScope(active);
+  if (abandonedStatus != ReservationStatus::Quarantined || activeStatus != ReservationStatus::Active) {
+    std::fprintf(stderr, "Restarted checker observed reservation status abandoned=%d active=%d\n",
+        static_cast<int>(abandonedStatus), static_cast<int>(activeStatus));
+    return 31;
+  }
+  std::puts("PASS exact abandoned reservation quarantined");
+  std::puts("PASS concurrent exact reservation active");
+  if (!rejectsInvalid(abandonedRecord, activeRecord)) return 32;
+  if (InspectPreparedScope(abandoned) != ReservationStatus::Quarantined ||
+      InspectPreparedScope(active) != ReservationStatus::Active) return 33;
+  std::puts("PASS invalid identity/path and stale reservation refused");
+  return 0;
+}
+
 std::wstring freshId() {
   GUID id{};
   wchar_t text[40]{};
@@ -122,6 +249,7 @@ bool pinsWritableCopy(const std::wstring& fixture) {
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
+  if (argc == 4 && std::wstring_view(argv[1]) == L"--check-crash") return checkCrash(argv[2], argv[3]);
   const auto root = directory();
   if (root.empty() || argc > 2) return 10;
   const std::wstring mode = argc == 2 ? argv[1] : L"";
@@ -134,15 +262,18 @@ int wmain(int argc, wchar_t** argv) {
     std::puts("PASS writable copy refused mutation and replacement while admitted, then released");
     return 0;
   }
-  if (!mode.empty() && mode != L"--expect-refusal" && mode != L"--leader-only" && mode != L"--tree") return 13;
+  if (!mode.empty() && mode != L"--expect-refusal" && mode != L"--leader-only" && mode != L"--tree" && mode != L"--crash") return 13;
 
   auto image = AdmitImage(Vendor::Antigravity, fixture);
   if (!image) return 20;
-  auto selected = AdmitPreparedScope(freshId());
+  const auto id = freshId();
+  auto selected = AdmitPreparedScope(id);
   auto other = AdmitPreparedScope(freshId());
   if (!selected || !other) return 21;
   const auto sibling = selected->workspace() + L"\\..\\protected.txt";
   const auto otherProfile = other->providerProfile() + L"\\protected.txt";
+  const auto receipt = selected->reservation();
+  const auto workspace = selected->workspace();
   const auto expectedProfile = selected->providerProfile();
   const auto expectedContainer = appContainerFolder(selected->packageSid());
   if (expectedContainer.empty()) return 28;
@@ -171,7 +302,7 @@ int wmain(int argc, wchar_t** argv) {
   std::puts("LAUNCHED");
   std::fflush(stdout);
   const std::wstring inputs[] = {sibling, otherProfile, expectedProfile, expectedContainer,
-      mode == L"--leader-only" ? L"leader" : L"descendant"};
+      (mode == L"--leader-only" || mode == L"--crash") ? L"leader" : L"descendant"};
   size_t sent = 0, bytesSent = 0;
   for (const auto& input : inputs) {
     if (!sendPath(process->input(), input)) break;
@@ -192,6 +323,14 @@ int wmain(int argc, wchar_t** argv) {
     std::fprintf(stderr, "Fixture readiness failed, running=%d\n", process->running());
     other->deleteProfileAfterDrain();
     return 24;
+  }
+  if (mode == L"--crash") {
+    for (const auto& field : {expectedContainer, expectedProfile, workspace, other->providerProfile()}) {
+      const auto text = utf8(field);
+      if (text.empty()) return 29;
+      std::puts(text.c_str());
+    }
+    if (!publishReceipt(receipt)) return 29;
   }
   char line[32]{};
   const bool eof = std::fgets(line, sizeof(line), stdin) == nullptr && std::feof(stdin);

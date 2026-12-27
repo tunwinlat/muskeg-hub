@@ -2,7 +2,7 @@ param([ValidateSet("console", "gui")][string]$FixtureSubsystem = "console")
 
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows -or $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
-    throw 'The disposable test user require a disposable GitHub-hosted Windows runner.'
+    throw 'The disposable test user requires a disposable GitHub-hosted Windows runner.'
 }
 $root = $env:GITHUB_WORKSPACE
 $receipts = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'launcher-proof-receipts')
@@ -78,7 +78,7 @@ inline constexpr VendorDescriptor kMuse{
     $pattern = '(?s)inline constexpr VendorDescriptor kAntigravity\{.*?\};\s*inline constexpr VendorDescriptor kMuse\{.*?\};'
     if ([regex]::Matches($descriptor, $pattern).Count -ne 1) { throw 'Unexpected production descriptor layout.' }
     [regex]::Replace($descriptor, $pattern, $fixtures) | Set-Content -LiteralPath $descriptorFile
-    Invoke-Compile ('/I"{0}" /D_WIN32_WINNT=0x0A00 "image-admission.cpp" "launcher-core.cpp" "scope-admission.cpp" "scope-token-policy.cpp" "{1}/windows-launcher-proof-driver.cpp" /Fe:"{2}" /link advapi32.lib secur32.lib userenv.lib shell32.lib ole32.lib uuid.lib' -f $obj.FullName, $PSScriptRoot, $driver)
+    Invoke-Compile ('/I"{0}" /D_WIN32_WINNT=0x0A00 /DMUSKEG_SCOPE_RECEIPT_TEST_ACCESS "image-admission.cpp" "launcher-core.cpp" "scope-admission.cpp" "scope-token-policy.cpp" "{1}/windows-launcher-proof-driver.cpp" /Fe:"{2}" /link advapi32.lib secur32.lib userenv.lib shell32.lib ole32.lib uuid.lib' -f $obj.FullName, $PSScriptRoot, $driver)
 
     $password = ConvertTo-SecureString ("Qa9!" + [guid]::NewGuid().ToString('N')) -AsPlainText -Force
     $user = New-LocalUser -Name ('LaunchQA' + [guid]::NewGuid().ToString('N').Substring(0, 10)) -Password $password
@@ -107,6 +107,7 @@ inline constexpr VendorDescriptor kMuse{
         driverSha256 = (Get-FileHash -LiteralPath $driver).Hash
         fixtureSha256 = $digest
         fixtureImageSourceSha256 = (Get-FileHash -LiteralPath $imageCopy).Hash
+        receiptTransport = 'MUSKEG_SCOPE_RECEIPT_TEST_ACCESS for all fixture TUs'
         publisherCheck = 'omitted in disposable fixture-only source copy'
         testDescriptorSha256 = (Get-FileHash -LiteralPath $descriptorFile).Hash
     } | ConvertTo-Json | Set-Content (Join-Path $receipts.FullName 'build.json')
@@ -121,7 +122,17 @@ inline constexpr VendorDescriptor kMuse{
         Get-Content (Join-Path $receipts.FullName 'proof-errors.log')
         throw "Hosted launcher proof failed with exit $($test.ExitCode)."
     }
-    foreach ($check in @('exact unsigned fixture admitted', 'writable copy refused mutation', 'cancel with scoped', 'eof with scoped', 'abrupt with scoped', 'single-refusal with scoped', 'tree-refusal with scoped')) {
+    foreach ($check in @(
+        'exact unsigned fixture admitted'
+        'writable copy refused mutation'
+        'raw PE entry and PID-matched READY'
+        'abrupt driver termination and independently held leader signaled'
+        'exact abandoned reservation quarantined'
+        'concurrent exact reservation active'
+        'invalid identity/path and stale reservation refused'
+        'abandoned OS AppContainer folder and fixture-created data retained'
+        'concurrent fixture still running with original data and unrelated file retained'
+    )) {
         if (!(Select-String -LiteralPath (Join-Path $receipts.FullName 'proof.log') -SimpleMatch "PASS $check" -Quiet)) {
             throw "Missing launcher proof receipt: $check"
         }

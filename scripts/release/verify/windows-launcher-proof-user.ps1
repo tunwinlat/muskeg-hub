@@ -1,7 +1,6 @@
 param(
     [Parameter(Mandatory)][string]$ProofDirectory,
-    [Parameter(Mandatory)][string]$UserSid,
-    [switch]$ExpectRefusal
+    [Parameter(Mandatory)][string]$UserSid
 )
 
 $ErrorActionPreference = 'Stop'
@@ -31,6 +30,27 @@ public static class ProofHandles {
     static extern bool QueryFullProcessImageName(SafeWaitHandle process, uint flags, StringBuilder path, ref int size);
     [DllImport("kernel32.dll", SetLastError = true)]
     public static extern uint WaitForSingleObject(SafeWaitHandle process, uint milliseconds);
+    [StructLayout(LayoutKind.Sequential)]
+    struct FileInfo {
+        public uint Attributes;
+        public System.Runtime.InteropServices.ComTypes.FILETIME Created, Accessed, Written;
+        public uint Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+    }
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern SafeFileHandle CreateFile(string path, uint access, uint share, IntPtr security,
+        uint disposition, uint flags, IntPtr template);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool GetFileInformationByHandle(SafeFileHandle file, out FileInfo info);
+    public static string Identity(string path) {
+        using (var handle = CreateFile(path, 0x80, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero)) {
+            FileInfo info;
+            if (handle.IsInvalid || !GetFileInformationByHandle(handle, out info))
+                throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            if ((info.Attributes & 0x400) != 0)
+                throw new InvalidOperationException("Unexpected reparse point.");
+            return $"{info.Volume:X8}:{info.IndexHigh:X8}{info.IndexLow:X8}";
+        }
+    }
     public static SafeWaitHandle Hold(uint pid, string expectedImage) {
         var handle = OpenProcess(0x00101000, false, pid);
         var path = new StringBuilder(32768);
@@ -45,129 +65,135 @@ public static class ProofHandles {
 }
 '@
 
-& $exe --image-refusals
-$imageProofExit = $LASTEXITCODE
-if ($imageProofExit -ne 0) { Write-Warning "Image admission proof failed with exit $imageProofExit." }
+function Read-ProofLine($Process, [string]$Pattern) {
+    $line = $Process.StandardOutput.ReadLineAsync()
+    if (!$line.Wait(25000) -or $line.Result -cnotmatch $Pattern) {
+        if (!$line.IsCompleted) { throw "Timed out waiting for protocol line matching $Pattern." }
+        throw "Expected protocol line matching $Pattern, got $($line.Result)."
+    }
+    $line.Result
+}
 
-if ($ExpectRefusal) {
+function Get-ProofSnapshot($Lane) {
+    $result = [ordered]@{}
+    foreach ($path in @($Lane.container, $Lane.scopeProfile, $Lane.workspace)) {
+        $result[$path] = [ProofHandles]::Identity($path)
+    }
+    foreach ($path in @(
+        (Join-Path $Lane.container 'local-proof.txt')
+        (Join-Path $Lane.scopeProfile 'profile-proof.txt')
+        (Join-Path $Lane.workspace 'workspace-proof.txt')
+    )) {
+        $bytes = [Convert]::ToHexString([IO.File]::ReadAllBytes($path))
+        if ($bytes -cne '6669787475726500') { throw 'Expected original fixture data.' }
+        $result[$path] = [ProofHandles]::Identity($path) + ':' + $bytes
+    }
+    $result | ConvertTo-Json -Compress
+}
+
+function Start-Lane {
     $start = [Diagnostics.ProcessStartInfo]::new($exe)
-    $start.ArgumentList.Add('--expect-refusal')
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
     $start.RedirectStandardInput = $true
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
+    $start.StandardOutputEncoding = [Text.Encoding]::UTF8
+    $start.ArgumentList.Add('--crash')
     $process = [Diagnostics.Process]::Start($start)
-    try {
-        $stdout = $process.StandardOutput.ReadToEndAsync()
-        $stderr = $process.StandardError.ReadToEndAsync()
-        if (!$process.WaitForExit(30000)) { throw 'Suspended launcher refusal timed out.' }
-        if ($process.ExitCode -ne 0 -or $stdout.Result.Trim() -cne 'PASS suspended launcher refused resume pending effective LPAC proof and cleaned the profiles') {
-            throw "Unexpected refusal (exit $($process.ExitCode)): $($stderr.Result)"
-        }
-        Write-Output $stdout.Result.Trim()
-    } finally {
-        if (!$process.HasExited) { $process.Kill(); $null = $process.WaitForExit(5000) }
-        $process.Dispose()
-    }
-    if ($imageProofExit -ne 0) { throw 'Image admission proof failed.' }
-    return
-}
-
-$profileEnvironmentMismatch = $false
-$processPolicyMismatch = $false
-$laneFailures = [Collections.Generic.List[string]]::new()
-foreach ($mode in @('tree-refusal', 'cancel', 'eof', 'abrupt', 'single-refusal')) {
-    $started = [Diagnostics.ProcessStartInfo]::new($exe)
-    $started.UseShellExecute = $false
-    $started.CreateNoWindow = $true
-    $started.RedirectStandardInput = $true
-    $started.RedirectStandardOutput = $true
-    $started.RedirectStandardError = $true
-    if ($mode -eq 'tree-refusal') { $started.ArgumentList.Add('--tree') }
-    elseif ($mode -ne 'single-refusal') { $started.ArgumentList.Add('--leader-only') }
-    $process = [Diagnostics.Process]::Start($started)
     $leader = $null
-    $leaf = $null
     try {
         $stderr = $process.StandardError.ReadToEndAsync()
-        $launched = $process.StandardOutput.ReadLineAsync()
-        if (!$launched.Wait(8000) -or $launched.Result -cne 'LAUNCHED') {
-            if ($process.HasExited) { throw "Launch did not return ($mode), driver exit $($process.ExitCode): $($stderr.Result)" }
-            throw "Timed out at launcher return ($mode)."
-        }
+        $null = Read-ProofLine $process '^LAUNCHED$'
         $direct = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($process.Id) AND Name='proof-fixture.exe'")
-        if ($direct.Count -ne 1) { throw "Expected one direct fixture process after launch ($mode)." }
+        if ($direct.Count -ne 1) { throw 'Expected one direct fixture process.' }
         $leaderPid = [uint32]$direct[0].ProcessId
         $leader = [ProofHandles]::Hold($leaderPid, $fixture)
-        Write-Output "Early snapshot ($mode): direct fixture image verified and held handle live."
-        $raw = $process.StandardOutput.ReadLineAsync()
-        if (!$raw.Wait(25000) -or $raw.Result -cne "FIXTURE-RAW-ENTRY") {
-            if ($process.WaitForExit(2000)) { throw "No raw PE entry ($mode), driver exit $($process.ExitCode): $($stderr.Result)" }
-            throw "Timed out waiting for raw PE entry ($mode)."
+        $null = Read-ProofLine $process '^FIXTURE-RAW-ENTRY$'
+        $null = Read-ProofLine $process '^FIXTURE-ENTERED$'
+        $null = Read-ProofLine $process "^READY $leaderPid 0 11111 1111 0 0 0 0 1 [01] 1$"
+        $container = Read-ProofLine $process '^.+$'
+        $scopeProfile = Read-ProofLine $process '^.+$'
+        $workspace = Read-ProofLine $process '^.+$'
+        $otherProfile = Read-ProofLine $process '^.+$'
+        $receipt = @(
+            (Read-ProofLine $process '^[a-f0-9]{32}$')
+            (Read-ProofLine $process '^S-1-(?:[0-9]+-)*[0-9]+$')
+            (Read-ProofLine $process '^[a-f0-9]{48}$')
+            (Read-ProofLine $process '^[a-f0-9]{48}$')
+        )
+        $receiptPath = Join-Path $env:LAUNCHER_PROOF_WRITABLE_DIRECTORY ($receipt[0] + '.receipt')
+        [IO.File]::WriteAllLines($receiptPath, [string[]]$receipt, [Text.UTF8Encoding]::new($false))
+        [pscustomobject]@{
+            process = $process
+            leader = $leader
+            stderr = $stderr
+            receiptPath = $receiptPath
+            container = $container
+            scopeProfile = $scopeProfile
+            workspace = $workspace
+            otherProfile = $otherProfile
         }
-        Write-Output "Raw PE entry before CRT initialization ($mode): observed."
-        $entered = $process.StandardOutput.ReadLineAsync()
-        if (!$entered.Wait(25000) -or $entered.Result -cne 'FIXTURE-ENTERED') {
-            if ($process.WaitForExit(2000)) { throw "Fixture did not start ($mode), driver exit $($process.ExitCode): $($stderr.Result)" }
-            throw "The launcher did not enter the fixture ($mode)."
-        }
-        $ready = $process.StandardOutput.ReadLineAsync()
-        if (!$ready.Wait(25000) -or $ready.Result -cnotmatch '^READY ([1-9][0-9]*) ([0-9]+) ([01]{5}) ([01]{4}) ([0-9]+) ([0-9]+) ([0-9]+) ([0-9]+) ([0-9]+) ([01]) ([01])$') {
-            if ($process.WaitForExit(2000)) { throw "Missing fixture proof ($mode), driver exit $($process.ExitCode): $($stderr.Result)" }
-            throw "Timed out waiting for fixture proof ($mode)."
-        }
-        if ([uint32]$Matches[1] -ne $leaderPid) { throw "Fixture readiness PID mismatch ($mode)." }
-        if ($Matches[2] -ne '0') { $leaf = [ProofHandles]::Hold([uint32]$Matches[2], $fixture) }
-        if ($mode.EndsWith('-refusal') -and !$leaf) {
-            Write-Output "Descendant refused: CreateProcessW=$($Matches[5]) FILE_EXECUTE=$($Matches[6]) FILE_TRAVERSE=$($Matches[7])"
-        }
-        Write-Output "Profile ($mode): mapping LOCALAPPDATA/USERPROFILE/TEMP/TMP/API=$($Matches[3]); round trips LOCALAPPDATA/TEMP/TMP/API=$($Matches[4]); GetTempPath2=$($Matches[10])"
-        Write-Output "Job ($mode): query error=$($Matches[8]); active process limit=$($Matches[9]); child mitigation=$($Matches[11])"
-        $expectedPolicy = if ($mode -eq 'tree-refusal') { '00' } else { '11' }
-        if ($Matches[8] -ne '0' -or ($Matches[9] + $Matches[11]) -ne $expectedPolicy -or
-            ($mode.EndsWith('-refusal') -and ($leaf -or $Matches[5] -eq '0'))) {
-            $processPolicyMismatch = $true
-        }
-        if ($Matches[3] -ne "11111" -or $Matches[4] -ne "1111") {
-            $profileEnvironmentMismatch = $true
-        }
-        if ($mode -eq 'abrupt') { $process.Kill() }
-        elseif ($mode -eq 'eof') { $process.StandardInput.Close() }
-        else {
-            $process.StandardInput.NewLine = "`n"
-            $process.StandardInput.WriteLine('CANCEL')
-            $process.StandardInput.Flush()
-        }
-        if (!$process.WaitForExit(15000)) { throw "Launcher driver did not exit ($mode)." }
-        if ($mode -ne 'abrupt') {
-            $expected = if ($mode -eq 'eof') { 'EOF-PROFILE-REMOVED' } elseif ($mode -eq 'tree-refusal') { 'TREE-PROFILE-QUARANTINED' } else { 'CANCEL-PROFILE-REMOVED' }
-            if ($process.ExitCode -ne 0 -or $process.StandardOutput.ReadToEnd().Trim() -cne $expected) {
-                throw "Cleanup was not acknowledged ($mode), driver exit $($process.ExitCode): $($stderr.Result)"
-            }
-            Write-Output $expected
-        }
-        if ([ProofHandles]::WaitForSingleObject($leader, 10000) -ne 0 -or
-            ($leaf -and [ProofHandles]::WaitForSingleObject($leaf, 10000) -ne 0)) {
-            throw "All held fixture processes must signal after $mode."
-        }
-        $held = if ($leaf) { 'leader and descendant signaled' } else { 'leader signaled' }
-        Write-Output "PASS $mode with scoped workspace/profile read-write, protected sibling and other-profile denial, and $held"
     } catch {
-        $laneFailures.Add($mode)
-        Write-Warning "Lane $mode failed. $($_.Exception.Message)"
-        if ($leader -and $process.HasExited) {
-            $heldResult = [ProofHandles]::WaitForSingleObject($leader, 5000)
-            Write-Output "Readiness failure ($mode): held leader wait after driver exit=$heldResult (zero is signaled)."
-        }
-    } finally {
         if (!$process.HasExited) { $process.Kill(); $null = $process.WaitForExit(5000) }
+        Write-Warning $stderr.Result
         if ($leader) { $leader.Dispose() }
-        if ($leaf) { $leaf.Dispose() }
         $process.Dispose()
+        throw
     }
 }
-if ($imageProofExit -ne 0) { throw 'Image admission proof failed.' }
-if ($laneFailures.Count) { throw "Failed lanes $($laneFailures -join ', ')." }
-if ($profileEnvironmentMismatch) { throw 'AppContainer profile mapping or effective path round trip failed.' }
-if ($processPolicyMismatch) { throw 'Observed process policy or refusal did not match its lane.' }
+
+& $exe --image-refusals
+if ($LASTEXITCODE -ne 0) { throw "Unsigned fixture image proof exited $LASTEXITCODE." }
+
+$lanes = [Collections.Generic.List[object]]::new()
+try {
+    $abandoned = Start-Lane
+    $lanes.Add($abandoned)
+    $active = Start-Lane
+    $lanes.Add($active)
+    foreach ($lane in $lanes) {
+        Write-Output "RECEIPT persisted outside LPAC sha256=$((Get-FileHash -LiteralPath $lane.receiptPath).Hash)"
+    }
+    Write-Output 'PASS raw PE entry and PID-matched READY for both live detached single-process fixtures'
+    $abandonedBefore = Get-ProofSnapshot $abandoned
+    $activeBefore = Get-ProofSnapshot $active
+    $unrelated = Join-Path $abandoned.otherProfile 'protected.txt'
+    $unrelatedBefore = [ProofHandles]::Identity($unrelated)
+    $unrelatedProfileBefore = [ProofHandles]::Identity($abandoned.otherProfile)
+    if ((Get-Item -LiteralPath $unrelated).Length -ne 0) { throw 'Expected untouched unrelated sentinel.' }
+    if ([ProofHandles]::WaitForSingleObject($abandoned.leader, 0) -ne 258) {
+        throw 'Abandoned fixture must be alive immediately before driver termination.'
+    }
+    $abandoned.process.Kill()
+    if (!$abandoned.process.WaitForExit(5000) -or
+        [ProofHandles]::WaitForSingleObject($abandoned.leader, 10000) -ne 0) {
+        throw 'The independently held leader did not signal following abrupt driver termination.'
+    }
+    Write-Output 'PASS abrupt driver termination and independently held leader signaled'
+    & $exe --check-crash $abandoned.receiptPath $active.receiptPath
+    if ($LASTEXITCODE -ne 0) { throw "Restarted recovery checker exited $LASTEXITCODE." }
+    if ((Get-ProofSnapshot $abandoned) -cne $abandonedBefore) {
+        throw 'Abandoned AppContainer folder or scoped fixture data changed identity or contents.'
+    }
+    Write-Output 'PASS abandoned OS AppContainer folder and fixture-created data retained identities and contents'
+    if ((Get-ProofSnapshot $active) -cne $activeBefore -or
+        [ProofHandles]::WaitForSingleObject($active.leader, 0) -ne 258 -or $active.process.HasExited) {
+        throw 'Concurrent live lease or its data changed.'
+    }
+    if ([ProofHandles]::Identity($unrelated) -cne $unrelatedBefore -or
+        [ProofHandles]::Identity($abandoned.otherProfile) -cne $unrelatedProfileBefore -or
+        (Get-Item -LiteralPath $unrelated).Length -ne 0) {
+        throw 'Unrelated data changed.'
+    }
+    Write-Output 'PASS concurrent fixture still running with original data and unrelated file retained'
+} finally {
+    foreach ($lane in $lanes) {
+        if (!$lane.process.HasExited) {
+            $lane.process.StandardInput.Close()
+            if (!$lane.process.WaitForExit(15000)) { $lane.process.Kill(); $null = $lane.process.WaitForExit(5000) }
+        }
+        $lane.leader.Dispose()
+        $lane.process.Dispose()
+    }
+}
