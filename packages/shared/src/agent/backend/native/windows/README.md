@@ -17,6 +17,14 @@ The proposed control stream is bounded ASCII lines over inherited stdin/stdout:
 
 The fixture process tree must not inherit the broker job handle. Standard handles
 must be limited by an explicit handle list; the child receives a sanitized environment.
+The current fixture receives an empty environment and uses the system directory as
+its working directory. The earlier abrupt-death probe included LOCALAPPDATA, but did
+not establish that this inert fixture needs it. Installed tests must establish whether
+the empty environment works; do not fall back to inheriting the host environment.
+Direct fixture entry requires a no-capability AppContainer and job membership, and
+both fixture modes expire after 60 seconds. Entry does not authenticate the synthetic
+profile name: the broker independently verifies the expected profile SID and job
+before reporting READY. Fixture entry itself provides no production authority.
 Package traversal/read permissions must be established by the test installation, not
 by modifying the installed tree from the broker. Elevated and service contexts are
 not admitted. Profile cleanup after an abrupt broker death requires separate recovery;
