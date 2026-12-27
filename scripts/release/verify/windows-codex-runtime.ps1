@@ -148,6 +148,12 @@ if ($NativeSettings) {
         $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $candidatePort)
         try { $listener.Start() } finally { $listener.Stop() }
     }
+    if ($NativeSettings -eq 'synthetic' -and $env:QA_REPLAY_INSTALLER) {
+        & $node (Join-Path $PSScriptRoot 'windows-settings-replay-probe.mjs') `
+            (Join-Path $installDir 'resources\native-agent') synthetic |
+            Tee-Object -FilePath (Join-Path $EvidenceDir 'installed-settings-direct.log')
+        if ($LASTEXITCODE -ne 0) { Write-Warning 'Direct protocol probe failed. Continuing to capture independent Settings and broker evidence.' }
+    }
 }
 
 $app = Start-Process -FilePath $exe -WorkingDirectory $installDir -PassThru `

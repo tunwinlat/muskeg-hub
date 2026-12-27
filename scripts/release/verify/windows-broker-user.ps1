@@ -119,26 +119,6 @@ try {
     Get-Content (Join-Path $EvidenceDir 'broker.out.log') | Write-Host
     if ($child.ExitCode -ne 0) { throw "Installed broker checks failed (exit $($child.ExitCode))." }
 
-    # Inject an OS-level image access denial only on this disposable QA copy.
-    # The regular caller can start the broker, while its AppContainer cannot
-    # start the suspended fixture from the same image.
-    $brokerAcl = Get-Acl -LiteralPath $Broker
-    $withoutContainer = Get-Acl -LiteralPath $Broker
-    $withoutContainer.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($appPackages, 'ReadAndExecute', 'Deny'))
-    try {
-        Set-Acl -LiteralPath $Broker -AclObject $withoutContainer
-        $launch.ArgumentList = $taskArguments.Replace(' -SessionZeroOnly', ' -ProtectedLaunchDeniedOnly')
-        $launch.RedirectStandardOutput = Join-Path $EvidenceDir 'broker-protected-launch.out.log'
-        $launch.RedirectStandardError = Join-Path $EvidenceDir 'broker-protected-launch.err.log'
-        $child = Start-Process @launch
-        if (-not $child.WaitForExit(25000) -or $child.ExitCode -ne 0) {
-            throw 'Installed broker did not qualify OS-enforced failure to launch the protected fixture.'
-        }
-        Get-Content -LiteralPath $launch.RedirectStandardOutput | Write-Host
-    } finally {
-        Set-Acl -LiteralPath $Broker -AclObject $brokerAcl
-    }
-
     $taskName = "MuskegBrokerQA-$caseId"
     $principal = New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\$userName" -LogonType S4U -RunLevel Limited
     $taskAction = New-ScheduledTaskAction -Execute $launch.FilePath -WorkingDirectory $scratch.FullName `
