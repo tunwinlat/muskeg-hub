@@ -6,8 +6,8 @@ permissions: {}
 
 jobs:
   replay:
-    if: github.ref == 'refs/heads/test/macos15-fd-replay'
-    name: Replay exact candidate (${{ matrix.arch }})
+    if: github.ref == 'refs/heads/test/macos15-fd-codex'
+    name: Probe installed Codex (${{ matrix.arch }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     permissions:
@@ -18,11 +18,13 @@ jobs:
       matrix:
         include:
           - arch: arm64
+            codex_target: aarch64-apple-darwin
             machine: arm64
             os: macos-15
             id: '17942419216'
             digest: 8fa977f0a66e86030139455bfb467b4647073f54a857b008b63cb51bfa9080b6
           - arch: x64
+            codex_target: x86_64-apple-darwin
             machine: x86_64
             os: macos-15-intel
             id: '17944340157'
@@ -31,18 +33,22 @@ jobs:
       BASE: fd7278369c4c7e194f39e6cfa10fde647e100c41
       SOURCE_RUN: '52027778353'
       ARCH: ${{ matrix.arch }}
+      CODEX_TARGET: ${{ matrix.codex_target }}
       MACHINE: ${{ matrix.machine }}
       ARTIFACT_ID: ${{ matrix.id }}
       DIGEST: ${{ matrix.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: fd7278369c4c7e194f39e6cfa10fde647e100c41
+          ref: ${{ github.sha }}
+          fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          node-version: '22'
-          package-manager-cache: false
+          bun-version: '1.3.10'
+          no-cache: true
+      - name: Install exact locked dependencies
+        run: bun install --frozen-lockfile
       - name: Authenticate exact artifact and extract DMG
         shell: bash
         env:
@@ -51,7 +57,10 @@ jobs:
           set -euo pipefail
           test "$(uname -m)" = "$MACHINE"
           [[ "$(sw_vers -productVersion)" == 15.* ]]
-          test "$(git rev-parse HEAD)" = "$BASE"
+          git merge-base --is-ancestor "$BASE" HEAD
+          fixture=packages/shared/src/agent/backend/codex/credential-sandbox.test.ts
+          test "$(git diff --name-only "$BASE" HEAD)" = "$(printf '%s\n' .github/workflows/release.yml "$fixture")"
+          test "$(git hash-object "$fixture")" = "add8a202f4644e27418ba47a68f45ad0a0a12cc8"
           endpoint="repos/$GITHUB_REPOSITORY/actions"
           gh api "$endpoint/runs/$SOURCE_RUN" | jq -e --arg sha "$BASE" '
             .head_sha == $sha and .event == "workflow_dispatch" and .status == "completed"
@@ -73,38 +82,46 @@ jobs:
           unzip -p artifact.zip "$entry" > "$entry"
           test -s "$entry"
           shasum -a 256 "$entry" > "$RUNNER_TEMP/receipts/dmg.sha256"
-      - name: Inspect authoritative DMG before launch
+      - name: Install exact bundle and verify Codex binary
         shell: bash
         run: |
           set -euo pipefail
-          mkdir "$RUNNER_TEMP/preflight"
           mount="$RUNNER_TEMP/preflight"
+          install="$RUNNER_TEMP/install"
+          mkdir "$mount" "$install"
           hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$RUNNER_TEMP/exact-$ARCH/Muskeg-Hub-$ARCH.dmg"
           trap 'hdiutil detach "$mount"' EXIT
-          app="$mount/Muskeg Hub.app"
-          test "$(lipo -archs "$app/Contents/MacOS/Muskeg Hub")" = "$MACHINE"
+          app="$install/Muskeg Hub.app"
+          ditto "$mount/Muskeg Hub.app" "$app"
           codesign --verify --deep --strict "$app"
-          bash apps/electron/scripts/check-macos-bundle.sh "$ARCH" "$app" | tee "$RUNNER_TEMP/receipts/macho.txt"
+          test "$(lipo -archs "$app/Contents/MacOS/Muskeg Hub")" = "$MACHINE"
+          binary="$app/Contents/Resources/app/node_modules/@openai/codex-darwin-$ARCH/vendor/$CODEX_TARGET/bin/codex"
+          test -x "$binary"
+          test "$(lipo -archs "$binary")" = "$MACHINE"
+          printf '%s\n' "$binary" > "$RUNNER_TEMP/codex-path"
           {
             sw_vers
             uname -m
-            sysctl -n hw.model
-            /usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$app/Contents/Info.plist" || true
-            /usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersionByArchitecture' "$app/Contents/Info.plist" || true
-            /usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Contents/Info.plist"
-          } 2>&1 | tee "$RUNNER_TEMP/receipts/os-plist.txt"
-      - name: Exercise exact installed app
+            shasum -a 256 "$binary"
+          } | tee "$RUNNER_TEMP/receipts/runtime.txt"
+      - name: Run QA credential sandbox fixture
         shell: bash
         run: |
-          bash scripts/release/verify/mac-installed-smoke.sh \
-            "$RUNNER_TEMP/exact-$ARCH/Muskeg-Hub-$ARCH.dmg" "$ARCH" "$RUNNER_TEMP/mac-smoke" 9223
-      - name: Upload smoke evidence
+          set -euo pipefail
+          umask 077
+          scratch=$(mktemp -d /private/tmp/mcg.XXXXXXXX)
+          trap 'rm -rf -- "$scratch"' EXIT
+          mkdir "$scratch/home" "$scratch/tmp"
+          bun_path=$(command -v bun)
+          binary=$(cat "$RUNNER_TEMP/codex-path")
+          env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$scratch/home" TMPDIR="$scratch/tmp" \
+            LANG=en_US.UTF-8 MUSKEG_TEST_INSTALLED_CODEX=1 CRAFT_CODEX_BINARY="$binary" \
+            "$bun_path" test packages/shared/src/agent/backend/codex/credential-sandbox.test.ts \
+            2>&1 | tee "$RUNNER_TEMP/receipts/sandbox.log"
+      - name: Upload probe receipts
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: macos15-replay-${{ matrix.arch }}
-          path: |
-            ${{ runner.temp }}/receipts
-            ${{ runner.temp }}/mac-smoke/*.log
-            ${{ runner.temp }}/mac-smoke/*.txt
+          name: macos15-codex-${{ matrix.arch }}
+          path: ${{ runner.temp }}/receipts
           retention-days: 14
