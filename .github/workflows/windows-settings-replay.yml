@@ -1,0 +1,79 @@
+name: Windows installed Settings artifact replay
+on:
+  push:
+    branches: [test/windows-native-final-replay]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  replay:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Authenticate and unpack exact installer archive
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QA_ARTIFACT_ID: "17950381079"
+          QA_SOURCE_RUN: "52044422360"
+          QA_SOURCE_SHA: "6bcaed499026f0e0029ec8c4d9e63b1b16842e88"
+          QA_ARCHIVE_SHA256: "81e9c19d11d43200fa7346a1e00db596e133e790e8a886be474dac14a0be876e"
+        run: |
+          $artifact = "repos/$env:GITHUB_REPOSITORY/actions/artifacts/$env:QA_ARTIFACT_ID"
+          $metadata = gh api $artifact | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $metadata.expired -or
+              $metadata.name -ne "windows-installed-settings-synthetic-installer" -or
+              $metadata.digest -ne "sha256:$env:QA_ARCHIVE_SHA256" -or
+              $metadata.workflow_run.id -ne $env:QA_SOURCE_RUN -or
+              $metadata.workflow_run.head_sha -ne $env:QA_SOURCE_SHA -or
+              $metadata.workflow_run.head_branch -ne "test/windows-native-final-qa") {
+            throw "Artifact provenance did not match the pinned package."
+          }
+          $zip = "$env:RUNNER_TEMP/settings-package.zip"
+          gh api --method GET "$artifact/zip" > $zip
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $zip).Hash -ne $env:QA_ARCHIVE_SHA256) {
+            throw "Downloaded archive digest mismatch."
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath "$env:RUNNER_TEMP/settings-package"
+          $installer = @(Get-ChildItem "$env:RUNNER_TEMP/settings-package" -Recurse -File -Filter "Muskeg-Hub-Settings-QA-x64.exe")
+          $receipt = @(Get-ChildItem "$env:RUNNER_TEMP/settings-package" -Recurse -File -Filter "build.json")
+          if ($installer.Count -ne 1 -or $receipt.Count -ne 1) { throw "Unexpected artifact layout." }
+          $build = Get-Content -Raw -LiteralPath $receipt[0].FullName | ConvertFrom-Json
+          if ($build.runId -ne $env:QA_SOURCE_RUN -or $build.runAttempt -ne "1" -or $build.revision -ne $env:QA_SOURCE_SHA -or
+              $build.flavor -ne "synthetic" -or $build.installerSha256 -ne (Get-FileHash -LiteralPath $installer[0].FullName).Hash) {
+            throw "Installer does not match the authenticated build receipt."
+          }
+          $evidence = New-Item -ItemType Directory "$env:RUNNER_TEMP/settings-replay"
+          Copy-Item -LiteralPath $receipt[0].FullName -Destination "$evidence/build.json"
+          @{
+            archiveSha256 = $env:QA_ARCHIVE_SHA256
+            packageRevision = $build.revision
+            installerSha256 = $build.installerSha256
+            harnessRevision = $env:GITHUB_SHA
+          } | ConvertTo-Json | Set-Content "$evidence/replay.json"
+          "QA_REPLAY_INSTALLER=$($installer[0].FullName)" >> $env:GITHUB_ENV
+      - name: Probe exact fixture and installed Settings
+        shell: pwsh
+        run: |
+          $evidence = "$env:RUNNER_TEMP/settings-replay"
+          $receipt = Get-Content -Raw -LiteralPath "$evidence/build.json" | ConvertFrom-Json
+          ./scripts/release/verify/windows-codex-runtime.ps1 -Installer $env:QA_REPLAY_INSTALLER -EvidenceDir $evidence `
+            -NativeSettings synthetic -VerifyBroker -ExpectedInstallerHash $receipt.installerSha256 `
+            -ExpectedBrokerHash $receipt.unpackedBrokerSha256
+      - name: Retain replay receipts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-settings-artifact-replay
+          path: |
+            ${{ runner.temp }}/settings-replay/*.json
+            ${{ runner.temp }}/settings-replay/installed-settings*.log
+            ${{ runner.temp }}/settings-replay/broker*.log
+          retention-days: 7
