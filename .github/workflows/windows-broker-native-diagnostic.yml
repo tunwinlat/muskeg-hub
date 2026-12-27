@@ -31,7 +31,7 @@ jobs:
           $compile = @{
               Source = 'packages/shared/src/agent/backend/native/windows/broker.cpp'
               Output = $broker
-              Libraries = @('userenv.lib', 'advapi32.lib')
+              Libraries = @('userenv.lib', 'advapi32.lib', 'shell32.lib', 'ole32.lib', 'uuid.lib')
           }
           ./apps/electron/scripts/compile-win-x64.ps1 @compile
           @{
