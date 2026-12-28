@@ -21,14 +21,24 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $reports = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'launch-grant-qa')
-          $candidate = 'e9e6ca39a5aecddb384fb9902d96b3789f886ec9'
-          $changed = git diff --name-only $candidate HEAD -- scripts/release/verify/windows-launch-grants.ts scripts/release/verify/windows-launch-grants.test.ts
-          if ($LASTEXITCODE -ne 0 -or $changed) { throw 'Candidate content mismatch.' }
+          $candidate = 'daf62f354a50ba6de1e43b5057483c1d18e7ea3b'
+          $expected = @{
+            'windows-launch-grants.ts' = '42bff5c9b084f4a5b77a99118879eb52ec3ef86c3b96aa628072c354d2f0a414'
+            'windows-launch-grants.test.ts' = '713e41dd920c4e4efc55f7417a5e96df3b639e22de6a9a7decd9ac0ba3b2b7e5'
+          }
+          $hashes = @{}
+          foreach ($name in $expected.Keys) {
+            $path = Join-Path $env:GITHUB_WORKSPACE "scripts/release/verify/$name"
+            $source = [IO.File]::ReadAllText($path).Replace("`r`n", "`n")
+            $hashes[$name] = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($source))).ToLowerInvariant()
+            if ($hashes[$name] -cne $expected[$name]) { throw "Candidate content mismatch: $name" }
+          }
           @{
             candidate = $candidate
             harness = (git rev-parse HEAD)
             node = (node --version)
             os = [Environment]::OSVersion.VersionString
+            sourceLfSha256 = $hashes
           } | ConvertTo-Json | Set-Content (Join-Path $reports.FullName 'build.json')
           node --test --test-reporter=tap scripts/release/verify/windows-launch-grants.test.ts |
             Tee-Object -FilePath (Join-Path $reports.FullName 'test.tap')
