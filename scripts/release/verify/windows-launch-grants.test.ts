@@ -137,6 +137,30 @@ test('checks the current authorization immediately before resume', async () => {
   assert.deepEqual(f.counts(), { resumes: 0, stops: 1 })
 })
 
+test('refuses resume when the authorization recheck reaches the deadline', async () => {
+  let now = 0
+  let authorizations = 0
+  let stops = 0
+  const grants = new WindowsLaunchGrants({
+    store: { reserve: () => true, find: () => undefined },
+    now: () => now,
+    isAuthorized() {
+      if (++authorizations === 3) now = 10
+      return true
+    },
+    redemptionMs: 10,
+    operationMs: 30,
+  })
+  const id = grants.issue(binding)
+  assert.ok(id)
+  const result = await grants.redeem(id, binding, async () => ({
+    resume: () => assert.fail('deadline elapsed during the authorization check'),
+    requestStop: () => { stops++ },
+  }))
+  assert.equal(result, false)
+  assert.equal(stops, 1)
+})
+
 test('bounded storage refuses new work and retains the original receipt', () => {
   const f = fixture(1)
   const id = f.issue()
