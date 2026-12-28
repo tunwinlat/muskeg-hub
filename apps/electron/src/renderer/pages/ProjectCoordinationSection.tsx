@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
@@ -16,14 +17,14 @@ type Api = Pick<ElectronAPI,
 >
 
 const statusLabels = {
-  running: 'Running', needs_review: 'Needs review', completed: 'Replies received', stopped: 'Stopped', expired: 'Expired',
+  running: 'projectCoordination.running', needs_review: 'projectCoordination.reviewStatus', completed: 'projectCoordination.replied', stopped: 'projectCoordination.stopped', expired: 'projectCoordination.expired',
 }
 
 const reviewReasons: Record<string, string> = {
-  provider_unavailable: 'The receiving provider has no isolated reply path.',
-  authorization_changed: 'The link, endpoint, or authorization changed.',
-  delivery_unconfirmed: 'Delivery is unconfirmed. Review the exchange before retrying.',
-  budget_exhausted: 'The attempt budget was reached.',
+  provider_unavailable: 'projectCoordination.providerUnavailable',
+  authorization_changed: 'projectCoordination.revoked',
+  delivery_unconfirmed: 'projectCoordination.unconfirmed',
+  budget_exhausted: 'projectCoordination.budgetExhausted',
 }
 
 export function ProjectCoordinationSection({ workspaceId, projectId, api }: {
@@ -31,6 +32,8 @@ export function ProjectCoordinationSection({ workspaceId, projectId, api }: {
   projectId: string
   api: Api
 }) {
+  const { t, i18n } = useTranslation()
+  const formatDate = (time: number) => new Date(time).toLocaleString(i18n.resolvedLanguage)
   const [snapshot, setSnapshot] = React.useState<CoordinationSnapshot | null>(null)
   const [links, setLinks] = React.useState<ProjectLinkState['projects']>([])
   const [failure, setFailure] = React.useState<string | null>(null)
@@ -66,7 +69,7 @@ export function ProjectCoordinationSection({ workspaceId, projectId, api }: {
         if (!mounted) return
         setSnapshot(null)
         setLinks([])
-        setFailure('Coordination is unavailable. Check the link, project visibility, or connection.')
+        setFailure(t('projectCoordination.unavailable'))
       })
     }
     refresh()
@@ -93,7 +96,7 @@ export function ProjectCoordinationSection({ workspaceId, projectId, api }: {
       await load()
     } catch {
       if (request === generation.current || request + 1 === generation.current) {
-        setFailure('The change could not be confirmed. Check the current coordination activity before retrying.')
+        setFailure(t('projectCoordination.mutationFailed'))
       }
     } finally {
       busy.current = false
@@ -101,7 +104,7 @@ export function ProjectCoordinationSection({ workspaceId, projectId, api }: {
     }
   }
 
-  const label = (id: string) => id === projectId ? 'This project' : links.find(peer => peer.projectId === id)?.name ?? id
+  const label = (id: string) => id === projectId ? t('projectCoordination.thisProject') : links.find(peer => peer.projectId === id)?.name ?? id
   const getPolicy = (from: string, to: string): DirectionalPolicy =>
     snapshot?.policies.find(policy => policy.fromProjectId === from && policy.toProjectId === to)
     ?? { fromProjectId: from, toProjectId: to, automation: false, contract: false }
@@ -115,14 +118,14 @@ export function ProjectCoordinationSection({ workspaceId, projectId, api }: {
     void mutate(item.id, () => api.setProjectCoordinationTask(workspaceId, projectId, { ...item, status }))
   }
 
-  return <Info_Section title="Project coordination">
+  return <Info_Section title={t('projectCoordination.title')}>
     <div className="space-y-5 p-4">
       {failure && <p role="alert" className="text-label text-destructive">{failure}</p>}
-      {!snapshot && !failure && <p role="status" className="text-label">Loading coordination…</p>}
+      {!snapshot && !failure && <p role="status" className="text-label">{t('common.loading')}</p>}
       {snapshot && <>
-        {links.length === 0 && <p className="text-label text-tertiary">Link another orchestration project to coordinate.</p>}
+        {links.length === 0 && <p className="text-label text-tertiary">{t('projectCoordination.noLinks')}</p>}
         {links.length > 0 && <details>
-          <summary className="cursor-pointer text-label font-medium">Link privacy</summary>
+          <summary className="cursor-pointer text-label font-medium">{t('projectCoordination.linkPrivacy')}</summary>
           {links.map(peer => <fieldset key={peer.projectId} className="mt-3 rounded-lg border border-separator p-3">
             <legend className="px-1 text-label">{peer.name}</legend>
             {[getPolicy(projectId, peer.projectId), getPolicy(peer.projectId, projectId)].map(policy =>
@@ -134,14 +137,14 @@ export function ProjectCoordinationSection({ workspaceId, projectId, api }: {
                       const enabled = event.currentTarget.checked
                       void mutate('policy', () => api.setProjectCoordinationPolicy(workspaceId, { ...policy, [setting]: enabled }))
                     }} />
-                  {setting === 'automation' ? 'Allow bounded exchanges' : 'Allow approved API contracts'}
+                  {setting === 'automation' ? t('projectCoordination.allowAutomation') : t('projectCoordination.allowContract')}
                 </label>)}
               </div>)}
           </fieldset>)}
         </details>}
         {automaticPeers.length > 0 && <details>
-          <summary className="cursor-pointer text-label font-medium">Start a coordination run</summary>
-          <p className="mt-2 text-label-sm text-tertiary">Choose direct recipients and enter the exact text each may receive. Include only shareable details.</p>
+          <summary className="cursor-pointer text-label font-medium">{t('projectCoordination.start')}</summary>
+          <p className="mt-2 text-label-sm text-tertiary">{t('projectCoordination.choosePeers')}</p>
           {automaticPeers.map(peer => <div key={peer.projectId} className="mt-3">
             <label className="flex gap-2 text-label">
               <input type="checkbox" checked={Object.hasOwn(briefs, peer.projectId)} disabled={!!review || pending !== null}
@@ -156,15 +159,15 @@ export function ProjectCoordinationSection({ workspaceId, projectId, api }: {
                 }} />
               {peer.name}
             </label>
-            {Object.hasOwn(briefs, peer.projectId) && <Textarea className="mt-2" aria-label={`Brief for ${peer.name}`}
+            {Object.hasOwn(briefs, peer.projectId) && <Textarea className="mt-2" aria-label={t('projectCoordination.peerBrief', { name: peer.name })}
               maxLength={4000} value={briefs[peer.projectId]} disabled={!!review || pending !== null}
               onChange={event => setBriefs(previous => ({ ...previous, [peer.projectId]: event.target.value }))} />}
           </div>)}
           <div className="my-3 grid gap-3 sm:grid-cols-2">
-            <label className="text-label-sm">Minutes
+            <label className="text-label-sm">{t('projectCoordination.minutes')}
               <Input type="number" min={1} max={60} value={duration} disabled={!!review} onChange={event => setDuration(event.target.value)} />
             </label>
-            <label className="text-label-sm">Maximum reply attempts
+            <label className="text-label-sm">{t('projectCoordination.maxAttempts')}
               <Input type="number" min={1} max={32} value={attempts} disabled={!!review} onChange={event => setAttempts(event.target.value)} />
             </label>
           </div>
@@ -173,14 +176,14 @@ export function ProjectCoordinationSection({ workspaceId, projectId, api }: {
               <p className="text-label font-medium">{label(brief.projectId)}</p>
               <p className="whitespace-pre-wrap break-words text-label-sm">{brief.text}</p>
             </div>)}
-            <p className="text-label-sm">{review.budget?.maxAttempts} attempts within {review.budget?.durationMinutes} minutes.</p>
-            <Button variant="secondary" disabled={pending !== null} onClick={() => setReview(null)}>Edit</Button>
+            <p className="text-label-sm">{t('projectCoordination.reviewBudget', { attempts: review.budget?.maxAttempts, minutes: review.budget?.durationMinutes })}</p>
+            <Button variant="secondary" disabled={pending !== null} onClick={() => setReview(null)}>{t('common.edit')}</Button>
             <Button className="ml-2" variant="primary" disabled={pending !== null} onClick={() => {
               void mutate('start', () => api.startProjectCoordination(workspaceId, review), () => {
                 setReview(null)
                 setBriefs({})
               })
-            }}>Approve and start</Button>
+            }}>{t('projectCoordination.approveStart')}</Button>
           </div> : <Button variant="secondary"
             disabled={pending !== null || !selected.length || selected.length > 8 ||
               selected.some(peer => !briefs[peer.projectId]?.trim()) ||
@@ -190,61 +193,61 @@ export function ProjectCoordinationSection({ workspaceId, projectId, api }: {
               requestId: crypto.randomUUID(), hubProjectId: projectId,
               briefs: selected.map(peer => ({ projectId: peer.projectId, text: briefs[peer.projectId]! })),
               budget: { maxAttempts: Number(attempts), durationMinutes: Number(duration) },
-            })}>Review run</Button>}
+            })}>{t('projectCoordination.reviewRun')}</Button>}
         </details>}
         <CoordinationActivity items={runs.map(run => ({
-          id: run.id, title: run.hubProjectId === projectId ? 'Started here' : `From ${label(run.hubProjectId)}`,
-          status: statusLabels[run.status], recipients: run.briefs.map(brief => label(brief.projectId)),
-          budget: `${run.attempts} / ${run.budget.maxAttempts}`, deadline: new Date(run.deadline).toLocaleString(),
+          id: run.id, title: run.hubProjectId === projectId ? t('projectCoordination.startedHere') : t('projectCoordination.from', { name: label(run.hubProjectId) }),
+          status: t(statusLabels[run.status]), recipients: run.briefs.map(brief => label(brief.projectId)),
+          budget: `${run.attempts} / ${run.budget.maxAttempts}`, deadline: formatDate(run.deadline),
           busyReason: run.status === 'running' ? run.activity.filter(event => event.kind === 'queued').map(event => label(event.projectId ?? '')).join(', ') : undefined,
-          manualEscalation: run.activity.map(event => event.detail && reviewReasons[event.detail]).filter(Boolean).join(' '),
+          manualEscalation: run.activity.map(event => event.detail && reviewReasons[event.detail] && t(reviewReasons[event.detail]!)).filter(Boolean).join(' '),
           canStop: run.hubProjectId === projectId && (run.status === 'running' || run.status === 'needs_review'),
         }))} stoppingId={pending} onStop={id => void mutate(id, () => api.stopProjectCoordination(workspaceId, projectId, id))} />
         {runs.map(run => <details key={run.id} className="rounded-lg border border-separator p-3">
-          <summary className="cursor-pointer text-label-sm">Exchange details · {new Date(run.startedAt).toLocaleString()}</summary>
+          <summary className="cursor-pointer text-label-sm">{t('projectCoordination.exchange', { time: formatDate(run.startedAt) })}</summary>
           {run.briefs.map(brief => <div key={brief.projectId} className="mt-2 break-words text-label-sm">
             <p className="font-medium">{label(brief.projectId)}</p>
             <p className="whitespace-pre-wrap">{brief.text}</p>
             {run.results.filter(result => result.projectId === brief.projectId).map(result =>
               <p key={result.projectId} className="mt-2 whitespace-pre-wrap">{result.text}</p>)}
           </div>)}
-          <h3 className="mt-3 text-label-sm font-medium">Integration tasks</h3>
+          <h3 className="mt-3 text-label-sm font-medium">{t('projectCoordination.tasks')}</h3>
           {snapshot.tasks.filter(item => item.runId === run.id).map(item => <div key={item.id} className="mt-2 text-label-sm">
-            <p>{item.title} · {label(item.ownerProjectId)} · {item.status === 'done' ? 'Complete' : 'Open'}</p>
-            {item.dependsOnTaskIds.length > 0 && <p className="text-tertiary">Depends on {item.dependsOnTaskIds.map(id => snapshot.tasks.find(other => other.id === id)?.title ?? '').filter(Boolean).join(', ')}</p>}
+            <p>{item.title} · {label(item.ownerProjectId)} · {item.status === 'done' ? t('projectCoordination.done') : t('common.open')}</p>
+            {item.dependsOnTaskIds.length > 0 && <p className="text-tertiary">{t('projectCoordination.depends', { tasks: item.dependsOnTaskIds.map(id => snapshot.tasks.find(other => other.id === id)?.title ?? '').filter(Boolean).join(', ') })}</p>}
             {(run.hubProjectId === projectId || item.ownerProjectId === projectId) &&
               <Button variant="secondary" disabled={pending !== null} onClick={() => updateTask(item, item.status === 'open' ? 'done' : 'open')}>
-                {item.status === 'open' ? 'Mark complete' : 'Reopen'}
+                {item.status === 'open' ? t('projectCoordination.markDone') : t('projectCoordination.reopen')}
               </Button>}
           </div>)}
           {run.hubProjectId === projectId && task?.runId !== run.id && <Button className="mt-2" variant="secondary"
-            onClick={() => setTask({ runId: run.id, title: '', ownerProjectId: projectId, dependencies: [] })}>Add integration task</Button>}
+            onClick={() => setTask({ runId: run.id, title: '', ownerProjectId: projectId, dependencies: [] })}>{t('projectCoordination.addTask')}</Button>}
           {task && taskRun?.id === run.id && <div className="mt-3 space-y-2">
-            <Input aria-label="Task title" placeholder="Task title" value={task.title} maxLength={400} onChange={event => setTask({ ...task, title: event.target.value })} />
-            <label className="block text-label-sm">Owner <select className="ml-2 rounded border border-separator bg-background p-1"
+            <Input aria-label={t('projectCoordination.taskTitle')} placeholder={t('projectCoordination.taskTitle')} value={task.title} maxLength={400} onChange={event => setTask({ ...task, title: event.target.value })} />
+            <label className="block text-label-sm">{t('projectCoordination.owner')} <select className="ml-2 rounded border border-separator bg-background p-1"
               value={task.ownerProjectId} onChange={event => setTask({ ...task, ownerProjectId: event.target.value })}>
               {[projectId, ...run.briefs.map(brief => brief.projectId)].map(id => <option key={id} value={id}>{label(id)}</option>)}
             </select></label>
             {snapshot.tasks.filter(item => item.runId === run.id).map(item => <label key={item.id} className="flex gap-2 text-label-sm">
               <input type="checkbox" checked={task.dependencies.includes(item.id)} onChange={event => setTask({
                 ...task, dependencies: event.target.checked ? [...task.dependencies, item.id] : task.dependencies.filter(id => id !== item.id),
-              })} /> Depends on {item.title}
+              })} /> {t('projectCoordination.depends', { tasks: item.title })}
             </label>)}
             <Button variant="primary" disabled={pending !== null || !task.title.trim()} onClick={() => {
               void mutate('task', () => api.setProjectCoordinationTask(workspaceId, projectId, {
                 id: crypto.randomUUID(), runId: task.runId, ownerProjectId: task.ownerProjectId, title: task.title, dependsOnTaskIds: task.dependencies, status: 'open',
               }), () => setTask(null))
-            }}>Save task</Button>
+            }}>{t('projectCoordination.saveTask')}</Button>
           </div>}
         </details>)}
         <details>
-          <summary className="cursor-pointer text-label font-medium">API contracts</summary>
+          <summary className="cursor-pointer text-label font-medium">{t('projectCoordination.contracts')}</summary>
           {snapshot.contracts.map(contract => <div key={JSON.stringify([contract.fromProjectId, contract.id, contract.version])} className="mt-3 space-y-2 rounded-lg border border-separator p-3">
             <p className="break-words text-label">{contract.id} · {contract.version} · {label(contract.fromProjectId)}</p>
             <pre className="max-h-60 overflow-auto whitespace-pre-wrap break-words text-label-sm">{contract.text}</pre>
-            {contract.approvedRecipientIds.length > 0 && <p className="text-label-sm">Shared with {contract.approvedRecipientIds.map(label).join(', ')}</p>}
+            {contract.approvedRecipientIds.length > 0 && <p className="text-label-sm">{t('projectCoordination.sharedWith', { names: contract.approvedRecipientIds.map(label).join(', ') })}</p>}
             {contract.fromProjectId === projectId && contractPeers.length > 0 && <Button variant="secondary"
-              disabled={pending !== null} onClick={() => setApproval({ contract, recipients: [] })}>Review sharing</Button>}
+              disabled={pending !== null} onClick={() => setApproval({ contract, recipients: [] })}>{t('projectCoordination.reviewSharing')}</Button>}
           </div>)}
           {approval && <div className="mt-3 space-y-2 rounded-lg border border-separator p-3">
             <p className="text-label-sm">{approval.contract.id} · {approval.contract.version}</p>
@@ -255,19 +258,19 @@ export function ProjectCoordinationSection({ workspaceId, projectId, api }: {
                   [...approval.recipients, peer.projectId] : approval.recipients.filter(id => id !== peer.projectId) })} />
               {peer.name}
             </label>)}
-            <Button variant="secondary" disabled={pending !== null} onClick={() => setApproval(null)}>Cancel</Button>
+            <Button variant="secondary" disabled={pending !== null} onClick={() => setApproval(null)}>{t('common.cancel')}</Button>
             <Button className="ml-2" variant="primary" disabled={pending !== null || !approval.recipients.length || approval.recipients.length > 8}
               onClick={() => void mutate('contract', () => api.approveProjectCoordinationContract(workspaceId, projectId,
-                approval.contract.id, approval.contract.version, approval.contract.text, approval.recipients), () => setApproval(null))}>Approve exact version</Button>
+                approval.contract.id, approval.contract.version, approval.contract.text, approval.recipients), () => setApproval(null))}>{t('projectCoordination.approveVersion')}</Button>
           </div>}
           <div className="mt-3 space-y-2">
-            <Input aria-label="Contract name" placeholder="Contract name" maxLength={150} value={contractId} onChange={event => setContractId(event.target.value)} />
-            <Input aria-label="Contract version" placeholder="Version" maxLength={150} value={contractVersion} onChange={event => setContractVersion(event.target.value)} />
-            <Textarea aria-label="Contract text" placeholder="Exact contract text" maxLength={16000} value={contractText} onChange={event => setContractText(event.target.value)} />
+            <Input aria-label={t('projectCoordination.contractName')} placeholder={t('projectCoordination.contractName')} maxLength={150} value={contractId} onChange={event => setContractId(event.target.value)} />
+            <Input aria-label={t('projectCoordination.version')} placeholder={t('projectCoordination.version')} maxLength={150} value={contractVersion} onChange={event => setContractVersion(event.target.value)} />
+            <Textarea aria-label={t('projectCoordination.contractText')} placeholder={t('projectCoordination.contractText')} maxLength={16000} value={contractText} onChange={event => setContractText(event.target.value)} />
             <Button variant="secondary" disabled={pending !== null || !contractId.trim() || !contractVersion.trim() || !contractText.trim()}
               onClick={() => void mutate('draft', () => api.draftProjectCoordinationContract(workspaceId, {
                 id: contractId.trim(), version: contractVersion.trim(), fromProjectId: projectId, text: contractText,
-              }), () => { setContractId(''); setContractVersion(''); setContractText('') })}>Save version</Button>
+              }), () => { setContractId(''); setContractVersion(''); setContractText('') })}>{t('projectCoordination.saveVersion')}</Button>
           </div>
         </details>
       </>}
