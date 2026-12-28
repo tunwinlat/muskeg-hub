@@ -48,9 +48,9 @@ class LaunchedProcess {
       std::unique_ptr<AdmittedImage>, std::unique_ptr<PreparedScope>, LaunchStatus&, ProcessPolicy);
 };
 
-// Creates suspended in the job and zero-capability LPAC, then checks process
-// identity and effective access policy before resume. No public routing or
-// executable selection is provided here; this remains an unqualified candidate.
+// Creates suspended in the job and zero-capability LPAC with a system working
+// directory. Checks process identity, access and image-load policy before
+// resume. This candidate has no public routing or executable selection.
 std::unique_ptr<LaunchedProcess> LaunchPrepared(
     std::unique_ptr<AdmittedImage> image, std::unique_ptr<PreparedScope> scope,
     LaunchStatus& status, ProcessPolicy policy = ProcessPolicy::UnrestrictedTree);
