@@ -1,4 +1,4 @@
-import { CodedError, RPC_CHANNELS } from '@craft-agent/shared/protocol'
+import { CodedError, RPC_CHANNELS, isErrorCode } from '@craft-agent/shared/protocol'
 import { getWorkspaceByNameOrId } from '@craft-agent/shared/config'
 import { pushTyped, type RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handler-deps'
@@ -74,7 +74,7 @@ export function registerProjectsHandlers(server: RpcServer, deps: HandlerDeps): 
         return await invoke.call(api, workspace.id, ...args)
       } catch (error) {
         const code = error instanceof Error ? error.message : ''
-        if (['COORDINATION_INVALID', 'COORDINATION_UNAVAILABLE', 'COORDINATION_BUSY', 'COORDINATION_STOPPED', 'COORDINATION_INVALID_REPLY'].includes(code)) throw new CodedError(code, code)
+        if (code.startsWith('COORDINATION_') && isErrorCode(code)) throw new CodedError(code, code)
         throw new CodedError('COORDINATION_UNAVAILABLE', 'COORDINATION_UNAVAILABLE')
       }
     })
