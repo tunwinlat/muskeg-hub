@@ -8,6 +8,8 @@ This file accumulates release notes for the next unreleased version. PRs that ad
 
 ## Improvements
 
+- **Bundled Codex** — Updated the bundled Codex CLI to 0.180.0.
+
 - **Queued prompt delivery** — Queued prompts run in order after the active turn finishes. Pressing Stop returns pending prompts to the composer and keeps them out of the queue after a restart. — `f70cf6ff3`
 
 ## Bug Fixes
