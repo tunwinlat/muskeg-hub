@@ -34,6 +34,8 @@ This receipt qualifies socket cleanup for the clean-environment, oversized-strea
 
 Operators carry out the handoff and implementation. The run stores each reply and its request identity together so retrying the same reviewed submission does not create another reply. Unlinking, relinking, changing the reviewed grants, or replacing the authorized orchestrator requires a fresh run. A stopped run preserves accepted replies and closes further submissions.
 
+A workspace-authorized operator can select any project within that workspace. Run roles and direct-link grants govern the reply and completion actions available from each project view.
+
 ## Provider requirements
 
 Production generated replies require an explicitly configured, built-in Pi OpenAI API-key connection with a key saved for that connection, a supported model with an approved exact Responses API identity, and approval of the account and its data-retention terms. The adapter accepts only tool-free structured replies and binds each request to the approved brief, direct link and current credential revision. Queued provider work requires fresh approval after a runtime restart.
