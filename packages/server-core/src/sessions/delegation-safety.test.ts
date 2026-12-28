@@ -120,7 +120,7 @@ describe('delegation safety (#21, #22)', () => {
       expect(report.message).toContain('[Team update — delivered] Field Ecologist (Surveys, Field Research) finished')
       expect(report.message).toContain('Found 12 species.')
       expect(report.options?.teamReport).toEqual({
-        fromSessionId: memberSession.id, profileName: 'Field Ecologist', role: 'Surveys', teamName: 'Field Research', outcome: 'delivered',
+        fromSessionId: memberSession.id, reportId: expect.any(String), profileName: 'Field Ecologist', role: 'Surveys', teamName: 'Field Research', outcome: 'delivered',
       })
       expect(memberSession.delegation!.rounds).toBe(1)
     })

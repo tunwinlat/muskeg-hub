@@ -23,6 +23,7 @@ cd packages/shared && bun run tsc --noEmit
 ```
 
 ## Hard rules
+- Delegation completions carry a server-generated report identity. Keep it with the pending outcome and any deferred receipt so recovery does not mistake an earlier outcome from the same child for the current one. Legacy pending reports lack this identity and retain their historical best-effort matching.
 - Pi direct OpenAI and Anthropic API-key model discovery filters account listings through validated chat metadata; provider errors and empty results retain a connection-scoped live cache before falling back to bundled models. User-owned tiers keep their chosen IDs and order. Unknown Anthropic pricing is an SDK-only sentinel and must be omitted from app cost reporting while token counts remain available. Keep discovery scoped to the connection's credential and endpoint, and never route custom endpoints through these fixed provider URLs.
 - Permission modes are fixed: `safe`, `ask`, `allow-all`.
 - Source types are fixed: `mcp`, `api`, `local`.

@@ -559,7 +559,7 @@ describe('delegation lifecycle (#23)', () => {
       ;(sm as any).finishDelegation(member, 'delivered', 'the full survey')
       await settle()
 
-      expect(JSON.parse(readFileSync(deferredFile(chief), 'utf-8'))).toHaveLength(1)
+      expect(JSON.parse(readFileSync(deferredFile(chief), 'utf-8')).filter((entry: unknown) => typeof entry === 'string')).toHaveLength(1)
       expect('deferredTeamReports' in pickSessionFields(chief)).toBe(false)
       const listed = sm.getSessions().find(x => x.id === chief.id)!
       expect('deferredTeamReports' in listed).toBe(false)
