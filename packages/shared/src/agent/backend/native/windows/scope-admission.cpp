@@ -217,29 +217,22 @@ LaunchReceiptV1 ExpectedReceipt(const std::wstring& workspaceId, const std::wstr
   return receipt;
 }
 
-bool CommitReceipt(const std::wstring& scopePath, const LaunchReceiptV1& receipt) {
-  const auto pendingPath = scopePath + L"\\launch.pending";
-  const auto receiptPath = scopePath + L"\\launch.receipt";
-  if (receiptPath.size() >= MAX_PATH) return false;
-  const HANDLE raw = CreateFileW(pendingPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+Handle WriteReceiptFile(const std::wstring& path, const void* value, DWORD size) {
+  if (path.size() >= MAX_PATH) return {};
+  const HANDLE raw = CreateFileW(path.c_str(), GENERIC_WRITE | READ_CONTROL, 0, nullptr, CREATE_NEW,
       FILE_FLAG_WRITE_THROUGH | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
   if (raw == INVALID_HANDLE_VALUE) {
     FixtureDiagnostic("receipt create", GetLastError());
-    return false;
+    return {};
   }
-  Handle pending(raw);
+  Handle file(raw);
   DWORD written = 0;
-  constexpr DWORD size = sizeof(LaunchReceiptV1);
-  if (!WriteFile(raw, &receipt, size, &written, nullptr) || written != size ||
+  if (!WriteFile(raw, value, size, &written, nullptr) || written != size ||
       !FlushFileBuffers(raw)) {
     FixtureDiagnostic("receipt write or flush", GetLastError());
-    return false;
+    return {};
   }
-  pending.reset();
-  // Same pinned directory and volume. Never replace a committed receipt.
-  if (MoveFileExW(pendingPath.c_str(), receiptPath.c_str(), MOVEFILE_WRITE_THROUGH)) return true;
-  FixtureDiagnostic("receipt publish", GetLastError());
-  return false;
+  return file;
 }
 
 bool VerifyOwnedFile(HANDLE file, const std::wstring& path, PSID owner, FILE_ID_INFO& identity) {
@@ -251,6 +244,33 @@ bool VerifyOwnedFile(HANDLE file, const std::wstring& path, PSID owner, FILE_ID_
       !(info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) &&
       info.nNumberOfLinks == 1 && length && length < std::size(finalPath) &&
       EqualPath(finalPath, LR"(\\?\)" + path) && OwnedBy(file, owner) && FileIdentity(file, identity);
+}
+
+bool CommitReceipt(const std::wstring& scopePath, const LaunchReceiptV1& receipt, PSID owner) {
+  const auto path = scopePath + L"\\launch.receipt";
+  const auto file = WriteReceiptFile(path, &receipt, sizeof(receipt));
+  FILE_ID_INFO identity{};
+  if (!file || !VerifyOwnedFile(file.get(), path, owner, identity)) {
+    FixtureDiagnostic("receipt identity", GetLastError());
+    return false;
+  }
+  // A separate commit file avoids renaming through the non-delete-shared
+  // directory pins. Publish only after the receipt has flushed.
+  return static_cast<bool>(WriteReceiptFile(scopePath + L"\\launch.commit", &identity, sizeof(identity)));
+}
+
+Handle ReadReceiptFile(const std::wstring& path, PSID owner, void* value, DWORD size,
+                       FILE_ID_INFO& identity) {
+  const HANDLE raw = CreateFileW(path.c_str(), GENERIC_READ | READ_CONTROL, FILE_SHARE_READ,
+      nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+  if (raw == INVALID_HANDLE_VALUE) return {};
+  Handle file(raw);
+  LARGE_INTEGER fileSize{};
+  DWORD read = 0;
+  if (!VerifyOwnedFile(raw, path, owner, identity) ||
+      !GetFileSizeEx(raw, &fileSize) || fileSize.QuadPart != size ||
+      !ReadFile(raw, value, size, &read, nullptr) || read != size) return {};
+  return file;
 }
 
 bool CreatePinnedDirectory(const std::wstring& path, const std::wstring& sddl,
@@ -386,7 +406,8 @@ std::unique_ptr<PreparedScope> AdmitPreparedScope(const std::wstring& workspaceI
     scope->deleteProfileAfterDrain();
     return {};
   }
-  if (!CommitReceipt(scopePath, ExpectedReceipt(workspaceId, id, user, directoryId, leaseId))) return {};
+  if (!CommitReceipt(scopePath, ExpectedReceipt(workspaceId, id, user, directoryId, leaseId), state.userSid))
+    return {};
   return scope;
 }
 
@@ -414,18 +435,15 @@ ReservationStatus InspectPreparedScope(const std::wstring& workspaceId, const st
   if (!PinLocalAppData(local, pins) || !PinDirectory(path, pins, true) ||
       !OwnedBy(pins.back().get(), rawSid) || !FileIdentity(pins.back().get(), directoryId))
     return ReservationStatus::Unknown;
-  const HANDLE receiptRaw = CreateFileW(receiptPath.c_str(), GENERIC_READ | READ_CONTROL, FILE_SHARE_READ,
-      nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-  if (receiptRaw == INVALID_HANDLE_VALUE) return ReservationStatus::Unknown;
-  const Handle receiptFile(receiptRaw);
   FILE_ID_INFO receiptId{};
-  LARGE_INTEGER receiptSize{};
   LaunchReceiptV1 disk{};
-  DWORD read = 0;
-  constexpr DWORD size = sizeof(LaunchReceiptV1);
-  if (!VerifyOwnedFile(receiptRaw, receiptPath, rawSid, receiptId) ||
-      !GetFileSizeEx(receiptRaw, &receiptSize) || receiptSize.QuadPart != size ||
-      !ReadFile(receiptRaw, &disk, size, &read, nullptr) || read != size)
+  const auto receiptFile = ReadReceiptFile(receiptPath, rawSid, &disk, sizeof(disk), receiptId);
+  if (!receiptFile) return ReservationStatus::Unknown;
+  FILE_ID_INFO commitId{};
+  FILE_ID_INFO committedReceiptId{};
+  const auto commitFile = ReadReceiptFile(path + L"\\launch.commit", rawSid,
+      &committedReceiptId, sizeof(committedReceiptId), commitId);
+  if (!commitFile || !SameId(receiptId, committedReceiptId))
     return ReservationStatus::Unknown;
   const auto leasePath = path + L"\\lease";
   // Zero data access permits identity inspection while the broker holds the
