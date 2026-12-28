@@ -17,6 +17,8 @@ enum class LaunchStatus {
   LpacProofUnavailableCleanupIncomplete,
   LpacPolicyMismatchCleanupComplete,
   LpacPolicyMismatchCleanupIncomplete,
+  RuntimeRootRefusedCleanupComplete,
+  RuntimeRootRefusedCleanupIncomplete,
 };
 
 // Internal, unrouted composition. The caller supplies only already-admitted

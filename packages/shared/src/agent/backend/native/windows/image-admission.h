@@ -19,6 +19,9 @@ class AdmittedImage {
   // Reopen the suspended process image path and compare volume/file identity.
   // This must succeed before its primary thread can be resumed.
   bool matchesProcess(HANDLE process) const;
+  // A launchable image must occupy a protected single-file runtime directory.
+  // Read-only image verification alone can also inspect disposable copies.
+  bool hasProtectedRuntimeDirectory() const;
 
  private:
   struct State;
