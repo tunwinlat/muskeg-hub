@@ -5,6 +5,7 @@
 #include "scope-token-policy.h"
 #include <algorithm>
 #include <cstdio>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -73,6 +74,19 @@ bool environment(const PreparedScope& scope, std::vector<wchar_t>& out) {
 bool jobEmpty(HANDLE job) {
   JOBOBJECT_BASIC_ACCOUNTING_INFORMATION info{};
   return QueryInformationJobObject(job, JobObjectBasicAccountingInformation, &info, sizeof(info), nullptr) && !info.ActiveProcesses;
+}
+
+std::wstring systemDirectory() {
+  wchar_t path[MAX_PATH]{};
+  const auto length = GetSystemDirectoryW(path, static_cast<UINT>(std::size(path)));
+  if (!length || length >= std::size(path)) return {};
+  return std::wstring(path, length);
+}
+
+bool imageLoadPolicyMatches(HANDLE process) {
+  PROCESS_MITIGATION_IMAGE_LOAD_POLICY policy{};
+  return GetProcessMitigationPolicy(process, ProcessImageLoadPolicy, &policy, sizeof(policy)) &&
+      policy.NoRemoteImages && policy.NoLowMandatoryLabelImages && policy.PreferSystem32Images;
 }
 }  // namespace
 
@@ -165,8 +179,11 @@ std::unique_ptr<LaunchedProcess> LaunchPrepared(std::unique_ptr<AdmittedImage> i
     return nullptr;
   };
   std::vector<wchar_t> env;
+  // The writable workspace is passed over the provider protocol separately.
+  // Starting there would put it in the default unpackaged DLL search order.
+  const auto launchDirectory = systemDirectory();
   Handle in, out, err;
-  if (!environment(*s.scope, env) || !makePipe(in, s.parentInput, false) ||
+  if (launchDirectory.empty() || !environment(*s.scope, env) || !makePipe(in, s.parentInput, false) ||
       !makePipe(s.parentOutput, out, true) || !makePipe(s.parentError, err, true)) return fail();
   s.job.value = CreateJobObjectW(nullptr, nullptr);
   JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
@@ -180,10 +197,15 @@ std::unique_ptr<LaunchedProcess> LaunchPrepared(std::unique_ptr<AdmittedImage> i
   SECURITY_CAPABILITIES caps{}; caps.AppContainerSid = s.scope->packageSid();
   DWORD policy = PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT;
   DWORD childPolicy = PROCESS_CREATION_CHILD_PROCESS_RESTRICTED;
+  DWORD64 imageLoadPolicy = PROCESS_CREATION_MITIGATION_POLICY_IMAGE_LOAD_NO_REMOTE_ALWAYS_ON |
+      PROCESS_CREATION_MITIGATION_POLICY_IMAGE_LOAD_NO_LOW_LABEL_ALWAYS_ON |
+      PROCESS_CREATION_MITIGATION_POLICY_IMAGE_LOAD_PREFER_SYSTEM32_ALWAYS_ON;
   // Attribute values are borrowed until DeleteProcThreadAttributeList.
   // Declare their owner after the backing storage so it is destroyed first.
   Attributes attrs;
-  if (!attrs.init(processPolicy == ProcessPolicy::SingleProcess ? 5 : 4)) return fail();
+  if (!attrs.init(processPolicy == ProcessPolicy::SingleProcess ? 6 : 5) ||
+      !UpdateProcThreadAttribute(attrs.value, 0, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
+          &imageLoadPolicy, sizeof(imageLoadPolicy), nullptr, nullptr)) return fail();
   if (processPolicy == ProcessPolicy::SingleProcess &&
       !UpdateProcThreadAttribute(attrs.value, 0, PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY,
           &childPolicy, sizeof(childPolicy), nullptr, nullptr)) return fail();
@@ -202,7 +224,7 @@ std::unique_ptr<LaunchedProcess> LaunchPrepared(std::unique_ptr<AdmittedImage> i
   const DWORD consoleFlags = processPolicy == ProcessPolicy::SingleProcess ? DETACHED_PROCESS : CREATE_NO_WINDOW;
   if (!CreateProcessW(s.image->path().c_str(), command.data(), nullptr, nullptr, TRUE,
       CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | consoleFlags | EXTENDED_STARTUPINFO_PRESENT,
-      env.data(), s.scope->workspace().c_str(), &startup.StartupInfo, &process)) return fail();
+      env.data(), launchDirectory.c_str(), &startup.StartupInfo, &process)) return fail();
   s.process.value = process.hProcess; s.thread.value = process.hThread;
   BOOL inJob = FALSE;
   if (!process.dwProcessId || GetProcessId(s.process.value) != process.dwProcessId ||
@@ -211,6 +233,10 @@ std::unique_ptr<LaunchedProcess> LaunchPrepared(std::unique_ptr<AdmittedImage> i
       !tokenMatches(s.process.value, s.scope->packageSid()) || !s.image->matchesProcess(s.process.value)) return fail();
   const auto access = CheckPackageAccessPolicy(s.process.value, s.scope->packageSid(), s.scope->userSid());
   if (access != PackageAccessPolicy::Match) return fail(access);
+  if (!imageLoadPolicyMatches(s.process.value)) {
+    FixtureDiagnostic("image-load mitigation attestation failed");
+    return fail();
+  }
   if (processPolicy == ProcessPolicy::SingleProcess) {
     PROCESS_MITIGATION_CHILD_PROCESS_POLICY child{};
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION observed{};
