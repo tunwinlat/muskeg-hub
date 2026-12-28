@@ -204,4 +204,3 @@ it('runs coordination through registered RPCs with scoped synthetic replies', as
   expect(staleView.activity.find((item: any) => item.projectId === service.id).detail).toBe('authorization_changed')
   await manager.flushAllSessions()
 }, 20000)
-

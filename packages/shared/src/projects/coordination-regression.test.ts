@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { CoordinationRunStore, type CoordinationHost } from './coordination-run-store'
@@ -74,6 +74,55 @@ test('busy, durable claim, restart and stop do not dispatch twice', async () => 
   await Bun.sleep(5)
   expect(f.runs.runs('A')[0]!.results).toEqual([])
 })
+
+test('a new process resumes queued peers without repeating an uncertain claim', () => {
+  const root = mkdtempSync(join(tmpdir(), 'coordination-restart-'))
+  const owner = new URL('./coordination-run-store.ts', import.meta.url).href
+  const source = `
+    import { CoordinationRunStore } from ${JSON.stringify(owner)}
+    const [directory, phase] = process.argv.slice(-2)
+    const host = {
+      projectAvailable: id => ['A', 'B', 'C'].includes(id),
+      edge: (from, to) => (from === 'A') === (to === 'A') ? null : {
+        id: from === 'A' ? to : from, binding: 'synthetic-provider', idle: true,
+      },
+    }
+    const seen = []
+    const runs = new CoordinationRunStore(directory, host, {
+      reply: async ({ projectId }) => {
+        seen.push(projectId)
+        if (phase === 'claim') process.exit(0)
+        return 'synthetic reply'
+      },
+    })
+    if (phase === 'claim') {
+      for (const peer of ['B', 'C']) {
+        runs.setPolicy({ fromProjectId: 'A', toProjectId: peer, automation: true, contract: false })
+        runs.setPolicy({ fromProjectId: peer, toProjectId: 'A', automation: true, contract: false })
+      }
+      runs.start({ requestId: 'restart', hubProjectId: 'A', briefs: runs.runApprovals('A').map(peer => ({ ...peer, text: 'synthetic' })) })
+      runs.tick()
+      process.exit(1)
+    }
+    runs.tick()
+    await Bun.sleep(20)
+    const run = runs.runs('A')[0]
+    console.log(JSON.stringify({ seen, activity: run.activity, results: run.results }))
+  `
+  const env = { PATH: process.env.PATH ?? '', TMPDIR: root, CRAFT_CONFIG_DIR: root }
+  try {
+    const first = Bun.spawnSync([process.execPath, '--no-env-file', '-e', source, root, 'claim'], { env, timeout: 15000 })
+    expect(first.exitCode).toBe(0)
+    const second = Bun.spawnSync([process.execPath, '--no-env-file', '-e', source, root, 'recover'], { env, timeout: 15000 })
+    expect(second.exitCode).toBe(0)
+    const receipt = JSON.parse(second.stdout.toString())
+    expect(receipt.seen).toEqual(['C'])
+    expect(receipt.results).toEqual([{ projectId: 'C', text: 'synthetic reply' }])
+    expect(receipt.activity.find((event: { projectId: string }) => event.projectId === 'B').detail).toBe('delivery_unconfirmed')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+}, 30000)
 
 test('binding changes and unlink/relink revoke queued work and grants', () => {
   const f = fixture({ reply: async () => 'unexpected' })
