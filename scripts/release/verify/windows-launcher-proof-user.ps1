@@ -140,7 +140,7 @@ function Start-Lane([string]$LaunchId) {
         }
     } catch {
         if (!$process.HasExited) { $process.Kill(); $null = $process.WaitForExit(5000) }
-        Write-Warning $stderr.Result
+        Write-Warning "Fixture broker exit $($process.ExitCode): $($stderr.Result)"
         if ($leader) { $leader.Dispose() }
         $process.Dispose()
         throw

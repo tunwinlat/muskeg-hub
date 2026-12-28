@@ -180,7 +180,10 @@ int wmain(int argc, wchar_t** argv) {
   const std::wstring id = argc == 3 ? argv[2] : freshId();
   auto selected = AdmitPreparedScope(kWorkspace, id);
   auto other = AdmitPreparedScope(kWorkspace, freshId());
-  if (!selected || !other) return 21;
+  if (!selected || !other) {
+    std::fprintf(stderr, "Scope admission selected=%d control=%d\n", !!selected, !!other);
+    return 21;
+  }
   const auto sibling = selected->workspace() + L"\\..\\protected.txt";
   const auto otherProfile = other->providerProfile() + L"\\protected.txt";
   const auto workspace = selected->workspace();
