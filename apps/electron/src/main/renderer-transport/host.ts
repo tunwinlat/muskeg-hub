@@ -7,6 +7,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import {
   RENDERER_RPC,
   type RendererRpcReply,
@@ -16,6 +17,7 @@ import {
 import { RPC_INVOKE_CHANNELS, RPC_KNOWN_CHANNELS, RPC_LISTEN_CHANNELS } from './channel-allowlist'
 import { createHostOAuth, type HostOAuth } from './oauth'
 import { invokeAttachedNativeSetup, needsNativeSetupAttachment } from '../../transport/native-setup-attachment'
+import { createWindowsLocalInstallerClient, isLocalInstallerIntent, type WindowsLocalInstallerClient } from './windows-installer-client'
 import type { TransportHandle, TransportLogger, WebContentsLike } from './types'
 
 export interface HostOptions {
@@ -26,6 +28,8 @@ export interface HostOptions {
   log: TransportLogger
   /** Override in tests. */
   createOAuth?: (deps: Parameters<typeof createHostOAuth>[0]) => HostOAuth
+  /** The production connector is constructed in main. */
+  windowsInstaller?: WindowsLocalInstallerClient
   /** How long dispose() lets a running sign-in send its cancel before the connection is closed. */
   cancelGraceMs?: number
 }
@@ -41,6 +45,7 @@ export class RendererTransportHost {
   private readonly webContents: WebContentsLike
   private readonly handle: TransportHandle
   private readonly log: TransportLogger
+  private readonly windowsInstaller?: WindowsLocalInstallerClient
   private readonly vcredist: HostOptions['vcredist']
   private readonly subscriptions = new Map<string, () => void>()
   private readonly cleanups: Array<() => void> = []
@@ -59,6 +64,8 @@ export class RendererTransportHost {
     this.webContentsId = options.webContents.id
     this.handle = options.handle
     this.log = options.log
+    this.windowsInstaller = options.windowsInstaller ??
+      (process.platform === 'win32' && this.handle.localInstallerWorkspace ? createWindowsLocalInstallerClient() : undefined)
     this.vcredist = options.vcredist
     this.cancelGraceMs = options.cancelGraceMs ?? DEFAULT_CANCEL_GRACE_MS
 
@@ -77,6 +84,7 @@ export class RendererTransportHost {
     // Mirror connection state (and what the server lacks) into the preload, and log remote
     // transitions where the terminal and main.log can see them.
     this.cleanups.push(client.onConnectionStateChanged((state) => {
+      this.windowsInstaller?.revokeStale()
       this.logTransition(state)
       this.pushState()
     }))
@@ -110,6 +118,20 @@ export class RendererTransportHost {
     }
     try {
       const client = this.handle.client
+      if (this.windowsInstaller && channel === RPC_CHANNELS.nativeAgent.SETUP && args.length === 3) {
+        const [provider, action, attachment] = args
+        if (typeof attachment === 'string' && isLocalInstallerIntent(action)) {
+          const resolveWorkspace = () => this.handle.localInstallerWorkspace?.(attachment)
+          const workspace = resolveWorkspace()
+          if (workspace) {
+            const value = await this.windowsInstaller.invoke({
+              host: this.id, workspace, attachment,
+              current: () => !this.disposed && !this.webContents.isDestroyed() && resolveWorkspace() === workspace,
+            }, provider, action)
+            return { ok: true, value }
+          }
+        }
+      }
       const value = needsNativeSetupAttachment(channel, args)
         ? await invokeAttachedNativeSetup(client, channel, args)
         : await client.invoke(channel, ...args)
@@ -157,6 +179,7 @@ export class RendererTransportHost {
     if (this.disposal) return this.disposal
     this.disposed = true
     this.abort.abort()
+    this.windowsInstaller?.close()
     for (const off of this.subscriptions.values()) {
       try { off() } catch { /* already gone */ }
     }

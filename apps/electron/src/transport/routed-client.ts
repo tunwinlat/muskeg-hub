@@ -274,6 +274,14 @@ export class RoutedClient implements RpcClient {
     }
   }
 
+  localInstallerWorkspace(attachment: string): string | undefined {
+    if (!attachment || this.workspaceClient !== this.localClient || this.workspaceIdMapping) return
+    const state = this.getConnectionState()
+    if (state.status === 'connected' && attachment === state.nativeSetupAttachment) {
+      return state.nativeSetupWorkspaceId
+    }
+  }
+
   onConnectionStateChanged(callback: (state: TransportConnectionState) => void): () => void {
     this.connectionStateListeners.add(callback)
     callback(this.getConnectionState())
