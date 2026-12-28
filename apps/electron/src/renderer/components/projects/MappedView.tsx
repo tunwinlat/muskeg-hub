@@ -150,16 +150,24 @@ function useContainerWidth(ref: React.RefObject<HTMLElement | null>): number {
 }
 
 /** Width and height of an element (Infinity until measured, e.g. on the server or in a test). */
+export function fitMapScale(pane: { width: number; height: number }, layout: { width: number; height: number }): number {
+  const fit = Math.min(1, pane.width / layout.width, pane.height / layout.height)
+  return Number.isFinite(fit) && fit > 0 ? fit : 1
+}
+
 function useElementSize(ref: React.RefObject<HTMLElement | null>): { width: number; height: number } {
   const [size, setSize] = React.useState({ width: Number.POSITIVE_INFINITY, height: Number.POSITIVE_INFINITY })
   React.useEffect(() => {
     const el = ref.current
     if (!el || typeof ResizeObserver === 'undefined') return
-    setSize({ width: el.clientWidth || Number.POSITIVE_INFINITY, height: el.clientHeight || Number.POSITIVE_INFINITY })
-    const observer = new ResizeObserver(entries => {
-      const rect = entries[0]?.contentRect
-      if (rect) setSize({ width: rect.width, height: rect.height })
-    })
+    const measure = () => {
+      const css = getComputedStyle(el)
+      const width = el.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight)
+      const height = el.clientHeight - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom)
+      if (width > 0 && height > 0) setSize({ width, height })
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
     observer.observe(el)
     return () => observer.disconnect()
   }, [ref])
@@ -301,9 +309,9 @@ export function MappedTreeView(props: MappedTreeViewProps) {
   const scrollRef = React.useRef<HTMLDivElement>(null)
   const paneSize = useElementSize(scrollRef)
   const [zoom, setZoom] = React.useState<Zoom>(props.initialZoom ?? 1)
-  const fitScale = Math.min(1, Math.max(0, paneSize.width - 16) / layout.width, Math.max(0, paneSize.height - 8) / layout.height)
-  const scale = zoom === 'fit' ? (Number.isFinite(fitScale) ? fitScale : 1) : zoom
-  // Follow the root as late assignments change the layout, until the user navigates.
+  const scale = zoom === 'fit' ? fitMapScale(paneSize, layout) : zoom
+  // Follow late layout changes until navigation; an explicit orientation switch resumes following.
+  // Fit resets scroll and tracks the content box, even below the manual zoom minimum.
   const followingRoot = React.useRef(true)
   const root = positions.get(MAPPED_ORCHESTRATOR_ID)
   React.useLayoutEffect(() => {
@@ -410,7 +418,7 @@ export function MappedTreeView(props: MappedTreeViewProps) {
           <button
             type="button"
             className={iconButton}
-            onClick={() => props.onOrientationChange(horizontal ? 'vertical' : 'horizontal')}
+            onClick={() => { followingRoot.current = true; props.onOrientationChange(horizontal ? 'vertical' : 'horizontal') }}
             aria-label={t(horizontal ? 'mappedView.layoutVertical' : 'mappedView.layoutHorizontal')}
             title={t(horizontal ? 'mappedView.layoutVertical' : 'mappedView.layoutHorizontal')}
           >
