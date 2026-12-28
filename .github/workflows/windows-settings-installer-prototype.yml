@@ -1,0 +1,54 @@
+name: Windows synthetic Settings installer QA
+on:
+  push:
+    branches: [test/windows-settings-installer-prototype]
+permissions:
+  contents: read
+jobs:
+  settings-installer:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Test synthetic installation, long turns and rotating receipts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $reports = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'settings-installer-qa')
+          $candidate = '79315e1c45634a7924794358f4c5f522cd779525'
+          $expected = @{
+            'windows-launch-grants.ts' = 'be14f0c57bc051a531b35af1320b4119eda85bac24768446126696dce6d9dc40'
+            'windows-launch-grants.test.ts' = 'c85033fb69d0c273c9dd30ca91d8aba9f4a2cd047db40140b81e70a7bb67fe65'
+            'windows-settings-installer.ts' = 'c0c4b46284df670aae3fbff367f60bc7aae60cb2e623ae0ebf3ed62714881b8d'
+            'windows-settings-installer.test.ts' = '894b17bf1cf45f2b7489cf54345f895079b8374c6d23560f4843745ebd4059fc'
+          }
+          $hashes = @{}
+          foreach ($name in $expected.Keys) {
+            $path = Join-Path $env:GITHUB_WORKSPACE "scripts/release/verify/$name"
+            $source = [IO.File]::ReadAllText($path).Replace("`r`n", "`n")
+            $hashes[$name] = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($source))).ToLowerInvariant()
+            if ($hashes[$name] -cne $expected[$name]) { throw "Candidate content mismatch: $name" }
+          }
+          @{
+            candidate = $candidate
+            harness = (git rev-parse HEAD)
+            node = (node --version)
+            os = [Environment]::OSVersion.VersionString
+            sourceLfSha256 = $hashes
+          } | ConvertTo-Json | Set-Content (Join-Path $reports.FullName 'build.json')
+          node --test --test-reporter=tap scripts/release/verify/windows-launch-grants.test.ts scripts/release/verify/windows-settings-installer.test.ts |
+            Tee-Object -FilePath (Join-Path $reports.FullName 'test.tap')
+          if ($LASTEXITCODE -ne 0) { throw 'Settings installer prototype tests failed.' }
+      - name: Retain synthetic test results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-settings-installer-prototype
+          path: ${{ runner.temp }}/settings-installer-qa/
+          retention-days: 7
