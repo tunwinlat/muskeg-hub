@@ -151,6 +151,9 @@ App-owned read-only Git probes disable optional locks; mutating Git operations r
   Keep workspace switching, project actions, notes, and completed team activity reachable
   from Project details, and surface work that needs attention directly above the transcript.
   The compact composer should keep attach, permission mode, and send or stop available as a draft grows.
+- Opening the project Map refreshes session metadata for the project without fetching transcripts.
+  Preserve live updates received while the list is in flight, and honor fresh Private redaction
+  before applying the snapshot.
 - In an orchestration project, Team Activity follows the normal Map cards, including visible
   workers and the per-project idle-worker expansion. Keep earlier sessions available in Sessions.
 
