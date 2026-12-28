@@ -223,15 +223,23 @@ bool CommitReceipt(const std::wstring& scopePath, const LaunchReceiptV1& receipt
   if (receiptPath.size() >= MAX_PATH) return false;
   const HANDLE raw = CreateFileW(pendingPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
       FILE_FLAG_WRITE_THROUGH | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-  if (raw == INVALID_HANDLE_VALUE) return false;
+  if (raw == INVALID_HANDLE_VALUE) {
+    FixtureDiagnostic("receipt create", GetLastError());
+    return false;
+  }
   Handle pending(raw);
   DWORD written = 0;
   constexpr DWORD size = sizeof(LaunchReceiptV1);
   if (!WriteFile(raw, &receipt, size, &written, nullptr) || written != size ||
-      !FlushFileBuffers(raw)) return false;
+      !FlushFileBuffers(raw)) {
+    FixtureDiagnostic("receipt write or flush", GetLastError());
+    return false;
+  }
   pending.reset();
   // Same pinned directory and volume. Never replace a committed receipt.
-  return MoveFileExW(pendingPath.c_str(), receiptPath.c_str(), MOVEFILE_WRITE_THROUGH) != FALSE;
+  if (MoveFileExW(pendingPath.c_str(), receiptPath.c_str(), MOVEFILE_WRITE_THROUGH)) return true;
+  FixtureDiagnostic("receipt publish", GetLastError());
+  return false;
 }
 
 bool VerifyOwnedFile(HANDLE file, const std::wstring& path, PSID owner, FILE_ID_INFO& identity) {
@@ -344,7 +352,10 @@ std::unique_ptr<PreparedScope> AdmitPreparedScope(const std::wstring& workspaceI
   if (lease == INVALID_HANDLE_VALUE) return {};
   state.lease.reset(lease);
   if (!SetHandleInformation(lease, HANDLE_FLAG_INHERIT, 0) ||
-      !VerifyOwnedFile(lease, leasePath, state.userSid, leaseId)) return {};
+      !VerifyOwnedFile(lease, leasePath, state.userSid, leaseId)) {
+    FixtureDiagnostic("lease identity", GetLastError());
+    return {};
+  }
 
   state.moniker = L"MuskegHub.Native." + id;
   PSID derived = nullptr;
