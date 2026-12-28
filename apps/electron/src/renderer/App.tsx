@@ -709,21 +709,42 @@ export default function App() {
   }, [initializeSessions, initialSessionId, reconcilePermissionModeState, windowWorkspaceId])
 
   const mapRefreshes = useRef(new Set<Set<string>>())
+  const mapWorkspaceSwitch = useRef({ generation: 0, pending: 0 })
+  const switchMapWorkspace = useCallback(async (id: string) => {
+    const state = mapWorkspaceSwitch.current
+    state.generation++
+    state.pending++
+    try {
+      await window.electronAPI.switchWorkspace(id)
+      setWindowWorkspaceId(id)
+    } finally {
+      state.pending--
+    }
+  }, [setWindowWorkspaceId])
   const refreshProjectMapMetadata = useCallback(async (projectId: string, isMounted: () => boolean) => {
     const workspaceId = windowRemoteWorkspaceId ?? windowWorkspaceId
-    if (!workspaceId) return
+    if (!workspaceId || mapWorkspaceSwitch.current.pending) return
+    const switchGeneration = mapWorkspaceSwitch.current.generation
     const workspaceGeneration = store.get(windowWorkspaceGenerationAtom)
     const reconnectGeneration = store.get(reconnectGenerationAtom)
     const privateGenerations = store.get(privateUnlockGenerationsAtom)
+    const unlockedBefore = store.get(privateUnlockedWorkspacesAtom)
     const before = store.get(sessionMetaMapAtom)
     const touched = new Set<string>()
     mapRefreshes.current.add(touched)
     try {
       const rows = await window.electronAPI.getSessions()
-      if (!mapRefreshIsCurrent(isMounted(), workspaceGeneration, store.get(windowWorkspaceGenerationAtom),
+      if (mapWorkspaceSwitch.current.pending || mapWorkspaceSwitch.current.generation !== switchGeneration ||
+          !mapRefreshIsCurrent(isMounted(), workspaceGeneration, store.get(windowWorkspaceGenerationAtom),
           reconnectGeneration, store.get(reconnectGenerationAtom))) return
       const current = store.get(sessionMetaMapAtom)
       const scoped = selectProjectMapRows(protectConcurrentPrivateMetadata(store.get, rows, privateGenerations), workspaceId, projectId, before, current, touched)
+      store.set(revokePrivateMetadataAndEvictAtom, {
+        workspaceIds: scoped.filter(s => s.isPrivate && s.privateLocked).map(s => s.workspaceId),
+        unlockedBefore,
+        generationsBefore: privateGenerations,
+        clearCaches: () => { clearFileLoaderCaches(); clearHighlightCache() },
+      })
       store.set(refreshSessionsMetadataAtom, { sessions: scoped, loadedSessionIds: store.get(loadedSessionsAtom), removeMissing: false })
     } catch (error) {
       rendererLog.warn('[App] Could not refresh project Map metadata', error)
@@ -862,8 +883,7 @@ export default function App() {
       const ws = await window.electronAPI.getWorkspaces()
       if (ws.length > 0) {
         // Switch to workspace in-place (no window close/reopen)
-        await window.electronAPI.switchWorkspace(ws[0].id)
-        setWindowWorkspaceId(ws[0].id)
+        await switchMapWorkspace(ws[0].id)
         setWorkspaces(ws)
       } else {
         setWorkspaces(ws)
@@ -873,7 +893,7 @@ export default function App() {
       // Still transition to ready — the app can recover via reconnect
     }
     setAppState('ready')
-  }, [])
+  }, [switchMapWorkspace])
 
   // Onboarding hook — onConfigSaved fires immediately when billing is saved,
   // ensuring connection state updates before the wizard closes.
@@ -2102,10 +2122,7 @@ export default function App() {
     } else {
       // Switch workspace in current window
       // 1. Update the main process's window-workspace mapping
-      await window.electronAPI.switchWorkspace(workspaceId)
-
-      // 2. Update React state to trigger re-renders
-      setWindowWorkspaceId(workspaceId)
+      await switchMapWorkspace(workspaceId)
 
       // 3. Clear selected session - the old session belongs to the previous workspace
       // and should not remain selected when switching to a new workspace.
@@ -2142,7 +2159,7 @@ export default function App() {
       // Sessions and theme will reload automatically due to windowWorkspaceId dependency
       // in useEffect hooks.
     }
-  }, [windowWorkspaceId, setSession, store])
+  }, [windowWorkspaceId, setSession, store, switchMapWorkspace])
 
   // Handle workspace switch by slug (called by NavigationContext on popstate when ?ws= changes)
   const handleSwitchWorkspaceBySlug = useCallback((slug: string) => {
@@ -2358,8 +2375,7 @@ export default function App() {
           <WindowCloseHandler />
           <WorkspacePicker
             onSelectWorkspace={async (id) => {
-              await window.electronAPI.switchWorkspace(id)
-              setWindowWorkspaceId(id)
+              await switchMapWorkspace(id)
               setAppState('ready')
             }}
           />
