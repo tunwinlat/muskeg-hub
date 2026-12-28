@@ -32,12 +32,12 @@ try {
     $altered[64] = $altered[64] -bxor 1
     [IO.File]::WriteAllBytes((Join-Path $stage.FullName 'proof-fixture-altered.exe'), $altered)
 
-    $candidate = '0abc65a4d0da0e5447ef18447a197c57702a54bd'
+    $candidate = 'b265dc52014ebd181f87d59b11663897cff4f7e7'
     $expectedHashes = @{
         'image-admission.cpp' = 'EC573E608B33305355C8A1A784228364D21355D473519BC14A641C19466E5877'
         'image-admission.h' = 'CF435E23160E65AFD7153D847404440D6E3C9C0F045EBEF76DDEB1CAE901CD6A'
-        'launcher-core.cpp' = 'CB46DFB4837068125EFED554B288ECB9653202C0181DF29380C82CB30F03B446'
-        'launcher-core.h' = '4F221019F59E9054B00D7EEABB860B74C3E217E8AD9307E4F6A910F67099AA2F'
+        'launcher-core.cpp' = '85F9428A42B87F795CE6BD1500ED253464EEB74F78639467FCE6BBDEA79ED440'
+        'launcher-core.h' = '0162DC501704A4F47768362773505E5D2853A85E27C4A2A9515410DB53AECEAF'
         'scope-admission.cpp' = '01505B4ADA27CFC2F8FC414A7BAF1FB89A450B7565673C4FEFC3367AE06E51C3'
         'scope-admission.h' = '64AB467547B0A02D81B3EBB30380877837A1B8B9C56B0EB9CCEA9DD93DE45B3D'
         'scope-token-policy.cpp' = '0BFCC7914DC8270A789D749DD7223F94D846418466E2EE9C334F30602FDEB127'
@@ -126,6 +126,8 @@ inline constexpr VendorDescriptor kMuse{
         'exact unsigned fixture admitted'
         'writable copy refused mutation'
         'raw PE entry and PID-matched READY'
+        'effective loader mitigations, nonwritable System32 CWD, and fixture module origins'
+        'normal cancel drained the held leader and removed its OS profile'
         'abrupt driver termination and independently held leader signaled'
         'restarted broker classified abandoned and active durable receipts'
         'wrong workspace and abandoned launch ID reuse refused'

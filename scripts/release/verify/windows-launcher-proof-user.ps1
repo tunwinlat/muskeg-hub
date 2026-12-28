@@ -118,6 +118,7 @@ function Start-Lane([string]$LaunchId) {
         $leader = [ProofHandles]::Hold($leaderPid, $fixture)
         $null = Read-ProofLine $process '^FIXTURE-RAW-ENTRY$'
         $null = Read-ProofLine $process '^FIXTURE-ENTERED$'
+        $null = Read-ProofLine $process '^LOADER-VERIFIED$'
         $null = Read-ProofLine $process "^READY $leaderPid 0 11111 1111 0 0 0 0 1 [01] 1$"
         $container = Read-ProofLine $process '^.+$'
         $scopeProfile = Read-ProofLine $process '^.+$'
@@ -211,6 +212,7 @@ try {
         Write-Output "RECEIPT persisted outside LPAC sha256=$((Get-FileHash -LiteralPath $lane.receiptPath).Hash)"
     }
     Write-Output 'PASS raw PE entry and PID-matched READY for both live detached single-process fixtures'
+    Write-Output 'PASS effective loader mitigations, nonwritable System32 CWD, and fixture module origins'
     Write-Output 'PASS LPAC fixture denied read, write and delete access to the broker receipt'
     $abandonedBefore = Get-ProofSnapshot $abandoned
     $activeBefore = Get-ProofSnapshot $active
@@ -246,6 +248,13 @@ try {
         throw 'Unrelated data changed.'
     }
     Write-Output 'PASS concurrent fixture still running with original data and unrelated file retained'
+    $active.process.StandardInput.WriteLine('CANCEL')
+    $active.process.StandardInput.Flush()
+    $null = Read-ProofLine $active.process '^CANCEL-PROFILE-REMOVED$'
+    if (!$active.process.WaitForExit(5000) -or $active.process.ExitCode -ne 0 -or
+        [ProofHandles]::WaitForSingleObject($active.leader, 0) -ne 0 -or
+        (Test-Path -LiteralPath $active.container)) { throw 'Cancellation failed to drain the leader and remove its profile.' }
+    Write-Output 'PASS normal cancel drained the held leader and removed its OS profile'
 } finally {
     foreach ($lane in $lanes) {
         if (!$lane.process.HasExited) {

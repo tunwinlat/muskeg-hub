@@ -1,7 +1,7 @@
-name: Windows durable launch receipt QA
+name: Windows loader isolation and restart QA
 on:
   push:
-    branches: [test/windows-durable-launch-receipts]
+    branches: [test/windows-native-loader-isolation]
 permissions:
   contents: read
 jobs:

@@ -111,7 +111,7 @@ bool relayFixtureReadiness(LaunchedProcess& process) {
       if (buffer[i] == '\n') ++lines;
     }
     std::fflush(stdout);
-    if (lines == 3) return true;
+    if (lines == 4) return true;
   }
   std::fprintf(stderr, "Readiness relay ended after %lu bytes and %u lines\n", totalBytes, lines);
   return false;
@@ -215,7 +215,7 @@ int wmain(int argc, wchar_t** argv) {
   std::puts("LAUNCHED");
   std::fflush(stdout);
   const std::wstring inputs[] = {sibling, otherProfile, expectedProfile, expectedContainer,
-      (mode == L"--leader-only" || mode == L"--crash") ? L"leader" : L"descendant"};
+      (mode == L"--leader-only" || mode == L"--crash") ? L"leader" : L"descendant", workspace};
   size_t sent = 0, bytesSent = 0;
   for (const auto& input : inputs) {
     if (!sendPath(process->input(), input)) break;

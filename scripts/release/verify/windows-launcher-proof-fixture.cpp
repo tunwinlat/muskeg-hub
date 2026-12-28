@@ -1,5 +1,6 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <tlhelp32.h>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -85,6 +86,57 @@ DWORD accessProbe(const std::wstring& path, DWORD access, DWORD flags = 0) {
   CloseHandle(file);
   return ERROR_SUCCESS;
 }
+
+bool verifyLoaderPolicy(const std::wstring& image) {
+  PROCESS_MITIGATION_IMAGE_LOAD_POLICY policy{};
+  if (!GetProcessMitigationPolicy(GetCurrentProcess(), ProcessImageLoadPolicy, &policy, sizeof(policy)) ||
+      !policy.NoRemoteImages || !policy.NoLowMandatoryLabelImages || !policy.PreferSystem32Images) return false;
+  wchar_t system[MAX_PATH]{};
+  wchar_t current[MAX_PATH]{};
+  const UINT systemLength = GetSystemDirectoryW(system, MAX_PATH);
+  const DWORD currentLength = GetCurrentDirectoryW(MAX_PATH, current);
+  if (!systemLength || systemLength >= MAX_PATH || !currentLength || currentLength >= MAX_PATH ||
+      !samePath(current, system)) return false;
+  const DWORD blockedAccess[] = {FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, DELETE};
+  for (const DWORD access : blockedAccess) {
+    if (accessProbe(current, access, FILE_FLAG_BACKUP_SEMANTICS) != ERROR_ACCESS_DENIED) return false;
+  }
+
+  const HMODULE systemModule = LoadLibraryExW(L"version.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+  if (!systemModule) return false;
+  wchar_t modulePath[MAX_PATH]{};
+  const DWORD moduleLength = GetModuleFileNameW(systemModule, modulePath, MAX_PATH);
+  const std::wstring systemPrefix = std::wstring(system) + L"\\";
+  const bool expectedVersion = moduleLength && moduleLength < MAX_PATH &&
+      samePath(modulePath, systemPrefix + L"version.dll");
+  if (!expectedVersion) {
+    FreeLibrary(systemModule);
+    return false;
+  }
+  const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId());
+  if (snapshot == INVALID_HANDLE_VALUE) {
+    FreeLibrary(systemModule);
+    return false;
+  }
+  MODULEENTRY32W entry{};
+  entry.dwSize = sizeof(entry);
+  bool success = Module32FirstW(snapshot, &entry) != FALSE;
+  unsigned modules = 0;
+  if (success) {
+    do {
+      ++modules;
+      if (_wcsnicmp(entry.szExePath, systemPrefix.c_str(), systemPrefix.size()) != 0 &&
+          !samePath(entry.szExePath, image)) {
+        success = false;
+        break;
+      }
+    } while (Module32NextW(snapshot, &entry));
+    success = success && GetLastError() == ERROR_NO_MORE_FILES && modules >= 2;
+  }
+  CloseHandle(snapshot);
+  FreeLibrary(systemModule);
+  return success;
+}
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -97,17 +149,20 @@ int wmain(int argc, wchar_t** argv) {
   }
   if (argc != 1) return 11;
   std::fputs("fixture: token and job checked\n", stderr);
-  if (!roundTrip(L"fixture-entered.txt")) return fail(18);
-  std::puts("FIXTURE-ENTERED");
-  std::fflush(stdout);
   wchar_t image[MAX_PATH]{};
   const DWORD imageLength = GetModuleFileNameW(nullptr, image, MAX_PATH);
   if (!imageLength || imageLength >= MAX_PATH) return fail(12);
-  std::wstring sibling, otherProfile, expectedProfile, expectedContainer, mode;
+  std::wstring sibling, otherProfile, expectedProfile, expectedContainer, mode, workspace;
   if (!readPath(sibling) || !readPath(otherProfile) || !readPath(expectedProfile) ||
-      !readPath(expectedContainer) || !readPath(mode)) return fail(13);
+      !readPath(expectedContainer) || !readPath(mode) || !readPath(workspace)) return fail(13);
+  if (!roundTrip(workspace + L"\\fixture-entered.txt")) return fail(18);
+  std::puts("FIXTURE-ENTERED");
+  std::fflush(stdout);
+  if (!verifyLoaderPolicy(image)) return fail(20);
+  std::puts("LOADER-VERIFIED");
+  std::fflush(stdout);
   std::fputs("fixture: inputs received\n", stderr);
-  if (!roundTrip(L"workspace-proof.txt")) return fail(14);
+  if (!roundTrip(workspace + L"\\workspace-proof.txt")) return fail(14);
   if (!roundTrip(expectedProfile + L"\\profile-proof.txt")) return fail(15);
   std::fputs("fixture: scoped workspace and profile exercised\n", stderr);
   const std::wstring expectedTemp = expectedContainer + L"\\Temp";
