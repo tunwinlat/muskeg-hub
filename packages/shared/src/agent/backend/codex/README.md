@@ -4,6 +4,8 @@ The production Codex provider uses the bundled app-server runtime and a Craft-ow
 
 ## Permission modes
 
+Every thread start, resume, fork and turn start explicitly selects `approvalsReviewer: "user"`, so Codex 0.180.0's eligible automatic-review default cannot bypass Muskeg Hub's approval handling. Thread responses must report that reviewer or the backend refuses to start a turn. Utility completion threads use the same reviewer and refuse all server requests.
+
 `codexPolicy` (in `native-codex-agent.ts`) maps Craft's modes to Codex 0.177.1 **permission profiles**. `codexPermissionProfiles` defines them on every `thread/start` / `resume` / `fork` (`config.permissions`, `config.default_permissions`, and the `permissions` field). Each `turn/start` selects one:
 
 | Craft mode | Profile | Read | Write | Network | Approval policy | Env profile |
