@@ -257,6 +257,48 @@ and after publication. It verified cleanup, fresh-consent rollback, stale
 nonce refusal and completed receipt rotation across process boundaries.
 [Windows durable Settings QA](https://github.com/tunwinlat/muskeg-hub/actions/runs/52217605914)
 
+#### Windows desktop client and local helper contract
+
+The per-window Electron main transport handles Windows installer actions
+only for a managed window attached to the embedded server and its current
+workspace. It uses the window's opaque host and attachment generation to
+bind requests, and mints a fresh request ID and one operation ID per
+install or update. Status and cancellation use the owning operation's
+channel. The renderer supplies only the provider, action and existing
+attachment token. The installer channel takes no paths, commands, remote
+addresses, payload locations or credentials. The existing workspace RPC
+continues to handle remote native setup and Linux provider flows.
+
+The native peer check uses the kernel's named-pipe client PID and session,
+the held process handle, and both Windows token user SIDs and authentication
+logon IDs. The future packaged bridge must create the first private pipe
+instance with remote clients refused and a restrictive DACL. It must obtain
+the expected process handle only after admitting the installed helper's
+pinned digest, publisher and protected path. The helper independently
+authorizes the desktop endpoint and local operation before requesting
+consent. A handle/PID match alone cannot establish publisher trust.
+[Named-pipe security](https://learn.microsoft.com/windows/win32/ipc/named-pipe-security-and-access-rights)
+
+Workspace change, window disposal or pipe loss retires the connection.
+The client correlates replies by request, operation, provider and workspace
+binding. A new peer receives read-only status until a new explicit
+operation is authorized. The packaged connector currently has no approved
+helper identity and reports installer unavailable. The compiled bridge
+and peer under the release verification scripts are Windows QA fixtures
+outside the application resource layout.
+Windows Server 2025 QA compiled the native peer check with MSVC \`/W4 /WX\`
+and exercised the expected peer, wrong PID, mismatched workspace,
+cancellation, workspace invalidation and read-only recovery after restart.
+[Local installer QA](https://github.com/tunwinlat/muskeg-hub/actions/runs/52218928450)
+
+Before wired admission, the owner must supply the signed helper and
+protected installation and pinning policy, qualify two-way IPC and the
+consented transaction across Windows 11 UAC, and decide whether an
+alternate administrator logon is supported. The current peer check
+requires the same Windows user and logon. Installed QA must also cover
+workspace revocation, durable publication and rollback, and real
+cancellation. Live provider routes remain gated.
+
 A native launcher must create the provider in an AppContainer with only the required
 filesystem and network access, and place it in an unnamed Job Object at creation.
 The job must kill on close, prevent breakaway and restrict inherited handles. The

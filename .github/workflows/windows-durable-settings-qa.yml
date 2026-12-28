@@ -30,7 +30,7 @@ jobs:
           $reports = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'durable-settings-qa')
           $source = 'scripts/release/verify'
           $tests = @('windows-installer-journal', 'windows-durable-receipts', 'windows-settings-installer', 'windows-launch-grants')
-          $files = @($tests | ForEach-Object { "$_.ts"; "$_.test.ts" }) + @('windows-installer-journal.fixture.ts')
+          $files = @($tests | ForEach-Object { "$_.ts"; "$_.node-tests.ts" }) + @('windows-installer-journal.fixture.ts')
           $hashes = @{}
           foreach ($name in $files) {
             $path = Join-Path $env:GITHUB_WORKSPACE "$source/$name"
@@ -43,7 +43,7 @@ jobs:
             os = [Environment]::OSVersion.VersionString
             sourceLfSha256 = $hashes
           } | ConvertTo-Json | Set-Content (Join-Path $reports.FullName 'build.json')
-          $testFiles = $tests | ForEach-Object { "$source/$_.test.ts" }
+          $testFiles = $tests | ForEach-Object { "$source/$_.node-tests.ts" }
           node --test --test-reporter=tap @testFiles | Tee-Object -FilePath (Join-Path $reports.FullName 'test.tap')
           if ($LASTEXITCODE -ne 0) { throw 'Durable Settings tests failed.' }
       - name: Retain synthetic evidence

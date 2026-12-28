@@ -40,6 +40,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'Native peer verification fixture compilation failed.' }
           } finally { Pop-Location }
           $files = git ls-files '*windows-local-installer*' '*installer-peer.*' '*windows-installer-client.ts'
+          $files = @($files) + @(git ls-files 'apps/electron/src/main/renderer-transport/host.ts' 'apps/electron/src/main/renderer-transport/create-transport.ts' 'apps/electron/src/transport/routed-client.ts')
           $hashes = @{}
           foreach ($file in $files) {
             $source = [IO.File]::ReadAllText((Join-Path $env:GITHUB_WORKSPACE $file)).Replace("`r`n", "`n")
@@ -50,7 +51,7 @@ jobs:
             os = [Environment]::OSVersion.VersionString
             sourceLfSha256 = $hashes
           } | ConvertTo-Json | Set-Content (Join-Path $reports.FullName 'build.json')
-          node --test --test-reporter=tap scripts/release/verify/windows-local-installer.test.ts |
+          node --test --test-reporter=tap scripts/release/verify/windows-local-installer.node-tests.ts |
             Tee-Object -FilePath (Join-Path $reports.FullName 'test.tap')
           if ($LASTEXITCODE -ne 0) { throw 'Windows local installer tests failed.' }
       - name: Retain synthetic evidence

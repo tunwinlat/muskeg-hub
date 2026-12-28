@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'bun:test'
+import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import { RendererTransportHost, type HostOptions } from '../host'
 import type { HostOAuth } from '../oauth'
-import { FakeClient, FakeWebContents, fakeHandle, silentLog } from './fakes'
+import { WindowsLocalInstallerClient, type InstallerRequest } from '../windows-installer-client'
+import { connectedState, FakeClient, FakeWebContents, fakeHandle, silentLog } from './fakes'
 
 /** A client whose requests fail once the connection has been destroyed, like the real one. */
 function setup(flows: (deps: Parameters<NonNullable<HostOptions['createOAuth']>>[0], handle: ReturnType<typeof fakeHandle>) => Partial<HostOAuth>, cancelGraceMs = 1000) {
@@ -35,6 +37,63 @@ function setup(flows: (deps: Parameters<NonNullable<HostOptions['createOAuth']>>
 
 const tick = (ms = 0) => new Promise(r => setTimeout(r, ms))
 const abortion = (signal: AbortSignal) => new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))
+
+describe('Windows installer attachment', () => {
+  it('derives the owner in main and revokes it when the managed local workspace changes', async () => {
+    const handle = fakeHandle()
+    const calls: InstallerRequest[] = []
+    let closed = 0
+    const windowsInstaller = new WindowsLocalInstallerClient(async () => ({
+      attest: () => true,
+      exchange: async request => {
+        calls.push(request)
+        return { ...request, kind: 'missing', availableVersion: 'fixture-1', phase: 'checking' }
+      },
+      close: () => { closed++ },
+    }))
+    let active = 'local-workspace'
+    handle.localInstallerWorkspace = attachment => attachment === 'local-attachment' ? active : undefined
+    const host = new RendererTransportHost({
+      webContents: new FakeWebContents(1), handle, windowsInstaller,
+      openExternal: async () => {}, vcredist: () => ({ missing: false }), log: silentLog(),
+    })
+    const channel = RPC_CHANNELS.nativeAgent.SETUP
+    expect((await host.invoke(channel, ['muse', 'install', 'remote-attachment'])).ok).toBe(false)
+    expect((await host.invoke(channel, ['muse', 'install', 'local-attachment', 'external-file'])).ok).toBe(false)
+    expect(calls).toHaveLength(0)
+    expect((await host.invoke(channel, ['muse', 'install', 'local-attachment'])).ok).toBe(true)
+    expect(calls[0]).toMatchObject({ workspace: 'local-workspace', host: host.id, attachment: 'local-attachment' })
+    active = 'another-workspace'
+    handle.client.setState(connectedState())
+    expect(closed).toBe(1)
+    await host.dispose()
+  })
+
+  it('leaves remote native setup on the existing workspace RPC', async () => {
+    const handle = fakeHandle()
+    let connectedInstaller = false
+    let remoteCall: unknown[] | undefined
+    Object.assign(handle.client, {
+      invokeInNativeSetupAttachment: async (...args: unknown[]) => {
+        remoteCall = args
+        return { state: 'missing' }
+      },
+    })
+    handle.localInstallerWorkspace = () => undefined
+    const host = new RendererTransportHost({
+      webContents: new FakeWebContents(2), handle,
+      windowsInstaller: new WindowsLocalInstallerClient(async () => { connectedInstaller = true; return undefined }),
+      openExternal: async () => {}, vcredist: () => ({ missing: false }), log: silentLog(),
+    })
+    const channel = RPC_CHANNELS.nativeAgent.SETUP
+    expect(await host.invoke(channel, ['muse', 'status', 'remote-attachment'])).toEqual({
+      ok: true, value: { state: 'missing' },
+    })
+    expect(remoteCall).toEqual(['remote-attachment', channel, 'muse', 'status'])
+    expect(connectedInstaller).toBe(false)
+    await host.dispose()
+  })
+})
 
 describe('RendererTransportHost.dispose and running sign-ins', () => {
   it('closes at once when no sign-in is running', () => {
