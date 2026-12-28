@@ -219,7 +219,8 @@ LaunchReceiptV1 ExpectedReceipt(const std::wstring& workspaceId, const std::wstr
 
 Handle WriteReceiptFile(const std::wstring& path, const void* value, DWORD size) {
   if (path.size() >= MAX_PATH) return {};
-  const HANDLE raw = CreateFileW(path.c_str(), GENERIC_WRITE | READ_CONTROL, 0, nullptr, CREATE_NEW,
+  const HANDLE raw = CreateFileW(path.c_str(), GENERIC_WRITE | FILE_READ_ATTRIBUTES | READ_CONTROL,
+      0, nullptr, CREATE_NEW,
       FILE_FLAG_WRITE_THROUGH | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
   if (raw == INVALID_HANDLE_VALUE) {
     FixtureDiagnostic("receipt create", GetLastError());
