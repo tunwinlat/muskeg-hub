@@ -11,15 +11,23 @@ const root = createRoot(document.getElementById('root')!)
 const result = document.getElementById('result')!
 const peers = [{ projectId: 'a', name: 'Alpha', linked: true }, { projectId: 'b', name: 'Beta', linked: true }]
 const calls: unknown[][] = []
+const reads: string[] = []
+let finishReply: (() => void) | undefined
 let runs: any[] = []
 const api: any = {
   async getProjectLinks(_w: string, projectId: string) { return { projectId, projects: peers } },
-  async getProjectCoordination(_w: string, projectId: string) { return { projectId, policies: [], runApprovals: [{ projectId: 'a', approval: 'stamp-a' }, { projectId: 'b', approval: 'stamp-b' }], runs, tasks: [], contracts: [] } },
+  async getProjectCoordination(workspace: string, projectId: string) {
+    reads.push(workspace)
+    return { projectId, policies: [], runApprovals: [{ projectId: 'a', approval: 'stamp-a' }, { projectId: 'b', approval: 'stamp-b' }], runs, tasks: [], contracts: [] }
+  },
   async startProjectCoordination(workspace: string, input: any) {
     calls.push(['start', workspace, input])
     runs = [{ id: 'run-1', hubProjectId: input.hubProjectId, briefs: input.briefs, budget: input.budget, attempts: 0, startedAt: 1, deadline: 600001, status: 'running', results: [], activity: [] }]
   },
-  async submitProjectCoordinationReply(...args: unknown[]) { calls.push(['reply', ...args]) },
+  async submitProjectCoordinationReply(...args: unknown[]) {
+    calls.push(['reply', ...args])
+    await new Promise<void>(resolve => { finishReply = resolve })
+  },
   async completeProjectCoordination(...args: unknown[]) { calls.push(['complete', ...args]) },
   async stopProjectCoordination(...args: unknown[]) { calls.push(['stop', ...args]); runs = [] },
 }
@@ -31,7 +39,7 @@ function button(key: string) {
 }
 async function click(element: HTMLElement) { await act(async () => { element.click() }) }
 async function render(workspace: string, project: string) {
-  await act(async () => { root.render(<ProjectCoordinationSection key={`${workspace}:${project}`} workspaceId={workspace} projectId={project} api={api} />) })
+  await act(async () => { root.render(<ProjectCoordinationSection workspaceId={workspace} projectId={project} api={api} />) })
 }
 function inputText(element: HTMLTextAreaElement, text: string) {
   const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
@@ -84,7 +92,15 @@ try {
   await click(button('projectCoordination.reviewReply'))
   await click(button('projectCoordination.submitReply'))
   check(calls.slice().length === 3 && (calls[2] as any[])[4].text === 'Exact reply\nSecond line', 'Wrong reply submission')
-  runs = [{ ...runs[0], hubProjectId: 'other-project', manualReplyApproval: undefined, canComplete: true }]
+  check(finishReply, 'Reply submission was expected to remain pending')
+  const manualRun = runs[0]
+  runs = []
+  await render('pending-switch-workspace', 'other-project')
+  const readsAfterSwitch = reads.slice()
+  await act(async () => { finishReply?.() })
+  check(JSON.stringify(reads) === JSON.stringify(readsAfterSwitch), 'Late reply refreshed the old workspace')
+  check(!document.body.textContent?.includes('Exact reply'), 'Late reply exposed the old draft')
+  runs = [{ ...manualRun, hubProjectId: 'other-project', manualReplyApproval: undefined, canComplete: true }]
   await render('completion-workspace', 'other-project')
   await click(button('projectCoordination.completeRun'))
   check(calls.slice().length === 3, 'Completion review mutated')

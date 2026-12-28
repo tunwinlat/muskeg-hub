@@ -48,6 +48,9 @@ test('manual receipts survive restart, remain scoped and allow completion after 
   store.complete('A', run.id)
   store.submitReply('B', run.id, reply)
   expect(store.runs('A').find(item => item.id === run.id)!.status).toBe('completed')
+  f.edges.delete('B')
+  expect(() => store.complete('A', run.id)).toThrow('COORDINATION_CONFLICT')
+  expect(store.runs('A').find(item => item.id === run.id)!.status).toBe('completed')
   const path = join(f.dir, 'project-coordination.json')
   const state = JSON.parse(readFileSync(path, 'utf8'))
   state.runs[0].peers[0].manual.submittedAt = 'bad'

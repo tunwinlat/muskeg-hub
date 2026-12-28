@@ -289,8 +289,9 @@ export class CoordinationRunStore {
     const state = readState(this.path)
     const run = state.runs.find(item => item.id === runId && item.hubProjectId === projectId)
     if (!run || !this.host.projectAvailable(projectId)) throw new Error(COORDINATION_UNAVAILABLE)
+    if ((run.status !== 'needs_review' && run.status !== 'completed') ||
+        !run.peers.every(peer => this.currentResult(state, run, peer))) throw new Error(COORDINATION_CONFLICT)
     if (run.status === 'completed') return
-    if (run.status !== 'needs_review' || !run.peers.every(peer => this.currentResult(state, run, peer))) throw new Error(COORDINATION_CONFLICT)
     run.status = 'completed'
     this.write(state)
   }
