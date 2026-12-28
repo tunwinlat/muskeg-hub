@@ -106,7 +106,7 @@ export class WindowsLaunchGrants {
   ): Promise<boolean> {
     const grant = this.#grants.get(id)
     if (!grant || grant.phase !== 'issued' || !sameBinding(grant.binding, binding)) return false
-    if (this.#expired(grant) || !this.#authorized(grant.binding)) {
+    if (!this.#authorized(grant.binding) || this.#grants.get(id) !== grant || this.#expired(grant)) {
       this.#stop(id, grant)
       return false
     }
@@ -121,7 +121,7 @@ export class WindowsLaunchGrants {
       this.#stop(id, grant)
       return false
     }
-    if (this.#grants.get(id) !== grant || this.#expired(grant) || !this.#authorized(grant.binding)) {
+    if (!this.#authorized(grant.binding) || this.#grants.get(id) !== grant || this.#expired(grant)) {
       this.#stop(id, grant)
       child.requestStop()
       return false
