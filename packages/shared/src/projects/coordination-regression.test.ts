@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { CoordinationRunStore, type CoordinationHost } from './coordination-run-store'
@@ -22,6 +22,54 @@ function fixture(adapter?: ConstructorParameters<typeof CoordinationRunStore>[2]
   }
   return { dir, edges, host, runs, input, records: new CoordinationRecords(dir, runs, host) }
 }
+
+test('manual receipts survive restart, remain scoped and allow completion after deadline', () => {
+  const f = fixture()
+  let now = 1000000
+  let store = new CoordinationRunStore(f.dir, f.host, undefined, () => now)
+  const run = store.start(f.input)
+  const other = store.start({ ...f.input, requestId: 'other' })
+  store.tick()
+  const approval = store.runs('B').find(item => item.id === run.id)!.manualReplyApproval!
+  const reply = { requestId: 'b-reply', approval, text: 'manual B' }
+  expect(() => store.submitReply('B', other.id, reply)).toThrow('COORDINATION_CONFLICT')
+  store.submitReply('B', run.id, reply)
+  store = new CoordinationRunStore(f.dir, f.host, undefined, () => now)
+  expect(store.runs('B').find(item => item.id === run.id)!.attempts).toBe(0)
+  expect(store.runs('B').find(item => item.id === run.id)!.activity[0]!.detail).toBeUndefined()
+  const cApproval = store.runs('C').find(item => item.id === run.id)!.manualReplyApproval!
+  store.submitReply('C', run.id, { requestId: 'b-reply', approval: cApproval, text: 'manual C' })
+  now = run.deadline + 1
+  expect(store.runs('A').find(item => item.id === run.id)!.canComplete).toBe(true)
+  f.edges.get('B')!.binding = 'changed'
+  expect(() => store.complete('A', run.id)).toThrow('COORDINATION_CONFLICT')
+  expect(() => store.submitReply('B', run.id, reply)).toThrow('COORDINATION_UNAVAILABLE')
+  f.edges.get('B')!.binding = 'provider-1/safe'
+  store.complete('A', run.id)
+  store.submitReply('B', run.id, reply)
+  expect(store.runs('A').find(item => item.id === run.id)!.status).toBe('completed')
+  const path = join(f.dir, 'project-coordination.json')
+  const state = JSON.parse(readFileSync(path, 'utf8'))
+  state.runs[0].peers[0].manual.submittedAt = 'bad'
+  writeFileSync(path, JSON.stringify(state))
+  expect(() => new CoordinationRunStore(f.dir, f.host)).toThrow('COORDINATION_UNAVAILABLE')
+})
+
+test('manual replies reject expiry and exact retry survives stop', () => {
+  const f = fixture()
+  let now = 1000000
+  const store = new CoordinationRunStore(f.dir, f.host, undefined, () => now)
+  const run = store.start(f.input)
+  store.tick()
+  const reply = { requestId: 'one', approval: store.runs('B')[0]!.manualReplyApproval!, text: 'reply' }
+  store.submitReply('B', run.id, reply)
+  const cApproval = store.runs('C')[0]!.manualReplyApproval!
+  now = run.deadline
+  expect(() => store.submitReply('C', run.id, { requestId: 'two', approval: cApproval, text: 'late' })).toThrow('COORDINATION_CONFLICT')
+  store.stop('A', run.id)
+  store.submitReply('B', run.id, reply)
+  expect(() => store.submitReply('B', run.id, { ...reply, text: 'different' })).toThrow('COORDINATION_CONFLICT')
+})
 
 test('deduplication and peer views preserve distinct briefs', () => {
   const { runs, input } = fixture()

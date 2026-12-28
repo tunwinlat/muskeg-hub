@@ -4,6 +4,8 @@ export const COORDINATION_CHANNELS = {
   setPolicy: 'projects:coordination:setPolicy',
   start: 'projects:coordination:start',
   stop: 'projects:coordination:stop',
+  submitReply: 'projects:coordination:submitReply',
+  complete: 'projects:coordination:complete',
   setTask: 'projects:coordination:setTask',
   draftContract: 'projects:coordination:draftContract',
   approveContract: 'projects:coordination:approveContract',
@@ -25,9 +27,9 @@ export interface StartCoordination {
   budget?: Partial<CoordinationBudget>
 }
 export type CoordinationStatus = 'running' | 'needs_review' | 'completed' | 'stopped' | 'expired'
-export interface CoordinationResult { projectId: string; text: string }
+export interface CoordinationResult { projectId: string; text: string; kind?: 'manual'; submittedAt?: number }
 export interface CoordinationActivity { at: number; kind: string; projectId?: string; detail?: string }
-export interface CoordinationRun { id: string; hubProjectId: string; briefs: PeerBrief[]; budget: CoordinationBudget; startedAt: number; deadline: number; attempts: number; status: CoordinationStatus; results: CoordinationResult[]; activity: CoordinationActivity[] }
+export interface CoordinationRun { id: string; hubProjectId: string; briefs: PeerBrief[]; budget: CoordinationBudget; startedAt: number; deadline: number; attempts: number; status: CoordinationStatus; results: CoordinationResult[]; activity: CoordinationActivity[]; manualReplyApproval?: string; canComplete: boolean }
 export interface CoordinationTask {
   id: string
   runId: string
@@ -59,6 +61,8 @@ export interface CoordinationApi {
   setPolicy(workspaceId: string, policy: DirectionalPolicy): Promise<CoordinationSnapshot>
   start(workspaceId: string, input: StartCoordination): Promise<CoordinationRun>
   stop(workspaceId: string, projectId: string, runId: string): Promise<CoordinationSnapshot>
+  submitReply(workspaceId: string, projectId: string, runId: string, input: { requestId: string; approval: string; text: string }): Promise<CoordinationSnapshot>
+  complete(workspaceId: string, projectId: string, runId: string): Promise<CoordinationSnapshot>
   setTask(workspaceId: string, projectId: string, task: CoordinationTask): Promise<CoordinationSnapshot>
   draftContract(workspaceId: string, draft: CoordinationContractDraft): Promise<CoordinationSnapshot>
   approveContract(workspaceId: string, projectId: string, id: string, version: string, exactText: string, recipients: ReviewedPeer[]): Promise<CoordinationSnapshot>

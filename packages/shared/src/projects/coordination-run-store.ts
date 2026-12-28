@@ -48,6 +48,7 @@ interface StoredPeer {
   incomingRevision: string
   state: PeerState
   result?: string
+  manual?: { requestId: string; submittedAt: number }
   reason?: string
   changedAt: number
 }
@@ -63,6 +64,10 @@ interface StoredRun {
   peers: StoredPeer[]
 }
 interface State { version: 1; policies: StoredPolicy[]; runs: StoredRun[] }
+
+function manualApproval(run: StoredRun, peer: StoredPeer): string {
+  return createHash('sha256').update(JSON.stringify(['submitReply', run.id, run.hubProjectId, peer.brief.projectId, peer.edgeId, peer.binding, peer.outgoingRevision, peer.incomingRevision])).digest('hex')
+}
 
 const statuses = new Set(['running', 'needs_review', 'completed', 'stopped', 'expired'])
 const peerStates = new Set(['queued', 'claimed', 'answered', 'needs_review'])
@@ -87,7 +92,9 @@ function readState(path: string): State {
       for (const peer of run.peers) {
         if (![peer.brief.projectId, peer.edgeId, peer.outgoingRevision, peer.incomingRevision].every(coordinationId) ||
             typeof peer.binding !== 'string' || peer.binding.length > 4000 || !peerStates.has(peer.state) ||
-            !Number.isSafeInteger(peer.changedAt) || (peer.result !== undefined && (typeof peer.result !== 'string' || peer.result.length > 16000))) throw new Error()
+            !Number.isSafeInteger(peer.changedAt) ||
+            (peer.manual !== undefined && (!peer.manual || !coordinationId(peer.manual.requestId) || !Number.isSafeInteger(peer.manual.submittedAt) || typeof peer.result !== 'string' || !peer.result.trim() || Buffer.byteLength(peer.result) > MAX_MESSAGE_BYTES)) ||
+            (peer.result !== undefined && (typeof peer.result !== 'string' || peer.result.length > 16000))) throw new Error()
       }
     }
     return state
@@ -195,7 +202,7 @@ export class CoordinationRunStore {
           old.peers.some((peer, index) => reviewApproval(peer.edgeId, peer.binding, peer.outgoingRevision, peer.incomingRevision) !== input.briefs[index]?.approval)) {
         throw new Error(COORDINATION_CONFLICT)
       }
-      return this.view(old, input.hubProjectId)
+      return this.view(state, old, input.hubProjectId)
     }
     const now = this.now()
     const peers = briefs.map((brief, index) => {
@@ -218,7 +225,7 @@ export class CoordinationRunStore {
     }
     state.runs.push(run)
     this.write(state)
-    return this.view(run, input.hubProjectId)
+    return this.view(state, run, input.hubProjectId)
   }
 
   stop(projectId: string, runId: string): void {
@@ -236,9 +243,9 @@ export class CoordinationRunStore {
     if (!this.host.projectAvailable(projectId)) throw new Error(COORDINATION_UNAVAILABLE)
     const state = readState(this.path)
     return state.runs.flatMap(run => {
-      if (run.hubProjectId === projectId) return [this.view(run, projectId)]
+      if (run.hubProjectId === projectId) return [this.view(state, run, projectId)]
       if (!run.peers.some(peer => peer.brief.projectId === projectId && this.sharedEdge(state, run, peer))) return []
-      return [this.view(run, projectId)]
+      return [this.view(state, run, projectId)]
     })
   }
 
@@ -257,19 +264,57 @@ export class CoordinationRunStore {
     return this.taskAudiences(new Set([runId])).get(runId) ?? null
   }
 
-  private view(run: StoredRun, projectId: string): CoordinationRun {
+  submitReply(projectId: string, runId: string, input: { requestId: string; approval: string; text: string }): void {
+    if (!coordinationId(projectId) || !coordinationId(runId) || !input || !coordinationId(input.requestId) || !coordinationId(input.approval) || typeof input.text !== 'string' || !input.text.trim() || Buffer.byteLength(input.text) > MAX_MESSAGE_BYTES) throw new Error(COORDINATION_INVALID)
+    const state = readState(this.path)
+    const run = state.runs.find(item => item.id === runId)
+    const peer = run?.peers.find(item => item.brief.projectId === projectId)
+    if (!run || !peer || !this.host.projectAvailable(projectId) || !this.host.projectAvailable(run.hubProjectId) || !this.edge(state, run, peer)) throw new Error(COORDINATION_UNAVAILABLE)
+    const approval = manualApproval(run, peer)
+    if (input.approval !== approval) throw new Error(COORDINATION_CONFLICT)
+    if (peer.manual) {
+      if (peer.manual.requestId === input.requestId && peer.result === input.text) return
+      throw new Error(COORDINATION_CONFLICT)
+    }
+    const now = this.now()
+    if (run.status !== 'needs_review' || peer.state !== 'needs_review' || now >= run.deadline) throw new Error(COORDINATION_CONFLICT)
+    peer.result = input.text
+    peer.manual = { requestId: input.requestId, submittedAt: now }
+    peer.changedAt = peer.manual.submittedAt
+    delete peer.reason
+    this.write(state)
+  }
+
+  complete(projectId: string, runId: string): void {
+    const state = readState(this.path)
+    const run = state.runs.find(item => item.id === runId && item.hubProjectId === projectId)
+    if (!run || !this.host.projectAvailable(projectId)) throw new Error(COORDINATION_UNAVAILABLE)
+    if (run.status === 'completed') return
+    if (run.status !== 'needs_review' || !run.peers.every(peer => this.currentResult(state, run, peer))) throw new Error(COORDINATION_CONFLICT)
+    run.status = 'completed'
+    this.write(state)
+  }
+
+  private currentResult(state: State, run: StoredRun, peer: StoredPeer): boolean {
+    return this.host.projectAvailable(peer.brief.projectId) && !!this.edge(state, run, peer) &&
+      (peer.state === 'answered' || !!peer.manual) && typeof peer.result === 'string' && !!peer.result.trim()
+  }
+
+  private view(state: State, run: StoredRun, projectId: string): CoordinationRun {
     const hub = run.hubProjectId === projectId
     const peers = run.peers.filter(peer => hub || peer.brief.projectId === projectId)
     const status = hub || run.status === 'stopped' || run.status === 'expired'
-      ? run.status : peers[0]?.state === 'answered' ? 'completed' : peers[0]?.state === 'needs_review' ? 'needs_review' : 'running'
+      ? run.status : run.status === 'completed' ? 'completed' : peers[0]?.state === 'answered' ? 'completed' : peers[0]?.state === 'needs_review' ? 'needs_review' : 'running'
     return {
       id: run.id, hubProjectId: run.hubProjectId, startedAt: run.startedAt, deadline: run.deadline,
-      status, budget: hub ? run.budget : { ...run.budget, maxAttempts: 1 },
+      status, canComplete: hub && run.status === 'needs_review' && run.peers.every(peer => this.currentResult(state, run, peer)),
+      manualReplyApproval: !hub && run.status === 'needs_review' && peers[0]?.state === 'needs_review' && !peers[0]?.manual && this.now() < run.deadline && this.host.projectAvailable(run.hubProjectId) && this.edge(state, run, peers[0]) ? manualApproval(run, peers[0]) : undefined,
+      budget: hub ? run.budget : { ...run.budget, maxAttempts: 1 },
       attempts: hub ? run.attempts : peers.filter(peer => peer.state === 'claimed' || peer.state === 'answered').length,
       briefs: peers.map(peer => peer.brief),
-      results: peers.flatMap(peer => peer.result === undefined ? [] : [{ projectId: peer.brief.projectId, text: peer.result }]),
+      results: peers.flatMap(peer => peer.result === undefined ? [] : [{ projectId: peer.brief.projectId, text: peer.result, ...(peer.manual ? { kind: 'manual' as const, submittedAt: peer.manual.submittedAt } : {}) }]),
       activity: peers.map(peer => ({
-        at: peer.changedAt, projectId: peer.brief.projectId, kind: peer.state, detail: peer.reason,
+        at: peer.changedAt, projectId: peer.brief.projectId, kind: peer.manual ? 'manual_reply' : peer.state, detail: peer.reason,
       })),
     }
   }

@@ -1757,6 +1757,16 @@ export class SessionManager implements ISessionManager {
       this.tickCoordination(workspaceId)
       return this.coordinationSnapshot(workspaceId, projectId)
     },
+    submitReply: async (workspaceId, projectId, runId, input) => {
+      await this.waitForSessionsLoaded()
+      this.coordinationWorkspace(workspaceId).runs.submitReply(projectId, runId, input)
+      return this.coordinationSnapshot(workspaceId, projectId)
+    },
+    complete: async (workspaceId, projectId, runId) => {
+      await this.waitForSessionsLoaded()
+      this.coordinationWorkspace(workspaceId).runs.complete(projectId, runId)
+      return this.coordinationSnapshot(workspaceId, projectId)
+    },
     setTask: async (workspaceId, projectId, task) => {
       await this.waitForSessionsLoaded()
       this.coordinationWorkspace(workspaceId).records.setTask(projectId, task)

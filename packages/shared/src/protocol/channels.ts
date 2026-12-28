@@ -524,6 +524,8 @@ export const RPC_CHANNELS = {
     COORDINATION_SETPOLICY: 'projects:coordination:setPolicy',
     COORDINATION_START: 'projects:coordination:start',
     COORDINATION_STOP: 'projects:coordination:stop',
+    COORDINATION_SUBMITREPLY: 'projects:coordination:submitReply',
+    COORDINATION_COMPLETE: 'projects:coordination:complete',
     COORDINATION_SETTASK: 'projects:coordination:setTask',
     COORDINATION_DRAFTCONTRACT: 'projects:coordination:draftContract',
     COORDINATION_APPROVECONTRACT: 'projects:coordination:approveContract',
