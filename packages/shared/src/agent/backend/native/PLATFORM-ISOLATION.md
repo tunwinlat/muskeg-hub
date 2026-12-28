@@ -114,8 +114,8 @@ protocol handles.
 Persist a bounded operation record outside the provider's authority before
 the broker prepares the scope. Use a host-to-broker private channel and
 validate the record and current workspace generation before scope admission.
-Use a short, configurable redemption deadline and a separate operation
-deadline. Serialize redemption and revocation per ID. The broker holds the
+Use a short, configurable redemption deadline and separate setup operation
+deadlines. Serialize redemption and revocation per ID. The broker holds the
 process suspended, checks the grant again immediately before resume, and
 consumes the ID once. Duplicate or expired requests fail closed. Cancel,
 disconnect, attachment rotation, session or workspace closure, and policy
@@ -153,37 +153,55 @@ restart. [Windows launch grant QA](https://github.com/tunwinlat/muskeg-hub/actio
 | Control | Starting default | Tradeoff |
 | --- | --- | --- |
 | Grant redemption and pre-resume validation | 30 seconds, monotonic | Limits stale grants after slow startup or transport changes. Do bulk staging before issuance and require a fresh grant on timeout. |
-| Operation after claim | 60 seconds for status, 10 minutes for interactive login, 15 minutes for a turn or the lower existing turn deadline | Separates startup authority from user interaction. Slow startup and long turns require a new authorized operation after drain. |
+| Operation after claim | 60 seconds for a status probe and 10 minutes for interactive login. Running turns use the existing session lifecycle and cancellation. | Separates bounded setup operations from turn duration. Status polling reads the current state without starting a new operation. |
 | Cancellation | 10 seconds for native drain | Matches the current candidate and bounds the UI wait. An incomplete drain leaves the scope quarantined. |
 | Concurrency and rate | One preparing or running launch per workspace, two per Windows user, and ten starts per user per minute | Limits resource pressure and bursts of failed admissions. Parallel workspace use is constrained on the same account. |
-| Receipt and quarantine retention | Seven days of receipt metadata, capped at 256 entries or 1 MiB per Windows user. Separately budget 16 quarantined scopes or 512 MiB of quarantined data per user. | Receipt age gives operators time to inspect failed operations. On a cap, refuse new work. Reclamation requires a separate policy and verified safe cleanup. Expiring metadata cannot release a quarantine slot. |
+| Completed receipt rotation | Retain up to seven days, 256 completed entries, or 1 MiB per Windows user, whichever limit is reached first. Rotate the oldest completed metadata first. | Only a trusted completion report can make a receipt eligible for rotation. Recovery comes from unresolved evidence. Launch authority comes from the current in-memory grant, which is consumed or invalidated independently of receipt retention. |
+| Unresolved and quarantined scopes | Budget separately, starting at 16 retained scopes or 512 MiB per user. Preserve identity and state until a trusted drain or separate recovery policy resolves them. | Refuse new allocations at this cap. Completed receipt rotation never releases a quarantine slot or removes data. |
 
-These values are proposals. The prototype accepts configurable test limits
-and does not apply these numbers to Settings or any product route.
+These values are proposals. The prototype exercises count-based rotation
+with configurable limits. Product retention by age and bytes, and durable
+terminal-state transitions, still need implementation.
+Windows QA ran 320 completed status probes during a 42-minute simulated
+turn. The latest 256 completed receipts remained available. The active
+turn, a missing-drain receipt and a quarantined receipt survived rotation.
+The evicted launch ID could not be redeemed again.
 
 #### Settings staging and rollback
 
-The current NSIS package defaults to per-user installation, with the existing
-Bun subprocess relying on its writable installation paths. For an initial
-release, prefer a separate administrator-managed provider package that
-pre-stages allowlisted versions without moving the desktop app. Settings can
-check the active version and report a pending or missing runtime. A combined
-per-machine package would simplify distribution, but would first need
-installed QA for Bun and all writable runtime paths. Both options require a
-packaged update for new vendor builds. [Windows installation contexts](https://learn.microsoft.com/windows/win32/msi/installation-context)
+Keep the desktop application and its Bun runtime per-user. A single Install
+or Update click in Settings should ask the authorized host to select the
+provider and pinned catalog release. The host sends one operation-bound
+request to a fixed installer endpoint. UI input contains only provider and
+action. Paths, executable arguments, URLs, trust policy, and writable
+destinations come from installer-owned configuration.
+[Windows installation contexts](https://learn.microsoft.com/windows/win32/msi/installation-context)
 
-A future Settings-driven updater needs a dedicated privileged install
-boundary with a narrow request for a provider and catalog version. The
-installer should create a fresh, protected version directory, copy from
-verified payload handles, recheck the installed bytes and publisher, and
-validate the directory before replacing an installer-owned active-version
-record stored outside the single-image directory. Serialize updates per
-provider. Existing jobs retain their pinned image and version. A failed or
-interrupted update keeps the previous activation record. Keep one prior
-still-admissible version for rollback, and recheck its catalog status and
-bytes before selecting it. Rollback to a revoked version fails closed.
-The owner must choose packaging and rollback policy before adding install
-or update actions to Settings. [Windows file replacement](https://learn.microsoft.com/windows/win32/fileio/moving-and-replacing-files)
+The proposed Windows handler requests consent only for that transaction.
+On UAC cancellation, return a retryable state and leave the previous
+activation intact. The installer creates a fresh, protected version
+directory, rechecks the copied bytes, publisher and path identity, and
+publishes an installer-owned active-version record only after validation.
+Serialize updates per provider and compare the expected activation
+generation at commit. If a reply is interrupted, Settings reads the
+activation record and reports the observed version. It never resubmits the
+request automatically. Existing jobs retain their pinned image and version.
+[Windows UAC cancellation](https://learn.microsoft.com/windows/win32/api/shellapi/nf-shellapi-shellexecuteexw)
+and [Windows file replacement](https://learn.microsoft.com/windows/win32/fileio/moving-and-replacing-files)
+
+Rollback is bound to the exact failed activation. Reverify the retained
+prior version and its current catalog admission before changing the
+activation record. A revoked prior version leaves the provider unavailable.
+The synthetic model uses byte digests and a generation-checked activation
+record. Production still needs the owner's choice of fixed installer
+endpoint and IPC authorization, authenticated catalog and rollback
+authority, durable publication and recovery, and installed QA of real UAC
+and supported Windows versions.
+Windows Server 2025 ran 17 synthetic tests at `79315e1c4`. Both provider
+fixtures installed and updated from a single request. The tests covered
+simulated consent cancellation, same-size corruption, stale selection,
+interruption before and after commit, rollback and revoked-prior refusal.
+[Windows synthetic Settings installer QA](https://github.com/tunwinlat/muskeg-hub/actions/runs/52215842523)
 
 A native launcher must create the provider in an AppContainer with only the required
 filesystem and network access, and place it in an unnamed Job Object at creation.
