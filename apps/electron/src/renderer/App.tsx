@@ -19,6 +19,7 @@ import { useEventProcessor } from './event-processor'
 import type { AgentEvent, Effect } from './event-processor'
 import { AppShell } from '@/components/app-shell/AppShell'
 import type { AppShellContextType } from '@/context/AppShellContext'
+import { selectProjectMapRows } from '@/lib/project-map-refresh'
 import { OnboardingWizard, ReauthScreen } from '@/components/onboarding'
 import { WorkspacePicker } from '@/components/workspace'
 import { ResetConfirmationDialog } from '@/components/ResetConfirmationDialog'
@@ -707,6 +708,30 @@ export default function App() {
     }
   }, [initializeSessions, initialSessionId, reconcilePermissionModeState, windowWorkspaceId])
 
+  const mapRefreshes = useRef(new Set<Set<string>>())
+  const refreshProjectMapMetadata = useCallback(async (projectId: string, isMounted: () => boolean) => {
+    const workspaceId = windowRemoteWorkspaceId ?? windowWorkspaceId
+    if (!workspaceId) return
+    const workspaceGeneration = store.get(windowWorkspaceGenerationAtom)
+    const reconnectGeneration = store.get(reconnectGenerationAtom)
+    const privateGenerations = store.get(privateUnlockGenerationsAtom)
+    const before = store.get(sessionMetaMapAtom)
+    const touched = new Set<string>()
+    mapRefreshes.current.add(touched)
+    try {
+      const rows = await window.electronAPI.getSessions()
+      if (!isMounted() || store.get(windowWorkspaceGenerationAtom) !== workspaceGeneration ||
+          store.get(reconnectGenerationAtom) !== reconnectGeneration) return
+      const current = store.get(sessionMetaMapAtom)
+      const scoped = selectProjectMapRows(protectConcurrentPrivateMetadata(store.get, rows, privateGenerations), workspaceId, projectId, before, current, touched)
+      store.set(refreshSessionsMetadataAtom, { sessions: scoped, loadedSessionIds: store.get(loadedSessionsAtom), removeMissing: false })
+    } catch (error) {
+      rendererLog.warn('[App] Could not refresh project Map metadata', error)
+    } finally {
+      mapRefreshes.current.delete(touched)
+    }
+  }, [store, windowWorkspaceId, windowRemoteWorkspaceId])
+
   const refreshSessionListMetadataFromServer = useCallback(async (options: SessionListRefreshOptions = {}): Promise<Map<string, SessionMeta> | null> => {
     const {
       removeMissing = true,
@@ -1283,7 +1308,10 @@ export default function App() {
       store.set(setSessionMetaAtom, sessionId, extractSessionMeta(updatedSession))
     }
 
-    const cleanup = window.electronAPI.onSessionEvent(handleSessionEvent)
+    const cleanup = window.electronAPI.onSessionEvent(event => {
+      if ('sessionId' in event) for (const touched of mapRefreshes.current) touched.add(event.sessionId)
+      handleSessionEvent(event)
+    })
 
     return () => {
       cleanup()
@@ -2142,6 +2170,7 @@ export default function App() {
     // NOTE: sessions is NOT included - use sessionMetaMapAtom for listing
     // and useSession(id) hook for individual sessions. This prevents memory leaks.
     workspaces,
+    refreshProjectMapMetadata,
     activeWorkspaceId: windowWorkspaceId,
     activeWorkspaceSlug: windowWorkspaceSlug,
     llmConnections,
@@ -2200,6 +2229,7 @@ export default function App() {
     getDraftAttachmentRefs,
     hydrateDraftAttachments,
     sessionOptions,
+    refreshProjectMapMetadata,
     handleCreateSession,
     handleSendMessage,
     handleRenameSession,

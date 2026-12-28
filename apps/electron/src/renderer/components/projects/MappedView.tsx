@@ -988,7 +988,13 @@ export interface MappedViewProps {
 }
 
 export function MappedView({ project, orchestratorSessionId, onOpenOrchestrator, onEscape }: MappedViewProps) {
-  const { activeWorkspaceId, pendingPermissions, onDismissFailedStatus } = useAppShellContext()
+  const { activeWorkspaceId, pendingPermissions, onDismissFailedStatus, refreshProjectMapMetadata } = useAppShellContext()
+  React.useEffect(() => {
+    if (!activeWorkspaceId) return
+    let current = true
+    void refreshProjectMapMetadata(project.id, () => current)
+    return () => { current = false }
+  }, [activeWorkspaceId, project.id, refreshProjectMapMetadata])
   const metaMap = useAtomValue(sessionMetaMapAtom)
   const teams = useTeams(activeWorkspaceId)
   const now = useNow(60_000)
