@@ -140,6 +140,8 @@ App-owned read-only Git probes disable optional locks; mutating Git operations r
 
 ## Renderer layouts
 
+- Same-ID queue-state changes must update the rendered user-message badge.
+
 - Pi model refresh uses the existing connection refresh RPC and the connection-change event.
   The tier editor requests choices for the saved connection and keeps its current selections
   when those choices refresh. Setup without a saved connection uses the bundled provider list.
