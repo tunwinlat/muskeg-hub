@@ -68,6 +68,10 @@ Links work in both directions and survive provider changes. A project can have s
 
 An orchestrator can wake one idle peer during a user turn. Other messages, including replies and messages to a busy peer, are recorded for a later user turn. This keeps a conversation between projects from running indefinitely. A delivery receipt does not establish that the other project has finished its work.
 
+Project settings also show **Project coordination**. Set the allowed direction for each link, then choose the direct recipients and review the exact brief for each before starting a run. The run records a deadline and an attempt limit. Each peer sees its own exchange. Use **Cross-project activity** to see replies, stop a run, or find a peer that needs manual work. The draft coordination runtime sends unsupported automatic replies to manual review.
+
+Integration tasks have a project owner and can depend on other tasks in the run. For an API contract, save the exact text as a named version, then review and approve the direct recipients. Create a new version when the contract text changes.
+
 **Privacy.** A link does not synchronize files, chat history, memory or credentials. Messages become part of the receiving conversation and may be processed by its provider. Existing workspace visibility and filesystem permissions still apply. Keep private implementation details out of messages to public-facing projects. Use public interface descriptions and synthetic examples. Linking never authorizes publishing information or changing repository visibility.
 
 ## Creating a Project From Chat: `create_project`

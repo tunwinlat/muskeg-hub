@@ -113,6 +113,10 @@ hold queued prompts back. Replay keeps each admitted card's identity and persist
 transition before provider dispatch. Stop persists cancellation while the backend drains, and
 its watchdog belongs to the stopped turn.
 
+## Linked project coordination
+
+Keep legacy project link messaging independent of coordination runs. A run binds an approved brief to each explicitly named direct peer and checks the current edge generation. Before invoking an isolated reply adapter, persist the budget debit and claim together. Recover uncertain claims for manual review. Never feed a run brief into the ordinary orchestrator turn as an automatic fallback. Scope task and contract views to the authorized project and recheck sharing grants on reads.
+
 The busy orchestrator composer queues sends by default when the server advertises explicit
 delivery. Send now uses Native Codex's current turn identity and can fall back to the durable queue.
 If Codex might have consumed the input, retain its card with a delivery warning and skip replay.
