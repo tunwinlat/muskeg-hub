@@ -40,8 +40,10 @@ it('scopes link RPCs, checks busy endpoints and cleans up deletion', async () =>
   seam.coordinationApi = undefined
   const a = await call(p.CREATE, workspace.id, { name: 'Alpha' })
   const b = await call(p.CREATE, workspace.id, { name: 'Beta' })
+  const c = await call(p.CREATE, workspace.id, { name: 'Gamma' })
   const aa = await call(p.SET_MODE, workspace.id, a.slug, 'orchestration')
   const bb = await call(p.SET_MODE, workspace.id, b.slug, 'orchestration')
+  await call(p.SET_MODE, workspace.id, c.slug, 'orchestration')
   await expect(call(p.GET_LINKS, 'other', a.id)).rejects.toThrow('Workspace unavailable')
   await expect(call(p.SET_LINK, workspace.id, a.id, a.id, true)).rejects.toThrow('PROJECT_LINK_INVALID')
   const runtime = manager as unknown as { sessions: Map<string, any>; projectWakeBudget: Map<string, number>; takeProjectLinkMessages(session: any): string | null; refuseCrossProjectOrchestratorMessage(sender: any, target: any): void }
@@ -53,20 +55,24 @@ it('scopes link RPCs, checks busy endpoints and cleans up deletion', async () =>
   await expect(call(p.SET_LINK, workspace.id, a.id, b.id, true)).rejects.toThrow('PROJECT_LINK_BUSY')
   release()
   const result = await call(p.SET_LINK, workspace.id, a.id, b.id, true)
+  await call(p.SET_LINK, workspace.id, a.id, c.id, true)
+  expect((await call(p.GET_LINKS, workspace.id, b.id)).projects).toContainEqual({ projectId: c.id, name: 'Gamma', linked: false, canManage: true })
+  await call(p.SET_LINK, workspace.id, b.id, c.id, true)
+  expect((await call(p.GET_LINKS, workspace.id, b.id)).projects).toContainEqual({ projectId: c.id, name: 'Gamma', linked: true, canManage: true })
   expect(result.projects).toContainEqual({ projectId: b.id, name: 'Beta', linked: true, canManage: true })
   expect((await call(p.GET_LINKS, workspace.id, b.id)).projects).toContainEqual({ projectId: a.id, name: 'Alpha', linked: true, canManage: true })
   const target = runtime.sessions.get(bb.orchestratorSessionId)!
   target.isPrivate = true
   await expect(call(p.SET_LINK, workspace.id, a.id, b.id, false)).rejects.toThrow('PROJECT_LINK_UNAVAILABLE')
   managed.isProcessing = true
-  expect(await manager.listLinkedProjects(managed)).toEqual([])
+  expect(await manager.listLinkedProjects(managed)).toEqual([{ projectId: c.id, name: 'Gamma' }])
   await expect(manager.sendProjectMessage(managed, b.id, 'private')).rejects.toThrow('PROJECT_LINK_UNAVAILABLE')
   target.isPrivate = false
   managed.isPrivate = true
   await expect(manager.sendProjectMessage(managed, b.id, 'private')).rejects.toThrow('PROJECT_LINK_UNAVAILABLE')
   managed.isPrivate = false
   managed.isProcessing = true
-  expect(await manager.listLinkedProjects(managed)).toEqual([{ projectId: b.id, name: 'Beta' }])
+  expect(await manager.listLinkedProjects(managed)).toEqual(expect.arrayContaining([{ projectId: b.id, name: 'Beta' }, { projectId: c.id, name: 'Gamma' }]))
   expect(() => runtime.refuseCrossProjectOrchestratorMessage(managed, target)).toThrow('Cross-project orchestrator')
   expect((await manager.sendProjectMessage(managed, b.id, 'hello')).delivery).toBe('recorded')
   expect(runtime.takeProjectLinkMessages(target)).toContain('hello')
@@ -75,6 +81,7 @@ it('scopes link RPCs, checks busy endpoints and cleans up deletion', async () =>
   await call(p.SET_LINK, workspace.id, a.id, b.id, false)
   await call(p.SET_LINK, workspace.id, a.id, b.id, true)
   expect(runtime.takeProjectLinkMessages(target)).toBeNull()
+  expect((await call(p.GET_LINKS, workspace.id, a.id)).projects).toContainEqual({ projectId: c.id, name: 'Gamma', linked: true, canManage: true })
   managed.isProcessing = true
   target.projectId = a.id
   await expect(manager.sendProjectMessage(managed, b.id, 'wrong project')).rejects.toThrow('PROJECT_LINK_UNAVAILABLE')
@@ -88,6 +95,6 @@ it('scopes link RPCs, checks busy endpoints and cleans up deletion', async () =>
   managed.isProcessing = false
   manager.admitMessage = original
   await call(p.DELETE, workspace.id, b.slug)
-  expect((await call(p.GET_LINKS, workspace.id, a.id)).projects).toEqual([])
+  expect((await call(p.GET_LINKS, workspace.id, a.id)).projects).toEqual([{ projectId: c.id, name: 'Gamma', linked: true, canManage: true }])
   await manager.flushAllSessions()
 })
