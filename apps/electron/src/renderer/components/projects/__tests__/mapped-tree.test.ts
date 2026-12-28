@@ -4,9 +4,10 @@ import type { AgentTeam, SessionDelegation } from '@craft-agent/shared/teams/typ
 import type { SessionMeta } from '@/atoms/sessions'
 import { buildStripModel } from '../orchestrator-console'
 import { rollupCost } from '@craft-agent/shared/teams/cost'
-import { indexDelegations } from '../../teams/chat/team-chat-helpers'
+import { buildDelegationRows, indexDelegations } from '../../teams/chat/team-chat-helpers'
+import { mappedMemberId } from '../mapped-layout'
 import {
-  ASSIGNMENT_KEY_SEPARATOR, buildMappedTree, compareTeamNodes, costDisplay, filterInactiveTeams, isBranchActive, MAX_RUNNING_WORKER_NODES, oneLine,
+  ASSIGNMENT_KEY_SEPARATOR, buildMappedTree, compareTeamNodes, costDisplay, filterInactiveTeams, isBranchActive, mappedActivityRows, MAX_RUNNING_WORKER_NODES, oneLine,
   snapshotStates, stateChanges, summarizeWorkers, visibleWorkers, type MappedMemberNode, type MappedTeamNode,
 } from '../mapped-tree'
 
@@ -519,6 +520,52 @@ const worker = (id: string, parent: string, workerId: string, status: SessionDel
       worker: { teamSlug: 'backend', memberId: 'dev', workerId, connection: 'main', model, modeCeiling: 'ask', sourceCeiling: [] },
     },
   })
+
+describe('Team Activity sessions represented by normal Map cards', () => {
+  const active = running('active', 'backend', NOW - H)
+  const before = member('old-member', active.id, 'backend', 'dev', 'delivered', NOW - 3 * H)
+  const current = member('current-member', active.id, 'backend', 'dev', 'running', NOW - H)
+  const nested = worker('active-worker', before.id, 'helper', 'running', NOW)
+  const idle = worker('idle-worker', current.id, 'idle', 'stopped', NOW - H)
+  const expandedMembers = new Set([mappedMemberId('backend#active', 'dev')])
+
+  test('retains visible work, pins old failures, and excludes history and out-of-scope sessions', () => {
+    const sessions = [
+      active, before, current, nested, idle,
+      lead('recent-delivered', 'backend', 'delivered', NOW - H),
+      lead('old-delivered', 'backend', 'delivered', NOW - 25 * H),
+      lead('old-stopped', 'backend', 'stopped', NOW - 25 * H),
+      lead('old-failed', 'backend', 'failed', NOW - 25 * H),
+      running('hidden', 'design', NOW, { hidden: true }),
+      running('archived', 'design', NOW, { isArchived: true }),
+      running('private', 'design', NOW, { isPrivate: true }),
+      member('private-child', 'private', 'design', 'ux', 'running', NOW),
+      running('foreign', 'design', NOW, { workspaceId: 'another-workspace' }),
+      member('foreign-child', 'foreign', 'design', 'ux', 'running', NOW),
+      running('other-project', 'design', NOW, { projectId: 'other' }),
+    ]
+    const history = buildDelegationRows(ORCH.id, sessions)
+    const tree = build(sessions)
+    expect(mappedActivityRows(tree, history, new Set(), NOW).map(({ session, depth }) => [session.id, depth])).toEqual([
+      ['old-failed', 0], ['active', 0], ['current-member', 1], ['active-worker', 2], ['recent-delivered', 0],
+    ])
+    expect(history.map(row => row.session.id)).toContain('old-delivered')
+    expect(mappedActivityRows(tree, history, expandedMembers, NOW).map(row => row.session.id)).toContain(idle.id)
+  })
+
+  test('keeps the open chat subtree and follows worker completion and expansion', () => {
+    const sessions = [active, before, current, nested, idle]
+    const memberHistory = buildDelegationRows(before.id, sessions)
+    expect(mappedActivityRows(build(sessions), memberHistory, new Set(), NOW).map(({ session, depth }) => [session.id, depth]))
+      .toEqual([[nested.id, 0]])
+    const completed = worker(nested.id, before.id, 'helper', 'delivered', NOW)
+    const updated = [active, before, current, completed, idle]
+    const tree = build(updated)
+    const history = buildDelegationRows(ORCH.id, updated)
+    expect(mappedActivityRows(tree, history, new Set(), NOW).map(row => row.session.id)).toEqual([active.id, current.id])
+    expect(mappedActivityRows(tree, history, expandedMembers, NOW).map(row => row.session.id)).toEqual([active.id, current.id, idle.id, nested.id])
+  })
+})
 
 // The real shared rollup: MappedView passes it, so the tests exercise it too
 const rollup = rollupCost

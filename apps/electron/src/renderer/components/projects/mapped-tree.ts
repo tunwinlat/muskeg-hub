@@ -26,7 +26,8 @@ import type { CostMeta, CostRollup } from '@craft-agent/shared/teams/cost'
 import { isDelegationFailureDismissed } from '@craft-agent/shared/sessions/failed-dismissal'
 import type { SessionMeta } from '@/atoms/sessions'
 import { lastActivityOf } from '@/utils/project-space'
-import { buildDelegationRows, humanizeSlug, type DelegatedSession, type DelegationIndex } from '../teams/chat/team-chat-helpers'
+import { buildDelegationRows, humanizeSlug, type DelegatedSession, type DelegationIndex, type DelegationRow } from '../teams/chat/team-chat-helpers'
+import { mappedMemberId } from './mapped-layout'
 
 /**
  * `failed-dismissed`: a delegation that failed and the user dismissed (the failure may not be a failure
@@ -349,6 +350,38 @@ export function visibleWorkers(
   }
 }
 
+/** Worker cards selected by the Map for a member. */
+export function mappedVisibleWorkers(team: MappedTeamNode, member: MappedMemberNode, shown: ReadonlySet<string>, now: number): VisibleWorkers {
+  return visibleWorkers(member, { showIdle: shown.has(mappedMemberId(team.key, member.key)), now })
+}
+
+/** The normal Map cards that also belong to the currently open chat's delegation subtree. */
+export function mappedActivityRows(tree: MappedTree, rows: readonly DelegationRow[], shown: ReadonlySet<string>, now: number): DelegationRow[] {
+  const byId = new Map(rows.map(row => [row.session.id, row]))
+  const result: DelegationRow[] = []
+  const added = new Set<string>()
+  const add = (id: string | undefined, depth: number): boolean => {
+    if (!id || added.has(id)) return false
+    const row = byId.get(id)
+    if (!row) return false
+    added.add(id)
+    result.push({ ...row, depth })
+    return true
+  }
+  for (const team of filterInactiveTeams(tree, now).visible) {
+    // A lead-less team opens one of its members, which already has its own card.
+    const teamIsMember = team.members.some(member => member.latestSessionId === team.latestSessionId)
+    const memberDepth = !teamIsMember && add(team.latestSessionId, 0) ? 1 : 0
+    for (const member of team.members) {
+      const workerDepth = add(member.latestSessionId, memberDepth) ? memberDepth + 1 : memberDepth
+      for (const worker of mappedVisibleWorkers(team, member, shown, now).nodes) {
+        add(worker.latestSessionId, workerDepth)
+      }
+    }
+  }
+  return result
+}
+
 export function buildMappedTree(input: BuildMappedTreeInput): MappedTree {
   const { orchestrator, teams, hasPendingPrompt } = input
   // Private sessions never take part, even when Private is unlocked (S9); same for hidden/archived
@@ -358,7 +391,7 @@ export function buildMappedTree(input: BuildMappedTreeInput): MappedTree {
     : input.sessions
   for (const s of candidates) {
     if (s.hidden || s.isArchived || !isProjectScoped(s)) continue
-    if (s.projectId !== orchestrator.projectId) continue
+    if (s.projectId !== orchestrator.projectId || s.workspaceId !== orchestrator.workspaceId) continue
     pool.push(s)
   }
 
