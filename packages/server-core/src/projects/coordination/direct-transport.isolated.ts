@@ -31,12 +31,12 @@ async function checkedFixtureOutput(child: Pick<Bun.Subprocess<'pipe', 'pipe', '
   }
 }
 
-async function runBunFixture(envCase?: string) {
+async function runBunFixture(envCase?: string, suite = 'direct-transport-node-suite.ts') {
   const env: Record<string, string> = { PATH: process.env.PATH ?? '' }
   if (process.env.TMPDIR) env.TMPDIR = process.env.TMPDIR
   if (envCase) env.COORDINATION_FIXTURE_ENV_CASE = envCase
   return checkedFixtureOutput(Bun.spawn([
-    process.execPath, '--no-env-file', 'test', import.meta.dir + '/direct-transport-node-suite.ts',
+    process.execPath, '--no-env-file', 'test', import.meta.dir + '/' + suite,
   ], { env, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' }))
 }
 
@@ -64,3 +64,8 @@ test('refuses Bun before dispatch', async () => {
     headers: { authorization: 'Bearer synthetic-test-token' },
   })).rejects.toThrow('COORDINATION_TRANSPORT_FAILED')
 })
+
+test('Bun terminates an oversized stream against a separate Node TLS origin', async () => {
+  expect(await runBunFixture(undefined, 'direct-transport-stream-bun-suite.ts'))
+    .toMatch(/Node TLS origin observed peer socket closure after \d+ ms/)
+}, 6000)
