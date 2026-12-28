@@ -19,6 +19,8 @@ const api: any = {
     calls.push(['start', workspace, input])
     runs = [{ id: 'run-1', hubProjectId: input.hubProjectId, briefs: input.briefs, budget: input.budget, attempts: 0, startedAt: 1, deadline: 600001, status: 'running', results: [], activity: [] }]
   },
+  async submitProjectCoordinationReply(...args: unknown[]) { calls.push(['reply', ...args]) },
+  async completeProjectCoordination(...args: unknown[]) { calls.push(['complete', ...args]) },
   async stopProjectCoordination(...args: unknown[]) { calls.push(['stop', ...args]); runs = [] },
 }
 function check(value: unknown, message: string): asserts value { if (!value) throw new Error(message) }
@@ -59,10 +61,34 @@ try {
   check(JSON.stringify(input.briefs) === JSON.stringify([{ projectId: 'a', text: 'Alpha approved text', approval: 'stamp-a' }, { projectId: 'b', text: 'Beta approved text', approval: 'stamp-b' }]), 'Wrong reviewed briefs or stamps')
   check(JSON.stringify(input.budget) === JSON.stringify({ maxAttempts: 12, durationMinutes: 10 }), 'Wrong budget')
   await click(button('projectCoordination.stop'))
-  check(JSON.stringify(calls[1]) === JSON.stringify(['stop', 'workspace', 'hub', 'run-1']) && calls.length === 2, 'Wrong stop request')
+  check(JSON.stringify(calls[1]) === JSON.stringify(['stop', 'workspace', 'hub', 'run-1']) && calls.slice().length === 2, 'Wrong stop request')
   await click(details.querySelector('label input')!)
   await render('other-workspace', 'other-project')
   check(!document.querySelector('textarea[aria-label="' + i18n.t('projectCoordination.peerBrief', { name: 'Alpha' }) + '"]'), 'Stale draft survived keyed switch')
-  check(calls.length === 2, 'Switch caused mutation')
+  check(calls.slice().length === 2, 'Switch caused mutation')
+  runs = [{ id: 'manual', hubProjectId: 'hub', briefs: [{ projectId: 'other-project', text: 'Brief', approval: 'a' }], budget: { maxAttempts: 1 }, attempts: 0, startedAt: 1, deadline: 600001, status: 'needs_review', results: [], activity: [], manualReplyApproval: 'manual-stamp', canComplete: false }]
+  await render('manual-workspace', 'other-project')
+  const exchange = Array.from(document.querySelectorAll('details')).find(d => d.textContent?.includes('Brief'))!
+  check(exchange, 'Missing manual exchange')
+  exchange.open = true
+  const reply = exchange.querySelector('textarea')!
+  await act(async () => { inputText(reply, 'Exact reply\nSecond line') })
+  await click(button('projectCoordination.reviewReply'))
+  check(exchange.querySelector('pre')?.textContent === 'Exact reply\nSecond line', 'Reply preview changed text')
+  check(calls.slice().length === 2, 'Review submitted reply')
+  await render('isolated-workspace', 'other-project')
+  check(!document.querySelector('pre')?.textContent?.includes('Exact reply'), 'Review survived workspace switch')
+  await render('manual-workspace', 'other-project')
+  const replyAgain = document.querySelector('textarea')!
+  await act(async () => { inputText(replyAgain, 'Exact reply\nSecond line') })
+  await click(button('projectCoordination.reviewReply'))
+  await click(button('projectCoordination.submitReply'))
+  check(calls.slice().length === 3 && (calls[2] as any[])[4].text === 'Exact reply\nSecond line', 'Wrong reply submission')
+  runs = [{ ...runs[0], hubProjectId: 'other-project', manualReplyApproval: undefined, canComplete: true }]
+  await render('completion-workspace', 'other-project')
+  await click(button('projectCoordination.completeRun'))
+  check(calls.slice().length === 3, 'Completion review mutated')
+  await click(button('projectCoordination.confirmCompletion'))
+  check(calls.slice().length === 4 && (calls[3] as any[])[0] === 'complete', 'Completion missing')
   result.textContent = 'PROJECT_COORDINATION_BROWSER_PASSED'
 } catch (error) { result.textContent = String(error) }

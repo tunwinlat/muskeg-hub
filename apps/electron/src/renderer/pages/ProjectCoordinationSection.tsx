@@ -56,6 +56,7 @@ function CoordinationContent({ workspaceId, projectId, api }: { workspaceId: str
   const [completion, setCompletion] = React.useState<string | null>(null)
   const generation = React.useRef(0)
   const busy = React.useRef(false)
+  const approvals = React.useRef(new Map<string, string>())
 
   const load = React.useCallback(async () => {
     const request = ++generation.current
@@ -64,6 +65,12 @@ function CoordinationContent({ workspaceId, projectId, api }: { workspaceId: str
     ])
     if (request !== generation.current) return
     if (coords.projectId !== projectId || graph.projectId !== projectId) throw new Error('Wrong project')
+    const nextApprovals = new Map(coords.runs.flatMap(run => run.manualReplyApproval ? [[run.id, run.manualReplyApproval] as const] : []))
+    const previousApprovals = approvals.current
+    setReplyDrafts(previous => Object.fromEntries(Object.entries(previous).filter(([id]) => nextApprovals.has(id) && nextApprovals.get(id) === previousApprovals.get(id))))
+    setReplyReview(previous => previous && nextApprovals.get(previous.runId) === previous.approval ? previous : null)
+    setCompletion(previous => previous && coords.runs.some(run => run.id === previous && run.hubProjectId === projectId && run.canComplete) ? previous : null)
+    approvals.current = nextApprovals
     setSnapshot(coords)
     setLinks(graph.projects.filter(peer => peer.linked))
   }, [api, projectId, workspaceId])
@@ -118,8 +125,7 @@ function CoordinationContent({ workspaceId, projectId, api }: { workspaceId: str
   const runApprovals = new Map(snapshot?.runApprovals.map(peer => [peer.projectId, peer.approval]))
   const automaticPeers = links.filter(peer => runApprovals.has(peer.projectId))
   const selected = automaticPeers.filter(peer => Object.hasOwn(briefs, peer.projectId))
-  // These fields are supplied by the manual coordination contract during integration.
-  const runs = (snapshot?.runs ?? []) as Array<CoordinationSnapshot['runs'][number] & { manualReplyApproval?: string; canComplete?: boolean }>
+  const runs = snapshot?.runs ?? []
   const taskRun = task && runs.find(run => run.id === task.runId)
   const contractPeers = links.filter(peer => getPolicy(projectId, peer.projectId).contract)
 
@@ -218,11 +224,11 @@ function CoordinationContent({ workspaceId, projectId, api }: { workspaceId: str
             <p className="font-medium">{label(brief.projectId)}</p>
             <p className="whitespace-pre-wrap">{brief.text}</p>
             {run.results.filter(result => result.projectId === brief.projectId).map(result =>
-              <div key={result.projectId} className="mt-2"><p className="whitespace-pre-wrap">{result.text}</p>{(result as { submittedAt?: number }).submittedAt != null && <p className="text-tertiary">{t('projectCoordination.replySubmittedAt', { time: formatDate((result as { submittedAt: number }).submittedAt) })}</p>}</div>)}
+              <div key={result.projectId} className="mt-2">{result.kind === 'manual' && <p className="text-tertiary">{t('projectCoordination.manualReply')}</p>}<p className="whitespace-pre-wrap">{result.text}</p>{result.submittedAt != null && <p className="text-tertiary">{t('projectCoordination.replySubmittedAt', { time: formatDate(result.submittedAt) })}</p>}</div>)}
           </div>)}
           {run.manualReplyApproval && <div className="mt-3 space-y-2">
             <label className="block text-label-sm">{t('projectCoordination.replyTo', { name: label(run.hubProjectId) })}
-              <Textarea maxLength={16000} value={replyDrafts[run.id] ?? ''} disabled={pending !== null || replyReview?.runId === run.id}
+              <Textarea maxLength={4000} value={replyDrafts[run.id] ?? ''} disabled={pending !== null || replyReview?.runId === run.id}
                 onChange={event => setReplyDrafts(previous => ({ ...previous, [run.id]: event.target.value }))} />
             </label>
             {replyReview?.runId === run.id ? <div className="space-y-2 rounded-lg border border-separator p-3">
@@ -233,7 +239,7 @@ function CoordinationContent({ workspaceId, projectId, api }: { workspaceId: str
                 onClick={() => void mutate('reply', () => api.submitProjectCoordinationReply(workspaceId, projectId, run.id, {
                   requestId: replyReview.requestId, approval: replyReview.approval, text: replyReview.text,
                 }), () => { setReplyReview(null); setReplyDrafts(previous => ({ ...previous, [run.id]: '' })) })}>{t('projectCoordination.submitReply')}</Button>
-            </div> : <Button variant="secondary" disabled={pending !== null || !replyDrafts[run.id]?.trim() || replyReview !== null}
+            </div> : <Button variant="secondary" disabled={pending !== null || !replyDrafts[run.id]?.trim() || new TextEncoder().encode(replyDrafts[run.id] ?? '').length > 4000 || replyReview !== null}
               onClick={() => setReplyReview({ runId: run.id, text: replyDrafts[run.id]!, approval: run.manualReplyApproval!, requestId: crypto.randomUUID() })}>{t('projectCoordination.reviewReply')}</Button>}
           </div>}
           {run.hubProjectId === projectId && run.canComplete && <div className="mt-3 space-y-2">
