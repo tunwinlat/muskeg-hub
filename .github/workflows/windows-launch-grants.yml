@@ -1,0 +1,42 @@
+name: Windows synthetic launch grant QA
+on:
+  push:
+    branches: [test/windows-launch-grants]
+permissions:
+  contents: read
+jobs:
+  launch-grants:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Test synthetic grants and new-process receipt recovery
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $reports = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'launch-grant-qa')
+          $candidate = 'e9e6ca39a5aecddb384fb9902d96b3789f886ec9'
+          $changed = git diff --name-only $candidate HEAD -- scripts/release/verify/windows-launch-grants.ts scripts/release/verify/windows-launch-grants.test.ts
+          if ($LASTEXITCODE -ne 0 -or $changed) { throw 'Candidate content mismatch.' }
+          @{
+            candidate = $candidate
+            harness = (git rev-parse HEAD)
+            node = (node --version)
+            os = [Environment]::OSVersion.VersionString
+          } | ConvertTo-Json | Set-Content (Join-Path $reports.FullName 'build.json')
+          node --test --test-reporter=tap scripts/release/verify/windows-launch-grants.test.ts |
+            Tee-Object -FilePath (Join-Path $reports.FullName 'test.tap')
+          if ($LASTEXITCODE -ne 0) { throw 'Launch grant tests failed.' }
+      - name: Retain synthetic test results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-launch-grants
+          path: ${{ runner.temp }}/launch-grant-qa/
+          retention-days: 7
