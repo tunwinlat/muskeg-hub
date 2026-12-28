@@ -355,10 +355,14 @@ export type SdkMcpServerConfig =
 /** Identity is optional for callers using the legacy text-only redirect path. */
 export interface RedirectMetadata {
   messageId?: string;
+  /** Try the live turn without an interrupt or an ambiguous replay. */
+  explicitSteer?: true;
 }
 
-export interface PendingSteer extends RedirectMetadata {
+export interface PendingSteer {
+  messageId?: string;
   message: string;
+  deliveryUncertain?: true;
 }
 
 export interface AgentBackend {
@@ -459,6 +463,9 @@ export interface AgentBackend {
    * abort fallback. Optional: backends without it are treated as "no".
    */
   canSteerNow?(): boolean;
+
+  /** The backend can honor explicitSteer and report uncertain delivery separately. */
+  supportsExplicitSteer?: true;
 
   /** Transfer undelivered text steers to the host before handoff/teardown. */
   takePendingSteers?(): PendingSteer[];
