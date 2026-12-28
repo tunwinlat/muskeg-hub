@@ -203,6 +203,60 @@ simulated consent cancellation, same-size corruption, stale selection,
 interruption before and after commit, rollback and revoked-prior refusal.
 [Windows synthetic Settings installer QA](https://github.com/tunwinlat/muskeg-hub/actions/runs/52215842523)
 
+#### Durable installer and recovery prototype
+
+The proposed Windows boundary is a fixed, signed, installer-owned helper
+invoked once per operation. The desktop stays per-user. The host verifies
+the installed helper's path, signer and pinned image identity, then sends
+only an opaque operation ID over a private local channel. The helper binds
+that ID to the authenticated local Windows user, active workspace, session
+and attachment, action, expiry, immutable catalog release and expected
+activation nonce. It obtains consent for that operation and closes the
+channel and privilege scope at the end. A remote caller or a caller
+supplying its own path, executable, download URL or trust policy has no
+authority to invoke it. [Windows UAC](https://learn.microsoft.com/windows/security/application-security/application-control/user-account-control/architecture)
+
+The non-elevated Node fixture names the fixed helper identity and models
+publisher and consent verification with injected checks. It uses a
+dedicated SQLite profile with a full-synchronous rollback journal. Staged
+fixture bytes are stored in the database, and one transaction publishes the
+activation nonce, exact immediate predecessor, and health state. Readers
+treat a committed activation awaiting health as unavailable. A process
+crash before commit leaves the previous activation. A crash after commit
+keeps the new nonce and requires a second authorization before rollback.
+This verifies helper-process interruption. Power-loss guarantees and
+protected filesystem publication need separate installed QA.
+[SQLite atomic commit](https://sqlite.org/atomiccommit.html)
+
+Rollback during health is limited to that helper's consent, exact activation
+nonce and immediate predecessor. It rechecks the predecessor's digest,
+publisher-verifier result and current catalog admission before selection.
+A later rollback needs a fresh locally authorized operation and new
+consent. The fixture cleans only the uncommitted stage row belonging to an
+exact helper whose exit the supervisor observed. It preserves committed
+and predecessor rows, unrelated stages, and ambiguous evidence. The
+production filesystem cleanup design still needs an identity-bound handle
+check and a protected stage root before any file removal.
+
+The durable receipt fixture enforces independent unresolved and completed
+budgets. Only completed metadata rotates by age, serialized payload bytes
+or count, in an SQLite transaction. Unresolved and quarantined records
+retain their own quota and cannot be evicted by completed work. Approval
+of the production age, byte and count limits, database ownership and
+physical disk accounting remains a product decision. Receipt retention
+never creates launch authority.
+
+The remaining Windows 11 acceptance requires the installed signed helper,
+real UAC consent and cancellation, protected publication and rollback, and
+authorized broker launch and drain on supported builds. The prototype
+workflow exercises disposable synthetic profiles and fixture-only process
+interruption on Windows Server 2025. The PR workflow runs both the earlier
+simulation and the durable suites. Candidate `63dcaed07` passed all 23 tests.
+The runner killed independent helpers during an open activation transaction
+and after publication. It verified cleanup, fresh-consent rollback, stale
+nonce refusal and completed receipt rotation across process boundaries.
+[Windows durable Settings QA](https://github.com/tunwinlat/muskeg-hub/actions/runs/52217605914)
+
 A native launcher must create the provider in an AppContainer with only the required
 filesystem and network access, and place it in an unnamed Job Object at creation.
 The job must kill on close, prevent breakaway and restrict inherited handles. The
