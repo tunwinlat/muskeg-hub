@@ -148,6 +148,9 @@ App-owned read-only Git probes disable optional locks; mutating Git operations r
   unchanged user messages take their queue state from the returned snapshot. A queued row
   removed during the request must not return from an older queued snapshot, including in
   direct visible refresh; retain an already processed snapshot row.
+- A restored chat can start before its session owner is known. Retry an incomplete load when
+  the owner arrives or the transport reconnects. Keep the panel bound to the selected workspace
+  and established owner so metadata removal and workspace changes do not refetch the old chat.
 
 ## Session publication
 
