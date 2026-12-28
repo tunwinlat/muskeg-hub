@@ -94,7 +94,7 @@ foreach ($folder in $foldersToClean) {
 }
 
 # Fail native QA builds before the Electron and NSIS build stages.
-$builderArgs = @("--win", "--x64", "--publish", "never")
+$builderArgs = @("--win", "--x64")
 if ($IncludeSyntheticBroker) {
     $BrokerExe = "$ElectronDir\vendor\native-agent\muskeg-native-broker.exe"
     $compile = @{
@@ -405,7 +405,7 @@ while (-not $builderSuccess -and $builderRetry -lt $maxBuilderRetries) {
 
     # --publish never: builds never touch GitHub. The release workflow creates the release and
     # uploads the files printed at the end of this script (docs/releasing.md).
-    npx electron-builder @builderArgs 2>&1 | Tee-Object -Variable builderOutput
+    npx electron-builder @builderArgs --publish never 2>&1 | Tee-Object -Variable builderOutput
 
     if ($LASTEXITCODE -eq 0) {
         $builderSuccess = $true
