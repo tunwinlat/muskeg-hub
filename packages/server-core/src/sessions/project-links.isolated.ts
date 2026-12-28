@@ -21,7 +21,7 @@ setSessionPlatform(platform as Parameters<typeof setSessionPlatform>[0])
 
 it('scopes link RPCs, checks busy endpoints and cleans up deletion', async () => {
   const workspace = addWorkspace({ name: 'test', rootPath: join(root, 'workspace') })
-  const manager = new SessionManager()
+  let manager = new SessionManager()
   manager.waitForSessionsLoaded = async () => {}
   const handlers = new Map<string, HandlerFn>()
   const server = { handle(channel: string, fn: HandlerFn) { handlers.set(channel, fn) }, push() {} } as unknown as RpcServer
@@ -49,7 +49,7 @@ it('scopes link RPCs, checks busy endpoints and cleans up deletion', async () =>
   await call(p.SET_MODE, workspace.id, c.slug, 'orchestration')
   await expect(call(p.GET_LINKS, 'other', a.id)).rejects.toThrow('Workspace unavailable')
   await expect(call(p.SET_LINK, workspace.id, a.id, a.id, true)).rejects.toThrow('PROJECT_LINK_INVALID')
-  const runtime = manager as unknown as { sessions: Map<string, any>; projectWakeBudget: Map<string, number>; takeProjectLinkMessages(session: any): string | null; refuseCrossProjectOrchestratorMessage(sender: any, target: any): void }
+  let runtime = manager as unknown as { sessions: Map<string, any>; projectWakeBudget: Map<string, number>; takeProjectLinkMessages(session: any): string | null; refuseCrossProjectOrchestratorMessage(sender: any, target: any): void }
   const managed = runtime.sessions.get(aa.orchestratorSessionId)!
   managed.isProcessing = true
   await expect(call(p.SET_LINK, workspace.id, a.id, b.id, true)).rejects.toThrow('PROJECT_LINK_BUSY')
@@ -88,6 +88,48 @@ it('scopes link RPCs, checks busy endpoints and cleans up deletion', async () =>
     expect(view.runs[0].activity.map((item: any) => [item.projectId, item.detail])).toEqual([[peer.id, 'provider_unavailable']])
     expect(view.runs[0].results).toEqual([])
   }
+  const betaView = await call(p.COORDINATION_GET, workspace.id, b.id)
+  const gammaView = await call(p.COORDINATION_GET, workspace.id, c.id)
+  const betaApproval = betaView.runs[0].manualReplyApproval
+  const gammaApproval = gammaView.runs[0].manualReplyApproval
+  expect(typeof betaApproval).toBe('string')
+  expect(typeof gammaApproval).toBe('string')
+  expect((await call(p.COORDINATION_GET, workspace.id, a.id)).runs[0].canComplete).toBe(false)
+  const betaReply = { requestId: 'manual-beta', approval: betaApproval, text: 'Beta exact reply' }
+  await expect(call(p.COORDINATION_SUBMITREPLY, workspace.id, b.id, unavailable.id, { ...betaReply, text: ' ' })).rejects.toThrow()
+  await expect(call(p.COORDINATION_SUBMITREPLY, workspace.id, b.id, unavailable.id, { ...betaReply, text: 'x'.repeat(100_000) })).rejects.toThrow()
+  await expect(call(p.COORDINATION_SUBMITREPLY, 'other', b.id, unavailable.id, betaReply)).rejects.toThrow('Workspace unavailable')
+  await expect(call(p.COORDINATION_SUBMITREPLY, workspace.id, c.id, unavailable.id, betaReply)).rejects.toThrow()
+  await expect(call(p.COORDINATION_COMPLETE, workspace.id, b.id, unavailable.id)).rejects.toThrow()
+  await expect(call(p.COORDINATION_COMPLETE, workspace.id, a.id, unavailable.id)).rejects.toThrow()
+  await Promise.all([
+    call(p.COORDINATION_SUBMITREPLY, workspace.id, b.id, unavailable.id, betaReply),
+    call(p.COORDINATION_SUBMITREPLY, workspace.id, b.id, unavailable.id, betaReply),
+  ])
+  await expect(call(p.COORDINATION_SUBMITREPLY, workspace.id, b.id, unavailable.id, { ...betaReply, text: 'conflicting reply' })).rejects.toThrow()
+  const hubAfterBeta = await call(p.COORDINATION_GET, workspace.id, a.id)
+  expect(hubAfterBeta.runs[0].results).toMatchObject([{ projectId: b.id, kind: 'manual', text: 'Beta exact reply' }])
+  expect(typeof hubAfterBeta.runs[0].results[0].submittedAt).toBe('number')
+  expect(hubAfterBeta.runs[0].activity.filter((item: any) => item.kind === 'manual_reply')).toHaveLength(1)
+  expect(JSON.stringify(await call(p.COORDINATION_GET, workspace.id, c.id))).not.toContain('Beta exact reply')
+  const internals = manager as unknown as { coordinationWorkspaces: Map<string, { timer?: ReturnType<typeof setTimeout>; runs: { dispose(): void } }> }
+  const active = internals.coordinationWorkspaces.get(workspace.id)!
+  clearTimeout(active.timer)
+  active.runs.dispose()
+  internals.coordinationWorkspaces.delete(workspace.id)
+  const restarted = new SessionManager()
+  restarted.waitForSessionsLoaded = async () => {}
+  const restartedSessions = (restarted as unknown as { sessions: Map<string, any> }).sessions
+  for (const [id, session] of runtime.sessions) restartedSessions.set(id, session)
+  registerProjectsHandlers(server, { sessionManager: restarted, platform } as unknown as HandlerDeps)
+  manager = restarted
+  runtime = restarted as unknown as typeof runtime
+  expect((await call(p.COORDINATION_GET, workspace.id, a.id)).runs[0].results).toMatchObject([{ projectId: b.id, text: 'Beta exact reply' }])
+  await call(p.COORDINATION_SUBMITREPLY, workspace.id, b.id, unavailable.id, betaReply)
+  await call(p.COORDINATION_SUBMITREPLY, workspace.id, c.id, unavailable.id, { requestId: 'manual-gamma', approval: gammaApproval, text: 'Gamma exact reply' })
+  const completeReady = await call(p.COORDINATION_GET, workspace.id, a.id)
+  expect(completeReady.runs[0].canComplete).toBe(true)
+  expect(completeReady.runs[0].attempts).toBe(0)
   const betaTask = { id: 'beta-task', runId: unavailable.id, ownerProjectId: b.id, title: 'Beta task', dependsOnTaskIds: [], status: 'open' }
   const gammaTask = { id: 'gamma-task', runId: unavailable.id, ownerProjectId: c.id, title: 'Gamma task', dependsOnTaskIds: ['beta-task'], status: 'open' }
   await call(p.COORDINATION_SETTASK, workspace.id, a.id, betaTask)
@@ -103,9 +145,20 @@ it('scopes link RPCs, checks busy endpoints and cleans up deletion', async () =>
   await call(p.COORDINATION_APPROVECONTRACT, workspace.id, a.id, 'contract', '1', 'Exact Beta contract', [{ projectId: b.id, approval: grant }])
   expect((await call(p.COORDINATION_GET, workspace.id, b.id)).contracts).toMatchObject([{ id: 'contract', version: '1', text: 'Exact Beta contract' }])
   expect((await call(p.COORDINATION_GET, workspace.id, c.id)).contracts).toEqual([])
-  await expect(call(p.COORDINATION_STOP, workspace.id, b.id, unavailable.id)).rejects.toThrow('COORDINATION_UNAVAILABLE')
-  await call(p.COORDINATION_STOP, workspace.id, a.id, unavailable.id)
-  expect((await call(p.COORDINATION_GET, workspace.id, a.id)).runs[0].status).toBe('stopped')
+  await call(p.COORDINATION_COMPLETE, workspace.id, a.id, unavailable.id)
+  await call(p.COORDINATION_COMPLETE, workspace.id, a.id, unavailable.id)
+  expect((await call(p.COORDINATION_GET, workspace.id, a.id)).runs[0].status).toBe('completed')
+  const stopped = await call(p.COORDINATION_START, workspace.id, {
+    requestId: 'stop-manual', hubProjectId: a.id, briefs: briefs.map(brief => ({
+      ...brief, approval: approved.runApprovals.find((peer: any) => peer.projectId === brief.projectId).approval,
+    })),
+  })
+  const stoppedApproval = (await call(p.COORDINATION_GET, workspace.id, b.id)).runs.find((run: any) => run.id === stopped.id).manualReplyApproval
+  await expect(call(p.COORDINATION_STOP, workspace.id, b.id, stopped.id)).rejects.toThrow('COORDINATION_UNAVAILABLE')
+  await call(p.COORDINATION_STOP, workspace.id, a.id, stopped.id)
+  await expect(call(p.COORDINATION_SUBMITREPLY, workspace.id, b.id, stopped.id, { requestId: 'late', approval: stoppedApproval, text: 'late' })).rejects.toThrow()
+  await expect(call(p.COORDINATION_COMPLETE, workspace.id, a.id, stopped.id)).rejects.toThrow()
+  expect((await call(p.COORDINATION_GET, workspace.id, a.id)).runs.find((run: any) => run.id === stopped.id).status).toBe('stopped')
   expect((await call(p.GET_LINKS, workspace.id, b.id)).projects).toContainEqual({ projectId: c.id, name: 'Gamma', linked: false, canManage: true })
   await call(p.SET_LINK, workspace.id, b.id, c.id, true)
   expect((await call(p.GET_LINKS, workspace.id, b.id)).projects).toContainEqual({ projectId: c.id, name: 'Gamma', linked: true, canManage: true })
@@ -129,7 +182,9 @@ it('scopes link RPCs, checks busy endpoints and cleans up deletion', async () =>
   expect((await manager.sendProjectMessage(managed, b.id, 'revoked')).delivery).toBe('recorded')
   managed.isProcessing = false
   await call(p.SET_LINK, workspace.id, a.id, b.id, false)
+  await expect(call(p.COORDINATION_SUBMITREPLY, workspace.id, b.id, unavailable.id, betaReply)).rejects.toThrow()
   await call(p.SET_LINK, workspace.id, a.id, b.id, true)
+  await expect(call(p.COORDINATION_SUBMITREPLY, workspace.id, b.id, unavailable.id, betaReply)).rejects.toThrow()
   expect(runtime.takeProjectLinkMessages(target)).toBeNull()
   expect((await call(p.GET_LINKS, workspace.id, a.id)).projects).toContainEqual({ projectId: c.id, name: 'Gamma', linked: true, canManage: true })
   managed.isProcessing = true
