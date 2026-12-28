@@ -132,14 +132,13 @@ export class CoordinationRunStore {
     const state = readState(this.path)
     const prior = this.policy(state, policy.fromProjectId, policy.toProjectId, edge.id)
     if (prior?.automation === policy.automation && prior.contract === policy.contract) return
-    state.policies = state.policies.filter(item => {
-      if (item.fromProjectId === policy.fromProjectId && item.toProjectId === policy.toProjectId) return false
-      return this.host.edge(item.fromProjectId, item.toProjectId)?.id === item.edgeId
-    })
-    state.policies.push({
-      fromProjectId: policy.fromProjectId, toProjectId: policy.toProjectId,
-      automation: policy.automation, contract: policy.contract, edgeId: edge.id, revision: randomUUID(),
-    })
+    state.policies = state.policies.filter(item => item.fromProjectId !== policy.fromProjectId || item.toProjectId !== policy.toProjectId)
+    if (policy.automation || policy.contract) {
+      state.policies.push({
+        fromProjectId: policy.fromProjectId, toProjectId: policy.toProjectId,
+        automation: policy.automation, contract: policy.contract, edgeId: edge.id, revision: randomUUID(),
+      })
+    }
     this.write(state)
   }
 
@@ -217,12 +216,20 @@ export class CoordinationRunStore {
     })
   }
 
+  taskAudiences(runIds: Set<string>): Map<string, string[]> {
+    if (!runIds.size) return new Map()
+    const audiences = new Map<string, string[]>()
+    for (const run of readState(this.path).runs) {
+      if (!runIds.has(run.id) || !this.host.projectAvailable(run.hubProjectId)) continue
+      audiences.set(run.id, [run.hubProjectId, ...run.peers.filter(peer =>
+        this.host.edge(run.hubProjectId, peer.brief.projectId)?.id === peer.edgeId,
+      ).map(peer => peer.brief.projectId)])
+    }
+    return audiences
+  }
+
   taskAudience(runId: string): string[] | null {
-    const run = readState(this.path).runs.find(item => item.id === runId)
-    if (!run || !this.host.projectAvailable(run.hubProjectId)) return null
-    return [run.hubProjectId, ...run.peers.filter(peer =>
-      this.host.edge(run.hubProjectId, peer.brief.projectId)?.id === peer.edgeId,
-    ).map(peer => peer.brief.projectId)]
+    return this.taskAudiences(new Set([runId])).get(runId) ?? null
   }
 
   private view(run: StoredRun, projectId: string): CoordinationRun {

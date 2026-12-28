@@ -75,8 +75,10 @@ export class CoordinationRecords {
 
   tasks(projectId: string): CoordinationTask[] {
     this.requireProject(projectId)
-    const visible = this.read().tasks.filter(task => {
-      const audience = this.runs.taskAudience(task.runId)
+    const { tasks } = this.read()
+    const audiences = this.runs.taskAudiences(new Set(tasks.map(task => task.runId)))
+    const visible = tasks.filter(task => {
+      const audience = audiences.get(task.runId)
       return audience?.includes(task.ownerProjectId) && (audience[0] === projectId || task.ownerProjectId === projectId)
     })
     const ids = new Set(visible.map(task => task.id))
@@ -119,17 +121,24 @@ export class CoordinationRecords {
     if (status === 'open' && otherTasks.some(item => item.runId === runId && item.status === 'done' && item.dependsOnTaskIds.includes(id))) {
       throw new Error(COORDINATION_CONFLICT)
     }
-    state.tasks = [...otherTasks.filter(item => this.runs.taskAudience(item.runId)), next]
+    const audiences = this.runs.taskAudiences(new Set(otherTasks.map(item => item.runId)))
+    state.tasks = [...otherTasks.filter(item => audiences.has(item.runId)), next]
     this.write(state)
   }
 
   contracts(projectId: string): CoordinationContract[] {
     this.requireProject(projectId)
+    const checkedGrants = new Map<string, string | null>()
+    const activeGrant = (from: string, to: string) => {
+      const pair = JSON.stringify([from, to])
+      if (!checkedGrants.has(pair)) checkedGrants.set(pair, this.runs.contractGrant(from, to))
+      return checkedGrants.get(pair)
+    }
     return this.read().contracts.flatMap(({ grants, ...draft }) => {
       const author = draft.fromProjectId === projectId
       const approvedRecipientIds = grants
         .filter(grant => (author || grant.projectId === projectId) &&
-          this.runs.contractGrant(draft.fromProjectId, grant.projectId) === grant.revision)
+          activeGrant(draft.fromProjectId, grant.projectId) === grant.revision)
         .map(grant => grant.projectId)
       return author || approvedRecipientIds.length ? [{ ...draft, approvedRecipientIds }] : []
     })
