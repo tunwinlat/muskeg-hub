@@ -270,7 +270,7 @@ export class CoordinationRunStore {
   }
 
   /** Synchronous claims are durable before invoking the optional reply path. */
-  tick(): void {
+  tick(): boolean {
     const state = readState(this.path)
     const before = JSON.stringify(state)
     const claims: Array<{ run: StoredRun; peer: StoredPeer; controller: AbortController }> = []
@@ -303,6 +303,11 @@ export class CoordinationRunStore {
       this.inFlight.set(this.claimKey(run, peer), controller)
       void this.deliver(run, peer, controller).catch(() => { /* A durable claim remains for review on restart. */ })
     }
+    return state.runs.some(run => run.status === 'running')
+  }
+
+  dispose(): void {
+    for (const controller of this.inFlight.values()) controller.abort()
   }
 
   private async deliver(claim: StoredRun, claimedPeer: StoredPeer, controller: AbortController): Promise<void> {
