@@ -125,12 +125,13 @@ The reservation survives normal termination and abrupt death. Exact unsigned
 fixture run 52052254274 exercised crash inspection with the earlier
 fixture-only receipt bridge.
 
-Admission now flushes and publishes a versioned receipt outside both
-provider-writable roots before handing the prepared scope to the launcher.
+Admission now flushes a versioned receipt outside both provider-writable
+roots, then writes and flushes a commit file holding the receipt's file ID.
+Both files must be present and match before restart inspection.
 It binds the authorized workspace and launch ID to the Windows user and
 pinned reservation and lease identities. A failed write or publish blocks
-launch and leaves the occupied reservation preserved. A pending file, if
-present, carries no authority. After restart, the trusted host supplies the
+launch and leaves the occupied reservation preserved. An uncommitted
+receipt carries no authority. After restart, the trusted host supplies the
 previously authorized workspace and launch ID. Inspection reads the
 committed receipt under the admitted user's LocalAppData and verifies the
 record and filesystem identities before checking the lease. A busy lease is
