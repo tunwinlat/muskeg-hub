@@ -24,8 +24,8 @@ This receipt qualifies socket cleanup for the clean-environment, oversized-strea
 
 ## Manual three-project workflow
 
-1. In the same workspace, use **Projects** → **Settings** to link the initiating project to each peer while both orchestrators for each link are idle.
-2. In **Project coordination** → **Link privacy**, allow bounded exchanges in each required direction. Enable approved API contracts in each direction where an exact version may be shared.
+1. In the same workspace, open the initiating orchestration project and use **Settings** to link it to each peer while both orchestrators for each link are idle.
+2. In **Project coordination** → **Link privacy**, allow bounded exchanges in both directions for each peer. Enable approved API contracts in any direction where an exact version may be shared.
 3. In **Start a coordination run**, select the named peers, enter each approved brief and choose the limits. Select **Review run**, then **Approve and start**.
 4. Open **Cross-project activity** and **Exchange details**. With generated replies disabled, the run enters **Needs review**. Each peer can see its own approved brief and assigned work. The initiating project can see the whole run and use **Stop**.
 5. Assign integration tasks and dependencies in **Exchange details**. The owning project marks its task complete after reviewing the brief and carrying out the work. In **API contracts**, save an exact version, review sharing, and approve the named direct recipients.
