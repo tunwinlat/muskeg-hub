@@ -55,6 +55,29 @@ rechecked abnormal broker restart, durable receipt refusal cases and normal
 single-process cancellation. The observations cover the exact unsigned
 fixture and runner configuration. [Loader and restart QA](https://github.com/tunwinlat/muskeg-hub/actions/runs/52213175195)
 
+The protected-runtime candidate requires a dedicated single-image directory
+directly below the x64 Program Files known folder. It checks the pinned
+ancestor, directory and executable ownership and write rights before
+creating a process. The runtime directory and executable require protected
+DACLs. Any additional directory entry refuses launch. This gives the initial
+no-plugin workload a protected application DLL directory.
+Windows Server 2025 QA at `a508ad81d` accepted the protected fixture and
+refused a copy outside Program Files, a runtime directory writable by the
+standard user, and a protected runtime directory containing an extra file.
+It also repeated loader checks, abrupt broker restart and normal cancel.
+[Protected runtime QA](https://github.com/tunwinlat/muskeg-hub/actions/runs/52213898038)
+
+The product owner still needs an installer-owned staging and rollback policy
+for versioned roots. Provider-controlled imports from workspace, profile or
+OS configuration need a separate boundary. The initial workload should use
+empty staged data and require a vendor-supported way to disable plug-ins,
+hooks, subprocess tools, and autoupdate. If the vendor cannot do that,
+qualify a separate execution contract before admitting its workload.
+Signed-out probes also need isolated credential stores and verified denial
+of network and privileged IPC access on the test image. A zero-capability
+token and a protected executable directory alone do not qualify those
+observations. [AppContainer isolation](https://learn.microsoft.com/windows/win32/secauthz/appcontainer-isolation)
+
 - **Antigravity 1.6.4.** Google documents default single-process ACP and a
   separate process-per-session option. For the pinned Windows binary,
   qualify startup, ACP initialization, and the absolute scoped
@@ -75,6 +98,45 @@ fixture and runner configuration. [Loader and restart QA](https://github.com/tun
   [Muse MSP wire guide](https://meta-models.github.io/muse-code-sdk/1.4/guides/msp-wire/),
   [device login](https://meta-models.github.io/muse-code-sdk/next/generated/msp/methods/account-loginstart/)
   and [Muse changelog](https://dev.meta.ai/docs/muse-code/changelog)
+
+### Proposed product launch authorization
+
+The host service issues a fresh, single-use launch ID after resolving the
+authenticated connection to its active workspace attachment and verifying
+the session and operation. A turn grant binds the actual chat session ID.
+Settings operations bind the host-created operation ID and the initiating
+attachment instead. Bind the Windows user SID, workspace ID, attachment
+generation, session or Settings operation, allowed action, provider and
+catalog revision. Paths, command lines and provider keys come from trusted
+host state. The provider receives only its scoped workspace, profile and
+protocol handles.
+
+Persist a bounded operation record outside the provider's authority before
+the broker prepares the scope. Use a host-to-broker private channel and
+validate the record and current workspace generation before scope admission.
+Use a short, configurable redemption deadline and a separate operation
+deadline. Serialize redemption and revocation per ID. The broker holds the
+process suspended, checks the grant again immediately before resume, and
+consumes the ID once. Duplicate or expired requests fail closed. Cancel,
+disconnect, attachment rotation, session or workspace closure, and policy
+revocation invalidate the grant. If execution already began, use the held
+job and leader handles to terminate it and report the drain outcome.
+
+Restart invalidates all outstanding launch grants. Keep the operation key
+only for authorized, read-only lookup of the native receipt. A matching busy
+lease can be observed as active. A matching exclusive lease can be observed
+as quarantined. Missing or stale evidence remains unknown. These statuses
+carry no permission to adopt, relaunch or delete anything. Enforce
+concurrency, allocation rate and retained-storage limits before starting
+new work. The product owner must choose the operation deadlines, quotas,
+and retention policy before routing.
+
+Acceptance needs product tests for foreign workspace and session requests,
+expiry and wrong-action refusal, duplicate redemption, revocation racing
+resume, cancellation of an authorized running operation, host restart and
+unavailable storage. The native fixture suite covers protected roots and
+receipt inspection under Windows. The product authorization lifecycle is
+still a design proposal.
 
 A native launcher must create the provider in an AppContainer with only the required
 filesystem and network access, and place it in an unnamed Job Object at creation.
