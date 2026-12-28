@@ -32,14 +32,14 @@ try {
     $altered[64] = $altered[64] -bxor 1
     [IO.File]::WriteAllBytes((Join-Path $stage.FullName 'proof-fixture-altered.exe'), $altered)
 
-    $candidate = 'a8cd92227c88559d05ec0ca1da4beb93da40a282'
+    $candidate = '8df2279bc41ed20d88548d96adc8a27767c84e2f'
     $expectedHashes = @{
         'image-admission.cpp' = 'EC573E608B33305355C8A1A784228364D21355D473519BC14A641C19466E5877'
         'image-admission.h' = 'CF435E23160E65AFD7153D847404440D6E3C9C0F045EBEF76DDEB1CAE901CD6A'
         'launcher-core.cpp' = 'CB46DFB4837068125EFED554B288ECB9653202C0181DF29380C82CB30F03B446'
         'launcher-core.h' = '4F221019F59E9054B00D7EEABB860B74C3E217E8AD9307E4F6A910F67099AA2F'
-        'scope-admission.cpp' = '8C26E744B799C7F3AD2480E380A2CC0B09287D64CB87D98A8A783545DB8639F4'
-        'scope-admission.h' = 'F155009EB83A685EA86BF169BB5648316419BD5AF1C0C8BE68968DC651EF62F9'
+        'scope-admission.cpp' = '1F86FC8AE6F59BB98CC28E0FB870C2058748D928F62BCCCA649FA0E52AF48572'
+        'scope-admission.h' = '64AB467547B0A02D81B3EBB30380877837A1B8B9C56B0EB9CCEA9DD93DE45B3D'
         'scope-token-policy.cpp' = '0BFCC7914DC8270A789D749DD7223F94D846418466E2EE9C334F30602FDEB127'
         'scope-token-policy.h' = '10F0848F5E6DE6183A2B038398CDE3C233322DB032DBB3E7D9B2B04A2A06932F'
         'vendor-descriptors.h' = '433F0332D0720B88FCC4B5FE9BBF2AC255F93A786F311623A028D369799D0D5E'
@@ -78,7 +78,7 @@ inline constexpr VendorDescriptor kMuse{
     $pattern = '(?s)inline constexpr VendorDescriptor kAntigravity\{.*?\};\s*inline constexpr VendorDescriptor kMuse\{.*?\};'
     if ([regex]::Matches($descriptor, $pattern).Count -ne 1) { throw 'Unexpected production descriptor layout.' }
     [regex]::Replace($descriptor, $pattern, $fixtures) | Set-Content -LiteralPath $descriptorFile
-    Invoke-Compile ('/I"{0}" /D_WIN32_WINNT=0x0A00 /DMUSKEG_SCOPE_RECEIPT_TEST_ACCESS "image-admission.cpp" "launcher-core.cpp" "scope-admission.cpp" "scope-token-policy.cpp" "{1}/windows-launcher-proof-driver.cpp" /Fe:"{2}" /link advapi32.lib secur32.lib userenv.lib shell32.lib ole32.lib uuid.lib' -f $obj.FullName, $PSScriptRoot, $driver)
+    Invoke-Compile ('/I"{0}" /D_WIN32_WINNT=0x0A00 "image-admission.cpp" "launcher-core.cpp" "scope-admission.cpp" "scope-token-policy.cpp" "{1}/windows-launcher-proof-driver.cpp" /Fe:"{2}" /link advapi32.lib secur32.lib userenv.lib shell32.lib ole32.lib uuid.lib' -f $obj.FullName, $PSScriptRoot, $driver)
 
     $password = ConvertTo-SecureString ("Qa9!" + [guid]::NewGuid().ToString('N')) -AsPlainText -Force
     $user = New-LocalUser -Name ('LaunchQA' + [guid]::NewGuid().ToString('N').Substring(0, 10)) -Password $password
@@ -107,7 +107,7 @@ inline constexpr VendorDescriptor kMuse{
         driverSha256 = (Get-FileHash -LiteralPath $driver).Hash
         fixtureSha256 = $digest
         fixtureImageSourceSha256 = (Get-FileHash -LiteralPath $imageCopy).Hash
-        receiptTransport = 'MUSKEG_SCOPE_RECEIPT_TEST_ACCESS for all fixture TUs'
+        receiptTransport = 'broker-owned on-disk receipt'
         publisherCheck = 'omitted in disposable fixture-only source copy'
         testDescriptorSha256 = (Get-FileHash -LiteralPath $descriptorFile).Hash
     } | ConvertTo-Json | Set-Content (Join-Path $receipts.FullName 'build.json')
@@ -127,9 +127,10 @@ inline constexpr VendorDescriptor kMuse{
         'writable copy refused mutation'
         'raw PE entry and PID-matched READY'
         'abrupt driver termination and independently held leader signaled'
-        'exact abandoned reservation quarantined'
-        'concurrent exact reservation active'
-        'invalid identity/path and stale reservation refused'
+        'restarted broker classified abandoned and active durable receipts'
+        'wrong workspace and abandoned launch ID reuse refused'
+        'missing, pending-only, truncated, foreign-scope and stale-lease receipts refused'
+        'LPAC fixture denied read, write and delete access to the broker receipt'
         'abandoned OS AppContainer folder and fixture-created data retained'
         'concurrent fixture still running with original data and unrelated file retained'
     )) {

@@ -76,6 +76,10 @@ function Read-ProofLine($Process, [string]$Pattern) {
 
 function Get-ProofSnapshot($Lane) {
     $result = [ordered]@{}
+    $result[$Lane.receiptPath] = [ProofHandles]::Identity($Lane.receiptPath) + ':' +
+        (Get-FileHash -LiteralPath $Lane.receiptPath).Hash
+    $lease = Join-Path (Split-Path -Parent $Lane.receiptPath) 'lease'
+    $result[$lease] = [ProofHandles]::Identity($lease)
     foreach ($path in @($Lane.container, $Lane.scopeProfile, $Lane.workspace)) {
         $result[$path] = [ProofHandles]::Identity($path)
     }
@@ -91,7 +95,7 @@ function Get-ProofSnapshot($Lane) {
     $result | ConvertTo-Json -Compress
 }
 
-function Start-Lane {
+function Start-Lane([string]$LaunchId) {
     $start = [Diagnostics.ProcessStartInfo]::new($exe)
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
@@ -100,6 +104,7 @@ function Start-Lane {
     $start.RedirectStandardError = $true
     $start.StandardOutputEncoding = [Text.Encoding]::UTF8
     $start.ArgumentList.Add('--crash')
+    $start.ArgumentList.Add($LaunchId)
     $process = [Diagnostics.Process]::Start($start)
     $leader = $null
     try {
@@ -116,18 +121,17 @@ function Start-Lane {
         $scopeProfile = Read-ProofLine $process '^.+$'
         $workspace = Read-ProofLine $process '^.+$'
         $otherProfile = Read-ProofLine $process '^.+$'
-        $receipt = @(
-            (Read-ProofLine $process '^[a-f0-9]{32}$')
-            (Read-ProofLine $process '^S-1-(?:[0-9]+-)*[0-9]+$')
-            (Read-ProofLine $process '^[a-f0-9]{48}$')
-            (Read-ProofLine $process '^[a-f0-9]{48}$')
-        )
-        $receiptPath = Join-Path $env:LAUNCHER_PROOF_WRITABLE_DIRECTORY ($receipt[0] + '.receipt')
-        [IO.File]::WriteAllLines($receiptPath, [string[]]$receipt, [Text.UTF8Encoding]::new($false))
+        $reservation = Split-Path -Parent $workspace
+        if ((Split-Path -Leaf $reservation) -cne "MuskegHubNativeScope-$LaunchId") {
+            throw 'Expected the host-assigned reservation.'
+        }
+        $receiptPath = Join-Path $reservation 'launch.receipt'
+        if (!(Test-Path -LiteralPath $receiptPath -PathType Leaf)) { throw 'Launcher did not commit its receipt.' }
         [pscustomobject]@{
             process = $process
             leader = $leader
             stderr = $stderr
+            launchId = $LaunchId
             receiptPath = $receiptPath
             container = $container
             scopeProfile = $scopeProfile
@@ -143,19 +147,57 @@ function Start-Lane {
     }
 }
 
+function Assert-Unknown([string]$LaunchId) {
+    $status = & $exe --inspect restart-fixture $LaunchId
+    if ($LASTEXITCODE -ne 0 -or $status -cne 'Unknown') {
+        throw "Expected Unknown for recovery refusal, got $status."
+    }
+}
+
+function Test-StaleAndMissing($Abandoned, $Active) {
+    Assert-Unknown ([guid]::NewGuid().ToString('N'))
+    Assert-Unknown '..\invalid'
+    $receipt = $Abandoned.receiptPath
+    $saved = $receipt + '.test-original'
+    $pending = Join-Path (Split-Path -Parent $receipt) 'launch.pending'
+    [IO.File]::Move($receipt, $saved)
+    try {
+        Assert-Unknown $Abandoned.launchId
+        [IO.File]::Copy($saved, $pending)
+        Assert-Unknown $Abandoned.launchId
+        [IO.File]::WriteAllBytes($receipt, [byte[]]@(1, 2, 3))
+        Assert-Unknown $Abandoned.launchId
+        [IO.File]::WriteAllBytes($receipt, [IO.File]::ReadAllBytes($Active.receiptPath))
+        Assert-Unknown $Abandoned.launchId
+    } finally {
+        [IO.File]::Move($saved, $receipt, $true)
+    }
+    $lease = Join-Path (Split-Path -Parent $receipt) 'lease'
+    $savedLease = $lease + '.test-original'
+    [IO.File]::Move($lease, $savedLease)
+    try {
+        [IO.File]::WriteAllBytes($lease, [byte[]]@())
+        Assert-Unknown $Abandoned.launchId
+    } finally {
+        [IO.File]::Move($savedLease, $lease, $true)
+    }
+    Write-Output 'PASS missing, pending-only, truncated, foreign-scope and stale-lease receipts refused'
+}
+
 & $exe --image-refusals
 if ($LASTEXITCODE -ne 0) { throw "Unsigned fixture image proof exited $LASTEXITCODE." }
 
 $lanes = [Collections.Generic.List[object]]::new()
 try {
-    $abandoned = Start-Lane
+    $abandoned = Start-Lane ([guid]::NewGuid().ToString('N'))
     $lanes.Add($abandoned)
-    $active = Start-Lane
+    $active = Start-Lane ([guid]::NewGuid().ToString('N'))
     $lanes.Add($active)
     foreach ($lane in $lanes) {
         Write-Output "RECEIPT persisted outside LPAC sha256=$((Get-FileHash -LiteralPath $lane.receiptPath).Hash)"
     }
     Write-Output 'PASS raw PE entry and PID-matched READY for both live detached single-process fixtures'
+    Write-Output 'PASS LPAC fixture denied read, write and delete access to the broker receipt'
     $abandonedBefore = Get-ProofSnapshot $abandoned
     $activeBefore = Get-ProofSnapshot $active
     $unrelated = Join-Path $abandoned.otherProfile 'protected.txt'
@@ -171,8 +213,11 @@ try {
         throw 'The independently held leader did not signal following abrupt driver termination.'
     }
     Write-Output 'PASS abrupt driver termination and independently held leader signaled'
-    & $exe --check-crash $abandoned.receiptPath $active.receiptPath
-    if ($LASTEXITCODE -ne 0) { throw "Restarted recovery checker exited $LASTEXITCODE." }
+    & $exe --check-restart $abandoned.launchId $active.launchId
+    if ($LASTEXITCODE -ne 0) { throw "Restarted broker exited $LASTEXITCODE." }
+    Test-StaleAndMissing $abandoned $active
+    & $exe --check-restart $abandoned.launchId $active.launchId
+    if ($LASTEXITCODE -ne 0) { throw "Restored records no longer classify correctly." }
     if ((Get-ProofSnapshot $abandoned) -cne $abandonedBefore) {
         throw 'Abandoned AppContainer folder or scoped fixture data changed identity or contents.'
     }

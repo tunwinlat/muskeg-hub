@@ -41,8 +41,9 @@ bool roundTrip(const std::wstring& path) {
   return ok;
 }
 
-bool denied(const std::wstring& path) {
-  HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+bool denied(const std::wstring& path, DWORD access = GENERIC_READ) {
+  HANDLE file = CreateFileW(path.c_str(), access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+      nullptr, OPEN_EXISTING, 0, nullptr);
   if (file == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_ACCESS_DENIED;
   CloseHandle(file);
   return false;
@@ -137,6 +138,8 @@ int wmain(int argc, wchar_t** argv) {
   const DWORD activeLimit = (job.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_ACTIVE_PROCESS)
       ? job.BasicLimitInformation.ActiveProcessLimit : 0;
   if (!denied(sibling) || !denied(otherProfile)) return fail(16);
+  const auto receipt = expectedProfile + L"\\..\\launch.receipt";
+  if (!denied(receipt) || !denied(receipt, GENERIC_WRITE) || !denied(receipt, DELETE)) return fail(17);
 
   PROCESS_MITIGATION_CHILD_PROCESS_POLICY childPolicy{};
   const bool childRestricted = GetProcessMitigationPolicy(GetCurrentProcess(), ProcessChildProcessPolicy,
