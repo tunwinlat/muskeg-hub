@@ -301,19 +301,23 @@ export function MappedTreeView(props: MappedTreeViewProps) {
   const scrollRef = React.useRef<HTMLDivElement>(null)
   const paneSize = useElementSize(scrollRef)
   const [zoom, setZoom] = React.useState<Zoom>(props.initialZoom ?? 1)
-  const fitScale = Math.max(ZOOM_MIN, Math.min(1, paneSize.width / layout.width, paneSize.height / layout.height))
+  const fitScale = Math.min(1, Math.max(0, paneSize.width - 16) / layout.width, Math.max(0, paneSize.height - 8) / layout.height)
   const scale = zoom === 'fit' ? (Number.isFinite(fitScale) ? fitScale : 1) : zoom
-  // Bring the root into view when the pane first shows the tree or the orientation flips (a wide
-  // vertical tree would otherwise open scrolled to its left corner, with the orchestrator off-screen)
-  const latest = React.useRef({ root: undefined as PositionedNode | undefined, scale })
-  latest.current = { root: positions.get(MAPPED_ORCHESTRATOR_ID), scale }
-  React.useEffect(() => {
+  // Follow the root as late assignments change the layout, until the user navigates.
+  const followingRoot = React.useRef(true)
+  const root = positions.get(MAPPED_ORCHESTRATOR_ID)
+  React.useLayoutEffect(() => {
     const el = scrollRef.current
-    const { root, scale: s } = latest.current
-    if (!el || !root) return
-    el.scrollLeft = Math.max(0, (root.x + root.width / 2) * s - el.clientWidth / 2)
-    el.scrollTop = Math.max(0, (root.y + root.height / 2) * s - el.clientHeight / 2)
-  }, [orientation])
+    if (!el) return
+    if (zoom === 'fit') {
+      el.scrollLeft = 0
+      el.scrollTop = 0
+    } else if (followingRoot.current && root) {
+      el.scrollLeft = Math.max(0, (root.x + root.width / 2) * scale - el.clientWidth / 2 + 8)
+      el.scrollTop = Math.max(0, (root.y + root.height / 2) * scale - el.clientHeight / 2)
+    }
+  }, [root, scale, paneSize.width, paneSize.height, zoom])
+  const stopFollowing = () => { followingRoot.current = false }
   const zoomBy = (delta: number) => setZoom(Math.round(Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, scale + delta)) * 100) / 100)
 
   // Session each tree item opens, by tree key (no parsing of the key: it may carry a `#lead-id` suffix)
@@ -416,8 +420,8 @@ export function MappedTreeView(props: MappedTreeViewProps) {
       </div>
 
       {/* The pane scrolls (both axes) when the tree is wider or taller than it; zoom scales the canvas inside */}
-      <div ref={scrollRef} className="min-h-0 flex-1 overflow-auto px-2 pb-2">
-        <div className="relative" style={{ width: layout.width * scale, height: layout.height * scale }}>
+      <div ref={scrollRef} className="min-h-0 flex-1 overflow-auto px-2 pb-2" onWheel={stopFollowing} onTouchStart={stopFollowing} onPointerDown={stopFollowing} onKeyDown={stopFollowing} onFocusCapture={stopFollowing}>
+        <div className="relative overflow-hidden" style={{ width: layout.width * scale, height: layout.height * scale }}>
           <div
             className="absolute left-0 top-0"
             style={{ width: layout.width, height: layout.height, transform: scale === 1 ? undefined : `scale(${scale})`, transformOrigin: '0 0' }}
