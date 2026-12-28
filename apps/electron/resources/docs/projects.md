@@ -70,6 +70,8 @@ An orchestrator can wake one idle peer during a user turn. Other messages, inclu
 
 Project settings also show **Project coordination**. Set the allowed direction for each link, then choose the direct recipients and review the exact brief for each before starting a run. The run records a deadline and an attempt limit. Each peer sees its own exchange. Use **Cross-project activity** to see replies, stop a run, or find a peer that needs manual work. The draft coordination runtime sends unsupported automatic replies to manual review.
 
+When a run needs review, open the peer project's **Exchange details** to review and send one plain-text reply to the hub before the deadline. The reply appears in coordination activity with its project and submission time. After every direct peer replies, review the results in the hub and confirm **Complete run**. You can also stop a run from the hub. Stopping preserves replies that were already accepted.
+
 Integration tasks have a project owner and can depend on other tasks in the run. For an API contract, save the exact text as a named version, then review and approve the direct recipients. Create a new version when the contract text changes.
 
 **Privacy.** A link does not synchronize files, chat history, memory or credentials. Messages become part of the receiving conversation and may be processed by its provider. Existing workspace visibility and filesystem permissions still apply. Keep private implementation details out of messages to public-facing projects. Use public interface descriptions and synthetic examples. Linking never authorizes publishing information or changing repository visibility.

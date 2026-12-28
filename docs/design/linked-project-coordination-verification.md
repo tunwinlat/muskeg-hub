@@ -29,8 +29,10 @@ This receipt qualifies socket cleanup for the clean-environment, oversized-strea
 3. In **Start a coordination run**, select the named peers, enter each approved brief and choose the limits. Select **Review run**, then **Approve and start**.
 4. Open **Cross-project activity** and **Exchange details**. With generated replies disabled, the run enters **Needs review**. Each peer can see its own approved brief and assigned work. The initiating project can see the whole run and use **Stop**.
 5. Assign integration tasks and dependencies in **Exchange details**. The owning project marks its task complete after reviewing the brief and carrying out the work. In **API contracts**, save an exact version, review sharing, and approve the named direct recipients.
+6. From each peer's **Exchange details**, write one plain-text reply before the run deadline. Review the exact text and hub recipient, then submit. The hub and replying peer can read that reply with its project attribution and submission time.
+7. After all named peers reply, the hub reviews the results and confirms **Complete run**. Task status is tracked separately.
 
-Operators carry out the handoff, implementation and any result exchange themselves. Tasks can advance independently of the generated-reply status. Manual reply submission and run completion remain unavailable.
+Operators carry out the handoff and implementation. The run stores each reply and its request identity together so retrying the same reviewed submission does not create another reply. Unlinking, relinking, changing the reviewed grants, or replacing the authorized orchestrator requires a fresh run. A stopped run preserves accepted replies and closes further submissions.
 
 ## Provider requirements
 

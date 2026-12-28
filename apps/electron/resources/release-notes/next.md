@@ -5,7 +5,7 @@ This file accumulates release notes for the next unreleased version. PRs that ad
 ## Features
 
 - **Linked projects** — Connect projects in the same workspace so their orchestrators can coordinate work across repositories. Link or unlink from either project while both orchestrators are idle. Switching providers keeps the links intact.
-- **Project coordination** — Review separate briefs for several direct peers in one run. Project settings show exchange activity, integration task ownership and dependencies, and approved API contract versions.
+- **Project coordination** — Review separate briefs for several direct peers in one run. Peers can review and submit manual replies, and the hub can complete the run after reviewing them. Project settings show exchange activity, integration task ownership and dependencies, and approved API contract versions.
 
 ## Improvements
 

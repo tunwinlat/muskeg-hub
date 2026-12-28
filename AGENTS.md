@@ -119,6 +119,8 @@ Keep legacy project link messaging independent of coordination runs. A run binds
 
 An isolated provider attempt also binds the peer's explicitly selected model and saved credential revision. The runtime instance is part of the binding until credentials have a durable revision, so queued provider work needs fresh approval after restart. Keep the production transport disabled until the actual runtime, endpoint, model, and retention behavior are qualified.
 
+Bind manual reply approval to the run, replying peer, hub and current directional grants. Persist the reply and its request ID in one update. Recheck the actor and direct link before accepting either a submission or a retry. Only the hub confirms manual completion after all required replies.
+
 The busy orchestrator composer queues sends by default when the server advertises explicit
 delivery. Send now uses Native Codex's current turn identity and can fall back to the durable queue.
 If Codex might have consumed the input, retain its card with a delivery warning and skip replay.
