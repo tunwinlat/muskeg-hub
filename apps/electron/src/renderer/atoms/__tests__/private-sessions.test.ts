@@ -476,7 +476,7 @@ describe('private sessions and the server-side lock (#14)', () => {
       if (newerGrant) store.set(acceptPrivateUnlockAtom, WS)
       let cleared = 0
       store.set(applyProjectMapMetadataAtom, { rows: [redacted('p1')], workspaceId: WS, projectId: 'project', before,
-        touched: new Set(), unlockedBefore, generationsBefore, clearCaches: () => { cleared++ } })
+        touched: new Set<string>(), unlockedBefore, generationsBefore, clearCaches: () => { cleared++ } })
       expect(store.get(sessionMetaMapAtom).get('p1')?.name).toBe(newerGrant ? 'secret' : undefined)
       expect(store.get(sessionMetaMapAtom).get('p1')?.preview).toBe(newerGrant ? 'secret' : undefined)
       expect(store.get(sessionAtomFamily('p1'))?.name).toBe(newerGrant ? 'secret' : undefined)
@@ -494,7 +494,7 @@ describe('private sessions and the server-side lock (#14)', () => {
     seed(store, [makeSession({ isPrivate: true, isProcessing: true, projectId: 'project', name: 'secret', messages: [msg('secret')] })], ['p1'])
     let cleared = 0
     store.set(applyProjectMapMetadataAtom, { rows: [redacted('p1')], workspaceId: WS, projectId: 'project',
-      before: store.get(sessionMetaMapAtom), touched: new Set(), unlockedBefore: store.get(privateUnlockedWorkspacesAtom),
+      before: store.get(sessionMetaMapAtom), touched: new Set<string>(), unlockedBefore: store.get(privateUnlockedWorkspacesAtom),
       generationsBefore: store.get(privateUnlockGenerationsAtom), clearCaches: () => { cleared++ } })
     expect(store.get(sessionAtomFamily('p1'))?.messages).toEqual([])
     expect(store.get(loadedSessionsAtom).has('p1')).toBe(false)
