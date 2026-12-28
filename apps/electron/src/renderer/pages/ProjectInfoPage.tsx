@@ -30,6 +30,7 @@ import { cn } from '@/lib/utils'
 import { PROJECT_COLOR_PALETTE } from '@/utils/project-colors'
 import { InlineColorPickerRow } from '@/components/ui/inline-color-picker-row'
 import { ProjectLinksSection } from './ProjectLinksSection'
+import { ProjectCoordinationSection } from './ProjectCoordinationSection'
 import type { LoadedProject, ProjectAsset } from '@craft-agent/shared/projects/types'
 
 interface ProjectInfoPageProps {
@@ -460,6 +461,9 @@ export default function ProjectInfoPage({ projectSlug }: ProjectInfoPageProps) {
 
           {tab === 'settings' && workspaceId && (
             <ProjectLinksSection workspaceId={workspaceId} projectId={project.config.id} api={window.electronAPI} />
+          )}
+          {tab === 'settings' && workspaceId && project.config.mode === 'orchestration' && (
+            <ProjectCoordinationSection key={JSON.stringify([workspaceId, project.config.id])} workspaceId={workspaceId} projectId={project.config.id} api={window.electronAPI} />
           )}
 
           {/* Metadata read-out for quick reference */}

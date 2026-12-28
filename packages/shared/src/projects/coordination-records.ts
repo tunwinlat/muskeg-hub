@@ -92,11 +92,11 @@ export class CoordinationRecords {
     const prior = state.tasks.find(item => item.id === task.id)
     if (prior && prior.runId !== task.runId) throw new Error(COORDINATION_CONFLICT)
     const isHub = audience[0] === projectId
-    if (!isHub && (!prior || prior.ownerProjectId !== projectId || task.ownerProjectId !== projectId ||
-        prior.title !== task.title || JSON.stringify(prior.dependsOnTaskIds) !== JSON.stringify(task.dependsOnTaskIds))) {
+    if (!isHub && (!prior || prior.ownerProjectId !== projectId || task.ownerProjectId !== projectId)) {
       throw new Error(COORDINATION_UNAVAILABLE)
     }
-    const { id, runId, ownerProjectId, title, dependsOnTaskIds, status } = task
+    const authorizedTask = isHub ? task : { ...prior!, status: task.status }
+    const { id, runId, ownerProjectId, title, dependsOnTaskIds, status } = authorizedTask
     const next = { id, runId, ownerProjectId, title, dependsOnTaskIds, status }
     const otherTasks = state.tasks.filter(item => item.id !== id)
     const runTasks = new Map(otherTasks.filter(item => item.runId === runId).map(item => [item.id, item]))
