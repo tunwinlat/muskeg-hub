@@ -1,17 +1,26 @@
 #define WIN32_LEAN_AND_MEAN
 #define _WIN32_WINNT 0x0A00
 #include "image-admission.h"
+#include <aclapi.h>
 #include <bcrypt.h>
+#include <shlobj.h>
 #include <softpub.h>
 #include <wincrypt.h>
 #include <wintrust.h>
 #include <algorithm>
 #include <cstring>
+#include <cstdio>
+#include <cwchar>
+#include <iterator>
 #include <vector>
 
 #pragma comment(lib, "bcrypt.lib")
 #pragma comment(lib, "wintrust.lib")
 #pragma comment(lib, "crypt32.lib")
+#pragma comment(lib, "advapi32.lib")
+#pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "uuid.lib")
 
 namespace muskeg::windows {
 namespace {
@@ -118,6 +127,79 @@ bool trusted(HANDLE h, const std::wstring& path, const VendorDescriptor& desc) {
   WinVerifyTrust(nullptr, &action, &data);
   return ok;
 }
+
+std::wstring programFiles() {
+  const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+  if (FAILED(com) && com != RPC_E_CHANGED_MODE) return {};
+  PWSTR path = nullptr;
+  const HRESULT result = SHGetKnownFolderPath(FOLDERID_ProgramFilesX64, KF_FLAG_DEFAULT, nullptr, &path);
+  std::wstring folder = SUCCEEDED(result) && path ? path : L"";
+  CoTaskMemFree(path);
+  if (SUCCEEDED(com)) CoUninitialize();
+  return folder;
+}
+
+bool trustedOwner(PSID sid, PSID servicingAccount) {
+  return sid && IsValidSid(sid) &&
+      (IsWellKnownSid(sid, WinLocalSystemSid) || IsWellKnownSid(sid, WinBuiltinAdministratorsSid) ||
+       (servicingAccount && EqualSid(sid, servicingAccount)));
+}
+
+bool protectedAcl(HANDLE handle, PSID servicingAccount, bool runtimeObject) {
+  PSID owner = nullptr;
+  PACL dacl = nullptr;
+  PSECURITY_DESCRIPTOR raw = nullptr;
+  const DWORD result = GetSecurityInfo(handle, SE_FILE_OBJECT,
+      OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &owner, nullptr, &dacl, nullptr, &raw);
+  const std::unique_ptr<void, decltype(&LocalFree)> descriptor(raw, &LocalFree);
+  if (result != ERROR_SUCCESS || !raw || !dacl || !IsValidAcl(dacl) ||
+      !trustedOwner(owner, servicingAccount)) return false;
+  SECURITY_DESCRIPTOR_CONTROL control{};
+  DWORD revision = 0;
+  if (!GetSecurityDescriptorControl(raw, &control, &revision) ||
+      (runtimeObject && !(control & SE_DACL_PROTECTED))) return false;
+
+  // Ancestors can allow creation of unrelated directories. Disallow rights
+  // that permit deleting the pinned child or changing the ancestor itself.
+  constexpr DWORD mutation = FILE_WRITE_DATA | FILE_WRITE_EA | FILE_WRITE_ATTRIBUTES |
+      FILE_DELETE_CHILD | DELETE | WRITE_DAC | WRITE_OWNER;
+  const DWORD forbidden = runtimeObject ? (mutation | FILE_APPEND_DATA) : mutation;
+  GENERIC_MAPPING mapping{FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_GENERIC_EXECUTE, FILE_ALL_ACCESS};
+  for (DWORD index = 0; index < dacl->AceCount; ++index) {
+    void* rawAce = nullptr;
+    if (!GetAce(dacl, index, &rawAce) || !rawAce) return false;
+    const auto* header = static_cast<const ACE_HEADER*>(rawAce);
+    if (!runtimeObject && (header->AceFlags & INHERIT_ONLY_ACE)) continue;
+    if (header->AceType == ACCESS_DENIED_ACE_TYPE) continue;
+    if (header->AceType != ACCESS_ALLOWED_ACE_TYPE || header->AceSize < sizeof(ACCESS_ALLOWED_ACE)) return false;
+    const auto* ace = static_cast<const ACCESS_ALLOWED_ACE*>(rawAce);
+    DWORD mask = ace->Mask;
+    MapGenericMask(&mask, &mapping);
+    if ((mask & forbidden) && !trustedOwner(const_cast<DWORD*>(&ace->SidStart), servicingAccount))
+      return false;
+  }
+  return true;
+}
+
+bool containsOnlyImage(const std::wstring& directory, const std::wstring& fileName) {
+  WIN32_FIND_DATAW entry{};
+  const HANDLE find = FindFirstFileW((L"\\\\?\\" + directory + L"\\*").c_str(), &entry);
+  if (find == INVALID_HANDLE_VALUE) return false;
+  bool found = false;
+  bool valid = true;
+  do {
+    if (std::wcscmp(entry.cFileName, L".") == 0 || std::wcscmp(entry.cFileName, L"..") == 0) continue;
+    if (found || _wcsicmp(entry.cFileName, fileName.c_str()) != 0 ||
+        (entry.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) {
+      valid = false;
+      break;
+    }
+    found = true;
+  } while (FindNextFileW(find, &entry));
+  const DWORD result = GetLastError();
+  FindClose(find);
+  return valid && found && result == ERROR_NO_MORE_FILES;
+}
 }  // namespace
 
 struct AdmittedImage::State {
@@ -129,6 +211,34 @@ AdmittedImage::AdmittedImage(std::unique_ptr<State> state) : state_(std::move(st
 AdmittedImage::~AdmittedImage() = default;
 HANDLE AdmittedImage::handle() const { return state_->pins.back()->value; }
 const std::wstring& AdmittedImage::path() const { return state_->path; }
+
+bool AdmittedImage::hasProtectedRuntimeDirectory() const {
+  const auto base = programFiles();
+  if (base.empty()) return false;
+  const auto prefix = base + L"\\";
+  const size_t fileSeparator = state_->path.find_last_of(L'\\');
+  if (fileSeparator <= prefix.size() ||
+      _wcsnicmp(state_->path.c_str(), prefix.c_str(), prefix.size()) != 0 ||
+      state_->path.find(L'\\', prefix.size()) != fileSeparator) return false;
+
+  alignas(DWORD) BYTE installer[SECURITY_MAX_SID_SIZE]{};
+  wchar_t domain[256]{};
+  DWORD sidSize = sizeof(installer);
+  DWORD domainSize = static_cast<DWORD>(std::size(domain));
+  SID_NAME_USE accountType{};
+  if (!LookupAccountNameW(nullptr, L"NT SERVICE\\TrustedInstaller", installer, &sidSize,
+      domain, &domainSize, &accountType)) return false;
+  for (size_t index = 0; index < state_->pins.size(); ++index) {
+    const bool runtimeObject = index >= state_->pins.size() - 2;
+    if (!protectedAcl(state_->pins[index]->value, installer, runtimeObject)) {
+#ifdef MUSKEG_LAUNCHER_FIXTURE_DIAGNOSTICS
+      std::fprintf(stderr, "Runtime ACL refused path component %zu\n", index);
+#endif
+      return false;
+    }
+  }
+  return containsOnlyImage(state_->path.substr(0, fileSeparator), state_->path.substr(fileSeparator + 1));
+}
 
 bool AdmittedImage::matchesProcess(HANDLE process) const {
   wchar_t path[32768]; DWORD length = 32768;
@@ -152,7 +262,7 @@ std::unique_ptr<AdmittedImage> AdmitImage(Vendor vendor, const std::wstring& pat
       !GetVolumeInformationW(rootPath.c_str(), nullptr, 0, nullptr, nullptr, nullptr, filesystem, MAX_PATH) ||
       _wcsicmp(filesystem, L"NTFS") != 0) return nullptr;
   auto state = std::make_unique<AdmittedImage::State>(); state->path = path;
-  auto root = std::make_unique<Handle>(CreateFileW(path.substr(0, 3).c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
+  auto root = std::make_unique<Handle>(CreateFileW(path.substr(0, 3).c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | READ_CONTROL,
       FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr));
   BY_HANDLE_FILE_INFORMATION rootInfo{};
   if (root->value == INVALID_HANDLE_VALUE || !identity(root->value, rootInfo, true)) return nullptr;
@@ -163,7 +273,7 @@ std::unique_ptr<AdmittedImage> AdmitImage(Vendor vendor, const std::wstring& pat
     auto part = path.substr(start, last ? std::wstring::npos : end - start);
     if (part.empty() || part == L"." || part == L".." || part.back() == L' ' || part.back() == L'.') return nullptr;
     std::wstring current = last ? path : path.substr(0, end);
-    auto pin = std::make_unique<Handle>(CreateFileW(current.c_str(), last ? GENERIC_READ : (FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES),
+    auto pin = std::make_unique<Handle>(CreateFileW(current.c_str(), last ? GENERIC_READ : (FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | READ_CONTROL),
         FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | (last ? 0 : FILE_FLAG_BACKUP_SEMANTICS), nullptr));
     BY_HANDLE_FILE_INFORMATION info{};
     if (pin->value == INVALID_HANDLE_VALUE || !identity(pin->value, info, !last)) return nullptr;

@@ -163,6 +163,11 @@ std::unique_ptr<LaunchedProcess> LaunchPrepared(std::unique_ptr<AdmittedImage> i
     status = scope->deleteProfileAfterDrain() ? LaunchStatus::FailedCleanupComplete : LaunchStatus::FailedCleanupIncomplete;
     return nullptr;
   }
+  if (!image->hasProtectedRuntimeDirectory()) {
+    status = scope->deleteProfileAfterDrain() ? LaunchStatus::RuntimeRootRefusedCleanupComplete
+                                            : LaunchStatus::RuntimeRootRefusedCleanupIncomplete;
+    return nullptr;
+  }
   auto state = std::make_unique<LaunchedProcess::State>();
   state->image = std::move(image); state->scope = std::move(scope);
   // The guard terminates any created process and attempts profile cleanup on
