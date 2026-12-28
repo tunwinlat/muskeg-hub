@@ -900,6 +900,16 @@ describe('session file previews', () => {
     expect(files.find(f => f.name === 'nested')?.children?.find(f => f.name === 'image.png')?.relativePath).toBe('nested/image.png')
   })
 
+  it('hides delegation wait snapshots and temporary files from session files and preview', async () => {
+    const h = harness()
+    const dir = h.sessions.get('pub')!.sessionFolderPath as string
+    const names = ['session.jsonl.team-wait', 'session.jsonl.team-wait.123.abcdef.tmp']
+    for (const name of names) writeFileSync(join(dir, name), 'internal wait membership')
+    const files = await h.call(LOCKED, RPC_CHANNELS.sessions.GET_FILES, 'pub') as Array<{ name: string }>
+    expect(files.some(file => names.includes(file.name))).toBe(false)
+    for (const name of names) await expect(h.call(LOCKED, RPC_CHANNELS.sessions.READ_FILE_PREVIEW, 'pub', name)).rejects.toThrow('File not found')
+  })
+
   it('enforces session, workspace, private lock and path boundaries even on a cache hit', async () => {
     const h = unlockedHarness()
     const dir = h.sessions.get('priv')!.sessionFolderPath as string

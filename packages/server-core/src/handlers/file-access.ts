@@ -4,7 +4,7 @@ import { lstatSync, readdirSync, realpathSync } from 'node:fs'
 import { isAgentReadOfProtectedPath } from '@craft-agent/shared/agent/core/current-protected-paths'
 import { isAmbiguousWindowsReadPath, resolveThroughExistingAncestor } from '@craft-agent/shared/agent/core/protected-paths'
 import { PROTECTED_READ_DENIED, withVerifiedReadFile, type VerifiedReadFile } from '@craft-agent/shared/agent/core/verified-read'
-import { isSessionRecoverySidecar, readSessionHeader } from '@craft-agent/shared/sessions'
+import { isSessionRecoverySidecar, isSessionTeamWaitSidecar, readSessionHeader } from '@craft-agent/shared/sessions'
 
 export function assertLocalReadPath(filePath: string): void {
   const expanded = filePath.replace(/^~(?=[\\/]|$)/, () => homedir())
@@ -38,7 +38,8 @@ function nativePathOrLiteral(path: string): string {
 
 export function isSessionSidecarPath(path: string): boolean {
   const parts = normalize(path).toLowerCase().split(sep)
-  return parts.some((part, index) => part === 'sessions' && isSessionRecoverySidecar(parts[index + 2] ?? ''))
+  return parts.some((part, index) => part === 'sessions' && (isSessionRecoverySidecar(parts[index + 2] ?? '')
+    || isSessionTeamWaitSidecar(parts[index + 2] ?? '')))
 }
 
 /** Recovery artifacts and files around an unreadable session header stay inside the recovery flow. */

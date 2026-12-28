@@ -47,6 +47,7 @@ import {
 } from './team-chat-helpers'
 import { buildMappedTree, mappedActivityRows } from '@/components/projects/mapped-tree'
 import { sendDelegationMessage } from './send-delegation-message'
+import { isManualContinuation, ManualContinuation } from './ManualContinuation'
 
 export interface TeamActivityStripProps {
   sessionId: string
@@ -133,11 +134,13 @@ export function TeamActivityStrip({ sessionId, workspaceId }: TeamActivityStripP
   if (rows.length === 0) return null
 
   const counts = countDelegations(rows, hasPendingPrompt)
-  const expanded = stripExpanded(expandedOverride, rows.length, counts)
+  const manualWait = rows.some(({ session }) => isManualContinuation(session.delegation))
+  const expanded = expandedOverride ?? (manualWait || stripExpanded(null, rows.length, counts))
   return (
     <TeamActivityStripBody
       rows={rows}
       counts={counts}
+      manualWait={manualWait}
       hasPendingPrompt={hasPendingPrompt}
       expanded={expanded}
       onToggle={() => setExpandedOverride(!expanded)}
@@ -150,9 +153,10 @@ export function TeamActivityStrip({ sessionId, workspaceId }: TeamActivityStripP
 
 type T = ReturnType<typeof useTranslation>['t']
 
-function TeamActivityStripBody({ rows, counts, hasPendingPrompt, expanded, onToggle, teams, t, locale }: {
+function TeamActivityStripBody({ rows, counts, manualWait, hasPendingPrompt, expanded, onToggle, teams, t, locale }: {
   rows: DelegationRow[]
   counts: DelegationCounts
+  manualWait: boolean
   hasPendingPrompt: HasPendingPrompt
   expanded: boolean
   onToggle: () => void
@@ -181,6 +185,7 @@ function TeamActivityStripBody({ rows, counts, hasPendingPrompt, expanded, onTog
         <ChevronRight aria-hidden="true" className={cn('size-3.5 shrink-0 text-tertiary transition-transform duration-micro', expanded && 'rotate-90')} />
         <Users aria-hidden="true" className="size-3.5 shrink-0" />
         <span className="font-medium text-foreground">{t('teams.activity.title', 'Team activity')}</span>
+        {manualWait && <span className="shrink-0 text-info">{t('teams.activity.needsYourInput', 'Needs your input')}</span>}
         <span className="min-w-0 truncate text-tertiary">{summaryText(counts, t)}</span>
         {(counts.needsApproval > 0 || counts.running > 0) && (
           <span className="ml-auto flex shrink-0 items-center gap-1.5">
@@ -351,6 +356,9 @@ function DelegationRowView({ row, status, now, teams, t, locale }: {
               </Button>
             </div>
           )}
+          <ManualContinuation delegation={delegation} onOpen={open}
+            hint={t('teams.activity.manualContinuationHint', 'Send one message in this session to resume the lead.')}
+            openLabel={t('teams.activity.open', 'Open')} />
           {done && delegation.summary && (
             <p className={cn('mt-0.5 line-clamp-2 text-label-sm', status === 'failed' ? 'text-destructive' : 'text-secondary')} title={delegation.summary}>
               {delegation.summary}

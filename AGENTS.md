@@ -99,6 +99,13 @@ The parent session's durable queue batches consecutive team reports into one tur
 keeps its own transcript card and ID. Model dispatch and retries rebuild the input from those
 cards and check each source's privacy again.
 
+A delegated lead whose member report reaches the wake limit stays available for manual
+continuation when it was waiting on that work. The report cap remains in force; Stop still ends
+the assignment, and a new turn clears the manual-wait state. Before completion cleanup yields,
+atomically persist the parent-owned child membership snapshot in its protected session sidecar;
+match held reports against it so unrelated reports cannot claim the wait. The sidecar is excluded
+from file RPCs and exports. A compact-only turn preserves the held reports and wait.
+
 ## Queued prompts
 
 Turn completion updates unread state in memory before replay. Unread metadata writes must not

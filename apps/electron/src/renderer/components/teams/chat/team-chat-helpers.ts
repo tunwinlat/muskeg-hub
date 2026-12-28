@@ -182,7 +182,7 @@ export function sameDelegationRows(a: readonly DelegationRow[], b: readonly Dele
     if (s.team?.teamSlug !== t.team?.teamSlug || s.team?.profileId !== t.team?.profileId) return false
     const d = s.delegation, e = t.delegation
     if (d.status !== e.status || d.title !== e.title || d.summary !== e.summary || d.updatedAt !== e.updatedAt
-      || d.startedAt !== e.startedAt || d.kind !== e.kind) return false
+      || d.startedAt !== e.startedAt || d.kind !== e.kind || d.childReportWait !== e.childReportWait) return false
   }
   return true
 }
