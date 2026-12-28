@@ -1633,9 +1633,13 @@ export class SessionManager implements ISessionManager {
       const session = config?.orchestratorSessionId ? this.sessions.get(config.orchestratorSessionId) : undefined
       return session?.workspace.id === workspaceId && this.linkedOrchestrator(session)?.config.id === projectId ? session : null
     }
-    const endpointBinding = (session: ManagedSession) => [
-      session.id, session.llmConnection, session.model, session.permissionMode,
-    ]
+    const endpointBinding = (session: ManagedSession) => {
+      const connection = session.llmConnection ? getLlmConnection(session.llmConnection) : undefined
+      return [
+        session.id, session.llmConnection, session.model, session.permissionMode,
+        connection?.providerType, connection?.authType, connection?.piAuthProvider, connection?.createdAt,
+      ]
+    }
     const host: CoordinationHost = {
       projectAvailable: projectId => !!orchestrator(projectId),
       edge: (from, to) => {

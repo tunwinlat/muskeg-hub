@@ -31,7 +31,7 @@ export function CoordinationActivity({ items, stoppingId, onStop }: {
           <div><dt className="inline font-medium">Recipients: </dt><dd className="inline break-words">{item.recipients.join(', ') || 'None'}</dd></div>
           <div><dt className="inline font-medium">Budget: </dt><dd className="inline">{item.budget}</dd></div>
           <div><dt className="inline font-medium">Deadline: </dt><dd className="inline">{item.deadline}</dd></div>
-          {item.busyReason && <div><dt className="inline font-medium">Busy: </dt><dd className="inline break-words">{item.busyReason}</dd></div>}
+          {item.busyReason && <div><dt className="inline font-medium">Waiting for: </dt><dd className="inline break-words">{item.busyReason}</dd></div>}
         </dl>
         {item.manualEscalation && <p className="mt-2 break-words text-label-sm" role="status">Manual action needed: {item.manualEscalation} A regular, user-authorized local work turn may be needed for files, tools, or implementation.</p>}
         {item.canStop && <Button className="mt-3" variant="secondary" disabled={stoppingId !== null} onClick={() => onStop(item.id)} aria-label={`Stop ${item.title}`}>
