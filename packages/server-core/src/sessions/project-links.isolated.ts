@@ -59,15 +59,53 @@ it('scopes link RPCs, checks busy endpoints and cleans up deletion', async () =>
   release()
   const result = await call(p.SET_LINK, workspace.id, a.id, b.id, true)
   await call(p.SET_LINK, workspace.id, a.id, c.id, true)
-  for (const [fromProjectId, toProjectId] of [[a.id, b.id], [b.id, a.id]]) {
-    await call(p.COORDINATION_SETPOLICY, workspace.id, { fromProjectId, toProjectId, automation: true, contract: false })
+  for (const [fromProjectId, toProjectId] of [[a.id, b.id], [b.id, a.id], [a.id, c.id], [c.id, a.id]]) {
+    await call(p.COORDINATION_SETPOLICY, workspace.id, { fromProjectId, toProjectId, automation: true, contract: true })
   }
   const approved = await call(p.COORDINATION_GET, workspace.id, a.id)
-  const unavailable = await call(p.COORDINATION_START, workspace.id, {
-    requestId: 'no-provider', hubProjectId: a.id, briefs: [{ ...approved.runApprovals[0], text: 'brief' }],
-  })
+  const briefs = [{ projectId: b.id, text: 'Beta only brief' }, { projectId: c.id, text: 'Gamma only brief' }]
+  const originalFetch = globalThis.fetch
+  let dispatches = 0
+  globalThis.fetch = (async () => { dispatches++; throw new Error('unexpected external dispatch') }) as typeof fetch
+  let unavailable: any
+  try {
+    unavailable = await call(p.COORDINATION_START, workspace.id, {
+      requestId: 'no-provider', hubProjectId: a.id, briefs: briefs.map(brief => ({
+        ...brief, approval: approved.runApprovals.find((peer: any) => peer.projectId === brief.projectId).approval,
+      })),
+    })
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+  expect(dispatches).toBe(0)
   expect(unavailable.status).toBe('needs_review')
-  expect(unavailable.activity[0].detail).toBe('provider_unavailable')
+  expect(unavailable.attempts).toBe(0)
+  expect(unavailable.results).toEqual([])
+  for (const [peer, brief] of [[b, briefs[0]], [c, briefs[1]]] as const) {
+    const view = await call(p.COORDINATION_GET, workspace.id, peer.id)
+    expect(view.runs[0].status).toBe('needs_review')
+    expect(view.runs[0].briefs).toEqual([brief])
+    expect(view.runs[0].activity.map((item: any) => [item.projectId, item.detail])).toEqual([[peer.id, 'provider_unavailable']])
+    expect(view.runs[0].results).toEqual([])
+  }
+  const betaTask = { id: 'beta-task', runId: unavailable.id, ownerProjectId: b.id, title: 'Beta task', dependsOnTaskIds: [], status: 'open' }
+  const gammaTask = { id: 'gamma-task', runId: unavailable.id, ownerProjectId: c.id, title: 'Gamma task', dependsOnTaskIds: ['beta-task'], status: 'open' }
+  await call(p.COORDINATION_SETTASK, workspace.id, a.id, betaTask)
+  await call(p.COORDINATION_SETTASK, workspace.id, a.id, gammaTask)
+  await expect(call(p.COORDINATION_SETTASK, workspace.id, c.id, { ...gammaTask, status: 'done' })).rejects.toThrow('COORDINATION_CONFLICT')
+  await call(p.COORDINATION_SETTASK, workspace.id, b.id, { ...betaTask, status: 'done' })
+  await call(p.COORDINATION_SETTASK, workspace.id, c.id, { ...gammaTask, status: 'done' })
+  expect((await call(p.COORDINATION_GET, workspace.id, c.id)).tasks).toEqual([{ ...gammaTask, dependsOnTaskIds: [], status: 'done' }])
+  expect((await call(p.COORDINATION_GET, workspace.id, a.id)).runs[0].status).toBe('needs_review')
+  await call(p.COORDINATION_DRAFTCONTRACT, workspace.id, { id: 'contract', version: '1', fromProjectId: a.id, text: 'Exact Beta contract' })
+  const grant = approved.policies.find((policy: any) => policy.fromProjectId === a.id && policy.toProjectId === b.id).revision
+  await expect(call(p.COORDINATION_APPROVECONTRACT, workspace.id, a.id, 'contract', '1', 'changed', [{ projectId: b.id, approval: grant }])).rejects.toThrow('COORDINATION_CONFLICT')
+  await call(p.COORDINATION_APPROVECONTRACT, workspace.id, a.id, 'contract', '1', 'Exact Beta contract', [{ projectId: b.id, approval: grant }])
+  expect((await call(p.COORDINATION_GET, workspace.id, b.id)).contracts).toMatchObject([{ id: 'contract', version: '1', text: 'Exact Beta contract' }])
+  expect((await call(p.COORDINATION_GET, workspace.id, c.id)).contracts).toEqual([])
+  await expect(call(p.COORDINATION_STOP, workspace.id, b.id, unavailable.id)).rejects.toThrow('COORDINATION_UNAVAILABLE')
+  await call(p.COORDINATION_STOP, workspace.id, a.id, unavailable.id)
+  expect((await call(p.COORDINATION_GET, workspace.id, a.id)).runs[0].status).toBe('stopped')
   expect((await call(p.GET_LINKS, workspace.id, b.id)).projects).toContainEqual({ projectId: c.id, name: 'Gamma', linked: false, canManage: true })
   await call(p.SET_LINK, workspace.id, b.id, c.id, true)
   expect((await call(p.GET_LINKS, workspace.id, b.id)).projects).toContainEqual({ projectId: c.id, name: 'Gamma', linked: true, canManage: true })
@@ -109,7 +147,7 @@ it('scopes link RPCs, checks busy endpoints and cleans up deletion', async () =>
   await call(p.DELETE, workspace.id, b.slug)
   expect((await call(p.GET_LINKS, workspace.id, a.id)).projects).toEqual([{ projectId: c.id, name: 'Gamma', linked: true, canManage: true }])
   await manager.flushAllSessions()
-})
+}, 30000)
 
 it('runs coordination through registered RPCs with scoped synthetic replies', async () => {
   const workspace = addWorkspace({ name: 'coordination', rootPath: join(root, 'coordination') })
