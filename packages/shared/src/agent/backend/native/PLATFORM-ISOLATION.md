@@ -33,6 +33,49 @@ production must still verify each activation and bind the launched image.
 The managed protocol probe currently supplies `/tmp` as its RPC working
 directory; a real Windows host must provide a valid, scoped Windows directory.
 
+### Loader and single-process vendor admission
+
+The unrouted launcher starts in System32, supplies an explicit environment
+and verifies the image-load mitigation policy on the suspended process. The
+policy blocks remote and low-integrity-labeled images and prefers System32.
+Windows can still search the executable directory and providers can load
+modules and plug-ins by explicit path. Admission needs a protected managed
+runtime directory, protection for any other permitted dependency roots,
+and an exact-build module and plug-in inventory. Supply the staged workspace
+over the provider protocol as a Windows path. Recovery remains read-only
+and requires an authorized workspace and launch key. Product routing needs
+durable key ownership and limits for retained scopes.
+[Windows DLL search order](https://learn.microsoft.com/windows/win32/dlls/dynamic-link-library-search-order)
+and [image-load policy](https://learn.microsoft.com/windows/desktop/api/winnt/ns-winnt-process_mitigation_image_load_policy)
+
+Windows Server 2025 fixture QA at `b265dc520` confirmed a nonwritable System32
+working directory, all three image-load policy bits and module paths limited
+to the fixture executable and System32 through readiness. The same run
+rechecked abnormal broker restart, durable receipt refusal cases and normal
+single-process cancellation. The observations cover the exact unsigned
+fixture and runner configuration. [Loader and restart QA](https://github.com/tunwinlat/muskeg-hub/actions/runs/52213175195)
+
+- **Antigravity 1.6.4.** Google documents default single-process ACP and a
+  separate process-per-session option. For the pinned Windows binary,
+  qualify startup, ACP initialization, and the absolute scoped
+  `session/new` working directory with a protected launch directory.
+  Test whether shell hooks, local stdio MCP, browser tooling and self-update
+  can be disabled for this workload. Windows Credential Manager access and
+  isolation, and the browser-external login handoff, remain to be qualified.
+  [Antigravity ACP](https://antigravity.google/docs/ide/extensions/acp/)
+  and [CLI authentication](https://antigravity.google/docs/install/?tab=cli)
+- **Muse 1.5.5-R11585.1.** Meta documents `muse serve` over stdio, with the
+  host returning a device verification URL and code for the client to
+  present. Qualify the pinned Windows MSP handshake and scoped work
+  directory, require the pinned schema fingerprint and account capability,
+  and verify credential storage, cancellation and revocation. A bare text
+  session still needs evidence that startup and normal operation work with
+  child creation restricted. PowerShell and subprocess-backed features need
+  a separately qualified workload contract.
+  [Muse MSP wire guide](https://meta-models.github.io/muse-code-sdk/1.4/guides/msp-wire/),
+  [device login](https://meta-models.github.io/muse-code-sdk/next/generated/msp/methods/account-loginstart/)
+  and [Muse changelog](https://dev.meta.ai/docs/muse-code/changelog)
+
 A native launcher must create the provider in an AppContainer with only the required
 filesystem and network access, and place it in an unnamed Job Object at creation.
 The job must kill on close, prevent breakaway and restrict inherited handles. The
