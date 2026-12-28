@@ -38,9 +38,9 @@ import {
   isSessionMessagesLoading,
   revokePrivateMetadataAndEvictAtom,
   protectConcurrentPrivateMetadata,
+  applyProjectMapMetadataAtom,
 } from '../sessions'
 import { getSessionPreviewText, getSessionTitle } from '../../utils/session'
-import { selectProjectMapRows } from '../../lib/project-map-refresh'
 import { recoverReconnectSessions } from '../../lib/reconnect-recovery'
 import i18next from 'i18next'
 import en from '../../../../../../packages/shared/src/i18n/locales/en.json'
@@ -464,26 +464,41 @@ describe('private sessions and the server-side lock (#14)', () => {
     expect(reads).toBe(2)
   })
 
-  it('Map locked stub evicts cached content while an older stub cannot revoke a newer grant', () => {
-    for (const newerGrant of [false, true]) {
+  it('applies Map locked stubs to formerly public loaded rows and ignores obsolete snapshots', () => {
+    for (const initiallyUnlocked of [false, true]) for (const newerGrant of [false, true]) {
       const store = createStore()
-      store.set(acceptPrivateUnlockAtom, WS)
-      seed(store, [makeSession({ isPrivate: true, projectId: 'project', name: 'secret', preview: 'secret', messages: [msg('secret')] })], ['p1'])
+      if (initiallyUnlocked) store.set(acceptPrivateUnlockAtom, WS)
+      seed(store, [makeSession({ isPrivate: false, projectId: 'project', name: 'secret', preview: 'secret', messages: [msg('secret')] }),
+        makeSession({ id: 'other', isPrivate: false, projectId: 'project', name: 'public', messages: [msg('public')] })], ['p1', 'other'])
       const before = store.get(sessionMetaMapAtom)
       const unlockedBefore = store.get(privateUnlockedWorkspacesAtom)
       const generationsBefore = store.get(privateUnlockGenerationsAtom)
       if (newerGrant) store.set(acceptPrivateUnlockAtom, WS)
-      const rows = protectConcurrentPrivateMetadata(store.get, [redacted('p1')], generationsBefore)
-      const scoped = selectProjectMapRows(rows, WS, 'project', before, store.get(sessionMetaMapAtom), new Set())
       let cleared = 0
-      store.set(revokePrivateMetadataAndEvictAtom, { workspaceIds: scoped.filter(s => s.isPrivate && s.privateLocked).map(s => s.workspaceId), unlockedBefore, generationsBefore, clearCaches: () => { cleared++ } })
-      store.set(refreshSessionsMetadataAtom, { sessions: scoped, loadedSessionIds: store.get(loadedSessionsAtom), removeMissing: false })
+      store.set(applyProjectMapMetadataAtom, { rows: [redacted('p1')], workspaceId: WS, projectId: 'project', before,
+        touched: new Set(), unlockedBefore, generationsBefore, clearCaches: () => { cleared++ } })
+      expect(store.get(sessionMetaMapAtom).get('p1')?.name).toBe(newerGrant ? 'secret' : undefined)
+      expect(store.get(sessionMetaMapAtom).get('p1')?.preview).toBe(newerGrant ? 'secret' : undefined)
       expect(store.get(sessionAtomFamily('p1'))?.name).toBe(newerGrant ? 'secret' : undefined)
       expect(store.get(sessionAtomFamily('p1'))?.preview).toBe(newerGrant ? 'secret' : undefined)
       expect(store.get(sessionAtomFamily('p1'))?.messages.length).toBe(newerGrant ? 1 : 0)
       expect(store.get(loadedSessionsAtom).has('p1')).toBe(newerGrant)
+      expect(store.get(sessionAtomFamily('other'))?.messages.length).toBe(1)
+      expect(store.get(loadedSessionsAtom).has('other')).toBe(true)
       expect(cleared).toBe(newerGrant ? 0 : 1)
     }
+  })
+
+  it('purges an already-private processing transcript when a locked Map stub arrives', () => {
+    const store = createStore()
+    seed(store, [makeSession({ isPrivate: true, isProcessing: true, projectId: 'project', name: 'secret', messages: [msg('secret')] })], ['p1'])
+    let cleared = 0
+    store.set(applyProjectMapMetadataAtom, { rows: [redacted('p1')], workspaceId: WS, projectId: 'project',
+      before: store.get(sessionMetaMapAtom), touched: new Set(), unlockedBefore: store.get(privateUnlockedWorkspacesAtom),
+      generationsBefore: store.get(privateUnlockGenerationsAtom), clearCaches: () => { cleared++ } })
+    expect(store.get(sessionAtomFamily('p1'))?.messages).toEqual([])
+    expect(store.get(loadedSessionsAtom).has('p1')).toBe(false)
+    expect(cleared).toBe(1)
   })
 
   it('evicts the revoked workspace synchronously even if a PIN immediately succeeds', () => {

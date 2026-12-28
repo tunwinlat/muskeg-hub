@@ -19,7 +19,7 @@ import { useEventProcessor } from './event-processor'
 import type { AgentEvent, Effect } from './event-processor'
 import { AppShell } from '@/components/app-shell/AppShell'
 import type { AppShellContextType } from '@/context/AppShellContext'
-import { mapRefreshIsCurrent, selectProjectMapRows } from '@/lib/project-map-refresh'
+import { mapRefreshIsCurrent } from '@/lib/project-map-refresh'
 import { OnboardingWizard, ReauthScreen } from '@/components/onboarding'
 import { WorkspacePicker } from '@/components/workspace'
 import { ResetConfirmationDialog } from '@/components/ResetConfirmationDialog'
@@ -73,6 +73,7 @@ import {
   markSessionPrivateLockedAtom,
   redactLockedPrivateSessionsAtom,
   revokePrivateMetadataAndEvictAtom,
+  applyProjectMapMetadataAtom,
   type SessionMeta,
   type BackgroundTask,
 } from '@/atoms/sessions'
@@ -737,15 +738,11 @@ export default function App() {
       if (mapWorkspaceSwitch.current.pending || mapWorkspaceSwitch.current.generation !== switchGeneration ||
           !mapRefreshIsCurrent(isMounted(), workspaceGeneration, store.get(windowWorkspaceGenerationAtom),
           reconnectGeneration, store.get(reconnectGenerationAtom))) return
-      const current = store.get(sessionMetaMapAtom)
-      const scoped = selectProjectMapRows(protectConcurrentPrivateMetadata(store.get, rows, privateGenerations), workspaceId, projectId, before, current, touched)
-      store.set(revokePrivateMetadataAndEvictAtom, {
-        workspaceIds: scoped.filter(s => s.isPrivate && s.privateLocked).map(s => s.workspaceId),
-        unlockedBefore,
+      store.set(applyProjectMapMetadataAtom, {
+        rows, workspaceId, projectId, before, touched, unlockedBefore,
         generationsBefore: privateGenerations,
         clearCaches: () => { clearFileLoaderCaches(); clearHighlightCache() },
       })
-      store.set(refreshSessionsMetadataAtom, { sessions: scoped, loadedSessionIds: store.get(loadedSessionsAtom), removeMissing: false })
     } catch (error) {
       rendererLog.warn('[App] Could not refresh project Map metadata', error)
     } finally {
