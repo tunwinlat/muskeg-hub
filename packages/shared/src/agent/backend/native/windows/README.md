@@ -139,6 +139,15 @@ Active. An acquired lease is Quarantined at that instant. Missing, stale or
 ambiguous evidence is Unknown. Inspection does not establish process exit or
 authorize deletion, ACL changes, or reuse.
 
+Unsigned Windows Server 2025 QA at `0abc65a4d` restarted the synthetic broker
+after abrupt termination and checked its persisted receipts using only the
+host-assigned launch IDs. It verified that the abandoned leader handle
+signaled, and that the abandoned scope, the concurrent live scope, and
+unrelated data retained their identities and contents. Missing, uncommitted,
+truncated, replaced, wrong-workspace, foreign-scope and stale-lease cases
+were refused. The fixture was denied read, write and delete access to the
+broker receipt files. [Windows QA run](https://github.com/tunwinlat/muskeg-hub/actions/runs/52212509622)
+
 The local same-user trust boundary still applies. Restart inspection is
 by exact host-authorized key. A product caller must authorize that key, retain
 its operation identifiers across restart, and enforce allocation and storage
