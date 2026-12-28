@@ -1,10 +1,10 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { atomicWriteFileSync } from '../utils/files.ts'
 import { readTextNoFollow } from './safe-file.ts'
 import type {
-  CoordinationRun, CoordinationStatus, DirectionalPolicy, PeerBrief, StartCoordination,
+  CoordinationRun, CoordinationStatus, DirectionalPolicy, PeerBrief, ReviewedPeer, StartCoordination,
 } from './coordination-contract.ts'
 import { isolatedAttempt, validateCoordinationInput, type IsolatedReplyAdapter } from './coordination-scheduler.ts'
 
@@ -35,6 +35,10 @@ export interface CoordinationHost {
 }
 
 type StoredPolicy = DirectionalPolicy & { edgeId: string; revision: string }
+
+function reviewApproval(edgeId: string, binding: string, outgoing: string, incoming: string): string {
+  return createHash('sha256').update(JSON.stringify([edgeId, binding, outgoing, incoming])).digest('hex')
+}
 type PeerState = 'queued' | 'claimed' | 'answered' | 'needs_review'
 interface StoredPeer {
   brief: PeerBrief
@@ -151,15 +155,30 @@ export class CoordinationRunStore {
 
   policies(projectId: string): DirectionalPolicy[] {
     if (!this.host.projectAvailable(projectId)) throw new Error(COORDINATION_UNAVAILABLE)
-    return readState(this.path).policies.flatMap(({ edgeId, fromProjectId, toProjectId, automation, contract }) => {
+    return readState(this.path).policies.flatMap(({ edgeId, fromProjectId, toProjectId, automation, contract, revision }) => {
       if (fromProjectId !== projectId && toProjectId !== projectId) return []
-      return this.host.edge(fromProjectId, toProjectId)?.id === edgeId ? [{ fromProjectId, toProjectId, automation, contract }] : []
+      return this.host.edge(fromProjectId, toProjectId)?.id === edgeId ? [{ fromProjectId, toProjectId, automation, contract, revision }] : []
+    })
+  }
+
+  runApprovals(projectId: string): ReviewedPeer[] {
+    if (!this.host.projectAvailable(projectId)) throw new Error(COORDINATION_UNAVAILABLE)
+    const state = readState(this.path)
+    return state.policies.flatMap(policy => {
+      if (policy.fromProjectId !== projectId || !policy.automation) return []
+      const edge = this.host.edge(projectId, policy.toProjectId)
+      if (!edge || edge.id !== policy.edgeId) return []
+      const incoming = this.policy(state, policy.toProjectId, projectId, edge.id)
+      return incoming?.automation ? [{
+        projectId: policy.toProjectId,
+        approval: reviewApproval(edge.id, edge.binding, policy.revision, incoming.revision),
+      }] : []
     })
   }
 
   start(input: StartCoordination): CoordinationRun {
     if (!input || !coordinationId(input.requestId) || !coordinationId(input.hubProjectId) ||
-        !Array.isArray(input.briefs) || !input.briefs.every(item => item && coordinationId(item.projectId)) ||
+        !Array.isArray(input.briefs) || !input.briefs.every(item => item && coordinationId(item.projectId) && coordinationId(item.approval)) ||
         (input.budget !== undefined && (!input.budget || typeof input.budget !== 'object' || Array.isArray(input.budget)))) {
       throw new Error(COORDINATION_INVALID)
     }
@@ -172,15 +191,21 @@ export class CoordinationRunStore {
     if (briefs.some(brief => Buffer.byteLength(brief.text) > MAX_MESSAGE_BYTES)) throw new Error(COORDINATION_INVALID)
     if (old) {
       if (JSON.stringify(old.budget) !== JSON.stringify(budget) ||
-          JSON.stringify(old.peers.map(peer => peer.brief)) !== JSON.stringify(briefs)) throw new Error(COORDINATION_CONFLICT)
+          JSON.stringify(old.peers.map(peer => peer.brief)) !== JSON.stringify(briefs) ||
+          old.peers.some((peer, index) => reviewApproval(peer.edgeId, peer.binding, peer.outgoingRevision, peer.incomingRevision) !== input.briefs[index]?.approval)) {
+        throw new Error(COORDINATION_CONFLICT)
+      }
       return this.view(old, input.hubProjectId)
     }
     const now = this.now()
-    const peers = briefs.map(brief => {
+    const peers = briefs.map((brief, index) => {
       const edge = this.host.edge(input.hubProjectId, brief.projectId)
       const outgoing = edge && this.policy(state, input.hubProjectId, brief.projectId, edge.id)
       const incoming = edge && this.policy(state, brief.projectId, input.hubProjectId, edge.id)
       if (!edge || !outgoing?.automation || !incoming?.automation) throw new Error(COORDINATION_UNAVAILABLE)
+      if (input.briefs[index]?.approval !== reviewApproval(edge.id, edge.binding, outgoing.revision, incoming.revision)) {
+        throw new Error(COORDINATION_CONFLICT)
+      }
       return {
         brief, edgeId: edge.id, binding: edge.binding, outgoingRevision: outgoing.revision,
         incomingRevision: incoming.revision, changedAt: now, state: 'queued' as const,
@@ -209,9 +234,10 @@ export class CoordinationRunStore {
 
   runs(projectId: string): CoordinationRun[] {
     if (!this.host.projectAvailable(projectId)) throw new Error(COORDINATION_UNAVAILABLE)
-    return readState(this.path).runs.flatMap(run => {
+    const state = readState(this.path)
+    return state.runs.flatMap(run => {
       if (run.hubProjectId === projectId) return [this.view(run, projectId)]
-      if (!run.peers.some(peer => peer.brief.projectId === projectId && this.host.edge(run.hubProjectId, projectId)?.id === peer.edgeId)) return []
+      if (!run.peers.some(peer => peer.brief.projectId === projectId && this.sharedEdge(state, run, peer))) return []
       return [this.view(run, projectId)]
     })
   }
@@ -219,11 +245,10 @@ export class CoordinationRunStore {
   taskAudiences(runIds: Set<string>): Map<string, string[]> {
     if (!runIds.size) return new Map()
     const audiences = new Map<string, string[]>()
-    for (const run of readState(this.path).runs) {
+    const state = readState(this.path)
+    for (const run of state.runs) {
       if (!runIds.has(run.id) || !this.host.projectAvailable(run.hubProjectId)) continue
-      audiences.set(run.id, [run.hubProjectId, ...run.peers.filter(peer =>
-        this.host.edge(run.hubProjectId, peer.brief.projectId)?.id === peer.edgeId,
-      ).map(peer => peer.brief.projectId)])
+      audiences.set(run.id, [run.hubProjectId, ...run.peers.filter(peer => this.sharedEdge(state, run, peer)).map(peer => peer.brief.projectId)])
     }
     return audiences
   }
@@ -253,14 +278,19 @@ export class CoordinationRunStore {
     return JSON.stringify([run.id, peer.brief.projectId])
   }
 
-  private edge(state: State, run: StoredRun, peer: StoredPeer): CoordinationEdge | null {
+  private sharedEdge(state: State, run: StoredRun, peer: StoredPeer): CoordinationEdge | null {
     const projectId = peer.brief.projectId
     const edge = this.host.edge(run.hubProjectId, projectId)
-    if (!edge || edge.id !== peer.edgeId || edge.binding !== peer.binding) return null
+    if (!edge || edge.id !== peer.edgeId) return null
     const outgoing = this.policy(state, run.hubProjectId, projectId, edge.id)
     const incoming = this.policy(state, projectId, run.hubProjectId, edge.id)
     return outgoing?.automation && outgoing.revision === peer.outgoingRevision &&
       incoming?.automation && incoming.revision === peer.incomingRevision ? edge : null
+  }
+
+  private edge(state: State, run: StoredRun, peer: StoredPeer): CoordinationEdge | null {
+    const edge = this.sharedEdge(state, run, peer)
+    return edge?.binding === peer.binding ? edge : null
   }
 
   private review(peer: StoredPeer, reason: string): void {

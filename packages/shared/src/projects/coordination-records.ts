@@ -2,7 +2,7 @@ import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { atomicWriteFileSync } from '../utils/files.ts'
 import { readTextNoFollow } from './safe-file.ts'
-import type { CoordinationContract, CoordinationContractDraft, CoordinationTask } from './coordination-contract.ts'
+import type { CoordinationContract, CoordinationContractDraft, CoordinationTask, ReviewedPeer } from './coordination-contract.ts'
 import {
   COORDINATION_CONFLICT, COORDINATION_INVALID, COORDINATION_UNAVAILABLE, coordinationId,
   type CoordinationHost, type CoordinationRunStore,
@@ -158,20 +158,22 @@ export class CoordinationRecords {
     this.write(state)
   }
 
-  approveContract(projectId: string, id: string, version: string, exactText: string, recipientIds: string[]): void {
+  approveContract(projectId: string, id: string, version: string, exactText: string, recipients: ReviewedPeer[]): void {
     this.requireProject(projectId)
     if (![id, version].every(coordinationId) || !textWithin(exactText, MAX_CONTRACT_BYTES) ||
-        !Array.isArray(recipientIds) || recipientIds.length < 1 || recipientIds.length > 8 ||
-        !recipientIds.every(coordinationId) || new Set(recipientIds).size !== recipientIds.length) {
+        !Array.isArray(recipients) || recipients.length < 1 || recipients.length > 8 ||
+        !recipients.every(peer => peer && coordinationId(peer.projectId) && coordinationId(peer.approval)) ||
+        new Set(recipients.map(peer => peer.projectId)).size !== recipients.length) {
       throw new Error(COORDINATION_INVALID)
     }
     const state = this.read()
     const record = state.contracts.find(item => item.fromProjectId === projectId && item.id === id && item.version === version)
     if (!record || record.text !== exactText) throw new Error(COORDINATION_CONFLICT)
-    record.grants = recipientIds.map(recipientId => {
-      const revision = this.runs.contractGrant(projectId, recipientId)
+    record.grants = recipients.map(recipient => {
+      const revision = this.runs.contractGrant(projectId, recipient.projectId)
       if (!revision) throw new Error(COORDINATION_UNAVAILABLE)
-      return { projectId: recipientId, revision }
+      if (revision !== recipient.approval) throw new Error(COORDINATION_CONFLICT)
+      return { projectId: recipient.projectId, revision }
     })
     this.write(state)
   }

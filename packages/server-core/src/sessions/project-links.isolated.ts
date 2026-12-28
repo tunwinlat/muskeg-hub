@@ -60,8 +60,9 @@ it('scopes link RPCs, checks busy endpoints and cleans up deletion', async () =>
   for (const [fromProjectId, toProjectId] of [[a.id, b.id], [b.id, a.id]]) {
     await call(p.COORDINATION_SETPOLICY, workspace.id, { fromProjectId, toProjectId, automation: true, contract: false })
   }
+  const approved = await call(p.COORDINATION_GET, workspace.id, a.id)
   const unavailable = await call(p.COORDINATION_START, workspace.id, {
-    requestId: 'no-provider', hubProjectId: a.id, briefs: [{ projectId: b.id, text: 'brief' }],
+    requestId: 'no-provider', hubProjectId: a.id, briefs: [{ ...approved.runApprovals[0], text: 'brief' }],
   })
   expect(unavailable.status).toBe('needs_review')
   expect(unavailable.activity[0].detail).toBe('provider_unavailable')
@@ -146,14 +147,18 @@ it('runs coordination through registered RPCs with scoped synthetic replies', as
     for (const [fromProjectId, toProjectId] of [[app.id, peer.id], [peer.id, app.id]])
       await call(p.COORDINATION_SETPOLICY, { fromProjectId, toProjectId, automation: true, contract: true })
   }
-  const input = { requestId: 'request', hubProjectId: app.id, briefs: [{ projectId: service.id, text: 'service private brief' }, { projectId: client.id, text: 'client private brief' }] }
+  const reviewed = await call(p.COORDINATION_GET, app.id)
+  const approvedBriefs = [{ projectId: service.id, text: 'service private brief' }, { projectId: client.id, text: 'client private brief' }]
+  const input = { requestId: 'request', hubProjectId: app.id, briefs: approvedBriefs.map(brief => ({
+    ...brief, approval: reviewed.runApprovals.find((peer: { projectId: string }) => peer.projectId === brief.projectId).approval,
+  })) }
   const run = await call(p.COORDINATION_START, input)
   for (let i = 0; i < 30 && seen.length < 2; i++) await Bun.sleep(100)
   expect(seen).toEqual(input.briefs.map(({ projectId, text }) => ({ projectId, brief: text })))
   const serviceView = await call(p.COORDINATION_GET, service.id)
   const clientView = await call(p.COORDINATION_GET, client.id)
-  expect(serviceView.runs[0].briefs).toEqual([input.briefs[0]])
-  expect(clientView.runs[0].briefs).toEqual([input.briefs[1]])
+  expect(serviceView.runs[0].briefs).toEqual([approvedBriefs[0]])
+  expect(clientView.runs[0].briefs).toEqual([approvedBriefs[1]])
   expect(serviceView.runs[0].activity.map((x: any) => x.projectId)).toEqual([service.id])
   expect(clientView.runs[0].activity.map((x: any) => x.projectId)).toEqual([client.id])
   expect((await call(p.COORDINATION_START, input)).id).toBe(run.id)
@@ -167,7 +172,9 @@ it('runs coordination through registered RPCs with scoped synthetic replies', as
   expect(seen).toHaveLength(2)
   await call(p.COORDINATION_SETTASK, app.id, { id: 'task', runId: run.id, ownerProjectId: service.id, title: 'service task', dependsOnTaskIds: [], status: 'open' })
   await call(p.COORDINATION_DRAFTCONTRACT, { id: 'contract', version: '1', fromProjectId: app.id, text: 'private contract' })
-  await call(p.COORDINATION_APPROVECONTRACT, app.id, 'contract', '1', 'private contract', [service.id])
+  const approvedContract = reviewed.policies.find((policy: { fromProjectId: string; toProjectId: string }) =>
+    policy.fromProjectId === app.id && policy.toProjectId === service.id)
+  await call(p.COORDINATION_APPROVECONTRACT, app.id, 'contract', '1', 'private contract', [{ projectId: service.id, approval: approvedContract.revision }])
   expect((await call(p.COORDINATION_GET, service.id)).tasks).toHaveLength(1)
   expect((await call(p.COORDINATION_GET, client.id)).tasks).toEqual([])
   expect((await call(p.COORDINATION_GET, service.id)).contracts).toHaveLength(1)

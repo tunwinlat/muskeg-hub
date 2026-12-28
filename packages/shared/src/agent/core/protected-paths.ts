@@ -28,7 +28,7 @@ export const CONFIG_DIR_KNOWN_PROTECTED_ENTRIES: readonly string[] = Object.free
   // siblings (`credentials.enc.legacy-craft-vN.<hash>.bak`, `credentials.enc.corrupt-*`,
   // `credentials.enc.*.tmp`) are covered by the default-deny listing of the config dir.
   'credentials.enc.legacy-craft-v1.bak', 'credentials.enc.legacy-craft-v2.bak',
-  'config.json', 'config-defaults.json', 'drafts.json', 'preferences.json', 'logs', 'run', '.server.lock',
+  'config.json', 'config-defaults.json', 'drafts.json', 'preferences.json', 'logs', 'run', 'project-links', '.server.lock',
 ]);
 
 export interface ProtectedReadPathsInput {

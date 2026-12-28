@@ -68,6 +68,7 @@ describe('getProtectedReadPaths', () => {
     expect(paths).toContain(join(missing, 'codex'));
     expect(paths).toContain(join(missing, 'sdk-recovery-receipts'));
     expect(isProtectedReadPath(join(missing, 'sdk-recovery-receipts', 'receipt.json'), paths)).toBe(true);
+    expect(isProtectedReadPath(join(missing, 'project-links', 'workspace', 'project-coordination-records.json'), paths)).toBe(true);
   });
 
   it('ignores relative inputs', () => {

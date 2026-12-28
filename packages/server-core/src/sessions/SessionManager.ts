@@ -1683,6 +1683,7 @@ export class SessionManager implements ISessionManager {
     return {
       projectId,
       policies: runs.policies(projectId),
+      runApprovals: runs.runApprovals(projectId),
       runs: runs.runs(projectId),
       tasks: records.tasks(projectId),
       contracts: records.contracts(projectId),

@@ -7,7 +7,7 @@ import { Info_Section } from '@/components/info/Info_Section'
 import { CoordinationActivity } from '@/components/projects/CoordinationActivity'
 import type { ElectronAPI } from '../../shared/types'
 import type {
-  CoordinationContract, CoordinationSnapshot, CoordinationTask, DirectionalPolicy, StartCoordination,
+  CoordinationContract, CoordinationSnapshot, CoordinationTask, DirectionalPolicy, ReviewedPeer, StartCoordination,
 } from '@craft-agent/shared/projects/coordination-contract'
 import type { ProjectLinkState } from '@craft-agent/shared/projects/types'
 
@@ -45,7 +45,7 @@ export function ProjectCoordinationSection({ workspaceId, projectId, api }: {
   const [contractText, setContractText] = React.useState('')
   const [contractId, setContractId] = React.useState('')
   const [contractVersion, setContractVersion] = React.useState('')
-  const [approval, setApproval] = React.useState<{ contract: CoordinationContract; recipients: string[] } | null>(null)
+  const [approval, setApproval] = React.useState<{ contract: CoordinationContract; eligible: ReviewedPeer[]; recipients: string[] } | null>(null)
   const [task, setTask] = React.useState<{ runId: string; title: string; ownerProjectId: string; dependencies: string[] } | null>(null)
   const generation = React.useRef(0)
   const busy = React.useRef(false)
@@ -108,7 +108,8 @@ export function ProjectCoordinationSection({ workspaceId, projectId, api }: {
   const getPolicy = (from: string, to: string): DirectionalPolicy =>
     snapshot?.policies.find(policy => policy.fromProjectId === from && policy.toProjectId === to)
     ?? { fromProjectId: from, toProjectId: to, automation: false, contract: false }
-  const automaticPeers = links.filter(peer => getPolicy(projectId, peer.projectId).automation && getPolicy(peer.projectId, projectId).automation)
+  const runApprovals = new Map(snapshot?.runApprovals.map(peer => [peer.projectId, peer.approval]))
+  const automaticPeers = links.filter(peer => runApprovals.has(peer.projectId))
   const selected = automaticPeers.filter(peer => Object.hasOwn(briefs, peer.projectId))
   const runs = snapshot?.runs ?? []
   const taskRun = task && runs.find(run => run.id === task.runId)
@@ -191,7 +192,7 @@ export function ProjectCoordinationSection({ workspaceId, projectId, api }: {
               !Number.isInteger(Number(attempts)) || Number(attempts) < selected.length || Number(attempts) > 32}
             onClick={() => setReview({
               requestId: crypto.randomUUID(), hubProjectId: projectId,
-              briefs: selected.map(peer => ({ projectId: peer.projectId, text: briefs[peer.projectId]! })),
+              briefs: selected.map(peer => ({ projectId: peer.projectId, text: briefs[peer.projectId]!, approval: runApprovals.get(peer.projectId)! })),
               budget: { maxAttempts: Number(attempts), durationMinutes: Number(duration) },
             })}>{t('projectCoordination.reviewRun')}</Button>}
         </details>}
@@ -247,21 +248,27 @@ export function ProjectCoordinationSection({ workspaceId, projectId, api }: {
             <pre className="max-h-60 overflow-auto whitespace-pre-wrap break-words text-label-sm">{contract.text}</pre>
             {contract.approvedRecipientIds.length > 0 && <p className="text-label-sm">{t('projectCoordination.sharedWith', { names: contract.approvedRecipientIds.map(label).join(', ') })}</p>}
             {contract.fromProjectId === projectId && contractPeers.length > 0 && <Button variant="secondary"
-              disabled={pending !== null} onClick={() => setApproval({ contract, recipients: [] })}>{t('projectCoordination.reviewSharing')}</Button>}
+              disabled={pending !== null} onClick={() => setApproval({
+                contract, recipients: [], eligible: contractPeers.flatMap(peer => {
+                  const revision = getPolicy(projectId, peer.projectId).revision
+                  return revision ? [{ projectId: peer.projectId, approval: revision }] : []
+                }),
+              })}>{t('projectCoordination.reviewSharing')}</Button>}
           </div>)}
           {approval && <div className="mt-3 space-y-2 rounded-lg border border-separator p-3">
             <p className="text-label-sm">{approval.contract.id} · {approval.contract.version}</p>
             <pre className="max-h-60 overflow-auto whitespace-pre-wrap break-words text-label-sm">{approval.contract.text}</pre>
-            {contractPeers.map(peer => <label className="flex gap-2 text-label-sm" key={peer.projectId}>
+            {approval.eligible.map(peer => <label className="flex gap-2 text-label-sm" key={peer.projectId}>
               <input type="checkbox" checked={approval.recipients.includes(peer.projectId)} disabled={pending !== null}
                 onChange={event => setApproval({ ...approval, recipients: event.target.checked ?
                   [...approval.recipients, peer.projectId] : approval.recipients.filter(id => id !== peer.projectId) })} />
-              {peer.name}
+              {label(peer.projectId)}
             </label>)}
             <Button variant="secondary" disabled={pending !== null} onClick={() => setApproval(null)}>{t('common.cancel')}</Button>
             <Button className="ml-2" variant="primary" disabled={pending !== null || !approval.recipients.length || approval.recipients.length > 8}
               onClick={() => void mutate('contract', () => api.approveProjectCoordinationContract(workspaceId, projectId,
-                approval.contract.id, approval.contract.version, approval.contract.text, approval.recipients), () => setApproval(null))}>{t('projectCoordination.approveVersion')}</Button>
+                approval.contract.id, approval.contract.version, approval.contract.text,
+                approval.eligible.filter(peer => approval.recipients.includes(peer.projectId))), () => setApproval(null))}>{t('projectCoordination.approveVersion')}</Button>
           </div>}
           <div className="mt-3 space-y-2">
             <Input aria-label={t('projectCoordination.contractName')} placeholder={t('projectCoordination.contractName')} maxLength={150} value={contractId} onChange={event => setContractId(event.target.value)} />

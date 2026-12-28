@@ -8,13 +8,20 @@ export const COORDINATION_CHANNELS = {
   draftContract: 'projects:coordination:draftContract',
   approveContract: 'projects:coordination:approveContract',
 } as const
-export interface DirectionalPolicy { fromProjectId: string; toProjectId: string; automation: boolean; contract: boolean }
+export interface DirectionalPolicy {
+  fromProjectId: string
+  toProjectId: string
+  automation: boolean
+  contract: boolean
+  revision?: string
+}
 export interface PeerBrief { projectId: string; text: string }
+export interface ReviewedPeer { projectId: string; approval: string }
 export interface CoordinationBudget { maxAttempts: number; durationMinutes: number }
 export interface StartCoordination {
   requestId: string
   hubProjectId: string
-  briefs: PeerBrief[]
+  briefs: Array<PeerBrief & ReviewedPeer>
   budget?: Partial<CoordinationBudget>
 }
 export type CoordinationStatus = 'running' | 'needs_review' | 'completed' | 'stopped' | 'expired'
@@ -41,6 +48,7 @@ export interface CoordinationContract extends CoordinationContractDraft {
 export interface CoordinationSnapshot {
   projectId: string
   policies: DirectionalPolicy[]
+  runApprovals: ReviewedPeer[]
   runs: CoordinationRun[]
   tasks: CoordinationTask[]
   contracts: CoordinationContract[]
@@ -53,5 +61,5 @@ export interface CoordinationApi {
   stop(workspaceId: string, projectId: string, runId: string): Promise<CoordinationSnapshot>
   setTask(workspaceId: string, projectId: string, task: CoordinationTask): Promise<CoordinationSnapshot>
   draftContract(workspaceId: string, draft: CoordinationContractDraft): Promise<CoordinationSnapshot>
-  approveContract(workspaceId: string, projectId: string, id: string, version: string, exactText: string, recipientIds: string[]): Promise<CoordinationSnapshot>
+  approveContract(workspaceId: string, projectId: string, id: string, version: string, exactText: string, recipients: ReviewedPeer[]): Promise<CoordinationSnapshot>
 }
