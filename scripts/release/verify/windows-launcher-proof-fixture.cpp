@@ -101,6 +101,10 @@ bool verifyLoaderPolicy(const std::wstring& image) {
   for (const DWORD access : blockedAccess) {
     if (accessProbe(current, access, FILE_FLAG_BACKUP_SEMANTICS) != ERROR_ACCESS_DENIED) return false;
   }
+  const auto runtime = image.substr(0, image.find_last_of(L'\\'));
+  for (const DWORD access : blockedAccess) {
+    if (accessProbe(runtime, access, FILE_FLAG_BACKUP_SEMANTICS) != ERROR_ACCESS_DENIED) return false;
+  }
 
   const HMODULE systemModule = LoadLibraryExW(L"version.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
   if (!systemModule) return false;

@@ -1,6 +1,9 @@
 param(
     [Parameter(Mandatory)][string]$ProofDirectory,
-    [Parameter(Mandatory)][string]$UserSid
+    [Parameter(Mandatory)][string]$UserSid,
+    [Parameter(Mandatory)][string]$FixturePath,
+    [Parameter(Mandatory)][string]$ExtraFixture,
+    [Parameter(Mandatory)][string]$WritableFixture
 )
 
 $ErrorActionPreference = 'Stop'
@@ -16,7 +19,8 @@ $env:TEMP = Join-Path $profile 'AppData\Local\Temp'
 New-Item -ItemType Directory -Path $env:TEMP -Force | Out-Null
 $env:LAUNCHER_PROOF_WRITABLE_DIRECTORY = (New-Item -ItemType Directory -Path (Join-Path $profile ('Proof-' + [guid]::NewGuid().ToString('N')))).FullName
 $exe = Join-Path $ProofDirectory 'proof-driver.exe'
-$fixture = Join-Path $ProofDirectory 'proof-fixture.exe'
+$fixture = $FixturePath
+$env:LAUNCHER_PROOF_FIXTURE_PATH = $fixture
 
 Add-Type -TypeDefinition @'
 using System;
@@ -201,6 +205,13 @@ function Test-StaleAndMissing($Abandoned, $Active) {
 
 & $exe --image-refusals
 if ($LASTEXITCODE -ne 0) { throw "Unsigned fixture image proof exited $LASTEXITCODE." }
+$outsideFixture = Join-Path $env:LAUNCHER_PROOF_WRITABLE_DIRECTORY 'outside-fixture.exe'
+Copy-Item -LiteralPath $fixture -Destination $outsideFixture
+foreach ($path in @($outsideFixture, $ExtraFixture, $WritableFixture)) {
+    & $exe --root-refusal $path
+    if ($LASTEXITCODE -ne 0) { throw "Runtime root refusal exited $LASTEXITCODE." }
+}
+Write-Output 'PASS launcher refused unprotected paths and extra files in the runtime directory'
 
 $lanes = [Collections.Generic.List[object]]::new()
 try {
@@ -213,6 +224,7 @@ try {
     }
     Write-Output 'PASS raw PE entry and PID-matched READY for both live detached single-process fixtures'
     Write-Output 'PASS effective loader mitigations, nonwritable System32 CWD, and fixture module origins'
+    Write-Output 'PASS fixture denied write and deletion rights in its runtime directory'
     Write-Output 'PASS LPAC fixture denied read, write and delete access to the broker receipt'
     $abandonedBefore = Get-ProofSnapshot $abandoned
     $activeBefore = Get-ProofSnapshot $active

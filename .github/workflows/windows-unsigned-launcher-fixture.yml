@@ -1,7 +1,7 @@
-name: Windows loader isolation and restart QA
+name: Windows protected runtime QA
 on:
   push:
-    branches: [test/windows-native-loader-isolation]
+    branches: [test/windows-protected-runtime]
 permissions:
   contents: read
 jobs:

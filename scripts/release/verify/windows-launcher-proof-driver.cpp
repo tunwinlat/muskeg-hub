@@ -163,7 +163,28 @@ int wmain(int argc, wchar_t** argv) {
   const auto root = directory();
   if (root.empty() || argc > 3) return 10;
   const std::wstring mode = argc >= 2 ? argv[1] : L"";
-  const auto fixture = root + L"\\proof-fixture.exe";
+  wchar_t fixturePath[MAX_PATH]{};
+  const DWORD fixtureLength = GetEnvironmentVariableW(L"LAUNCHER_PROOF_FIXTURE_PATH", fixturePath, MAX_PATH);
+  if (!fixtureLength || fixtureLength >= MAX_PATH) return 16;
+  const std::wstring fixture(fixturePath, fixtureLength);
+  if (mode == L"--root-refusal" && argc == 3) {
+    auto image = AdmitImage(Vendor::Antigravity, argv[2]);
+    auto scope = AdmitPreparedScope(kWorkspace, freshId());
+    if (!image || !scope) return 34;
+    const auto entryMarker = scope->workspace() + L"\\fixture-entered.txt";
+    const auto container = appContainerFolder(scope->packageSid());
+    if (container.empty()) return 35;
+    LaunchStatus status = LaunchStatus::InvalidInput;
+    if (LaunchPrepared(std::move(image), std::move(scope), status, ProcessPolicy::SingleProcess) ||
+        status != LaunchStatus::RuntimeRootRefusedCleanupComplete) return 36;
+    const auto missing = [](const std::wstring& path) {
+      if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) return false;
+      const auto error = GetLastError();
+      return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
+    };
+    if (!missing(entryMarker) || !missing(container)) return 37;
+    return 0;
+  }
   if (mode == L"--image-refusals") {
     if (AdmitImage(Vendor::Antigravity, root + L"\\proof-fixture-altered.exe")) return 11;
     if (!AdmitImage(Vendor::Antigravity, fixture)) return 12;
