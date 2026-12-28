@@ -352,6 +352,7 @@ export class CoordinationRunStore {
     const timeout = setTimeout(() => controller.abort(), Math.max(1, claim.deadline - this.now()))
     try {
       let reply: string | undefined
+      let unavailableBeforeDispatch = false
       try {
         const beforeDispatch = () => {
           const state = readState(this.path)
@@ -367,12 +368,16 @@ export class CoordinationRunStore {
           binding: claimedPeer.binding, deadline: claim.deadline, beforeDispatch,
         })
         if (result.trim() && Buffer.byteLength(result) <= MAX_MESSAGE_BYTES) reply = result
-      } catch { /* The adapter may have reached a provider before reporting failure. */ }
+      } catch (error) {
+        // The adapter reserves this code for refusal before sending a request.
+        unavailableBeforeDispatch = error instanceof Error && error.message === 'COORDINATION_MANUAL_REQUIRED'
+      }
       const state = readState(this.path)
       const run = state.runs.find(item => item.id === claim.id)
       const peer = run?.peers.find(item => item.brief.projectId === claimedPeer.brief.projectId)
       if (!run || !peer || peer.state !== 'claimed' || run.status !== 'running') return
       if (!this.edge(state, run, peer)) this.review(peer, 'authorization_changed')
+      else if (unavailableBeforeDispatch) this.review(peer, 'provider_unavailable')
       else if (controller.signal.aborted || this.now() >= run.deadline || reply === undefined) this.review(peer, 'delivery_unconfirmed')
       else {
         peer.state = 'answered'

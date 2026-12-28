@@ -1,3 +1,4 @@
+import { completeOpenAICoordination, OPENAI_COORDINATION_MODEL, type CoordinationFetch } from '../projects/coordination/openai-completion'
 import { bindRecoveryCandidate } from './sdk-recovery-binding'
 import type { EventSink, RpcServer } from '@craft-agent/server-core/transport'
 import type { PrivateSessionRef } from './private-access'
@@ -111,7 +112,7 @@ import {
 } from '@craft-agent/shared/agent/provider-usage'
 import { redactBrowserPasswordFills } from '@craft-agent/shared/agent'
 import { restoreFiles } from '@craft-agent/shared/utils/bundle-files'
-import { getCredentialManager } from '@craft-agent/shared/credentials'
+import { getCredentialManager, getLlmCredentialRevision } from '@craft-agent/shared/credentials'
 import { CraftMcpClient, McpClientPool, McpPoolServer } from '@craft-agent/shared/mcp'
 import { type Session, type SessionEvent, type FileAttachment, type SendMessageOptions, type UnreadSummary, type RemoteSessionTransferPayload, type ImportRemoteSessionTransferResult, type BackgroundTaskOutput, type StopBackgroundTaskResult, type BoundPr, type PrMonitorState, type ProjectMoveEntry, type ProjectMoveResult, type SessionProjectState, type PermissionRequest, RPC_CHANNELS, generateMessageId } from '@craft-agent/shared/protocol'
 import { browserPaneSessionIds, isRemoteBrowserOwner } from '@craft-agent/shared/protocol'
@@ -1612,9 +1613,45 @@ export class SessionManager implements ISessionManager {
     timer?: ReturnType<typeof setTimeout>
   }>()
 
-  protected coordinationReplyAdapter(_workspaceId: string): IsolatedReplyAdapter | undefined {
-    // The ordinary orchestrator turn has tools and context outside an approved coordination run.
+  private readonly coordinationInstanceNonce = randomUUID()
+
+  /** Only a separately qualified direct transport may enable provider dispatch. */
+  protected coordinationTransport(): CoordinationFetch | undefined {
     return undefined
+  }
+
+  protected coordinationReplyAdapter(workspaceId: string, transport?: CoordinationFetch): IsolatedReplyAdapter | undefined {
+    if (!transport) return undefined
+    return { reply: async ({ projectId, brief, signal, deadline, beforeDispatch }) => {
+      if (!beforeDispatch || deadline === undefined) throw new Error('COORDINATION_MANUAL_REQUIRED')
+      const workspace = getWorkspaceByNameOrId(workspaceId)
+      const config = workspace && loadProjectById(workspace.rootPath, projectId)?.config
+      const session = config?.orchestratorSessionId ? this.sessions.get(config.orchestratorSessionId) : undefined
+      if (!workspace || workspace.id !== workspaceId || !session || session.workspace.id !== workspaceId ||
+          this.linkedOrchestrator(session)?.config.id !== projectId || !session.llmConnection) {
+        throw new Error('COORDINATION_MANUAL_REQUIRED')
+      }
+      const slug = session.llmConnection
+      const connection = getLlmConnection(slug)
+      const revision = getLlmCredentialRevision(slug)
+      if (!connection || revision < 0 || connection.providerType !== 'pi' || connection.piAuthProvider !== 'openai' ||
+          connection.authType !== 'api_key' || connection.baseUrl !== undefined || connection.customEndpoint !== undefined ||
+          session.model !== OPENAI_COORDINATION_MODEL) throw new Error('COORDINATION_MANUAL_REQUIRED')
+      const check = () => {
+        beforeDispatch()
+        if (getLlmCredentialRevision(slug) !== revision) throw new Error('COORDINATION_MANUAL_REQUIRED')
+        return true as const
+      }
+      check()
+      const apiKey = await getCredentialManager().getLlmApiKey(slug)
+      check()
+      if (!apiKey) throw new Error('COORDINATION_MANUAL_REQUIRED')
+      const reply = await completeOpenAICoordination(transport, {
+        configuredModel: session.model, apiKey, brief, signal, deadline, beforeDispatch: check,
+      })
+      check()
+      return reply
+    } }
   }
 
   private coordinationWorkspace(workspaceId: string): NonNullable<ReturnType<typeof this.coordinationWorkspaces.get>> {
@@ -1633,11 +1670,17 @@ export class SessionManager implements ISessionManager {
       const session = config?.orchestratorSessionId ? this.sessions.get(config.orchestratorSessionId) : undefined
       return session?.workspace.id === workspaceId && this.linkedOrchestrator(session)?.config.id === projectId ? session : null
     }
+    const transport = this.coordinationTransport()
     const endpointBinding = (session: ManagedSession) => {
       const connection = session.llmConnection ? getLlmConnection(session.llmConnection) : undefined
       return [
         session.id, session.llmConnection, session.model, session.permissionMode,
         connection?.providerType, connection?.authType, connection?.piAuthProvider, connection?.createdAt,
+        ...(transport ? [
+          'direct-responses-v1', this.coordinationInstanceNonce,
+          connection?.baseUrl !== undefined, connection?.customEndpoint !== undefined,
+          session.llmConnection ? getLlmCredentialRevision(session.llmConnection) : -1,
+        ] : []),
       ]
     }
     const host: CoordinationHost = {
@@ -1658,7 +1701,7 @@ export class SessionManager implements ISessionManager {
       },
     }
     const directory = this.projectLinkDirectory(workspace.rootPath)
-    const runs = new CoordinationRunStore(directory, host, this.coordinationReplyAdapter(workspace.id))
+    const runs = new CoordinationRunStore(directory, host, this.coordinationReplyAdapter(workspace.id, transport))
     const runtime = { rootPath: workspace.rootPath, runs, records: new CoordinationRecords(directory, runs, host) }
     this.coordinationWorkspaces.set(workspaceId, runtime)
     return runtime

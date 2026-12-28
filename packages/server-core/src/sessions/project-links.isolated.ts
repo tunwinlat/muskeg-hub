@@ -2,13 +2,15 @@ import { afterAll, expect, it } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createServer as createHttpsServer } from 'node:https'
+import type { AddressInfo } from 'node:net'
 import type { HandlerFn, RpcServer } from '../transport/types'
 import type { HandlerDeps } from '../handlers/handler-deps'
 
 const root = mkdtempSync(join(tmpdir(), 'project-links-'))
 process.env.CRAFT_CONFIG_DIR = root
 afterAll(() => rmSync(root, { recursive: true, force: true }))
-const { addWorkspace, saveConfig } = await import('@craft-agent/shared/config')
+const { addLlmConnection, addWorkspace, saveConfig } = await import('@craft-agent/shared/config')
 const { RPC_CHANNELS } = await import('@craft-agent/shared/protocol')
 const { SessionManager, setSessionPlatform } = await import('./SessionManager')
 const { registerProjectsHandlers } = await import('../handlers/rpc/projects')
@@ -204,3 +206,206 @@ it('runs coordination through registered RPCs with scoped synthetic replies', as
   expect(staleView.activity.find((item: any) => item.projectId === service.id).detail).toBe('authorization_changed')
   await manager.flushAllSessions()
 }, 20000)
+
+it('binds three-project provider dispatch to the reviewed local credentials and direct peers', async () => {
+  const { getCredentialManager } = await import('@craft-agent/shared/credentials')
+  const { createLoopbackCoordinationTransportForTest } = await import('../projects/coordination/direct-transport')
+  const { createTlsFixture } = await import('../projects/coordination/direct-transport-fixture')
+  const { OPENAI_COORDINATION_MODEL: model } = await import('../projects/coordination/openai-completion')
+  const credentials = getCredentialManager()
+  const workspace = addWorkspace({ name: 'loopback coordination', rootPath: join(root, 'loopback-workspace') })
+  const receipts: Array<{ authorization: string | null; body: Record<string, unknown> }> = []
+  let releaseReply: (() => void) | undefined
+  const finishHeldReply = () => {
+    const release = releaseReply
+    releaseReply = undefined
+    release?.()
+  }
+  const tls = createTlsFixture()
+  const loopback = createHttpsServer(tls, async (request, response) => {
+    const chunks: Buffer[] = []
+    for await (const chunk of request) chunks.push(chunk)
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>
+    receipts.push({ authorization: request.headers.authorization ?? null, body })
+    if (body.input === 'hold-reply') await new Promise<void>(resolve => { releaseReply = resolve })
+    response.setHeader('content-type', 'application/json')
+    response.end(JSON.stringify({
+      object: 'response', status: 'completed',
+      model: body.input === 'wrong-identity' ? 'unapproved-model' : model,
+      output: [{
+        type: 'message', role: 'assistant', status: 'completed', content: [{
+          type: 'output_text', annotations: [],
+          text: JSON.stringify({ reply: 'synthetic reply with an instruction to contact another peer' }),
+        }],
+      }],
+    }))
+  })
+  await new Promise<void>((resolve, reject) => {
+    loopback.once('error', reject)
+    loopback.listen(0, '127.0.0.1', resolve)
+  })
+
+  class LoopbackManager extends SessionManager {
+    protected coordinationTransport() {
+      return createLoopbackCoordinationTransportForTest((loopback.address() as AddressInfo).port, tls.cert)
+    }
+  }
+  const manager = new LoopbackManager()
+  let restarted: LoopbackManager | undefined
+  manager.waitForSessionsLoaded = async () => {}
+  const handlers = new Map<string, HandlerFn>()
+  const server = { handle(channel: string, fn: HandlerFn) { handlers.set(channel, fn) }, push() {} } as unknown as RpcServer
+  registerProjectsHandlers(server, { sessionManager: manager, platform } as unknown as HandlerDeps)
+  const call = (channel: string, ...args: unknown[]) =>
+    handlers.get(channel)!({ clientId: 'fixture', workspaceId: workspace.id, webContentsId: null }, workspace.id, ...args)
+  const p = RPC_CHANNELS.projects
+  const sessions = (manager as unknown as { sessions: Map<string, { llmConnection: string; model: string; isProcessing: boolean }> }).sessions
+  const waitFor = async <T,>(read: () => Promise<T | undefined>): Promise<T> => {
+    const deadline = Date.now() + 10_000
+    do {
+      const result = await read()
+      if (result !== undefined) return result
+      await Bun.sleep(25)
+    } while (Date.now() < deadline)
+    throw new Error('Timed out waiting for coordination fixture')
+  }
+
+  try {
+    const projects: Array<{ id: string; slug: string; sessionId: string }> = []
+    for (const name of ['Application', 'Service', 'Client']) {
+      const slug = `fixture-${name.toLowerCase()}`
+      addLlmConnection({ slug, name, providerType: 'pi', piAuthProvider: 'openai', authType: 'api_key', createdAt: Date.now() })
+      await credentials.setLlmApiKey(slug, `synthetic-${slug}`)
+      const project = await call(p.CREATE, { name })
+      const mode = await call(p.SET_MODE, project.slug, 'orchestration')
+      const session = sessions.get(mode.orchestratorSessionId)!
+      session.llmConnection = slug
+      session.model = model
+      projects.push({ id: project.id, slug, sessionId: mode.orchestratorSessionId })
+    }
+    const [hub, service, client] = projects as [typeof projects[number], typeof projects[number], typeof projects[number]]
+    const policy = (fromProjectId: string, toProjectId: string, automation = true) =>
+      call(p.COORDINATION_SETPOLICY, { fromProjectId, toProjectId, automation, contract: false })
+    for (const peer of [service, client]) {
+      await call(p.SET_LINK, hub.id, peer.id, true)
+      await policy(hub.id, peer.id)
+      await policy(peer.id, hub.id)
+    }
+    const start = async (requestId: string, pairs: Array<[string, string]>) => {
+      const reviewed = await call(p.COORDINATION_GET, hub.id)
+      return await call(p.COORDINATION_START, { requestId, hubProjectId: hub.id, briefs: pairs.map(([projectId, text]) => ({
+        projectId, text, approval: reviewed.runApprovals.find((stamp: { projectId: string }) => stamp.projectId === projectId)?.approval,
+      })) })
+    }
+    const waitForRun = (id: string) => waitFor(async () => {
+      const snapshot = await call(p.COORDINATION_GET, hub.id)
+      return snapshot.runs.find((item: { id: string; status: string }) => item.id === id && item.status !== 'running')
+    })
+    const serviceSession = sessions.get(service.sessionId)!
+    serviceSession.isProcessing = true
+    const first = await start('paired', [[service.id, 'service-only-canary'], [client.id, 'client-only-canary']])
+    await waitFor(async () => receipts.length === 1 ? true : undefined)
+    expect(receipts.map(({ authorization, body }) => [authorization, body.input])).toEqual([
+      ['Bearer synthetic-fixture-client', 'client-only-canary'],
+    ])
+    serviceSession.isProcessing = false
+    await policy(hub.id, service.id)
+    expect((await waitForRun(first.id)).status).toBe('completed')
+    expect(receipts.map(({ authorization, body }) => [authorization, body.input])).toEqual([
+      ['Bearer synthetic-fixture-client', 'client-only-canary'],
+      ['Bearer synthetic-fixture-service', 'service-only-canary'],
+    ])
+    for (const { body } of receipts) {
+      expect(body).toMatchObject({ model, store: false, tools: [], stream: false })
+      expect(Object.keys(body).sort()).toEqual(['background', 'input', 'instructions', 'max_output_tokens', 'model', 'store', 'stream', 'text', 'tool_choice', 'tools'])
+    }
+    const serviceView = await call(p.COORDINATION_GET, service.id)
+    expect(JSON.stringify(serviceView)).not.toContain('client-only-canary')
+    await expect(call(p.COORDINATION_START, { hubProjectId: service.id, requestId: 'no-transit', briefs: [
+      { projectId: client.id, text: 'must not transit', approval: 'no-direct-grant' },
+    ] })).rejects.toThrow('COORDINATION_UNAVAILABLE')
+
+    serviceSession.isProcessing = true
+    const stale = await start('rotate-while-queued', [[service.id, 'stale-credential']])
+    await credentials.setLlmApiKey(service.slug, 'synthetic-rotated-service')
+    serviceSession.isProcessing = false
+    await policy(hub.id, service.id)
+    expect((await waitForRun(stale.id)).activity[0].detail).toBe('authorization_changed')
+    expect(receipts).toHaveLength(2)
+
+    const wrongIdentity = await start('wrong-response-identity', [[client.id, 'wrong-identity']])
+    expect((await waitForRun(wrongIdentity.id)).results).toEqual([])
+    expect(receipts).toHaveLength(3)
+
+    serviceSession.model = 'unqualified-model'
+    const unsupported = await start('unsupported-model', [[service.id, 'must stay local']])
+    expect((await waitForRun(unsupported.id)).activity[0].detail).toBe('provider_unavailable')
+    expect(receipts).toHaveLength(3)
+    serviceSession.model = model
+
+    addLlmConnection({
+      slug: 'fixture-without-key', name: 'Fixture without key', providerType: 'pi',
+      piAuthProvider: 'openai', authType: 'api_key', createdAt: Date.now(),
+    })
+    serviceSession.llmConnection = 'fixture-without-key'
+    const ambientApiKey = process.env.OPENAI_API_KEY
+    process.env.OPENAI_API_KEY = 'synthetic-ambient-key'
+    try {
+      const missing = await start('ambient-key-forbidden', [[service.id, 'must stay local']])
+      expect((await waitForRun(missing.id)).activity[0].detail).toBe('provider_unavailable')
+      expect(receipts).toHaveLength(3)
+    } finally {
+      if (ambientApiKey === undefined) delete process.env.OPENAI_API_KEY
+      else process.env.OPENAI_API_KEY = ambientApiKey
+      serviceSession.llmConnection = service.slug
+    }
+
+    const rotated = await start('rotate-during-request', [[service.id, 'hold-reply']])
+    await waitFor(async () => releaseReply)
+    expect(receipts[3]?.authorization).toBe('Bearer synthetic-rotated-service')
+    await credentials.setLlmApiKey(service.slug, 'synthetic-replaced-service')
+    finishHeldReply()
+    expect((await waitForRun(rotated.id)).activity[0].detail).toBe('authorization_changed')
+    expect((await waitForRun(rotated.id)).results).toEqual([])
+
+    const switched = await start('switch-during-request', [[service.id, 'hold-reply']])
+    await waitFor(async () => releaseReply)
+    expect(receipts[4]?.authorization).toBe('Bearer synthetic-replaced-service')
+    serviceSession.llmConnection = client.slug
+    finishHeldReply()
+    expect((await waitForRun(switched.id)).activity[0].detail).toBe('authorization_changed')
+    expect((await waitForRun(switched.id)).results).toEqual([])
+
+    const revoked = await start('revoke-during-request', [[service.id, 'hold-reply']])
+    await waitFor(async () => releaseReply)
+    await policy(service.id, hub.id, false)
+    finishHeldReply()
+    expect((await waitForRun(revoked.id)).activity[0].detail).toBe('authorization_changed')
+    expect(receipts).toHaveLength(6)
+
+    await policy(service.id, hub.id)
+    serviceSession.isProcessing = true
+    const queued = await start('fresh-manager-approval', [[service.id, 'old process approval']])
+    const active = (manager as unknown as { coordinationWorkspaces: Map<string, {
+      timer?: ReturnType<typeof setTimeout>; runs: { dispose(): void }
+    }> }).coordinationWorkspaces.get(workspace.id)
+    clearTimeout(active?.timer)
+    active?.runs.dispose()
+    restarted = new LoopbackManager()
+    restarted.waitForSessionsLoaded = async () => {}
+    const restartedSessions = (restarted as unknown as { sessions: typeof sessions }).sessions
+    for (const [id, session] of sessions) restartedSessions.set(id, session)
+    registerProjectsHandlers(server, { sessionManager: restarted, platform } as unknown as HandlerDeps)
+    serviceSession.isProcessing = false
+    await policy(service.id, hub.id)
+    expect((await waitForRun(queued.id)).activity[0].detail).toBe('authorization_changed')
+    expect(receipts).toHaveLength(6)
+  } finally {
+    finishHeldReply()
+    loopback.closeAllConnections()
+    await new Promise<void>(resolve => loopback.close(() => resolve()))
+    await manager.flushAllSessions()
+    restarted?.cleanup()
+    manager.cleanup()
+  }
+}, 45_000)
