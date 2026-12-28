@@ -6,6 +6,7 @@
  */
 
 import { RPC_CHANNELS } from '../shared/types'
+import { COORDINATION_CHANNELS } from '@craft-agent/shared/projects/coordination-contract'
 import type { ChannelMap } from './build-api'
 
 function invoke(channel: string, transform?: (result: any) => any) {
@@ -466,6 +467,13 @@ export const CHANNEL_MAP = {
   getProjectState: invoke(RPC_CHANNELS.projects.GET_STATE),
   getProjectLinks: invoke(RPC_CHANNELS.projects.GET_LINKS),
   setProjectLink: invoke(RPC_CHANNELS.projects.SET_LINK),
+  getProjectCoordination: invoke(COORDINATION_CHANNELS.get),
+  setProjectCoordinationPolicy: invoke(COORDINATION_CHANNELS.setPolicy),
+  startProjectCoordination: invoke(COORDINATION_CHANNELS.start),
+  stopProjectCoordination: invoke(COORDINATION_CHANNELS.stop),
+  setProjectCoordinationTask: invoke(COORDINATION_CHANNELS.setTask),
+  draftProjectCoordinationContract: invoke(COORDINATION_CHANNELS.draftContract),
+  approveProjectCoordinationContract: invoke(COORDINATION_CHANNELS.approveContract),
   onProjectsChanged: listener(RPC_CHANNELS.projects.CHANGED),
 
   // Pages
