@@ -2,7 +2,14 @@ import type { CoordinationBudget, CoordinationRun, PeerBrief } from './coordinat
 
 /** This adapter must be backed by an independently qualified isolation boundary. */
 export interface IsolatedReplyAdapter {
-  reply(input: { projectId: string; brief: string; signal: AbortSignal }): Promise<string>
+  reply(input: {
+    projectId: string
+    brief: string
+    signal: AbortSignal
+    binding?: string
+    deadline?: number
+    beforeDispatch?: () => void
+  }): Promise<string>
 }
 
 export function validateCoordinationInput(briefs: PeerBrief[], budget: Partial<CoordinationBudget> = {}): CoordinationBudget {
@@ -19,9 +26,12 @@ export function validateCoordinationInput(briefs: PeerBrief[], budget: Partial<C
 
 /** One explicit peer at a time; the caller persists the attempt before invoking the adapter.
  * No provider, context, retries, or routing is selected here. */
-export async function isolatedAttempt(adapter: IsolatedReplyAdapter, brief: PeerBrief, signal: AbortSignal): Promise<string> {
+export async function isolatedAttempt(
+  adapter: IsolatedReplyAdapter, brief: PeerBrief, signal: AbortSignal,
+  admission?: { binding: string; deadline: number; beforeDispatch: () => void },
+): Promise<string> {
   if (signal.aborted) throw new Error('COORDINATION_STOPPED')
-  const result = await adapter.reply({ projectId: brief.projectId, brief: brief.text, signal })
+  const result = await adapter.reply({ projectId: brief.projectId, brief: brief.text, signal, ...admission })
   if (signal.aborted) throw new Error('COORDINATION_STOPPED')
   if (typeof result !== 'string' || result.length > 16000) throw new Error('COORDINATION_INVALID_REPLY')
   return result
