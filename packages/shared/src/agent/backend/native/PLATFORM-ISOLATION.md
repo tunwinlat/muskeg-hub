@@ -134,9 +134,56 @@ and retention policy before routing.
 Acceptance needs product tests for foreign workspace and session requests,
 expiry and wrong-action refusal, duplicate redemption, revocation racing
 resume, cancellation of an authorized running operation, host restart and
-unavailable storage. The native fixture suite covers protected roots and
-receipt inspection under Windows. The product authorization lifecycle is
-still a design proposal.
+unavailable storage. The unrouted prototype in
+[`windows-launch-grants.ts`](../../../../../../scripts/release/verify/windows-launch-grants.ts)
+models those transitions with a synchronous resume callback and a bounded
+synthetic receipt store. The restart test hands a saved receipt snapshot to
+a new process and verifies read-only lookup and refusal to redeem any old ID.
+Product wiring still needs an independently scheduled expiry sweep, a
+durable authenticated store, a private broker channel, and a drain result
+from the actual job and process handles.
+Eight synthetic tests passed on Windows Server 2025 for candidate
+`daf62f354`, including cancellation before and after the simulated resume,
+workspace rotation, expiry during the final authorization check, a full or
+unavailable store, and rejection of both unused and consumed IDs after
+restart. [Windows launch grant QA](https://github.com/tunwinlat/muskeg-hub/actions/runs/52215021238)
+
+#### Proposed defaults for a first rollout
+
+| Control | Starting default | Tradeoff |
+| --- | --- | --- |
+| Grant redemption and pre-resume validation | 30 seconds, monotonic | Limits stale grants after slow startup or transport changes. Do bulk staging before issuance and require a fresh grant on timeout. |
+| Operation after claim | 60 seconds for status, 10 minutes for interactive login, 15 minutes for a turn or the lower existing turn deadline | Separates startup authority from user interaction. Slow startup and long turns require a new authorized operation after drain. |
+| Cancellation | 10 seconds for native drain | Matches the current candidate and bounds the UI wait. An incomplete drain leaves the scope quarantined. |
+| Concurrency and rate | One preparing or running launch per workspace, two per Windows user, and ten starts per user per minute | Limits resource pressure and bursts of failed admissions. Parallel workspace use is constrained on the same account. |
+| Receipt and quarantine retention | Seven days of receipt metadata, capped at 256 entries or 1 MiB per Windows user. Separately budget 16 quarantined scopes or 512 MiB of quarantined data per user. | Receipt age gives operators time to inspect failed operations. On a cap, refuse new work. Reclamation requires a separate policy and verified safe cleanup. Expiring metadata cannot release a quarantine slot. |
+
+These values are proposals. The prototype accepts configurable test limits
+and does not apply these numbers to Settings or any product route.
+
+#### Settings staging and rollback
+
+The current NSIS package defaults to per-user installation, with the existing
+Bun subprocess relying on its writable installation paths. For an initial
+release, prefer a separate administrator-managed provider package that
+pre-stages allowlisted versions without moving the desktop app. Settings can
+check the active version and report a pending or missing runtime. A combined
+per-machine package would simplify distribution, but would first need
+installed QA for Bun and all writable runtime paths. Both options require a
+packaged update for new vendor builds. [Windows installation contexts](https://learn.microsoft.com/windows/win32/msi/installation-context)
+
+A future Settings-driven updater needs a dedicated privileged install
+boundary with a narrow request for a provider and catalog version. The
+installer should create a fresh, protected version directory, copy from
+verified payload handles, recheck the installed bytes and publisher, and
+validate the directory before replacing an installer-owned active-version
+record stored outside the single-image directory. Serialize updates per
+provider. Existing jobs retain their pinned image and version. A failed or
+interrupted update keeps the previous activation record. Keep one prior
+still-admissible version for rollback, and recheck its catalog status and
+bytes before selecting it. Rollback to a revoked version fails closed.
+The owner must choose packaging and rollback policy before adding install
+or update actions to Settings. [Windows file replacement](https://learn.microsoft.com/windows/win32/fileio/moving-and-replacing-files)
 
 A native launcher must create the provider in an AppContainer with only the required
 filesystem and network access, and place it in an unnamed Job Object at creation.
