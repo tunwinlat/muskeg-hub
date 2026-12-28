@@ -11,11 +11,61 @@ export type LaunchBinding = Readonly<{
   catalogRevision: string
 }>
 
-export type LaunchReceipt = Readonly<{ id: string; binding: LaunchBinding }>
+type DrainOutcome = 'completed' | 'quarantined'
+export type LaunchReceipt = Readonly<{
+  id: string
+  binding: LaunchBinding
+  state: 'unresolved' | DrainOutcome
+}>
 
 export interface LaunchReceiptStore {
   reserve(receipt: LaunchReceipt): boolean
   find(id: string): LaunchReceipt | undefined
+  settle(id: string, outcome: DrainOutcome): boolean
+}
+
+// Single-writer synthetic store. Completed metadata rotates independently of
+// pending work and quarantine; receipts never confer launch authority.
+export class SyntheticLaunchReceipts implements LaunchReceiptStore {
+  #unresolved = new Map<string, LaunchReceipt>()
+  #completed = new Map<string, LaunchReceipt>()
+  #limits: { unresolved: number; completed: number }
+
+  constructor(limits: { unresolved: number; completed: number }) {
+    if (!Number.isSafeInteger(limits.unresolved) || limits.unresolved < 1 ||
+        !Number.isSafeInteger(limits.completed) || limits.completed < 1) {
+      throw new TypeError('Receipt limits must be positive integers')
+    }
+    this.#limits = { ...limits }
+  }
+
+  reserve(receipt: LaunchReceipt): boolean {
+    if (receipt.state !== 'unresolved' || this.find(receipt.id) ||
+        this.#unresolved.size >= this.#limits.unresolved) return false
+    this.#unresolved.set(receipt.id, receipt)
+    return true
+  }
+
+  find(id: string): LaunchReceipt | undefined {
+    return this.#unresolved.get(id) ?? this.#completed.get(id)
+  }
+
+  settle(id: string, outcome: DrainOutcome): boolean {
+    const receipt = this.#unresolved.get(id)
+    if (receipt?.state !== 'unresolved') return false
+    const updated = Object.freeze({ ...receipt, state: outcome })
+    if (outcome === 'quarantined') {
+      this.#unresolved.set(id, updated)
+    } else {
+      this.#unresolved.delete(id)
+      this.#completed.set(id, updated)
+      if (this.#completed.size > this.#limits.completed) {
+        const oldest = this.#completed.keys().next().value
+        if (oldest !== undefined) this.#completed.delete(oldest)
+      }
+    }
+    return true
+  }
 }
 
 interface PreparedLaunch {
@@ -85,7 +135,7 @@ export class WindowsLaunchGrants {
     })
     const id = randomUUID().replaceAll('-', '')
     try {
-      if (!this.#options.store.reserve(Object.freeze({ id, binding: storedBinding }))) return
+      if (!this.#options.store.reserve(Object.freeze({ id, binding: storedBinding, state: 'unresolved' }))) return
     } catch {
       return
     }
@@ -113,7 +163,9 @@ export class WindowsLaunchGrants {
     // Claim before yielding to preparation so concurrent requests cannot
     // prepare a second process or replace the pending one.
     grant.phase = 'preparing'
-    grant.stopBy = this.#options.now() + this.#options.operationMs
+    // Operation expiry applies to setup. Running turns follow their owning
+    // session's explicit cancellation and revocation lifecycle.
+    if (grant.binding.action !== 'turn') grant.stopBy = this.#options.now() + this.#options.operationMs
     let child: PreparedLaunch
     try {
       child = await prepare(grant.abort.signal)
@@ -159,6 +211,19 @@ export class WindowsLaunchGrants {
     }
   }
 
+  // Only the trusted broker may report a confirmed drain or quarantine.
+  // A cancellation request alone cannot complete the receipt.
+  reportDrain(id: string, outcome: DrainOutcome): boolean {
+    const grant = this.#grants.get(id)
+    if (grant && grant.phase !== 'running') return false
+    this.#grants.delete(id)
+    try {
+      return this.#options.store.settle(id, outcome)
+    } catch {
+      return false
+    }
+  }
+
   // A new authenticated attachment can inspect its own receipt. The store
   // is never used to recreate an in-memory grant or to adopt a process.
   recover(id: string, binding: LaunchBinding): LaunchReceipt | undefined {
@@ -191,5 +256,6 @@ export class WindowsLaunchGrants {
     // Mark revoked before callbacks can observe or race the transition.
     grant.abort.abort()
     grant.process?.requestStop()
+    if (grant.phase === 'issued') this.reportDrain(id, 'completed')
   }
 }
