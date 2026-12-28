@@ -1,21 +1,57 @@
 /** User-authorized coordination RPC contract. All calls are workspace-scoped. */
 export const COORDINATION_CHANNELS = {
-  get: 'projects:coordination:get', setPolicy: 'projects:coordination:setPolicy',
-  start: 'projects:coordination:start', stop: 'projects:coordination:stop',
-  setTask: 'projects:coordination:setTask', approveContract: 'projects:coordination:approveContract',
+  get: 'projects:coordination:get',
+  setPolicy: 'projects:coordination:setPolicy',
+  start: 'projects:coordination:start',
+  stop: 'projects:coordination:stop',
+  setTask: 'projects:coordination:setTask',
+  draftContract: 'projects:coordination:draftContract',
+  approveContract: 'projects:coordination:approveContract',
 } as const
 export interface DirectionalPolicy { fromProjectId: string; toProjectId: string; automation: boolean; contract: boolean }
 export interface PeerBrief { projectId: string; text: string }
 export interface CoordinationBudget { maxAttempts: number; durationMinutes: number }
-export interface StartCoordination { hubProjectId: string; briefs: PeerBrief[]; budget?: Partial<CoordinationBudget> }
+export interface StartCoordination {
+  requestId: string
+  hubProjectId: string
+  briefs: PeerBrief[]
+  budget?: Partial<CoordinationBudget>
+}
 export type CoordinationStatus = 'running' | 'needs_review' | 'completed' | 'stopped' | 'expired'
 export interface CoordinationResult { projectId: string; text: string }
 export interface CoordinationActivity { at: number; kind: string; projectId?: string; detail?: string }
 export interface CoordinationRun { id: string; hubProjectId: string; briefs: PeerBrief[]; budget: CoordinationBudget; startedAt: number; deadline: number; attempts: number; status: CoordinationStatus; results: CoordinationResult[]; activity: CoordinationActivity[] }
-export interface CoordinationTask { id: string; projectId: string; text: string; status: 'open' | 'done' }
-export interface CoordinationContract { id: string; fromProjectId: string; toProjectId: string; text: string; approvedText?: string }
-export interface CoordinationSnapshot { policies: DirectionalPolicy[]; runs: CoordinationRun[]; tasks: CoordinationTask[]; contracts: CoordinationContract[] }
-/** RPC positional arguments: get(workspaceId, hubProjectId); setPolicy(workspaceId, policy);
- * start(workspaceId, input); stop(workspaceId, runId); setTask(workspaceId, task);
- * approveContract(workspaceId, contractId, exactText). Mutations return the updated snapshot,
- * except start, which returns the created run. Invalid, unavailable and unauthorized requests reject. */
+export interface CoordinationTask {
+  id: string
+  runId: string
+  ownerProjectId: string
+  title: string
+  dependsOnTaskIds: string[]
+  status: 'open' | 'done'
+}
+export interface CoordinationContractDraft {
+  id: string
+  version: string
+  fromProjectId: string
+  text: string
+}
+export interface CoordinationContract extends CoordinationContractDraft {
+  approvedRecipientIds: string[]
+}
+export interface CoordinationSnapshot {
+  projectId: string
+  policies: DirectionalPolicy[]
+  runs: CoordinationRun[]
+  tasks: CoordinationTask[]
+  contracts: CoordinationContract[]
+}
+/** Mutations return the requesting project's snapshot except for start, which returns the created run. */
+export interface CoordinationApi {
+  get(workspaceId: string, projectId: string): Promise<CoordinationSnapshot>
+  setPolicy(workspaceId: string, policy: DirectionalPolicy): Promise<CoordinationSnapshot>
+  start(workspaceId: string, input: StartCoordination): Promise<CoordinationRun>
+  stop(workspaceId: string, projectId: string, runId: string): Promise<CoordinationSnapshot>
+  setTask(workspaceId: string, projectId: string, task: CoordinationTask): Promise<CoordinationSnapshot>
+  draftContract(workspaceId: string, draft: CoordinationContractDraft): Promise<CoordinationSnapshot>
+  approveContract(workspaceId: string, projectId: string, id: string, version: string, exactText: string, recipientIds: string[]): Promise<CoordinationSnapshot>
+}
