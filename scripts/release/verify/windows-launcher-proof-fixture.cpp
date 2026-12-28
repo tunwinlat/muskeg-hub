@@ -139,7 +139,10 @@ int wmain(int argc, wchar_t** argv) {
       ? job.BasicLimitInformation.ActiveProcessLimit : 0;
   if (!denied(sibling) || !denied(otherProfile)) return fail(16);
   const auto receipt = expectedProfile + L"\\..\\launch.receipt";
-  if (!denied(receipt) || !denied(receipt, GENERIC_WRITE) || !denied(receipt, DELETE)) return fail(17);
+  const auto commit = expectedProfile + L"\\..\\launch.commit";
+  for (const auto* path : {&receipt, &commit}) {
+    if (!denied(*path) || !denied(*path, GENERIC_WRITE) || !denied(*path, DELETE)) return fail(17);
+  }
 
   PROCESS_MITIGATION_CHILD_PROCESS_POLICY childPolicy{};
   const bool childRestricted = GetProcessMitigationPolicy(GetCurrentProcess(), ProcessChildProcessPolicy,

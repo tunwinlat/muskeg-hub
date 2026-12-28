@@ -78,6 +78,8 @@ function Get-ProofSnapshot($Lane) {
     $result = [ordered]@{}
     $result[$Lane.receiptPath] = [ProofHandles]::Identity($Lane.receiptPath) + ':' +
         (Get-FileHash -LiteralPath $Lane.receiptPath).Hash
+    $commit = Join-Path (Split-Path -Parent $Lane.receiptPath) 'launch.commit'
+    $result[$commit] = [ProofHandles]::Identity($commit) + ':' + (Get-FileHash -LiteralPath $commit).Hash
     $lease = Join-Path (Split-Path -Parent $Lane.receiptPath) 'lease'
     $result[$lease] = [ProofHandles]::Identity($lease)
     foreach ($path in @($Lane.container, $Lane.scopeProfile, $Lane.workspace)) {
@@ -159,18 +161,30 @@ function Test-StaleAndMissing($Abandoned, $Active) {
     Assert-Unknown '..\invalid'
     $receipt = $Abandoned.receiptPath
     $saved = $receipt + '.test-original'
-    $pending = Join-Path (Split-Path -Parent $receipt) 'launch.pending'
+    $commit = Join-Path (Split-Path -Parent $receipt) 'launch.commit'
+    $savedCommit = $commit + '.test-original'
+    [IO.File]::Move($commit, $savedCommit)
+    try {
+        Assert-Unknown $Abandoned.launchId
+    } finally {
+        [IO.File]::Move($savedCommit, $commit)
+    }
     [IO.File]::Move($receipt, $saved)
     try {
         Assert-Unknown $Abandoned.launchId
-        [IO.File]::Copy($saved, $pending)
+        [IO.File]::Copy($saved, $receipt)
         Assert-Unknown $Abandoned.launchId
+    } finally {
+        [IO.File]::Move($saved, $receipt, $true)
+    }
+    $original = [IO.File]::ReadAllBytes($receipt)
+    try {
         [IO.File]::WriteAllBytes($receipt, [byte[]]@(1, 2, 3))
         Assert-Unknown $Abandoned.launchId
         [IO.File]::WriteAllBytes($receipt, [IO.File]::ReadAllBytes($Active.receiptPath))
         Assert-Unknown $Abandoned.launchId
     } finally {
-        [IO.File]::Move($saved, $receipt, $true)
+        [IO.File]::WriteAllBytes($receipt, $original)
     }
     $lease = Join-Path (Split-Path -Parent $receipt) 'lease'
     $savedLease = $lease + '.test-original'
@@ -181,7 +195,7 @@ function Test-StaleAndMissing($Abandoned, $Active) {
     } finally {
         [IO.File]::Move($savedLease, $lease, $true)
     }
-    Write-Output 'PASS missing, pending-only, truncated, foreign-scope and stale-lease receipts refused'
+    Write-Output 'PASS missing, uncommitted, truncated, replaced, foreign-scope and stale-lease receipts refused'
 }
 
 & $exe --image-refusals

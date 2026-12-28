@@ -32,13 +32,13 @@ try {
     $altered[64] = $altered[64] -bxor 1
     [IO.File]::WriteAllBytes((Join-Path $stage.FullName 'proof-fixture-altered.exe'), $altered)
 
-    $candidate = '8da923d61013e449f3334a0db4570eaf59950013'
+    $candidate = '0abc65a4d0da0e5447ef18447a197c57702a54bd'
     $expectedHashes = @{
         'image-admission.cpp' = 'EC573E608B33305355C8A1A784228364D21355D473519BC14A641C19466E5877'
         'image-admission.h' = 'CF435E23160E65AFD7153D847404440D6E3C9C0F045EBEF76DDEB1CAE901CD6A'
         'launcher-core.cpp' = 'CB46DFB4837068125EFED554B288ECB9653202C0181DF29380C82CB30F03B446'
         'launcher-core.h' = '4F221019F59E9054B00D7EEABB860B74C3E217E8AD9307E4F6A910F67099AA2F'
-        'scope-admission.cpp' = '3E9AEB33C72207064D91CAECCDB316A82E33E8232A385CA6319F232E16B24BC5'
+        'scope-admission.cpp' = '01505B4ADA27CFC2F8FC414A7BAF1FB89A450B7565673C4FEFC3367AE06E51C3'
         'scope-admission.h' = '64AB467547B0A02D81B3EBB30380877837A1B8B9C56B0EB9CCEA9DD93DE45B3D'
         'scope-token-policy.cpp' = '0BFCC7914DC8270A789D749DD7223F94D846418466E2EE9C334F30602FDEB127'
         'scope-token-policy.h' = '10F0848F5E6DE6183A2B038398CDE3C233322DB032DBB3E7D9B2B04A2A06932F'
@@ -129,7 +129,7 @@ inline constexpr VendorDescriptor kMuse{
         'abrupt driver termination and independently held leader signaled'
         'restarted broker classified abandoned and active durable receipts'
         'wrong workspace and abandoned launch ID reuse refused'
-        'missing, pending-only, truncated, foreign-scope and stale-lease receipts refused'
+        'missing, uncommitted, truncated, replaced, foreign-scope and stale-lease receipts refused'
         'LPAC fixture denied read, write and delete access to the broker receipt'
         'abandoned OS AppContainer folder and fixture-created data retained'
         'concurrent fixture still running with original data and unrelated file retained'
