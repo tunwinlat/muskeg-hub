@@ -217,9 +217,12 @@ export class CoordinationRunStore {
     })
   }
 
-  taskAudience(runId: string, hubProjectId: string): string[] | null {
-    const run = readState(this.path).runs.find(item => item.id === runId && item.hubProjectId === hubProjectId)
-    return run ? [hubProjectId, ...run.peers.filter(peer => this.host.edge(hubProjectId, peer.brief.projectId)?.id === peer.edgeId).map(peer => peer.brief.projectId)] : null
+  taskAudience(runId: string): string[] | null {
+    const run = readState(this.path).runs.find(item => item.id === runId)
+    if (!run || !this.host.projectAvailable(run.hubProjectId)) return null
+    return [run.hubProjectId, ...run.peers.filter(peer =>
+      this.host.edge(run.hubProjectId, peer.brief.projectId)?.id === peer.edgeId,
+    ).map(peer => peer.brief.projectId)]
   }
 
   private view(run: StoredRun, projectId: string): CoordinationRun {
