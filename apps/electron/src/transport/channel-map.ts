@@ -471,6 +471,8 @@ export const CHANNEL_MAP = {
   setProjectCoordinationPolicy: invoke(COORDINATION_CHANNELS.setPolicy),
   startProjectCoordination: invoke(COORDINATION_CHANNELS.start),
   stopProjectCoordination: invoke(COORDINATION_CHANNELS.stop),
+  submitProjectCoordinationReply: invoke('projects:coordination:submitReply'),
+  completeProjectCoordination: invoke('projects:coordination:complete'),
   setProjectCoordinationTask: invoke(COORDINATION_CHANNELS.setTask),
   draftProjectCoordinationContract: invoke(COORDINATION_CHANNELS.draftContract),
   approveProjectCoordinationContract: invoke(COORDINATION_CHANNELS.approveContract),

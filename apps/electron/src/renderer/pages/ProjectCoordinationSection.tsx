@@ -13,7 +13,7 @@ import type { ProjectLinkState } from '@craft-agent/shared/projects/types'
 
 type Api = Pick<ElectronAPI,
   'getProjectLinks' | 'getProjectCoordination' | 'setProjectCoordinationPolicy' | 'startProjectCoordination' |
-  'stopProjectCoordination' | 'setProjectCoordinationTask' | 'draftProjectCoordinationContract' | 'approveProjectCoordinationContract'
+  'stopProjectCoordination' | 'submitProjectCoordinationReply' | 'completeProjectCoordination' | 'setProjectCoordinationTask' | 'draftProjectCoordinationContract' | 'approveProjectCoordinationContract'
 >
 
 const statusLabels = {
@@ -32,6 +32,10 @@ export function ProjectCoordinationSection({ workspaceId, projectId, api }: {
   projectId: string
   api: Api
 }) {
+  return <CoordinationContent key={JSON.stringify([workspaceId, projectId])} workspaceId={workspaceId} projectId={projectId} api={api} />
+}
+
+function CoordinationContent({ workspaceId, projectId, api }: { workspaceId: string; projectId: string; api: Api }) {
   const { t, i18n } = useTranslation()
   const formatDate = (time: number) => new Date(time).toLocaleString(i18n.resolvedLanguage)
   const [snapshot, setSnapshot] = React.useState<CoordinationSnapshot | null>(null)
@@ -47,6 +51,9 @@ export function ProjectCoordinationSection({ workspaceId, projectId, api }: {
   const [contractVersion, setContractVersion] = React.useState('')
   const [approval, setApproval] = React.useState<{ contract: CoordinationContract; eligible: ReviewedPeer[]; recipients: string[] } | null>(null)
   const [task, setTask] = React.useState<{ runId: string; title: string; ownerProjectId: string; dependencies: string[] } | null>(null)
+  const [replyDrafts, setReplyDrafts] = React.useState<Record<string, string>>({})
+  const [replyReview, setReplyReview] = React.useState<{ runId: string; text: string; approval: string; requestId: string } | null>(null)
+  const [completion, setCompletion] = React.useState<string | null>(null)
   const generation = React.useRef(0)
   const busy = React.useRef(false)
 
@@ -111,7 +118,8 @@ export function ProjectCoordinationSection({ workspaceId, projectId, api }: {
   const runApprovals = new Map(snapshot?.runApprovals.map(peer => [peer.projectId, peer.approval]))
   const automaticPeers = links.filter(peer => runApprovals.has(peer.projectId))
   const selected = automaticPeers.filter(peer => Object.hasOwn(briefs, peer.projectId))
-  const runs = snapshot?.runs ?? []
+  // These fields are supplied by the manual coordination contract during integration.
+  const runs = (snapshot?.runs ?? []) as Array<CoordinationSnapshot['runs'][number] & { manualReplyApproval?: string; canComplete?: boolean }>
   const taskRun = task && runs.find(run => run.id === task.runId)
   const contractPeers = links.filter(peer => getPolicy(projectId, peer.projectId).contract)
 
@@ -210,8 +218,30 @@ export function ProjectCoordinationSection({ workspaceId, projectId, api }: {
             <p className="font-medium">{label(brief.projectId)}</p>
             <p className="whitespace-pre-wrap">{brief.text}</p>
             {run.results.filter(result => result.projectId === brief.projectId).map(result =>
-              <p key={result.projectId} className="mt-2 whitespace-pre-wrap">{result.text}</p>)}
+              <div key={result.projectId} className="mt-2"><p className="whitespace-pre-wrap">{result.text}</p>{(result as { submittedAt?: number }).submittedAt != null && <p className="text-tertiary">{t('projectCoordination.replySubmittedAt', { time: formatDate((result as { submittedAt: number }).submittedAt) })}</p>}</div>)}
           </div>)}
+          {run.manualReplyApproval && <div className="mt-3 space-y-2">
+            <label className="block text-label-sm">{t('projectCoordination.replyTo', { name: label(run.hubProjectId) })}
+              <Textarea maxLength={16000} value={replyDrafts[run.id] ?? ''} disabled={pending !== null || replyReview?.runId === run.id}
+                onChange={event => setReplyDrafts(previous => ({ ...previous, [run.id]: event.target.value }))} />
+            </label>
+            {replyReview?.runId === run.id ? <div className="space-y-2 rounded-lg border border-separator p-3">
+              <p className="text-label-sm">{t('projectCoordination.replyTo', { name: label(run.hubProjectId) })}</p>
+              <pre className="max-h-60 overflow-auto whitespace-pre-wrap break-words text-label-sm">{replyReview.text}</pre>
+              <Button variant="secondary" disabled={pending !== null} onClick={() => setReplyReview(null)}>{t('common.edit')}</Button>
+              <Button className="ml-2" variant="primary" disabled={pending !== null || run.manualReplyApproval !== replyReview.approval}
+                onClick={() => void mutate('reply', () => api.submitProjectCoordinationReply(workspaceId, projectId, run.id, {
+                  requestId: replyReview.requestId, approval: replyReview.approval, text: replyReview.text,
+                }), () => { setReplyReview(null); setReplyDrafts(previous => ({ ...previous, [run.id]: '' })) })}>{t('projectCoordination.submitReply')}</Button>
+            </div> : <Button variant="secondary" disabled={pending !== null || !replyDrafts[run.id]?.trim() || replyReview !== null}
+              onClick={() => setReplyReview({ runId: run.id, text: replyDrafts[run.id]!, approval: run.manualReplyApproval!, requestId: crypto.randomUUID() })}>{t('projectCoordination.reviewReply')}</Button>}
+          </div>}
+          {run.hubProjectId === projectId && run.canComplete && <div className="mt-3 space-y-2">
+            {completion === run.id ? <><p className="text-label-sm">{t('projectCoordination.completeRunDescription')}</p>
+              <Button variant="secondary" disabled={pending !== null} onClick={() => setCompletion(null)}>{t('common.cancel')}</Button>
+              <Button className="ml-2" variant="primary" disabled={pending !== null} onClick={() => void mutate('complete', () => api.completeProjectCoordination(workspaceId, projectId, run.id), () => setCompletion(null))}>{t('projectCoordination.confirmCompletion')}</Button>
+            </> : <Button variant="secondary" disabled={pending !== null} onClick={() => setCompletion(run.id)}>{t('projectCoordination.completeRun')}</Button>}
+          </div>}
           <h3 className="mt-3 text-label-sm font-medium">{t('projectCoordination.tasks')}</h3>
           {snapshot.tasks.filter(item => item.runId === run.id).map(item => <div key={item.id} className="mt-2 text-label-sm">
             <p>{item.title} · {label(item.ownerProjectId)} · {item.status === 'done' ? t('projectCoordination.done') : t('common.open')}</p>

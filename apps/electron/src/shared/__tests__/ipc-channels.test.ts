@@ -258,6 +258,8 @@ const EXPECTED_CHANNELS: string[] = [
   'projects:coordination:setTask',
   'projects:coordination:start',
   'projects:coordination:stop',
+  'projects:coordination:submitReply',
+  'projects:coordination:complete',
   'projects:create',
   'projects:delete',
   'projects:deleteAsset',
