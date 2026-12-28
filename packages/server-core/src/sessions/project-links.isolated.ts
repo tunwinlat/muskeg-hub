@@ -26,6 +26,18 @@ it('scopes link RPCs, checks busy endpoints and cleans up deletion', async () =>
   registerProjectsHandlers(server, { sessionManager: manager, platform } as unknown as HandlerDeps)
   const call = (channel: string, ...args: unknown[]) => handlers.get(channel)!({ clientId: 'c', workspaceId: workspace.id, webContentsId: null }, ...args)
   const p = RPC_CHANNELS.projects
+  await expect(call(p.COORDINATION_GET, 'other', 'project')).rejects.toThrow('Workspace unavailable')
+  await expect(call(p.COORDINATION_GET, workspace.id, 'project')).rejects.toThrow('COORDINATION_UNAVAILABLE')
+  const seam = manager as unknown as { coordinationApi?: { get(workspaceId: string, projectId: string): Promise<unknown> } }
+  let received: unknown[] = []
+  seam.coordinationApi = { async get(...args) { received = args; return { projectId: args[1] } } }
+  await expect(call(p.COORDINATION_GET, 'other', 'project')).rejects.toThrow('Workspace unavailable')
+  expect(received).toEqual([])
+  expect(await call(p.COORDINATION_GET, workspace.id, 'project')).toEqual({ projectId: 'project' })
+  expect(received).toEqual([workspace.id, 'project'])
+  seam.coordinationApi = { async get() { throw new Error('private runtime detail') } }
+  await expect(call(p.COORDINATION_GET, workspace.id, 'project')).rejects.toThrow('COORDINATION_UNAVAILABLE')
+  seam.coordinationApi = undefined
   const a = await call(p.CREATE, workspace.id, { name: 'Alpha' })
   const b = await call(p.CREATE, workspace.id, { name: 'Beta' })
   const aa = await call(p.SET_MODE, workspace.id, a.slug, 'orchestration')

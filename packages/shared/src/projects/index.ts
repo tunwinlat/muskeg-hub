@@ -124,3 +124,5 @@ export {
 } from './storage.ts';
 
 export type { UploadProjectAssetInput } from './storage.ts';
+
+export * from "./coordination-contract.ts";

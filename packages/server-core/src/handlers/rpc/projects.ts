@@ -19,6 +19,13 @@ export const HANDLED_CHANNELS = [
   RPC_CHANNELS.projects.GET_STATE,
   RPC_CHANNELS.projects.GET_LINKS,
   RPC_CHANNELS.projects.SET_LINK,
+  RPC_CHANNELS.projects.COORDINATION_GET,
+  RPC_CHANNELS.projects.COORDINATION_SETPOLICY,
+  RPC_CHANNELS.projects.COORDINATION_START,
+  RPC_CHANNELS.projects.COORDINATION_STOP,
+  RPC_CHANNELS.projects.COORDINATION_SETTASK,
+  RPC_CHANNELS.projects.COORDINATION_DRAFTCONTRACT,
+  RPC_CHANNELS.projects.COORDINATION_APPROVECONTRACT,
 ] as const
 
 export function registerProjectsHandlers(server: RpcServer, deps: HandlerDeps): void {
@@ -44,6 +51,33 @@ export function registerProjectsHandlers(server: RpcServer, deps: HandlerDeps): 
       if (message === 'PROJECT_LINK_BUSY' || message === 'PROJECT_LINK_UNAVAILABLE' || message === 'PROJECT_LINK_INVALID') throw new CodedError(message, message)
       throw error
     }
+  }
+
+  // The runtime is the authorization boundary for project identities, links and live state.
+  // Do not fall back to caller-supplied identities when it is absent.
+  const coordinationOperations = [
+    [RPC_CHANNELS.projects.COORDINATION_GET, 'get'],
+    [RPC_CHANNELS.projects.COORDINATION_SETPOLICY, 'setPolicy'],
+    [RPC_CHANNELS.projects.COORDINATION_START, 'start'],
+    [RPC_CHANNELS.projects.COORDINATION_STOP, 'stop'],
+    [RPC_CHANNELS.projects.COORDINATION_SETTASK, 'setTask'],
+    [RPC_CHANNELS.projects.COORDINATION_DRAFTCONTRACT, 'draftContract'],
+    [RPC_CHANNELS.projects.COORDINATION_APPROVECONTRACT, 'approveContract'],
+  ] as const
+  for (const [channel, operation] of coordinationOperations) {
+    server.handle(channel, async (ctx, workspaceId: string, ...args: unknown[]) => {
+      const workspace = scopedWorkspace(ctx, workspaceId)
+      const api = deps.sessionManager.coordinationApi
+      if (!api) throw new CodedError('COORDINATION_UNAVAILABLE', 'COORDINATION_UNAVAILABLE')
+      try {
+        const invoke = api[operation] as (workspaceId: string, ...args: unknown[]) => Promise<unknown>
+        return await invoke.call(api, workspace.id, ...args)
+      } catch (error) {
+        const code = error instanceof Error ? error.message : ''
+        if (['COORDINATION_INVALID', 'COORDINATION_UNAVAILABLE', 'COORDINATION_BUSY', 'COORDINATION_STOPPED', 'COORDINATION_INVALID_REPLY'].includes(code)) throw new CodedError(code, code)
+        throw new CodedError('COORDINATION_UNAVAILABLE', 'COORDINATION_UNAVAILABLE')
+      }
+    })
   }
 
   server.handle(RPC_CHANNELS.projects.GET_LINKS, async (ctx, workspaceId: string, projectId: string) => {
