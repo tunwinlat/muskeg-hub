@@ -402,7 +402,7 @@ export function MappedTreeView(props: MappedTreeViewProps) {
           <button type="button" className={iconButton} onClick={() => zoomBy(ZOOM_STEP)} disabled={scale >= ZOOM_MAX} aria-label={t('mappedView.zoomIn')} title={t('mappedView.zoomIn')}>
             <ZoomIn aria-hidden="true" className="size-4" />
           </button>
-          <button type="button" className={iconButton} onClick={() => setZoom('fit')} aria-pressed={zoom === 'fit'} aria-label={t('mappedView.zoomFit')} title={t('mappedView.zoomFit')}>
+          <button type="button" className={iconButton} onClick={() => { setZoom('fit'); scrollRef.current?.scrollTo(0, 0) }} aria-pressed={zoom === 'fit'} aria-label={t('mappedView.zoomFit')} title={t('mappedView.zoomFit')}>
             <Maximize aria-hidden="true" className="size-4" />
           </button>
         </div>
