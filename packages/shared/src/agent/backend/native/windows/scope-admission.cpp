@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <iterator>
+#include <utility>
 #include <vector>
 
 namespace muskeg::windows {
@@ -185,6 +186,65 @@ bool ValidId(const std::wstring& id) {
   });
 }
 
+bool ValidWorkspaceId(const std::wstring& id) {
+  return !id.empty() && id.size() <= 128 && std::all_of(id.begin(), id.end(), [](wchar_t c) {
+    return (c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z') ||
+        (c >= L'0' && c <= L'9') || c == L'-' || c == L'_';
+  });
+}
+
+// Fixed-width UTF-16 and Win32 file IDs. Recovery compares the complete
+// record against the current trusted inputs and observed file identities.
+struct LaunchReceiptV1 {
+  FILE_ID_INFO directory{};
+  FILE_ID_INFO lease{};
+  wchar_t launchId[32]{};
+  wchar_t workspaceId[128]{};
+  wchar_t owner[187]{};
+  WORD version = 1;
+};
+static_assert(sizeof(LaunchReceiptV1) == 744);
+
+LaunchReceiptV1 ExpectedReceipt(const std::wstring& workspaceId, const std::wstring& launchId,
+                                const std::wstring& owner, const FILE_ID_INFO& directory,
+                                const FILE_ID_INFO& lease) {
+  LaunchReceiptV1 receipt{};
+  receipt.directory = directory;
+  receipt.lease = lease;
+  workspaceId.copy(receipt.workspaceId, std::size(receipt.workspaceId));
+  launchId.copy(receipt.launchId, std::size(receipt.launchId));
+  owner.copy(receipt.owner, std::size(receipt.owner));
+  return receipt;
+}
+
+bool CommitReceipt(const std::wstring& scopePath, const LaunchReceiptV1& receipt) {
+  const auto pendingPath = scopePath + L"\\launch.pending";
+  const auto receiptPath = scopePath + L"\\launch.receipt";
+  if (receiptPath.size() >= MAX_PATH) return false;
+  const HANDLE raw = CreateFileW(pendingPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+      FILE_FLAG_WRITE_THROUGH | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+  if (raw == INVALID_HANDLE_VALUE) return false;
+  Handle pending(raw);
+  DWORD written = 0;
+  constexpr DWORD size = sizeof(LaunchReceiptV1);
+  if (!WriteFile(raw, &receipt, size, &written, nullptr) || written != size ||
+      !FlushFileBuffers(raw)) return false;
+  pending.reset();
+  // Same pinned directory and volume. Never replace a committed receipt.
+  return MoveFileExW(pendingPath.c_str(), receiptPath.c_str(), MOVEFILE_WRITE_THROUGH) != FALSE;
+}
+
+bool VerifyOwnedFile(HANDLE file, const std::wstring& path, PSID owner, FILE_ID_INFO& identity) {
+  BY_HANDLE_FILE_INFORMATION info{};
+  wchar_t finalPath[MAX_PATH + 5]{};
+  const DWORD length = GetFinalPathNameByHandleW(file, finalPath,
+      static_cast<DWORD>(std::size(finalPath)), FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+  return GetFileInformationByHandle(file, &info) &&
+      !(info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) &&
+      info.nNumberOfLinks == 1 && length && length < std::size(finalPath) &&
+      EqualPath(finalPath, LR"(\\?\)" + path) && OwnedBy(file, owner) && FileIdentity(file, identity);
+}
+
 bool CreatePinnedDirectory(const std::wstring& path, const std::wstring& sddl,
                            std::vector<Handle>& pins) {
   if (path.size() >= MAX_PATH) return false;
@@ -203,7 +263,6 @@ bool CreatePinnedDirectory(const std::wstring& path, const std::wstring& sddl,
 struct PreparedScope::State {
   std::vector<Handle> pins;
   Handle lease;
-  ReservationReceipt receipt;
   std::wstring moniker;
   std::wstring workspace;
   std::wstring providerProfile;
@@ -225,7 +284,6 @@ const std::wstring& PreparedScope::providerProfile() const { return state_->prov
 const std::wstring& PreparedScope::callerLocalAppData() const { return state_->callerLocalAppData; }
 PSID PreparedScope::packageSid() const { return state_->sid; }
 PSID PreparedScope::userSid() const { return state_->userSid; }
-ReservationReceipt PreparedScope::reservation() const { return state_->receipt; }
 
 bool PreparedScope::deleteProfileAfterDrain() {
   if (!state_->profileLive) return true;
@@ -242,8 +300,8 @@ bool PreparedScope::deleteProfileAfterDrain() {
   return true;
 }
 
-std::unique_ptr<PreparedScope> AdmitPreparedScope(const std::wstring& id) {
-  if (!ValidId(id)) return {};
+std::unique_ptr<PreparedScope> AdmitPreparedScope(const std::wstring& workspaceId, const std::wstring& id) {
+  if (!ValidWorkspaceId(workspaceId) || !ValidId(id)) return {};
   const Handle token = OpenInteractiveToken();
   if (!token) return {};
   auto scope = std::unique_ptr<PreparedScope>(new PreparedScope(
@@ -276,18 +334,17 @@ std::unique_ptr<PreparedScope> AdmitPreparedScope(const std::wstring& id) {
   const auto scopePath = localAppData + L"\\MuskegHubNativeScope-" + id;
   const auto ownerAcl = L"O:" + user + L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;" + user + L")";
   if (!CreatePinnedDirectory(scopePath, ownerAcl, state.pins)) return {};
-  auto& receipt = state.receipt;
-  receipt.id_ = id;
-  receipt.owner_ = user;
+  FILE_ID_INFO directoryId{};
+  FILE_ID_INFO leaseId{};
   if (!OwnedBy(state.pins.back().get(), state.userSid) ||
-      !FileIdentity(state.pins.back().get(), receipt.directory_)) return {};
+      !FileIdentity(state.pins.back().get(), directoryId)) return {};
   const auto leasePath = scopePath + L"\\lease";
   HANDLE lease = CreateFileW(leasePath.c_str(), GENERIC_READ | READ_CONTROL,
       0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
   if (lease == INVALID_HANDLE_VALUE) return {};
   state.lease.reset(lease);
   if (!SetHandleInformation(lease, HANDLE_FLAG_INHERIT, 0) ||
-      !OwnedBy(lease, state.userSid) || !FileIdentity(lease, receipt.lease_)) return {};
+      !VerifyOwnedFile(lease, leasePath, state.userSid, leaseId)) return {};
 
   state.moniker = L"MuskegHub.Native." + id;
   PSID derived = nullptr;
@@ -318,17 +375,19 @@ std::unique_ptr<PreparedScope> AdmitPreparedScope(const std::wstring& id) {
     scope->deleteProfileAfterDrain();
     return {};
   }
+  if (!CommitReceipt(scopePath, ExpectedReceipt(workspaceId, id, user, directoryId, leaseId))) return {};
   return scope;
 }
 
-ReservationStatus InspectPreparedScope(const ReservationReceipt& receipt) {
-  if (!ValidId(receipt.id_) || receipt.owner_.empty()) return ReservationStatus::Unknown;
+ReservationStatus InspectPreparedScope(const std::wstring& workspaceId, const std::wstring& id) {
+  if (!ValidWorkspaceId(workspaceId) || !ValidId(id)) return ReservationStatus::Unknown;
   const Handle token = OpenInteractiveToken();
   if (!token) return ReservationStatus::Unknown;
   PSID rawSid = CopyUserSid(token.get());
   if (!rawSid) return ReservationStatus::Unknown;
   const std::unique_ptr<void, decltype(&LocalFree)> sid(rawSid, &LocalFree);
-  if (SidString(rawSid) != receipt.owner_) return ReservationStatus::Unknown;
+  const auto owner = SidString(rawSid);
+  if (owner.empty()) return ReservationStatus::Unknown;
   PWSTR folder = nullptr;
   const auto result = SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_DEFAULT, token.get(), &folder);
   if (FAILED(result) || !folder || !*folder) {
@@ -338,11 +397,25 @@ ReservationStatus InspectPreparedScope(const ReservationReceipt& receipt) {
   const std::wstring local(folder);
   CoTaskMemFree(folder);
   std::vector<Handle> pins;
-  const auto path = local + L"\\MuskegHubNativeScope-" + receipt.id_;
-  FILE_ID_INFO identity{};
+  const auto path = local + L"\\MuskegHubNativeScope-" + id;
+  const auto receiptPath = path + L"\\launch.receipt";
+  FILE_ID_INFO directoryId{};
   if (!PinLocalAppData(local, pins) || !PinDirectory(path, pins, true) ||
-      !OwnedBy(pins.back().get(), rawSid) || !FileIdentity(pins.back().get(), identity) ||
-      !SameId(identity, receipt.directory_)) return ReservationStatus::Unknown;
+      !OwnedBy(pins.back().get(), rawSid) || !FileIdentity(pins.back().get(), directoryId))
+    return ReservationStatus::Unknown;
+  const HANDLE receiptRaw = CreateFileW(receiptPath.c_str(), GENERIC_READ | READ_CONTROL, FILE_SHARE_READ,
+      nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+  if (receiptRaw == INVALID_HANDLE_VALUE) return ReservationStatus::Unknown;
+  const Handle receiptFile(receiptRaw);
+  FILE_ID_INFO receiptId{};
+  LARGE_INTEGER receiptSize{};
+  LaunchReceiptV1 disk{};
+  DWORD read = 0;
+  constexpr DWORD size = sizeof(LaunchReceiptV1);
+  if (!VerifyOwnedFile(receiptRaw, receiptPath, rawSid, receiptId) ||
+      !GetFileSizeEx(receiptRaw, &receiptSize) || receiptSize.QuadPart != size ||
+      !ReadFile(receiptRaw, &disk, size, &read, nullptr) || read != size)
+    return ReservationStatus::Unknown;
   const auto leasePath = path + L"\\lease";
   // Zero data access permits identity inspection while the broker holds the
   // exclusive lease. Denying delete sharing pins this exact directory entry.
@@ -351,31 +424,18 @@ ReservationStatus InspectPreparedScope(const ReservationReceipt& receipt) {
   // READ_CONTROL is outside share checks, but failure is always ambiguous.
   if (raw == INVALID_HANDLE_VALUE) return ReservationStatus::Unknown;
   Handle pin(raw);
-  BY_HANDLE_FILE_INFORMATION info{};
-  wchar_t finalPath[MAX_PATH + 5]{};
-  const DWORD length = GetFinalPathNameByHandleW(raw, finalPath,
-      static_cast<DWORD>(std::size(finalPath)), FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
-  if (!GetFileInformationByHandle(raw, &info) ||
-      (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) ||
-      info.nNumberOfLinks != 1 || !length || length >= std::size(finalPath) ||
-      !EqualPath(finalPath, LR"(\\?\)" + leasePath) || !OwnedBy(raw, rawSid) ||
-      !FileIdentity(raw, identity) || !SameId(identity, receipt.lease_)) return ReservationStatus::Unknown;
+  FILE_ID_INFO leaseId{};
+  if (!VerifyOwnedFile(raw, leasePath, rawSid, leaseId)) return ReservationStatus::Unknown;
+  const auto expected = ExpectedReceipt(workspaceId, id, owner, directoryId, leaseId);
+  if (std::memcmp(&disk, &expected, sizeof(disk)) != 0) return ReservationStatus::Unknown;
   HANDLE probe = CreateFileW(leasePath.c_str(), GENERIC_READ | READ_CONTROL, 0, nullptr,
       OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
   if (probe == INVALID_HANDLE_VALUE) {
     return GetLastError() == ERROR_SHARING_VIOLATION ? ReservationStatus::Active : ReservationStatus::Unknown;
   }
   Handle acquired(probe);
-  BY_HANDLE_FILE_INFORMATION acquiredInfo{};
   FILE_ID_INFO acquiredId{};
-  wchar_t acquiredPath[MAX_PATH + 5]{};
-  const DWORD acquiredLength = GetFinalPathNameByHandleW(probe, acquiredPath,
-      static_cast<DWORD>(std::size(acquiredPath)), FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
-  if (!GetFileInformationByHandle(probe, &acquiredInfo) ||
-      (acquiredInfo.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) ||
-      acquiredInfo.nNumberOfLinks != 1 || !acquiredLength || acquiredLength >= std::size(acquiredPath) ||
-      !EqualPath(acquiredPath, LR"(\\?\)" + leasePath) || !OwnedBy(probe, rawSid) ||
-      !FileIdentity(probe, acquiredId) || !SameId(acquiredId, receipt.lease_))
+  if (!VerifyOwnedFile(probe, leasePath, rawSid, acquiredId) || !SameId(acquiredId, leaseId))
     return ReservationStatus::Unknown;
   return ReservationStatus::Quarantined;
 }

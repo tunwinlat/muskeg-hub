@@ -44,6 +44,8 @@ abrupt broker death before this contract can be considered verified.
 `scope-admission.h` exposes `AdmitPreparedScope` for the trusted launcher.
 Link Advapi32, Secur32, Userenv, Shell32, Ole32 and Uuid. The launcher provides
 a fresh 128-bit random scope ID encoded as 32 lowercase hex characters. It
+supplies the authorized workspace ID from the host, using 1–128 ASCII
+letters, digits, underscores or hyphens. It
 retains the scope through process drain, then calls `deleteProfileAfterDrain()`
 and reports a cleanup failure. The object holds directory handles and owns
 the package SID and admitted user SID returned by `packageSid()` and
@@ -120,16 +122,27 @@ tested descriptor and build.
 specifies the impersonation token and separate operation and access results.
 
 The reservation survives normal termination and abrupt death. Exact unsigned
-fixture run 52052254274 exercised crash inspection and its refusal controls.
-Given a trusted receipt, inspection checks the admitted owner and pinned
-reservation and lease identities: a busy lease is Active; an acquired lease is
-Quarantined at that instant; missing or ambiguous evidence is Unknown. These
-classifications preserve the reservation: none permits deletion, ACL changes,
-reuse, or a claim that a process tree has exited. The receipt bridge is
-compile-time fixture-only. Production needs a durable trusted authority for
-exact receipts and bounded storage and recovery; it has no journal or scan in
-this candidate. Profile cleanup after abrupt termination and safe quarantine
-removal require separate recovery work. Treat all provider-created content as untrusted. A
+fixture run 52052254274 exercised crash inspection with the earlier
+fixture-only receipt bridge.
+
+Admission now flushes and publishes a versioned receipt outside both
+provider-writable roots before handing the prepared scope to the launcher.
+It binds the authorized workspace and launch ID to the Windows user and
+pinned reservation and lease identities. A failed write or publish blocks
+launch and leaves the occupied reservation preserved. A pending file, if
+present, carries no authority. After restart, the trusted host supplies the
+previously authorized workspace and launch ID. Inspection reads the
+committed receipt under the admitted user's LocalAppData and verifies the
+record and filesystem identities before checking the lease. A busy lease is
+Active. An acquired lease is Quarantined at that instant. Missing, stale or
+ambiguous evidence is Unknown. Inspection does not establish process exit or
+authorize deletion, ACL changes, or reuse.
+
+The local same-user trust boundary still applies. Restart inspection is
+by exact host-authorized key. A product caller must authorize that key, retain
+its operation identifiers across restart, and enforce allocation and storage
+limits before routing. Reclamation and recovery after power loss are outside
+the broker-process restart contract. Treat provider-created content as untrusted. A
 future staging/export flow must reverify handles, reject linked and reparsed
 entries, and enforce file and byte bounds before reading or copying. Do not
 mount or copy a live workspace or use any shared profile in this milestone.

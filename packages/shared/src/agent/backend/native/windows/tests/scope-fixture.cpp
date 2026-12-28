@@ -172,17 +172,17 @@ int wmain(int argc, wchar_t** argv) {
     return 0;
   }
   if (argc == 2 && std::wstring(argv[1]) == L"--elevated-refusal") {
-    return AdmitPreparedScope(NewId()) ? 17 : 0;
+    return AdmitPreparedScope(L"scope-fixture", NewId()) ? 17 : 0;
   }
-  if (argc != 2 || !ReadMarker(argv[1], true) || AdmitPreparedScope(L"..\\invalid")) return 18;
+  if (argc != 2 || !ReadMarker(argv[1], true) || AdmitPreparedScope(L"scope-fixture", L"..\\invalid")) return 18;
   if (CheckPackageAccessPolicy(nullptr, nullptr, nullptr) != PackageAccessPolicy::Unavailable) return 26;
   const auto firstId = NewId();
-  auto first = AdmitPreparedScope(firstId);
+  auto first = AdmitPreparedScope(L"scope-fixture", firstId);
   if (!first) return 19;
-  auto second = AdmitPreparedScope(NewId());
+  auto second = AdmitPreparedScope(L"scope-fixture", NewId());
   int result = 20;
   if (second && !EqualSid(first->packageSid(), second->packageSid()) &&
-      !AdmitPreparedScope(firstId) &&
+      !AdmitPreparedScope(L"scope-fixture", firstId) &&
       WriteMarker(second->providerProfile() + L"\\cross.txt") &&
       WriteMarker(second->providerProfile() + L"\\..\\protected.txt")) {
     wchar_t executable[MAX_PATH]{};
@@ -204,7 +204,7 @@ int wmain(int argc, wchar_t** argv) {
     const bool secondClean = !second || second->deleteProfileAfterDrain();
     if ((!firstClean || !secondClean) && result == 0) return 21;
   }
-  if (result == 0 && AdmitPreparedScope(firstId)) return 22;
+  if (result == 0 && AdmitPreparedScope(L"scope-fixture", firstId)) return 22;
   if (result == 0) std::puts("PASS: LPAC scoped writes and reads, protected and cross-profile denial, single-use reservation");
   return result;
 }
