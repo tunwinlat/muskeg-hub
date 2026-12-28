@@ -50,10 +50,10 @@ try {
     await act(async () => { inputText(textarea, `${name} approved text`) })
   }
   await click(button('projectCoordination.reviewRun'))
-  check(calls.length === 0, 'Review caused mutation')
+  check(calls.slice().length === 0, 'Review caused mutation')
   check(details.textContent?.includes('Alpha approved text') && details.textContent?.includes('Beta approved text'), 'Review omitted text')
   await click(button('projectCoordination.approveStart'))
-  check(calls.length === 1, 'Expected exactly one start')
+  check(calls.slice().length === 1, 'Expected exactly one start')
   const [kind, workspace, input] = calls[0] as [string, string, any]
   check(kind === 'start' && workspace === 'workspace' && input.hubProjectId === 'hub' && typeof input.requestId === 'string', 'Wrong start identity')
   check(JSON.stringify(input.briefs) === JSON.stringify([{ projectId: 'a', text: 'Alpha approved text', approval: 'stamp-a' }, { projectId: 'b', text: 'Beta approved text', approval: 'stamp-b' }]), 'Wrong reviewed briefs or stamps')
