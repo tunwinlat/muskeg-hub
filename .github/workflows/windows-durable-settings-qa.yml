@@ -1,0 +1,55 @@
+name: Windows durable Settings prototype QA
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/windows-durable-settings-qa.yml'
+      - 'scripts/release/verify/windows-installer-journal*'
+      - 'scripts/release/verify/windows-durable-receipts*'
+      - 'scripts/release/verify/windows-settings-installer*'
+      - 'scripts/release/verify/windows-launch-grants*'
+  push:
+    branches: [feature/windows-durable-settings-installer]
+permissions:
+  contents: read
+jobs:
+  durable-settings:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Exercise disposable profiles and independent helper processes
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $reports = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'durable-settings-qa')
+          $source = 'scripts/release/verify'
+          $tests = @('windows-installer-journal', 'windows-durable-receipts', 'windows-settings-installer', 'windows-launch-grants')
+          $files = @($tests | ForEach-Object { "$_.ts"; "$_.test.ts" }) + @('windows-installer-journal.fixture.ts')
+          $hashes = @{}
+          foreach ($name in $files) {
+            $path = Join-Path $env:GITHUB_WORKSPACE "$source/$name"
+            $data = [IO.File]::ReadAllText($path).Replace("`r`n", "`n")
+            $hashes[$name] = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($data))).ToLowerInvariant()
+          }
+          @{
+            revision = (git rev-parse HEAD)
+            node = (node --version)
+            os = [Environment]::OSVersion.VersionString
+            sourceLfSha256 = $hashes
+          } | ConvertTo-Json | Set-Content (Join-Path $reports.FullName 'build.json')
+          $testFiles = $tests | ForEach-Object { "$source/$_.test.ts" }
+          node --test --test-reporter=tap @testFiles | Tee-Object -FilePath (Join-Path $reports.FullName 'test.tap')
+          if ($LASTEXITCODE -ne 0) { throw 'Durable Settings tests failed.' }
+      - name: Retain synthetic evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-durable-settings-qa
+          path: ${{ runner.temp }}/durable-settings-qa/
+          retention-days: 7
