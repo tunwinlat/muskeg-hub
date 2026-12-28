@@ -19,7 +19,7 @@ import { useEventProcessor } from './event-processor'
 import type { AgentEvent, Effect } from './event-processor'
 import { AppShell } from '@/components/app-shell/AppShell'
 import type { AppShellContextType } from '@/context/AppShellContext'
-import { selectProjectMapRows } from '@/lib/project-map-refresh'
+import { mapRefreshIsCurrent, selectProjectMapRows } from '@/lib/project-map-refresh'
 import { OnboardingWizard, ReauthScreen } from '@/components/onboarding'
 import { WorkspacePicker } from '@/components/workspace'
 import { ResetConfirmationDialog } from '@/components/ResetConfirmationDialog'
@@ -720,8 +720,8 @@ export default function App() {
     mapRefreshes.current.add(touched)
     try {
       const rows = await window.electronAPI.getSessions()
-      if (!isMounted() || store.get(windowWorkspaceGenerationAtom) !== workspaceGeneration ||
-          store.get(reconnectGenerationAtom) !== reconnectGeneration) return
+      if (!mapRefreshIsCurrent(isMounted(), workspaceGeneration, store.get(windowWorkspaceGenerationAtom),
+          reconnectGeneration, store.get(reconnectGenerationAtom))) return
       const current = store.get(sessionMetaMapAtom)
       const scoped = selectProjectMapRows(protectConcurrentPrivateMetadata(store.get, rows, privateGenerations), workspaceId, projectId, before, current, touched)
       store.set(refreshSessionsMetadataAtom, { sessions: scoped, loadedSessionIds: store.get(loadedSessionsAtom), removeMissing: false })

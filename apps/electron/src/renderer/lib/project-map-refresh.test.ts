@@ -1,7 +1,13 @@
 import { describe, expect, test } from 'bun:test'
-import { selectProjectMapRows } from './project-map-refresh'
+import { mapRefreshIsCurrent, selectProjectMapRows } from './project-map-refresh'
 
 describe('project Map refresh scope and races', () => {
+  test('rejects an unmounted, switched workspace or reconnected request', () => {
+    expect(mapRefreshIsCurrent(true, 1, 1, 2, 2)).toBe(true)
+    expect(mapRefreshIsCurrent(false, 1, 1, 2, 2)).toBe(false)
+    expect(mapRefreshIsCurrent(true, 1, 2, 2, 2)).toBe(false)
+    expect(mapRefreshIsCurrent(true, 1, 1, 2, 3)).toBe(false)
+  })
   test('accepts moves in and out and redacted rows only in the attached workspace', () => {
     const before = new Map([
       ['out', { id: 'out', workspaceId: 'w', projectId: 'p' }],

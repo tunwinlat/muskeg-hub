@@ -1,5 +1,9 @@
 type MapRow = { id: string; workspaceId: string; projectId?: string | null }
 
+export function mapRefreshIsCurrent(mounted: boolean, workspaceBefore: number, workspaceNow: number, reconnectBefore: number, reconnectNow: number): boolean {
+  return mounted && workspaceBefore === workspaceNow && reconnectBefore === reconnectNow
+}
+
 /** Select only unchanged rows related to this project at either end of the request. */
 export function selectProjectMapRows<T extends MapRow, M extends MapRow>(
   rows: T[], workspaceId: string, projectId: string,
