@@ -66,7 +66,7 @@ it('scopes link RPCs, checks busy endpoints and cleans up deletion', async () =>
   const briefs = [{ projectId: b.id, text: 'Beta only brief' }, { projectId: c.id, text: 'Gamma only brief' }]
   const originalFetch = globalThis.fetch
   let dispatches = 0
-  globalThis.fetch = (async () => { dispatches++; throw new Error('unexpected external dispatch') }) as typeof fetch
+  globalThis.fetch = Object.assign(async () => { dispatches++; throw new Error('unexpected external dispatch') }, { preconnect: originalFetch.preconnect })
   let unavailable: any
   try {
     unavailable = await call(p.COORDINATION_START, workspace.id, {
