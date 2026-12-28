@@ -1,0 +1,39 @@
+# Linked-project coordination verification
+
+## Oversized-response cleanup on pinned Bun
+
+On December 28, 2026, five independent loopback trials used Bun 1.3.10 and the coordination transport at `04ad368a18da8e6f3163895c957f40ad40ec03ef` (tree `7d26263db6a48cc317a5c7c457f877c7146e270f`). The client ran with a clean environment. A separate Node HTTPS process on IPv4 loopback used a disposable certificate and flushed 132,096 bytes without ending the response. The transport limits the response to 131,072 bytes.
+
+| Trial | Client rejection | Server-observed socket close after flush | Server fallback used |
+| --- | ---: | ---: | --- |
+| 1 | 104 ms | 22 ms | No |
+| 2 | 55 ms | 19 ms | No |
+| 3 | 49 ms | 15 ms | No |
+| 4 | 44 ms | 15 ms | No |
+| 5 | 56 ms | 22 ms | No |
+
+Every client rejected with `COORDINATION_PROVIDER_FAILED` before its 1,200 ms deadline. The server observed its socket close before the 2,200 ms forced-close fallback in every trial. An outer 12-second watchdog bounded each process.
+
+Run the regression with Bun 1.3.10, Node and OpenSSL available on the test path:
+
+```sh
+bun test ./packages/server-core/src/projects/coordination/direct-transport.isolated.ts
+```
+
+This receipt qualifies socket cleanup for the clean-environment, oversized-stream loopback case on the pinned runtime. The production Bun transport is gated. Proxy and tracing refusal cases have separate coverage in the transport suite.
+
+## Manual three-project workflow
+
+1. In the same workspace, use **Projects** → **Settings** to link the initiating project to each peer while both orchestrators for each link are idle.
+2. In **Project coordination** → **Link privacy**, allow bounded exchanges in each required direction. Enable approved API contracts in each direction where an exact version may be shared.
+3. In **Start a coordination run**, select the named peers, enter each approved brief and choose the limits. Select **Review run**, then **Approve and start**.
+4. Open **Cross-project activity** and **Exchange details**. With generated replies disabled, the run enters **Needs review**. Each peer can see its own approved brief and assigned work. The initiating project can see the whole run and use **Stop**.
+5. Assign integration tasks and dependencies in **Exchange details**. The owning project marks its task complete after reviewing the brief and carrying out the work. In **API contracts**, save an exact version, review sharing, and approve the named direct recipients.
+
+Operators carry out the handoff, implementation and any result exchange themselves. Tasks can advance independently of the generated-reply status. Manual reply submission and run completion remain unavailable.
+
+## Provider requirements
+
+Production generated replies require an explicitly configured, built-in Pi OpenAI API-key connection with a key saved for that connection, a supported model with an approved exact Responses API identity, and approval of the account and its data-retention terms. The adapter accepts only tool-free structured replies and binds each request to the approved brief, direct link and current credential revision. Queued provider work requires fresh approval after a runtime restart.
+
+The fixture uses `gpt-4.1-mini-2025-04-14`. OpenAI lists its shutdown for January 14, 2027 and recommends GPT-6 Luna. Luna's response identity and the production account need separate qualification. The Responses API request uses `store: false`. Account and organization data controls still need review. [OpenAI deprecations](https://developers.openai.com/api/docs/deprecations) · [OpenAI API data controls](https://developers.openai.com/api/docs/guides/your-data)
