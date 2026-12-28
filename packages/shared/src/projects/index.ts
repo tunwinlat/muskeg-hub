@@ -128,3 +128,4 @@ export type { UploadProjectAssetInput } from './storage.ts';
 export * from "./coordination-contract.ts";
 export { CoordinationRunStore, type CoordinationHost } from './coordination-run-store.ts';
 export { CoordinationRecords } from './coordination-records.ts';
+export type { IsolatedReplyAdapter } from './coordination-scheduler.ts';

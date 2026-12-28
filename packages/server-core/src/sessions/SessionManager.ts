@@ -12,7 +12,7 @@ import { createScopedLogger, CONSOLE_LOGGER, type PlatformServices, type Logger 
 import { basename, dirname, join, resolve } from 'path'
 import { CONFIG_DIR } from '@craft-agent/shared/config/paths'
 import { readProjectLinkGraph, setProjectLinkGraph, removeProjectFromLinkGraph, readProjectLinkInbox, writeProjectLinkInbox, type ProjectLinkState } from '@craft-agent/shared/projects'
-import { CoordinationRunStore, CoordinationRecords, type CoordinationHost, type CoordinationApi, type CoordinationSnapshot } from '@craft-agent/shared/projects'
+import { CoordinationRunStore, CoordinationRecords, type CoordinationHost, type CoordinationApi, type CoordinationSnapshot, type IsolatedReplyAdapter } from '@craft-agent/shared/projects'
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'fs'
 import { readFile, writeFile, mkdir, readdir } from 'fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
@@ -1612,6 +1612,11 @@ export class SessionManager implements ISessionManager {
     timer?: ReturnType<typeof setTimeout>
   }>()
 
+  protected coordinationReplyAdapter(_workspaceId: string): IsolatedReplyAdapter | undefined {
+    // The ordinary orchestrator turn has tools and context outside an approved coordination run.
+    return undefined
+  }
+
   private coordinationWorkspace(workspaceId: string): NonNullable<ReturnType<typeof this.coordinationWorkspaces.get>> {
     const workspace = getWorkspaceByNameOrId(workspaceId)
     if (!workspace || workspace.id !== workspaceId) throw new Error('COORDINATION_UNAVAILABLE')
@@ -1649,7 +1654,7 @@ export class SessionManager implements ISessionManager {
       },
     }
     const directory = this.projectLinkDirectory(workspace.rootPath)
-    const runs = new CoordinationRunStore(directory, host)
+    const runs = new CoordinationRunStore(directory, host, this.coordinationReplyAdapter(workspace.id))
     const runtime = { rootPath: workspace.rootPath, runs, records: new CoordinationRecords(directory, runs, host) }
     this.coordinationWorkspaces.set(workspaceId, runtime)
     return runtime
