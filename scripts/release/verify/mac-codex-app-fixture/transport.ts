@@ -13,6 +13,7 @@ interface WorkerLease {
   controllerHome: string;
   stage: string;
   check(tuple: FixtureTuple): Promise<void>;
+  assertCurrent(tuple: FixtureTuple): void;
 }
 
 type Forward = (params: object) => Promise<unknown>;
@@ -45,6 +46,7 @@ export async function claimInstalledFixture(readTuple: () => FixtureTuple): Prom
     stage: lease.stage,
     async request(method, params, forward) {
       await lease.check(requireSafe(readTuple()));
+      lease.assertCurrent(requireSafe(readTuple()));
       if (method === 'thread/start' && !opening) {
         opening = true;
         const result = await forward({

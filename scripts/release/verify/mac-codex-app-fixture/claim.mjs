@@ -79,15 +79,19 @@ export function createFixtureClaim(root) {
       if (tuple?.[key] !== record.data[key]) fail()
     }
     await checkWorker(record.data)
+    function assertCurrent(tuple) {
+      const current = readRecord()
+      if (current.dev !== record.dev || current.ino !== record.ino || current.bytes !== record.bytes) fail()
+      for (const key of ['sessionId', 'workspaceId', 'connectionSlug', 'stage']) {
+        if (tuple?.[key] !== record.data[key]) fail()
+      }
+    }
     return Object.freeze({
       controllerHome: record.data.controllerHome,
       stage: record.data.stage,
-      async check(current) {
-        const fresh = readRecord()
-        if (fresh.dev !== record.dev || fresh.ino !== record.ino || fresh.bytes !== record.bytes) fail()
-        for (const key of ['sessionId', 'workspaceId', 'connectionSlug', 'stage']) {
-          if (current?.[key] !== record.data[key]) fail()
-        }
+      assertCurrent,
+      async check(tuple) {
+        assertCurrent(tuple)
         await checkWorker(record.data)
       },
     })

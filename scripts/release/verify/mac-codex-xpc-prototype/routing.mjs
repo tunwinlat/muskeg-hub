@@ -1,11 +1,12 @@
 // Local-only qualification of the pinned vendor protocol. The production transport is unchanged.
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, realpathSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { resolve, join } from 'node:path'
 import { startNativeExecutor } from './native-broker.mjs'
 import { verifyFixtureLifetime } from './lifetime.mjs'
 import { startPackagedFixture } from './packaged-app.mjs'
+import { createFixedReadAdmission } from './fixture-command.mjs'
 
 const [binaryArg, rootArg, receipt, mode = 'registered', nativeBundle, productBundle] = process.argv.slice(2)
 assert(binaryArg && rootArg && receipt && ['registered', 'configured-only', 'native-xpc', 'installed-app'].includes(mode))
@@ -108,18 +109,32 @@ const bearer = randomUUID()
 const leaseBearer = randomUUID()
 const leaseGeneration = randomUUID()
 let leasedSession
+let leaseRecord
 let nativeRelaySocket
+const permitInstalledFrame = testInstalledApp ? createFixedReadAdmission(workspace) : undefined
+function isCurrentInstalledLease() {
+  if (workerRevoked || !nativeWorker?.isConnected() || !leasedSession || !leaseRecord) return false
+  try {
+    const file = join(root, 'session.json')
+    const stat = lstatSync(file)
+    return stat.isFile() && stat.uid === process.getuid() && (stat.mode & 0o7777) === 0o600
+      && stat.size === Buffer.byteLength(leaseRecord) && readFileSync(file, 'utf8') === leaseRecord
+  } catch {
+    return false
+  }
+}
 const relay = Bun.serve({
   hostname: '127.0.0.1', port: 0,
   fetch(request, server) {
     if (new URL(request.url).pathname === '/fixture-lease') {
       if (!testInstalledApp || request.method !== 'GET') return new Response(null, { status: 404 })
       if (request.headers.get('Authorization') !== 'Bearer ' + leaseBearer) return new Response(null, { status: 401 })
-      if (workerRevoked || !nativeWorker?.isConnected() || !leasedSession) return new Response(null, { status: 503 })
+      if (!isCurrentInstalledLease()) return new Response(null, { status: 503 })
       return Response.json(leasedSession, { headers: { 'Cache-Control': 'no-store' } })
     }
     if (request.headers.get('Authorization') !== 'Bearer ' + bearer) return new Response(null, { status: 401 })
     if (workerRevoked) return new Response(null, { status: 503 })
+    if (testInstalledApp && !isCurrentInstalledLease()) return new Response(null, { status: 503 })
     if (useNativeBroker && nativeRelaySocket) return new Response(null, { status: 409 })
     if (!server.upgrade(request, { data: {} })) return new Response(null, { status: 426 })
   },
@@ -132,6 +147,7 @@ const relay = Bun.serve({
         }
         nativeRelaySocket = socket
         socket.data.native = nativeWorker
+        socket.data.generation = leaseGeneration
         nativeWorker.subscribe(msg => socket.send(JSON.stringify(msg)), () => socket.close())
         return
       }
@@ -148,14 +164,28 @@ const relay = Bun.serve({
     message(socket, message) {
       try {
         assert(typeof message === 'string')
-        const frame = JSON.parse(message)
-        if (frame.method === 'process/start') execCalls.push(frame.params.argv[0])
+        let frame = JSON.parse(message)
+        if (permitInstalledFrame) {
+          if (socket.data.generation !== leaseGeneration || !isCurrentInstalledLease()) {
+            socket.close(1008, 'fixture worker lease revoked')
+            return
+          }
+          try { frame = permitInstalledFrame(frame) }
+          catch {
+            if (Number.isSafeInteger(frame?.id) || typeof frame?.id === 'string' && frame.id.length <= 128) {
+              socket.send(JSON.stringify({ id: frame.id, error: { code: -32601, message: 'Fixture request refused' } }))
+            }
+            return
+          }
+          message = JSON.stringify(frame)
+        }
         if (useNativeBroker) {
           socket.data.native.send(message + '\n')
-          return
+        } else {
+          socket.data.child.stdin.write(message + '\n')
+          socket.data.child.stdin.flush()
         }
-        socket.data.child.stdin.write(message + '\n')
-        socket.data.child.stdin.flush()
+        if (frame.method === 'process/start') execCalls.push(frame.params.argv[0])
       } catch {
         socket.close(1011, 'invalid executor frame')
       }
@@ -454,10 +484,10 @@ try {
     await check('installed_worker_lease_authenticated', async () => {
       const url = `http://127.0.0.1:${relay.port}/fixture-lease`
       assert.equal((await fetch(url)).status, 401, 'lease was available without authentication')
-      packaged = await startPackagedFixture(productBundle, root)
+      packaged = await startPackagedFixture(productBundle, root, [relay.port, model.port])
       await packaged.grant(workspace, controller, {
         url, bearer: leaseBearer, generation: leaseGeneration,
-      }, lease => { leasedSession = lease })
+      }, (lease, record) => { leasedSession = lease; leaseRecord = record })
       const response = await fetch(url, { headers: { Authorization: 'Bearer ' + leaseBearer } })
       assert.equal(response.status, 200, 'bound worker lease is unavailable')
       const observed = await response.json()
@@ -479,6 +509,8 @@ try {
   process.exitCode = 1
 } finally {
   const cleanup = {}
+  workerRevoked = true
+  nativeRelaySocket?.close()
   try { await packaged?.close() }
   catch { cleanup.packagedApp = 'fail' }
   model.stop(true)

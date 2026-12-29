@@ -19,9 +19,11 @@ function fixture(broker) {
 
 test('claims once, binds every tuple field and rechecks live worker', async () => {
   let live = true
+  let onLease = () => {}
   let record
   const server = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch(req) {
     if (!live || req.headers.get('authorization') !== 'Bearer fixture') return new Response(null, { status: 503 })
+    onLease()
     return Response.json({ sessionId: record.sessionId, workspaceId: record.workspaceId, connectionSlug: record.connectionSlug, stage: record.stage, generation: 'one' })
   } })
   const f = fixture({ url: `http://127.0.0.1:${server.port}/fixture-lease`, bearer: 'fixture', generation: 'one' })
@@ -36,8 +38,9 @@ test('claims once, binds every tuple field and rechecks live worker', async () =
     live = false
     await expect(lease.check(record)).rejects.toThrow()
     live = true
-    unlinkSync(f.path)
-    await expect(lease.check(record)).rejects.toThrow()
+    onLease = () => unlinkSync(f.path)
+    await lease.check(record)
+    expect(() => lease.assertCurrent(record)).toThrow()
   } finally { server.stop(true) }
 })
 

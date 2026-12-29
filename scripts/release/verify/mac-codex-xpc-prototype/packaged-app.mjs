@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 
 const cdpScript = fileURLToPath(new URL('../cdp.mjs', import.meta.url))
 
-export async function startPackagedFixture(app, root) {
+export async function startPackagedFixture(app, root, endpointPorts) {
   const node = Bun.which('node')
   assert(node, 'packaged app fixture requires Node')
   const scratch = Object.fromEntries(['home', 'temp', 'config', 'profile', 'workspace'].map(name => {
@@ -22,6 +22,28 @@ export async function startPackagedFixture(app, root) {
     HTTPS_PROXY: 'http://127.0.0.1:1', HTTP_PROXY: 'http://127.0.0.1:1',
     ALL_PROXY: 'http://127.0.0.1:1', NO_PROXY: '127.0.0.1,localhost',
   }
+  const profile = join(root, 'app-test-egress.sb')
+  const ports = [...endpointPorts, port]
+  assert(ports.every(value => Number.isInteger(value) && value > 1023 && value <= 65535))
+  writeFileSync(profile, [
+    '(version 1)', '(allow default)', '(deny network*)',
+    ...ports.map(value => `(allow network-outbound (remote ip "localhost:${value}"))`),
+    `(allow network-bind (local ip "localhost:${port}"))`,
+    `(allow network-inbound (local ip "localhost:${port}"))`,
+  ].join('\n'), { flag: 'wx', mode: 0o600 })
+  const excluded = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response('synthetic network control') })
+  const curl = ['-sS', '--max-time', '3', '-o', '/dev/null']
+  const run = args => Bun.spawn(args, { env, stdout: 'ignore', stderr: 'ignore' }).exited
+  try {
+    const negative = `http://127.0.0.1:${excluded.port}/`
+    assert.equal(await run(['/usr/bin/curl', ...curl, negative]), 0, 'network positive control unavailable')
+    assert.equal(await run(['/usr/bin/sandbox-exec', '-f', profile, '/usr/bin/curl', ...curl,
+      `http://127.0.0.1:${endpointPorts[0]}/fixture-lease`]), 0, 'allowed fixture endpoint unavailable')
+    assert.notEqual(await run(['/usr/bin/sandbox-exec', '-f', profile, '/usr/bin/curl', ...curl, negative]), 0,
+      'egress control reached unrelated listener')
+  } finally {
+    await excluded.stop(true)
+  }
   async function invoke(command, ...args) {
     const proc = Bun.spawn([node, cdpScript, String(port), command, ...args], {
       env, stdout: 'pipe', stderr: 'ignore', timeout: 60_000,
@@ -33,7 +55,7 @@ export async function startPackagedFixture(app, root) {
   let child
   async function launch() {
     assert(!child)
-    child = Bun.spawn([join(app, 'Contents/MacOS/Muskeg Hub'), `--user-data-dir=${scratch.profile}`,
+    child = Bun.spawn(['/usr/bin/sandbox-exec', '-f', profile, join(app, 'Contents/MacOS/Muskeg Hub'), `--user-data-dir=${scratch.profile}`,
       '--remote-debugging-address=127.0.0.1', `--remote-debugging-port=${port}`], {
       env, stdin: 'ignore', stdout: 'ignore', stderr: 'ignore',
     })
@@ -65,9 +87,9 @@ export async function startPackagedFixture(app, root) {
         assert(typeof session[key] === 'string' && session[key].length > 0, 'missing synthetic session identity')
       }
       const { sessionId, workspaceId, connectionSlug } = session
-      register({ sessionId, workspaceId, connectionSlug, stage, generation: broker.generation })
-      writeFileSync(join(root, 'session.json'), JSON.stringify({ version: 1, sessionId, workspaceId, connectionSlug,
-        stage, controllerHome, broker }) + '\n', { mode: 0o600, flag: 'wx' })
+      const record = JSON.stringify({ version: 1, sessionId, workspaceId, connectionSlug, stage, controllerHome, broker }) + '\n'
+      writeFileSync(join(root, 'session.json'), record, { mode: 0o600, flag: 'wx' })
+      register({ sessionId, workspaceId, connectionSlug, stage, generation: broker.generation }, record)
     },
     async turn(prompt) {
       assert(session)
