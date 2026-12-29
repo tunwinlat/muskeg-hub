@@ -1,4 +1,4 @@
-name: Stock Ubuntu KVM preflight (#261)
+name: Scoped Ubuntu KVM group diagnostic (#261)
 on:
   push:
     branches: [test/261-kvm-stock-preflight]
@@ -7,14 +7,49 @@ permissions: {}
 
 jobs:
   kvm:
-    name: Empty KVM VM on stock Ubuntu 24.04 x64
+    name: Empty KVM VM with process-only kvm group on Ubuntu 24.04 x64
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
-      - name: Check KVM device and empty VM creation
+      - name: Check KVM with a verified unprivileged process identity
         shell: bash
         run: |
-          python3 -I - <<'PY'
+          identity=$(/usr/bin/python3 -I - <<'PY'
+          import grp
+          import os
+          import stat
+          import sys
+
+          if sys.platform != "linux" or os.uname().machine != "x86_64":
+              sys.exit("result=unsupported_architecture")
+          uid, gid = os.getuid(), os.getgid()
+          if not uid or not gid or os.getresuid() != (uid,) * 3 or os.getresgid() != (gid,) * 3:
+              sys.exit("result=unexpected_runner_identity")
+          try:
+              kvm_gid = grp.getgrnam("kvm").gr_gid
+          except KeyError:
+              sys.exit("result=kvm_group_missing")
+          if kvm_gid in {0, gid}:
+              sys.exit("result=unexpected_kvm_gid")
+          try:
+              device = os.stat("/dev/kvm", follow_symlinks=False)
+          except FileNotFoundError:
+              sys.exit("result=device_missing")
+          group_rw = stat.S_IRGRP | stat.S_IWGRP
+          if not stat.S_ISCHR(device.st_mode) or device.st_gid != kvm_gid:
+              sys.exit("result=unexpected_kvm_device")
+          if device.st_mode & group_rw != group_rw:
+              sys.exit("result=kvm_group_lacks_rw_mode")
+          print(uid, gid, kvm_gid, os.stat("/proc/self/ns/net").st_ino)
+          PY
+          )
+          read -r expected_uid expected_gid kvm_gid original_net_ns <<< "$identity"
+          /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 \
+            /usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 \
+            /usr/bin/unshare --net -- \
+            /usr/bin/setpriv --reuid="$expected_uid" --regid="$expected_gid" --groups="$kvm_gid" \
+            --inh-caps=-all --ambient-caps=-all --bounding-set=-all --no-new-privs \
+            /usr/bin/python3 -I - "$expected_uid" "$expected_gid" "$kvm_gid" "$original_net_ns" <<'PY'
           import errno
           import fcntl
           import os
@@ -25,20 +60,38 @@ jobs:
           KVM_CREATE_VM = 0xAE01
           KVM_API_VERSION = 12
 
-          if sys.platform != "linux" or os.uname().machine != "x86_64":
-              sys.exit("result=unsupported_architecture")
+          uid, gid, kvm_gid, original_net_ns = map(int, sys.argv[1:])
+          if uid <= 0 or gid <= 0 or kvm_gid <= 0 or kvm_gid == gid:
+              sys.exit("result=invalid_expected_identity")
+          if os.getresuid() != (uid,) * 3 or os.getresgid() != (gid,) * 3 or os.getgroups() != [kvm_gid]:
+              sys.exit("result=unexpected_probe_identity")
+          if dict(os.environ) != {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}:
+              sys.exit("result=unexpected_probe_environment")
+          if os.stat("/proc/self/ns/net").st_ino == original_net_ns:
+              sys.exit("result=missing_new_network_namespace")
+          with open("/proc/self/status", encoding="ascii") as status_file:
+              status = dict(line.strip().split(":", 1) for line in status_file if ":" in line)
+          caps = ("CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb")
+          if any(int(status.get(field, "1").strip(), 16) != 0 for field in caps):
+              sys.exit("result=unexpected_probe_capabilities")
+          if status.get("NoNewPrivs", "").strip() != "1":
+              sys.exit("result=missing_no_new_privileges")
           print("architecture=x86_64")
+          print("identity=original_uid_gid_exact_kvm_supplementary_group")
+          print("capabilities=zero no_new_privs=1 environment=scrubbed network_namespace=new")
 
-          phase = "stat_device"
+          phase = "open_device"
           try:
-              device = os.stat("/dev/kvm", follow_symlinks=False)
-              if not stat.S_ISCHR(device.st_mode):
-                  sys.exit("result=not_a_character_device")
-              print("device=present")
-
-              phase = "open_device"
               kvm_fd = os.open("/dev/kvm", os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW)
               try:
+                  phase = "verify_opened_device"
+                  device = os.fstat(kvm_fd)
+                  group_rw = stat.S_IRGRP | stat.S_IWGRP
+                  if not stat.S_ISCHR(device.st_mode) or device.st_gid != kvm_gid:
+                      sys.exit("result=unexpected_opened_kvm_device")
+                  if device.st_mode & group_rw != group_rw:
+                      sys.exit("result=opened_kvm_group_lacks_rw_mode")
+                  print("device=opened_character_device_group_rw")
                   phase = "get_api_version"
                   version = fcntl.ioctl(kvm_fd, KVM_GET_API_VERSION, 0)
                   print(f"kvm_api_version={version}")
@@ -52,7 +105,7 @@ jobs:
               finally:
                   os.close(kvm_fd)
           except OSError as error:
-              if error.errno == errno.ENOENT and phase in {"stat_device", "open_device"}:
+              if error.errno == errno.ENOENT and phase == "open_device":
                   category = "device_missing"
               elif error.errno in {errno.EACCES, errno.EPERM}:
                   category = "permission_denied"
