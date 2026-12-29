@@ -1,0 +1,260 @@
+// Local-only qualification of the pinned vendor protocol. The production transport is unchanged.
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { mkdirSync, realpathSync, writeFileSync } from 'node:fs'
+import { resolve, join } from 'node:path'
+
+const [binaryArg, rootArg, receipt] = process.argv.slice(2)
+assert(binaryArg && rootArg && receipt)
+const binary = realpathSync(binaryArg)
+const root = realpathSync(rootArg)
+const homes = ['controller', 'executor', 'workspace'].map(name => join(root, name))
+for (const dir of homes) mkdirSync(dir, { mode: 0o700 })
+const [controller, executor, workspace] = homes
+const path = '/usr/bin:/bin:/usr/sbin:/sbin'
+const marker = 'authorized workspace fixture'
+writeFileSync(join(workspace, 'probe.txt'), marker)
+
+const cases = {
+  explicit_external_thread: 'unavailable',
+  first_external_operation: 'unavailable',
+  persistent_resume_on_fresh_controller: 'unavailable',
+  resumed_external_operation: 'unavailable',
+  unknown_executor_refused: 'unavailable',
+}
+let diagnostic
+let activeCase
+async function check(name, operation) {
+  activeCase = name
+  await operation()
+  cases[name] = 'pass'
+  activeCase = undefined
+}
+
+function spawn(subcommand, args, home, cwd) {
+  return Bun.spawn([binary, subcommand, ...args], {
+    cwd, env: {
+      HOME: home, CODEX_HOME: home, PATH: path, LANG: 'en_US.UTF-8',
+      HTTPS_PROXY: 'http://127.0.0.1:1', HTTP_PROXY: 'http://127.0.0.1:1',
+      ALL_PROXY: 'http://127.0.0.1:1', NO_PROXY: '127.0.0.1,localhost',
+    },
+    stdin: 'pipe', stdout: 'pipe', stderr: 'ignore',
+  })
+}
+
+async function readLines(stream, callback) {
+  let partial = ''
+  for await (const text of stream.pipeThrough(new TextDecoderStream())) {
+    partial += text
+    assert(partial.length < 4_000_000, 'fixture response exceeded limit')
+    const lines = partial.split('\n')
+    partial = lines.pop()
+    for (const line of lines) {
+      if (line.trim()) callback(JSON.parse(line))
+    }
+  }
+}
+
+const execCalls = []
+const workers = new Set()
+const bearer = randomUUID()
+const relay = Bun.serve({
+  hostname: '127.0.0.1', port: 0,
+  fetch(request, server) {
+    if (request.headers.get('Authorization') !== 'Bearer ' + bearer) return new Response(null, { status: 401 })
+    if (!server.upgrade(request, { data: {} })) return new Response(null, { status: 426 })
+  },
+  websocket: {
+    open(socket) {
+      const child = spawn('exec-server', ['--listen', 'stdio'], executor, workspace)
+      workers.add(child)
+      socket.data.child = child
+      readLines(child.stdout, msg => socket.send(JSON.stringify(msg)))
+        .catch(() => socket.close(1011, 'executor stream failed'))
+      child.exited.then(() => {
+        workers.delete(child)
+        socket.close()
+      })
+    },
+    message(socket, message) {
+      try {
+        assert(typeof message === 'string')
+        const frame = JSON.parse(message)
+        if (frame.method === 'process/start') execCalls.push(frame.params.argv)
+        socket.data.child.stdin.write(message + '\n')
+        socket.data.child.stdin.flush()
+      } catch {
+        socket.close(1011, 'invalid executor frame')
+      }
+    },
+    close(socket) {
+      socket.data.child?.stdin.end()
+    },
+  },
+})
+
+let phase = 0
+let modelRequests = 0
+const model = Bun.serve({
+  hostname: '127.0.0.1', port: 0,
+  async fetch(request) {
+    if (request.method !== 'POST' || new URL(request.url).pathname !== '/v1/responses') {
+      return new Response(null, { status: 404 })
+    }
+    const body = await request.json()
+    if (!body.tools?.some(tool => tool.name === 'exec_command')) return new Response(null, { status: 422 })
+    const item = ++modelRequests === 1 ? {
+      type: 'function_call', id: 'fc_' + phase, call_id: 'call_' + phase, name: 'exec_command', status: 'completed',
+      arguments: JSON.stringify({ cmd: '/bin/cat probe.txt', workdir: workspace }),
+    } : {
+      type: 'message', id: 'msg_' + phase, role: 'assistant', status: 'completed',
+      content: [{ type: 'output_text', text: 'Synthetic result', annotations: [] }],
+    }
+    const events = [{ type: 'response.output_item.done', item }, {
+      type: 'response.completed', response: { id: 'resp_' + phase + '_' + modelRequests, status: 'completed' },
+    }]
+    return new Response(events.map(event => 'data: ' + JSON.stringify(event) + '\n\n').join(''), {
+      headers: { 'Content-Type': 'text/event-stream' },
+    })
+  },
+})
+writeFileSync(join(controller, 'config.toml'), [
+  'model_provider = "fixture"', 'web_search = "disabled"', 'approval_policy = "never"', 'sandbox_mode = "read-only"',
+  '[features]', 'deferred_executor = true', '[model_providers.fixture]', 'name = "fixture"',
+  'base_url = "http://127.0.0.1:' + model.port + '/v1"', 'wire_api = "responses"', '',
+].join('\n'))
+
+const environments = [{ environmentId: 'workspace', cwd: workspace, runtimeWorkspaceRoots: [workspace] }]
+const appProcesses = new Set()
+const closeProcess = async child => {
+  if (child.exitCode !== null) return
+  child.stdin.end()
+  await Promise.race([child.exited, Bun.sleep(1500)])
+  if (child.exitCode === null) child.kill()
+  await Promise.race([child.exited, Bun.sleep(1500)])
+}
+
+async function connect() {
+  const child = spawn('app-server', ['--listen', 'stdio://'], controller, controller)
+  appProcesses.add(child)
+  let next = 0
+  const pending = new Map()
+  let turnObserver
+  const write = frame => {
+    child.stdin.write(JSON.stringify(frame) + '\n')
+    child.stdin.flush()
+  }
+  readLines(child.stdout, msg => {
+    if (msg.method && msg.id !== undefined) {
+      write({ id: msg.id, error: { code: -32601, message: 'Fixture refuses server requests' } })
+      return
+    }
+    if (msg.method) {
+      turnObserver?.(msg)
+      return
+    }
+    pending.get(msg.id)?.(msg)
+  }).catch(() => child.kill())
+  const rpc = async (method, params) => {
+    const id = ++next
+    const { promise, resolve: respond } = Promise.withResolvers()
+    pending.set(id, respond)
+    const timeout = setTimeout(() => respond(null), 20_000)
+    try {
+      write({ id, method, params })
+      const response = await promise
+      if (!response || response.error) {
+        const error = new Error('fixture RPC failed')
+        error.diagnostic = [method, Number.isInteger(response?.error?.code) ? response.error.code : 'timeout']
+        throw error
+      }
+      return response.result
+    } finally {
+      clearTimeout(timeout)
+      pending.delete(id)
+    }
+  }
+  await rpc('initialize', { clientInfo: { name: 'mac_isolation_fixture', version: '0.1.0' }, capabilities: { experimentalApi: true } })
+  write({ method: 'initialized' })
+  await rpc('environment/add', {
+    environmentId: 'workspace', execServerUrl: 'ws://127.0.0.1:' + String(relay.port),
+    authBearerToken: bearer, connectTimeoutMs: 3000,
+  })
+  return {
+    rpc,
+    close: async () => { await closeProcess(child); appProcesses.delete(child) },
+    async turn(threadId) {
+      phase++
+      modelRequests = 0
+      const before = execCalls.length
+      const { promise, resolve: settled } = Promise.withResolvers()
+      let commandOutput = ''
+      turnObserver = ({ method, params }) => {
+        if (params?.threadId !== threadId) return
+        if (method === 'item/completed' && params.item?.type === 'commandExecution') {
+          commandOutput += params.item.aggregatedOutput ?? ''
+        }
+        if (method === 'turn/completed') settled(params.turn?.status)
+      }
+      const timeout = setTimeout(() => settled('timeout'), 25_000)
+      try {
+        await rpc('turn/start', {
+          threadId, environments, input: [{ type: 'text', text: 'Read the synthetic workspace file.', text_elements: [] }],
+        })
+        assert.equal(await promise, 'completed', 'synthetic turn failed')
+        assert.equal(modelRequests, 2, 'unexpected request count')
+        assert.equal(execCalls.length - before, 1, 'expected exactly one operation at selected executor')
+        assert(commandOutput.includes(marker), 'missing authorized workspace result')
+      } finally {
+        clearTimeout(timeout)
+        turnObserver = undefined
+      }
+    },
+  }
+}
+
+function requireSelection(response) {
+  assert.equal(response.thread.environments?.length, 1, 'incorrect executor count')
+  assert.equal(response.thread.environments[0].environmentId, 'workspace', 'incorrect selected executor')
+  assert.equal(realpathSync(response.thread.environments[0].cwd), workspace, 'incorrect selected directory')
+}
+
+try {
+  let client
+  let threadId
+  const thread = { environments, model: 'gpt-5.4', modelProvider: 'fixture', cwd: workspace,
+    approvalPolicy: 'never', sandbox: 'read-only', ephemeral: false }
+  await check('explicit_external_thread', async () => {
+    client = await connect()
+    const started = await client.rpc('thread/start', thread)
+    requireSelection(started)
+    threadId = started.thread.id
+    assert(threadId)
+  })
+  await check('first_external_operation', () => client.turn(threadId))
+  await check('unknown_executor_refused', async () => {
+    const before = execCalls.length
+    await assert.rejects(client.rpc('thread/start', {
+      ...thread, environments: [{ environmentId: 'unregistered', cwd: workspace }],
+    }), error => Number.isInteger(error.diagnostic?.[1]))
+    assert.equal(execCalls.length, before, 'a rejected selection dispatched work')
+  })
+  await check('persistent_resume_on_fresh_controller', async () => {
+    await client.close()
+    client = await connect()
+    const resumed = await client.rpc('thread/resume', { threadId, environments, excludeTurns: true })
+    assert.equal(resumed.thread.id, threadId, 'unexpected resumed thread')
+    requireSelection(resumed)
+  })
+  await check('resumed_external_operation', () => client.turn(threadId))
+
+} catch (error) {
+  if (activeCase) cases[activeCase] = 'fail'
+  diagnostic = error.diagnostic ?? (error.code === 'ERR_ASSERTION' && !error.generatedMessage ? error.message.split('\n')[0] : error.code ?? error.name)
+  process.exitCode = 1
+} finally {
+  writeFileSync(receipt, JSON.stringify({ arch: process.arch, platform: process.platform, cases, diagnostic }, null, 2) + '\n')
+  model.stop(true)
+  relay.stop(true)
+  await Promise.all([...appProcesses, ...workers].map(closeProcess))
+}
