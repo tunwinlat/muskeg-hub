@@ -338,6 +338,13 @@ describe.skipIf(skip)(`#20 credential protection, live against the bundled Codex
   }
 
   test('both sandboxed profiles block Private file reads and listings, including aliases', async () => {
+    const allowedDir = join(cwd, 'allowed-directory');
+    const allowedLink = join(cwd, 'allowed-link');
+    if (haveLink && process.platform === 'darwin') {
+      mkdirSync(allowedDir);
+      writeFileSync(join(allowedDir, 'session.jsonl'), 'synthetic private transcript');
+      symlinkSync(allowedDir, allowedLink, 'dir');
+    }
     for (const profile of [CODEX_EXPLORE_PROFILE, CODEX_WORKSPACE_PROFILE]) {
       const commands = [
         sh.cat(privateFile),
@@ -361,13 +368,11 @@ describe.skipIf(skip)(`#20 credential protection, live against the bundled Codex
           expect(listing.exitCode).not.toBe(0);
         }
         if (process.platform === 'darwin') {
-          const allowedDir = join(cwd, 'allowed-directory');
-          const allowedLink = join(cwd, 'allowed-link');
-          mkdirSync(allowedDir, { recursive: true });
-          writeFileSync(join(allowedDir, 'session.jsonl'), 'synthetic private transcript');
-          if (profile === CODEX_EXPLORE_PROFILE) symlinkSync(allowedDir, allowedLink, 'dir');
+          const allowedListing = await exec(profile, sh.list(allowedLink));
+          expect(allowedListing.exitCode).toBe(0);
+          expect(allowedListing.stdout.includes('session.jsonl')).toBe(true);
           for (const [operation, makeCommand] of [
-            ['traverse', (alias: string) => `cd ${JSON.stringify(alias)}`],
+            ['traverse', (alias: string) => `cd ${JSON.stringify(alias + '/')}`],
             ['enumerate', (alias: string) => `find ${JSON.stringify(alias + '/.')} -name . -o -prune -print`],
           ] as const) {
             const denied = await exec(profile, makeCommand(privateLink));
