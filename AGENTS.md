@@ -106,12 +106,29 @@ atomically persist the parent-owned child membership snapshot in its protected s
 match held reports against it so unrelated reports cannot claim the wait. The sidecar is excluded
 from file RPCs and exports. A compact-only turn preserves the held reports and wait.
 
+Check the delegation recovery profile fence before Electron loads profile-writing
+modules, including thin-client startup. Embedded Electron reserves its RPC port
+before starting session services and rejects requests until initialization completes.
+Standalone recovery finishes replay before binding its port.
+
 ## Queued prompts
 
 Turn completion updates unread state in memory before replay. Unread metadata writes must not
 hold queued prompts back. Replay keeps each admitted card's identity and persists the queue
 transition before provider dispatch. Stop persists cancellation while the backend drains, and
 its watchdog belongs to the stopped turn.
+
+## Linked project coordination
+
+Keep legacy project link messaging independent of coordination runs. A run binds an approved brief to each explicitly named direct peer and checks the current edge generation. Before invoking an isolated reply adapter, persist the budget debit and claim together. Recover uncertain claims for manual review. Never feed a run brief into the ordinary orchestrator turn as an automatic fallback. Scope task and contract views to the authorized project and recheck sharing grants on reads.
+
+An isolated provider attempt also binds the peer's explicitly selected model and saved credential revision. The runtime instance is part of the binding until credentials have a durable revision, so queued provider work needs fresh approval after restart. Keep the production transport disabled until the actual runtime, endpoint, model, and retention behavior are qualified.
+
+Bind manual reply approval to the run, replying peer, hub and current directional grants. Persist the reply and its request ID in one update. Recheck the actor and direct link before accepting either a submission or a retry. Only the hub confirms manual completion after all required replies.
+
+Coordination approvals bind the resolved backend connection and model as well as the session's
+selection and permission mode. Resolve the same effective backend after session metadata reloads;
+changing inherited connection defaults must invalidate prior approvals.
 
 The busy orchestrator composer queues sends by default when the server advertises explicit
 delivery. Send now uses Native Codex's current turn identity and can fall back to the durable queue.

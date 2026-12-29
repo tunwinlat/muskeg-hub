@@ -67,6 +67,8 @@ export interface StoredConfig {
   defaultThinkingLevel?: ThinkingLevel;  // App-level default thinking level for new sessions
 
   workspaces: Workspace[];
+  /** Server-owned registration lifetimes. Kept out of the Workspace DTO. */
+  workspaceRegistrationEpochs?: Record<string, string>;
   activeWorkspaceId: string | null;
   activeSessionId: string | null;  // Currently active session (primary scope)
   // Notifications
@@ -329,6 +331,12 @@ export function loadStoredConfig(): StoredConfig | null {
 
 export function saveConfig(config: StoredConfig): void {
   ensureConfigDir();
+  let previous: StoredConfig | undefined;
+  try {
+    if (existsSync(CONFIG_FILE)) previous = readJsonFileSync<StoredConfig>(CONFIG_FILE);
+  } catch {
+    // A repaired config must get new registration lifetimes.
+  }
 
   // Convert paths to portable form (~ prefix) for cross-machine compatibility
   const storageConfig: StoredConfig = {
@@ -338,8 +346,43 @@ export function saveConfig(config: StoredConfig): void {
       rootPath: toPortablePath(ws.rootPath),
     })),
   };
+  const previousRoots = uniqueWorkspaceRoots(previous?.workspaces);
+  const nextRoots = uniqueWorkspaceRoots(storageConfig.workspaces);
+  storageConfig.workspaceRegistrationEpochs = Object.fromEntries([...nextRoots].map(([id, root]) => {
+    const epoch = Object.hasOwn(previous?.workspaceRegistrationEpochs ?? {}, id)
+      ? previous?.workspaceRegistrationEpochs?.[id] : undefined;
+    return [id, previousRoots.get(id) === root && isWorkspaceRegistrationEpoch(epoch) ? epoch : randomUUID()];
+  }));
 
   atomicWriteFileSync(CONFIG_FILE, JSON.stringify(storageConfig, null, 2), { mode: 0o600 });
+}
+
+function isWorkspaceRegistrationEpoch(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(value);
+}
+
+function uniqueWorkspaceRoots(workspaces: Workspace[] | undefined): Map<string, string> {
+  const roots = new Map<string, string>();
+  const seen = new Set<string>();
+  for (const workspace of Array.isArray(workspaces) ? workspaces : []) {
+    if (!workspace || typeof workspace.id !== 'string' || typeof workspace.rootPath !== 'string') continue;
+    if (seen.has(workspace.id)) roots.delete(workspace.id);
+    else if (!workspace.remoteServer) roots.set(workspace.id, toPortablePath(expandPath(workspace.rootPath)));
+    seen.add(workspace.id);
+  }
+  return roots;
+}
+
+/** Read registration authority without creating workspace directories or repairing config. */
+export function readWorkspaceRecoveryRegistrations(): Array<{ id: string; rootPath: string; epoch?: string }> {
+  const config = readJsonFileSync<StoredConfig>(CONFIG_FILE);
+  const epochs = config.workspaceRegistrationEpochs;
+  if (!Array.isArray(config.workspaces)) throw new Error('Workspace registration unavailable');
+  const roots = uniqueWorkspaceRoots(config.workspaces);
+  return config.workspaces.map(({ id, rootPath }) => {
+    const epoch = Object.hasOwn(epochs ?? {}, id) ? epochs?.[id] : undefined;
+    return { id, rootPath: expandPath(rootPath), epoch: roots.has(id) && isWorkspaceRegistrationEpoch(epoch) ? epoch : undefined };
+  });
 }
 
 // Legacy updateApiKey() removed - use setupLlmConnection IPC handler instead.

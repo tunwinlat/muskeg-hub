@@ -306,6 +306,11 @@ test('maps Craft modes to Codex permission profiles: untrusted approvals outside
   expect(codexEffort('ultra')).toBe('ultra');
 });
 
+test('reserves delegation recovery against overlapping sandbox writes before creation', () => {
+  const profiles = codexPermissionProfiles({ cwd: '/profile', plans: '/profile/.delegation-recovery/child', data: '/other', protectedPaths: ['/profile/.delegation-recovery'] });
+  expect(profiles['muskeg-workspace']!.filesystem).toEqual({ ':root': 'read', '/other': 'write', '/profile/.delegation-recovery': 'deny' });
+});
+
 test('runs a full turn: tools, streamed text, Craft tool calls, usage, and thread persistence', async () => {
   const persisted: string[] = [];
   const agent = agentFor({ onSdkSessionIdUpdate: (id: string) => persisted.push(id) });

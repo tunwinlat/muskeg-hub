@@ -1,17 +1,5 @@
-// Must stay the first import: folds MUSKEG_* env vars into CRAFT_* before any module reads them
-// (config/paths.ts computes CONFIG_DIR at import time).
-import '@craft-agent/shared/config/apply-env-aliases'
-import { applyMuskegEnvAliases, formatMuskegEnvConflictWarning } from '@craft-agent/shared/config/env-aliases'
-
-// Load user's shell environment first (before other imports that may use env)
-// This ensures tools like Homebrew, nvm, etc. are available to the agent
-import { loadShellEnv } from './shell-env'
-loadShellEnv()
-// The login shell can add MUSKEG_* vars (macOS Finder launch): fold them in too.
-{
-  const warning = formatMuskegEnvConflictWarning(applyMuskegEnvAliases(process.env).conflicts)
-  if (warning) console.warn(warning)
-}
+// Must run before imports that initialize Electron, loggers, or profile storage.
+import './check-recovery-profile'
 
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, nativeTheme, session as electronSession, shell } from 'electron'
 import { lstatSync } from 'fs'
@@ -648,6 +636,7 @@ app.whenReady().then(async () => {
         serverToken,
         rpcHost,
         rpcPort,
+        bindBeforeInitialization: true,
         tls,
         bundledAssetsRoot: __dirname,
         serverId: 'local',
@@ -741,6 +730,7 @@ app.whenReady().then(async () => {
           : registerAllRpcHandlers,
         setSessionEventSink: (sm, sink) => sm.setEventSink(sink),
         initializeSessionManager: (sm) => sm.initialize(),
+        cleanupSessionManager: (sm) => sm.cleanup(),
         initModelRefreshService: () => initModelRefreshService(async (slug: string) => {
           const { getCredentialManager } = await import('@craft-agent/shared/credentials')
           const manager = getCredentialManager()
@@ -764,6 +754,11 @@ app.whenReady().then(async () => {
           }
           cleanupRpcClientResources(clientId)
         },
+      }).catch((error) => {
+        // Bootstrap did not finish, so quit-time cleanup cannot reach its local manager.
+        mainLog.error('Failed to initialize embedded server:', error)
+        app.exit(1)
+        throw error
       })
 
       // Capture module-level references for before-quit cleanup and deep-link handlers

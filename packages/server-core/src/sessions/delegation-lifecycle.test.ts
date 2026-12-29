@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setPermissionMode } from '@craft-agent/shared/agent'
 import { getSessionPath as getSessionStoragePath, pickSessionFields } from '@craft-agent/shared/sessions'
 import type { AgentTeam, SessionDelegation } from '@craft-agent/shared/teams/types'
 import { SessionManager, createManagedSession, type SessionCompletionEvent } from './SessionManager.ts'
+import { DelegationRecoveryStore } from './delegation-recovery-store.bun.ts'
+import { DelegationRecoveryCoordinator, emptyCompositeRecoveryState, parseCompositeRecoveryState } from './delegation-recovery-coordinator.ts'
 
 /**
  * #23: the delegation lifecycle stays consistent with what actually runs. The watchdog leaves work
@@ -112,6 +114,68 @@ describe('delegation lifecycle (#23)', () => {
     (sm as any).onDelegatedTurnEnded({ workspaceId: 'ws-test', reason: 'complete', fromUser: true, ...evt })
   const reportsTo = (id: string) => admitted.filter(a => a.sessionId === id)
   const deferredFile = (m: Managed) => join(getSessionStoragePath(tmpRoot, m.id), 'deferred-team-reports.json')
+
+  it.skipIf(process.platform !== 'linux')('holds successive protected runs in order without waking the parent', async () => {
+    const parent = session('parent')
+    const child = session('child', { parent, delegation: { kind: 'member' } })
+    mkdirSync(getSessionStoragePath(tmpRoot, parent.id), { recursive: true })
+    mkdirSync(getSessionStoragePath(tmpRoot, child.id), { recursive: true })
+    mkdirSync(join(tmpRoot, 'profile'), { mode: 0o700 })
+    const open = () => new DelegationRecoveryStore(join(tmpRoot, 'profile'), emptyCompositeRecoveryState(), parseCompositeRecoveryState)
+    const store = open()
+    const coordinator = new DelegationRecoveryCoordinator(store)
+    const scope = { workspace: tmpRoot, parent: parent.id, child: child.id, lifetime: 'lifetime' }
+    const registrations = new Map([[tmpRoot, { id: workspace().id, epoch: 'test-registration' }]])
+    ;(sm as any).readProtectedRegistrations = () => registrations
+    ;(sm as any).protectedBootRegistrations = registrations
+    coordinator.register(scope, 'member', 'test-registration')
+    coordinator.beginRun(scope, 0, 'reserved-run')
+    ;(sm as any).protectedDelegationRecovery = coordinator
+    expect((sm as any).finishDelegation(child, 'delivered', 'result')).toBe(true)
+    const reopened = open()
+    expect(new DelegationRecoveryCoordinator(reopened).get(scope).outcomes[0]?.body).toContain('result')
+    expect(child.delegation?.reportPending).toBe(true)
+    child.delegation!.status = 'running'
+    expect(() => (sm as any).finishDelegation(child, 'delivered', 'different result')).toThrow('Completion mismatch')
+    expect(new DelegationRecoveryCoordinator(reopened).get(scope).outcomes).toHaveLength(1)
+    ;(sm as any).markDelegationTurnStarted(child)
+    const completion = { sessionId: child.id, workspaceId: child.workspace.id, reason: 'complete', finalText: 'second result' }
+    ;(sm as any).protectedCompletionRuns.set(completion, 'reserved-run')
+    ;(sm as any).onDelegatedTurnEnded(completion)
+    expect(coordinator.get(scope).outcomes).toHaveLength(1)
+    const boundCompletion = { ...completion }
+    ;(sm as any).protectedCompletionRuns.set(boundCompletion, (sm as any).protectedTurnRuns.get(child))
+    ;(sm as any).onDelegatedTurnEnded(boundCompletion)
+    expect(coordinator.get(scope).outcomes).toHaveLength(2)
+    const acknowledge = coordinator.acknowledgeHeld.bind(coordinator)
+    let newerWasPending = false
+    coordinator.acknowledgeHeld = (scope, id, sequence, generation) => {
+      if (sequence === 2) newerWasPending = child.delegation?.reportPending === true
+      acknowledge(scope, id, sequence, generation)
+    }
+    await (sm as any).resendPendingReports()
+    await (sm as any).resendPendingReports()
+    expect(newerWasPending).toBe(true)
+    expect(child.delegation?.reportPending).toBeUndefined()
+    expect(new DelegationRecoveryCoordinator(reopened).get(scope).outcomes.map(outcome => [outcome.sequence, outcome.decision, outcome.acknowledged]))
+      .toEqual([[1, 'held', true], [2, 'held', true]])
+    // A reloaded projection can lag the protected ACK when persistence failed.
+    child.delegation!.status = 'running'
+    await (sm as any).resendPendingReports()
+    expect(String(child.delegation?.status)).toBe('delivered')
+    const reports: string[] = (sm as any).protectedHeldReports(parent)
+    expect(reports).toHaveLength(2)
+    expect(reports[0]).toContain('result')
+    expect(reports[0]).not.toContain('second result')
+    expect(reports[1]).toContain('second result')
+    child.isPrivate = true
+    expect((sm as any).protectedHeldReports(parent).join('\n')).not.toContain('result')
+    expect(existsSync(deferredFile(parent))).toBe(false)
+    reopened.close()
+    store.close()
+    expect(child.delegation?.reportId).toBeUndefined()
+    expect(admitted).toHaveLength(0)
+  })
 
   describe('watchdog and background work', () => {
     it('ends the turn as a failure if the wait snapshot cannot be written', async () => {
@@ -559,7 +623,7 @@ describe('delegation lifecycle (#23)', () => {
       ;(sm as any).finishDelegation(member, 'delivered', 'the full survey')
       await settle()
 
-      expect(JSON.parse(readFileSync(deferredFile(chief), 'utf-8'))).toHaveLength(1)
+      expect(JSON.parse(readFileSync(deferredFile(chief), 'utf-8')).filter((entry: unknown) => typeof entry === 'string')).toHaveLength(1)
       expect('deferredTeamReports' in pickSessionFields(chief)).toBe(false)
       const listed = sm.getSessions().find(x => x.id === chief.id)!
       expect('deferredTeamReports' in listed).toBe(false)

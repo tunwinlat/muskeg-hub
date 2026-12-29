@@ -867,6 +867,15 @@ export interface ElectronAPI {
   getProjectState(workspaceId: string, projectIdOrSlug: string): Promise<{ markdown: string | null }>
   getProjectLinks(workspaceId: string, projectId: string): Promise<import('@craft-agent/shared/projects/types').ProjectLinkState>
   setProjectLink(workspaceId: string, projectId: string, otherProjectId: string, linked: boolean): Promise<import('@craft-agent/shared/projects/types').ProjectLinkState>
+  getProjectCoordination: import('@craft-agent/shared/projects/coordination-contract').CoordinationApi['get']
+  setProjectCoordinationPolicy: import('@craft-agent/shared/projects/coordination-contract').CoordinationApi['setPolicy']
+  startProjectCoordination: import('@craft-agent/shared/projects/coordination-contract').CoordinationApi['start']
+  stopProjectCoordination: import('@craft-agent/shared/projects/coordination-contract').CoordinationApi['stop']
+  submitProjectCoordinationReply: (workspaceId: string, projectId: string, runId: string, input: { requestId: string; approval: string; text: string }) => Promise<import('@craft-agent/shared/projects/coordination-contract').CoordinationSnapshot>
+  completeProjectCoordination: (workspaceId: string, projectId: string, runId: string) => Promise<import('@craft-agent/shared/projects/coordination-contract').CoordinationSnapshot>
+  setProjectCoordinationTask: import('@craft-agent/shared/projects/coordination-contract').CoordinationApi['setTask']
+  draftProjectCoordinationContract: import('@craft-agent/shared/projects/coordination-contract').CoordinationApi['draftContract']
+  approveProjectCoordinationContract: import('@craft-agent/shared/projects/coordination-contract').CoordinationApi['approveContract']
   onProjectsChanged(callback: (workspaceId: string, projects: unknown) => void): () => void
 
   // Pages (workspace-scoped mini dashboards)

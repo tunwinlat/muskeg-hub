@@ -10,6 +10,22 @@ Automation and contract sharing default to off in each direction. Existing link 
 
 A run presents its remaining budget, deadline, peer delivery states, results and items that need attention. Manual escalation identifies the project and the reason, so a user can continue there. Stop revokes pending and future work. A reply already delivered remains part of the activity.
 
+## Manual Relay readiness
+
+Use one orchestration project as the hub and select three directly linked orchestration projects in the same workspace. An authorized workspace operator can switch among the four project settings views. The hub operator reviews three individually addressed briefs, then confirms the run. Each peer operator carries out the work in its own project and reviews one bounded plain-text reply addressed to the hub. The hub operator reviews the three attributed replies and confirms run completion. A reply records the peer’s report. Use integration tasks to track work and prerequisites, and approve any exact API contract revision separately.
+
+The product currently routes these runs to manual review with zero generated attempts. See [the operator procedure and qualification coverage](linked-project-coordination-verification.md#manual-relay-readiness-workflow).
+
+| Condition | Operator action |
+| --- | --- |
+| A peer is missing from the run selector | Check the direct link, orchestration mode and **Allow bounded exchanges** in both directions. |
+| A prepared brief or reply needs changes | Choose **Edit** before approving or submitting. |
+| A reply submission has an uncertain outcome | Read that peer’s **Exchange details**. If the same review is still available and the reply is absent, retry that submission. |
+| The reply deadline passes with a missing reply | The existing run cannot collect the missing reply. The hub can stop it and start a freshly reviewed run if needed. |
+| Every current peer replied before the deadline | The hub can confirm completion after the deadline. Task status continues to be tracked independently. |
+| A direct link or reviewed grant changes | Recheck authorization and review a fresh run for the affected exchange. |
+| The hub stops the run | Accepted replies stay in the run and further new replies and completion are closed. Tell people doing work separately. |
+
 ## Delivery and authority
 
 - Bind a run to the initiating project, named endpoints and the direct link identities the user authorized. Capture endpoint and policy versions for the run. Verify current workspace, public orchestration identity, permission and provider at dispatch and before accepting a reply. Permission, provider or policy changes may require a new approval. The link itself survives a provider change.

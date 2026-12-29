@@ -255,6 +255,8 @@ export interface StoredAttachment {
 export interface TeamReportMeta {
   /** The delegated session that produced the report. */
   fromSessionId: string;
+  /** Server-generated completion identity; absent on legacy reports. */
+  reportId?: string;
   profileName: string;
   role: string;
   teamName: string;
