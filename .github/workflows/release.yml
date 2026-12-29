@@ -8,6 +8,12 @@ on:
         required: true
         default: both
         options: [both, arm64, x64]
+      arm_runner:
+        description: Native Apple Silicon runner image
+        type: choice
+        required: true
+        default: macos-15
+        options: [macos-15, macos-26]
 
 permissions:
   contents: read
@@ -16,7 +22,7 @@ jobs:
   qualify:
     if: github.ref == 'refs/heads/test/258-mac-dmg-acceptance'
     name: Installed DMG acceptance (${{ matrix.arch }})
-    runs-on: ${{ matrix.arch == 'arm64' && 'macos-15' || 'macos-15-intel' }}
+    runs-on: ${{ matrix.arch == 'arm64' && inputs.arm_runner || 'macos-15-intel' }}
     timeout-minutes: 75
     strategy:
       fail-fast: false
