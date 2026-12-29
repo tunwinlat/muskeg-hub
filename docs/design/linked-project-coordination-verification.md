@@ -22,23 +22,33 @@ bun test ./packages/server-core/src/projects/coordination/direct-transport.isola
 
 This receipt qualifies socket cleanup for the clean-environment, oversized-stream loopback case on the pinned runtime. The production Bun transport is gated. Proxy and tracing refusal cases have separate coverage in the transport suite.
 
-## Manual three-project workflow
+## Manual Relay readiness workflow
 
-1. In the same workspace, open the initiating orchestration project and use **Settings** to link it to each peer while both orchestrators for each link are idle.
-2. In **Project coordination** → **Link privacy**, allow bounded exchanges in both directions for each peer. Enable approved API contracts in any direction where an exact version may be shared.
-3. In **Start a coordination run**, select the named peers, enter each approved brief and choose the limits. Select **Review run**, then **Approve and start**.
-4. Open **Cross-project activity** and **Exchange details**. With generated replies disabled, the run enters **Needs review**. Each peer can see its own approved brief and assigned work. The initiating project can see the whole run and use **Stop**.
-5. Assign integration tasks and dependencies in **Exchange details**. The owning project marks its task complete after reviewing the brief and carrying out the work. In **API contracts**, save an exact version, review sharing, and approve the named direct recipients.
-6. From each peer's **Exchange details**, write one plain-text reply before the run deadline. Review the exact text and hub recipient, then submit. The hub and replying peer can read that reply with its project attribution and submission time.
-7. After all named peers reply, the hub reviews the results and confirms **Complete run**. Task status is tracked separately.
+1. In the same workspace, use the hub orchestration project’s **Settings** → **Linked projects** to link each of the three orchestration peers directly. Both orchestrators must be idle when creating each link.
+2. Under **Project coordination** → **Link privacy**, enable **Allow bounded exchanges** in both directions for all three links. If an exact API contract needs sharing, enable **Allow approved API contracts** from its author to each intended recipient.
+3. Open **Start a coordination run**, select all three peers, and enter each exact brief. Choose **Minutes** (1–60) and **Maximum reply attempts** (at least 3 for three peers, up to 32). Choose **Review run**, check the recipient, text and limits for each exchange, and select **Approve and start**. Use **Edit** to revise the review before approving.
+4. In **Cross-project activity**, find the run and its deadline. With generated replies disabled, expect **Needs review** and zero attempts. Open the matching **Exchange details** by its start time to read briefs and replies. Switch to each peer’s project settings to act on behalf of that peer.
+5. In the hub exchange, use **Add integration task** to assign an owner and select existing prerequisites. The hub and the owner can update status once prerequisites permit it. Peer views show the tasks they own and dependency names visible in their own view. For a contract, use **API contracts** → **Save version**, then **Review sharing** and **Approve exact version** for the chosen direct recipients.
+6. From each peer’s **Exchange details**, enter one plain-text reply to the hub (up to 4,000 UTF-8 bytes). Select **Review reply**, check the exact text and named hub, then choose **Submit reply** before the deadline. **Edit** returns to the draft. The accepted reply appears under that peer’s brief with its project and submission time.
+7. After all three replies are accepted under the current grants, review them in the hub exchange. Select **Complete run**, then **Confirm completion**, or **Cancel** to return to the exchange. The activity badge reads **Replies received** after confirmation. The runtime’s completion check uses the replies. Review task status separately before declaring integration ready.
 
-Operators carry out the handoff and implementation. The run stores each reply and its request identity together so retrying the same reviewed submission does not create another reply. Unlinking, relinking, changing the reviewed grants, or replacing the authorized orchestrator requires a fresh run. A stopped run preserves accepted replies and closes further submissions.
+The reply deadline applies to new submissions. If all replies arrived in time, the hub can confirm completion afterward. With a missing reply, the current implementation can still show **Needs review** after the deadline. Only the hub can **Stop** a run in progress or in review. Stop preserves accepted replies and closes new submissions and completion. Run controls govern exchange records. Operators carry out and stop external work separately.
 
-A workspace-authorized operator can select any project within that workspace. Run roles and direct-link grants govern the reply and completion actions available from each project view.
+A workspace-authorized operator can select any project in that workspace. Run roles and direct-link grants govern available actions in each project view. A peer sees its own exchange, even if it is separately linked to another peer. Exact retries of an accepted reply keep one record while the original authorization is valid. Unlinking, relinking or changing the reviewed grants invalidates the original approval.
+
+### Acceptance cases and evidence
+
+1. **Given** a hub with three approved direct peers, **when** the hub approves three individually addressed briefs, **then** each peer can read its own brief and the hub can read all three. The standalone RPC restart fixture covers this four-project star and zero generated attempts.
+2. **Given** an accepted reviewed reply, **when** the same authorized submission is retried after restart, **then** one reply remains, visible to its authoring project and the hub. The restart fixture covers replays and rejects the old submission after unlink/relink or a change to the effective connection.
+3. **Given** only two accepted replies, **when** the hub attempts completion, **then** the server refuses it. After the third valid reply, only the hub can complete. The restart fixture covers partial refusal, successful completion and persistence, and a separately stopped run.
+4. **Given** a manual run at its deadline, **when** a peer tries a new submission, **then** the server refuses it. If every reply arrived on time, the hub can still confirm. The coordination store regression covers both boundaries.
+5. **Given** a keyboard operator in the shared renderer, **when** they open an exchange and review a reply, **then** focus moves to **Edit**, returns to the draft on edit, and returns to the exchange summary after submit. Completion focuses **Cancel** first and returns focus to the summary on cancellation or confirmation. The Chromium fixture asserts these paths at 390 × 844 and 1280 × 900 using mocked RPC.
+
+The restart fixture and shared-renderer fixture exercise different layers. The record here leaves full four-project Desktop and Web keyboard operation, triangle isolation, stale approval focus recovery, and screen-reader checks to follow-up qualification.
 
 ## Reproducing manual workflow checks
 
-With Bun 1.3.10, run the standalone server regression from the repository root. It uses disposable configuration and three synthetic projects over loopback. The test reopens the same on-disk workspace across server process exits and checks reply and completion retries, changes to links and provider defaults, and recipient visibility.
+With Bun 1.3.10, run the standalone server regression from the repository root. It uses disposable configuration and one synthetic hub and three synthetic peers over loopback. The test reopens the same on-disk workspace across server process exits and checks reply and completion retries, changes to links and provider defaults, and recipient visibility.
 
 ```sh
 bun --no-env-file test ./packages/server/src/__tests__/coordination-restart.isolated.ts
