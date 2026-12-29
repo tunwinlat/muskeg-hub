@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 
 const cdpScript = fileURLToPath(new URL('../cdp.mjs', import.meta.url))
 
-export async function startPackagedFixture(app, root, endpointPorts) {
+export async function startPackagedFixture(app, root, endpointPorts, observe) {
   const node = Bun.which('node')
   assert(node, 'packaged app fixture requires Node')
   const scratch = Object.fromEntries(['home', 'temp', 'config', 'profile', 'workspace'].map(name => {
@@ -36,9 +36,12 @@ export async function startPackagedFixture(app, root, endpointPorts) {
   const run = args => Bun.spawn(args, { env, stdout: 'ignore', stderr: 'ignore' }).exited
   try {
     const negative = `http://127.0.0.1:${excluded.port}/`
+    observe('unconfined_network_control')
     assert.equal(await run(['/usr/bin/curl', ...curl, negative]), 0, 'network positive control unavailable')
+    observe('sandboxed_allowed_endpoint')
     assert.equal(await run(['/usr/bin/sandbox-exec', '-f', profile, '/usr/bin/curl', ...curl,
       `http://127.0.0.1:${endpointPorts[0]}/fixture-lease`]), 0, 'allowed fixture endpoint unavailable')
+    observe('sandboxed_denied_endpoint')
     assert.notEqual(await run(['/usr/bin/sandbox-exec', '-f', profile, '/usr/bin/curl', ...curl, negative]), 0,
       'egress control reached unrelated listener')
   } finally {
@@ -55,11 +58,16 @@ export async function startPackagedFixture(app, root, endpointPorts) {
   let child
   async function launch() {
     assert(!child)
+    observe('packaged_app_launch')
     child = Bun.spawn(['/usr/bin/sandbox-exec', '-f', profile, join(app, 'Contents/MacOS/Muskeg Hub'), `--user-data-dir=${scratch.profile}`,
       '--remote-debugging-address=127.0.0.1', `--remote-debugging-port=${port}`], {
       env, stdin: 'ignore', stdout: 'ignore', stderr: 'ignore',
     })
-    await invoke('wait-ready', '45')
+    observe('packaged_renderer_ready')
+    await Promise.race([
+      invoke('wait-ready', '45'),
+      child.exited.then(() => { throw new Error('packaged app exited before renderer readiness') }),
+    ])
     assert.equal(child.exitCode, null, 'packaged app exited before readiness')
   }
   async function close() {
@@ -82,12 +90,14 @@ export async function startPackagedFixture(app, root, endpointPorts) {
   return {
     async grant(stage, controllerHome, broker, register) {
       assert(!session)
+      observe('synthetic_session_create')
       session = JSON.parse(await invoke('mac-codex-fixture-session', scratch.workspace, stage))
       for (const key of ['sessionId', 'workspaceId', 'connectionSlug']) {
         assert(typeof session[key] === 'string' && session[key].length > 0, 'missing synthetic session identity')
       }
       const { sessionId, workspaceId, connectionSlug } = session
       const record = JSON.stringify({ version: 1, sessionId, workspaceId, connectionSlug, stage, controllerHome, broker }) + '\n'
+      observe('synthetic_session_register')
       writeFileSync(join(root, 'session.json'), record, { mode: 0o600, flag: 'wx' })
       register({ sessionId, workspaceId, connectionSlug, stage, generation: broker.generation }, record)
     },

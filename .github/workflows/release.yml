@@ -20,7 +20,7 @@ permissions:
 
 jobs:
   qualify:
-    if: github.ref == 'refs/heads/test/258-mac-installed-overlay'
+    if: github.ref == 'refs/heads/test/258-mac-overlay-diagnostic'
     name: Installed renderer qualification (${{ matrix.arch }})
     runs-on: ${{ matrix.arch == 'arm64' && inputs.arm_image || 'macos-15-intel' }}
     timeout-minutes: 75
@@ -32,7 +32,7 @@ jobs:
       ARCH: ${{ matrix.arch }}
       MACHINE: ${{ matrix.arch == 'arm64' && 'arm64' || 'x86_64' }}
       UNPACKED: ${{ matrix.arch == 'arm64' && 'mac-arm64' || 'mac' }}
-      BASE: 90102606acce8e52ee5cf86e516aa32850ef4a43
+      BASE: a0f8fd38f3daf1c604e876506784586c592beae7
       STOCK_BUILDER: 3b7539d351768e7be08fe1e17393d6370c5afbe7
       APP_ID: ca.pocotech.muskeg.codexqualification
       CODEX_VERSION: '0.180.0'
@@ -49,7 +49,10 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git rev-parse HEAD^)" = "$BASE"
-          test "$(git diff --name-only "$BASE" HEAD)" = .github/workflows/release.yml
+          expected=$(printf '%s\n' .github/workflows/release.yml \
+            scripts/release/verify/mac-codex-xpc-prototype/packaged-app.mjs \
+            scripts/release/verify/mac-codex-xpc-prototype/routing.mjs)
+          test "$(git diff --name-only "$BASE" HEAD)" = "$expected"
           test -z "$(git status --porcelain)"
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test "$(uname -s)" = Darwin
@@ -153,6 +156,7 @@ jobs:
           printf 'bundle_id=%s\ncdhash=%s\n' "$APP_ID" "$hash" >> "$receipt/host.txt"
           bash "$RUNNER_TEMP/stock-builder/mac-codex-0180-vendor.sh" installed "$app" "$installed" "$zip_app"
       - name: Qualify the single renderer turn in the DMG-installed app
+        timeout-minutes: 6
         run: |
           umask 077
           receipt="$RUNNER_TEMP/private-receipt"
@@ -205,6 +209,14 @@ jobs:
               for name in required
           }
           output.write_text(json.dumps(sanitized, indent=2) + "\n")
+          phases = {
+              "unauthenticated_lease_control", "unconfined_network_control", "sandboxed_allowed_endpoint",
+              "sandboxed_denied_endpoint", "packaged_app_launch", "packaged_renderer_ready",
+              "synthetic_session_create", "synthetic_session_register", "authenticated_lease_control",
+              "installed_renderer_turn",
+          }
+          phase = data.get("rendererPhase")
+          output.with_name("renderer-phase.txt").write_text((phase if isinstance(phase, str) and phase in phases else "unavailable") + "\n")
           assert data["arch"] == sys.argv[3] and data["platform"] == "darwin" and data["mode"] == "installed-app"
           assert all(status == "pass" for status in sanitized.values())
           assert all(value == "unavailable" for name, value in cases.items() if name not in required)

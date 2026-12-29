@@ -54,6 +54,7 @@ const cases = {
 let diagnostic
 let activeCase
 let packaged
+let rendererPhase
 async function check(name, operation) {
   activeCase = name
   await operation()
@@ -483,17 +484,20 @@ try {
   if (testInstalledApp) {
     await check('installed_worker_lease_authenticated', async () => {
       const url = `http://127.0.0.1:${relay.port}/fixture-lease`
+      rendererPhase = 'unauthenticated_lease_control'
       assert.equal((await fetch(url)).status, 401, 'lease was available without authentication')
-      packaged = await startPackagedFixture(productBundle, root, [relay.port, model.port])
+      packaged = await startPackagedFixture(productBundle, root, [relay.port, model.port], phase => { rendererPhase = phase })
       await packaged.grant(workspace, controller, {
         url, bearer: leaseBearer, generation: leaseGeneration,
       }, (lease, record) => { leasedSession = lease; leaseRecord = record })
+      rendererPhase = 'authenticated_lease_control'
       const response = await fetch(url, { headers: { Authorization: 'Bearer ' + leaseBearer } })
       assert.equal(response.status, 200, 'bound worker lease is unavailable')
       const observed = await response.json()
       assert(observed.stage === workspace && observed.generation === leaseGeneration, 'lease identity mismatch')
     })
     await check('installed_renderer_codex_operation', async () => {
+      rendererPhase = 'installed_renderer_turn'
       const result = await packaged.turn('Read the staged synthetic workspace file.')
       assert.equal(result.result, 'completed', 'installed native turn did not complete')
       assert(result.userPersisted && result.assistantPersisted, 'installed transcript is missing the synthetic turn')
@@ -522,6 +526,6 @@ try {
   }
   if (Object.keys(cleanup).length) process.exitCode = 1
   writeFileSync(receipt, JSON.stringify({ arch: process.arch, platform: process.platform, mode, cases,
-    diagnostic, ...(Object.keys(cleanup).length && { cleanup }),
+    diagnostic, rendererPhase, ...(Object.keys(cleanup).length && { cleanup }),
   }, null, 2) + '\n')
 }
