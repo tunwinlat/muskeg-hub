@@ -10,6 +10,8 @@ export interface RequestContext {
   webContentsId: number | null
   /** The client authenticated with the Web UI session cookie (a browser), not the bearer token. */
   authenticatedByCookie?: boolean
+  /** TLS on this socket or a loopback peer. No forwarded header grants this. */
+  tlsOrLoopback?: boolean
 }
 
 export type HandlerFn = (ctx: RequestContext, ...args: any[]) => Promise<any> | any

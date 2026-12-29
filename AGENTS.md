@@ -161,6 +161,12 @@ App-owned read-only Git probes disable optional locks; mutating Git operations r
 - In an orchestration project, Team Activity follows the normal Map cards, including visible
   workers and the per-project idle-worker expansion. Keep earlier sessions available in Sessions.
 
+- Native provider Settings captures the active workspace attachment for every setup action and connection save. Validate the witness against the selected physical socket before sending. Rotate it before workspace switches and on each handshake, including same-URL reconnections. Keep these requests out of reconnect queues and discard replies for retired attachments.
+
+- Native provider setup uses the attached workspace host's advertised runtime capabilities;
+  absent capabilities do not enable managed installation, and external installations remain untouched.
+  Never display raw host operation failure reasons or assume host support from the client platform.
+
 - Reconnect recovery refreshes transcripts for visible split chats and loaded running chats.
   Changed idle transcripts outside the visible panels are evicted and fetched when opened.
   Redacted watchdog metadata revokes Private access locally only, after checking the request's

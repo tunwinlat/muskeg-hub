@@ -7,6 +7,7 @@
  */
 export {
   WsRpcClient,
+  staleWorkspaceAttachment,
   type WsRpcClientOptions,
   type TransportMode,
   type TransportConnectionStatus,

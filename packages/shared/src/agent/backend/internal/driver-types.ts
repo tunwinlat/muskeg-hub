@@ -128,5 +128,8 @@ export function getDefaultProviderType(provider: AgentProvider): LlmProviderType
       return 'pi';
     case 'codex':
       return 'codex';
+    case 'antigravity':
+    case 'muse':
+      return provider;
   }
 }
