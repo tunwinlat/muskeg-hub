@@ -62,13 +62,13 @@ int wmain(int argc, wchar_t** argv) {
   };
   const HANDLE expected = std::wstring(argv[4]) == L"mismatch" ? wrong.value : process.value;
   const auto out = GetStdHandle(STD_OUTPUT_HANDLE);
-  const bool verified = muskeg::windows::VerifyInstallerPipePeer(pipe.value, expected);
+  const bool verified = muskeg::windows::VerifyInstallerPipeClient(pipe.value, expected);
   if (verified) {
     if (writeLine(out, "ATTESTED\n")) {
       std::string line;
       std::string reply;
       while (readLine(GetStdHandle(STD_INPUT_HANDLE), line) &&
-          muskeg::windows::VerifyInstallerPipePeer(pipe.value, expected) &&
+          muskeg::windows::VerifyInstallerPipeClient(pipe.value, expected) &&
           writeLine(pipe.value, line) && readLine(pipe.value, reply) && writeLine(out, reply)) {}
     }
   } else {

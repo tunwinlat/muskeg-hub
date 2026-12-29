@@ -121,12 +121,6 @@ App-owned read-only Git probes disable optional locks; mutating Git operations r
 
 ## Renderer layouts
 
-- Native provider Settings captures the active workspace attachment for every setup action and connection save. Validate the witness against the selected physical socket before sending. Rotate it before workspace switches and on each handshake, including same-URL reconnections. Keep these requests out of reconnect queues and discard replies for retired attachments.
-
-- Native provider setup uses the attached workspace host's advertised runtime capabilities;
-  absent capabilities do not enable managed installation, and external installations remain untouched.
-  Never display raw host operation failure reasons or assume host support from the client platform.
-
 - Pi model refresh uses the existing connection refresh RPC and the connection-change event.
   The tier editor requests choices for the saved connection and keeps its current selections
   when those choices refresh. Setup without a saved connection uses the bundled provider list.
@@ -138,6 +132,12 @@ App-owned read-only Git probes disable optional locks; mutating Git operations r
   Keep workspace switching, project actions, notes, and completed team activity reachable
   from Project details, and surface work that needs attention directly above the transcript.
   The compact composer should keep attach, permission mode, and send or stop available as a draft grows.
+
+- Native provider Settings captures the active workspace attachment for every setup action and connection save. Validate the witness against the selected physical socket before sending. Rotate it before workspace switches and on each handshake, including same-URL reconnections. Keep these requests out of reconnect queues and discard replies for retired attachments.
+
+- Native provider setup uses the attached workspace host's advertised runtime capabilities;
+  absent capabilities do not enable managed installation, and external installations remain untouched.
+  Never display raw host operation failure reasons or assume host support from the client platform.
 
 - Reconnect recovery refreshes transcripts for visible split chats and loaded running chats.
   Changed idle transcripts outside the visible panels are evicted and fetched when opened.

@@ -166,3 +166,62 @@ and [file access rights](https://learn.microsoft.com/windows/win32/fileio/file-a
 The [file-system algorithm for setting a reparse point](https://learn.microsoft.com/openspecs/windows_protocols/ms-fsa/4aeefef8-92c3-4abc-af7a-a610caf8a165)
 requires data-write or attribute-write access. The fixture exercises denial of
 both kinds of root handle while allowing creation of files inside the roots.
+
+## Settings installer helper admission
+
+The desktop stays per-user. Electron main derives the current local workspace
+attachment and accepts only fixed provider and operation fields. The packaged
+connector returns unsupported until the owner-approved helper package and
+native bridge are available. Remote clients cannot request the local helper.
+
+The proposed release boundary has three checks.
+
+1. **Installed image identity.** Provision the bridge and per-transaction helper
+   together under a protected local NTFS root. Release metadata must bind each
+   absolute image to its architecture, digest and allowed signer identity.
+   Pin the protected path and executable before validating the held file with
+   Authenticode and the approved revocation policy. Retain the pins through
+   launch and bind the created process to the admitted image. An elevation
+   mechanism must return a verifiable process identity and preserve that file
+   binding. A publisher display string, a path supplied by the renderer, and a
+   PID received over IPC carry no launch authority.
+2. **Reciprocal local IPC authentication.** Use a private, first-instance pipe
+   with local-only mode and a narrowly scoped security descriptor. Each side
+   must have its expected live process handle from trusted launch or
+   rendezvous. Verify the kernel-reported peer process and Windows session
+   against that handle before sending or accepting operation data. Bind the
+   transaction to the authorized local user and logon. The client opens with
+   identification-only SQOS so the server cannot act under the client token.
+   Keep the handle for the transaction and retire the channel on disconnect.
+   A production rendezvous must securely deliver these expected handles across
+   the UAC boundary. Same-session and same-user checks alone cannot supply them.
+3. **Operation authorization.** The helper independently validates a
+   bounded, single-use, local request issued for the current workspace
+   attachment, provider, action and immutable catalog release. It owns
+   verification, staging and atomic activation. Status and cancellation can
+   affect only the bound operation. Disconnect and restart cannot recreate
+   consent. An automatic rollback is confined to the immediate predecessor and
+   exact failed activation nonce within that transaction, with the predecessor
+   revalidated against the signed catalog admission policy.
+
+`installer-peer.h` implements the reciprocal, same-logon portion of step 2.
+It checks pipe direction, kernel PID and session, liveness of the expected
+handle, user SID and authentication logon ID. It refuses an impersonating
+verifier thread. The unsigned Windows QA fixture passes a single expected
+process handle through an explicit inheritance list, tests both directions and
+rejects a different live process as either expected endpoint. This fixture
+incurs no elevation and the separate Settings fixture exercises the
+operation protocol. Neither fixture implements the UAC rendezvous.
+
+The owner must select the protected signing and update chain for both binaries,
+approve signer rotation and revocation, and define whether the supported UAC
+flow is same-account administrator consent or also allows another administrator
+account. The latter requires an explicit separate model for authenticating the
+requesting user's logon. Before release, qualify the real non-elevated desktop,
+trusted helper rendezvous, consent and cancellation, protected activation and
+rollback, and normal fixture-free packaging on installed Windows 11. Vendor
+login and workload compatibility require their own qualification.
+
+[Microsoft's named-pipe APIs](https://learn.microsoft.com/windows/win32/ipc/pipe-functions)
+describe endpoint identity. [The WinVerifyTrust file contract](https://learn.microsoft.com/windows/win32/api/wintrust/ns-wintrust-wintrust_file_info)
+describes verifying an open file handle.

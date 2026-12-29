@@ -33,11 +33,15 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or !$vs) { throw 'MSVC x64 is required.' }
           $native = Join-Path $env:GITHUB_WORKSPACE 'packages/shared/src/agent/backend/native/windows'
           $fixture = Join-Path $env:GITHUB_WORKSPACE 'scripts/release/verify/windows-local-installer-bridge.fixture.cpp'
+          $endpointFixture = Join-Path $env:GITHUB_WORKSPACE 'scripts/release/verify/windows-local-installer-endpoints.fixture.cpp'
           $env:MUSKEG_TEST_INSTALLER_BRIDGE = Join-Path $scratch.FullName 'bridge.exe'
+          $env:MUSKEG_TEST_INSTALLER_ENDPOINTS = Join-Path $scratch.FullName 'endpoints.exe'
           Push-Location $scratch.FullName
           try {
             cmd.exe /d /c ('call "{0}\VC\Auxiliary\Build\vcvars64.bat" && cl.exe /nologo /std:c++17 /EHsc /W4 /WX /MT /I"{1}" "{1}/installer-peer.cpp" "{2}" /Fe:"{3}" /link advapi32.lib ole32.lib' -f $vs, $native, $fixture, $env:MUSKEG_TEST_INSTALLER_BRIDGE)
             if ($LASTEXITCODE -ne 0) { throw 'Native peer verification fixture compilation failed.' }
+            cmd.exe /d /c ('call "{0}\VC\Auxiliary\Build\vcvars64.bat" && cl.exe /nologo /std:c++17 /EHsc /W4 /WX /MT /I"{1}" "{1}/installer-peer.cpp" "{2}" /Fe:"{3}" /link advapi32.lib ole32.lib' -f $vs, $native, $endpointFixture, $env:MUSKEG_TEST_INSTALLER_ENDPOINTS)
+            if ($LASTEXITCODE -ne 0) { throw 'Native reciprocal peer verification fixture compilation failed.' }
           } finally { Pop-Location }
           $files = git ls-files '*windows-local-installer*' '*installer-peer.*' '*windows-installer-client.ts'
           $files = @($files) + @(git ls-files 'apps/electron/src/main/renderer-transport/host.ts' 'apps/electron/src/main/renderer-transport/create-transport.ts' 'apps/electron/src/transport/routed-client.ts')

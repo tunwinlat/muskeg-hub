@@ -4,10 +4,12 @@
 
 namespace muskeg::windows {
 
-// The caller creates the first pipe instance with PIPE_REJECT_REMOTE_CLIENTS,
-// retains the already image-verified process handle, and calls this before
-// sending the operation. This check binds that process to the pipe endpoint
-// and the desktop's local Windows logon. Image trust is established separately.
-bool VerifyInstallerPipePeer(HANDLE pipe, HANDLE expectedProcess);
+// The server creates a private first instance with PIPE_REJECT_REMOTE_CLIENTS.
+// Each end receives a trusted, live handle to the expected process with
+// PROCESS_QUERY_LIMITED_INFORMATION and SYNCHRONIZE. Verify before any
+// application data crosses the pipe. These checks bind same-logon endpoints.
+// The caller establishes image trust and any required elevation policy separately.
+bool VerifyInstallerPipeClient(HANDLE serverPipe, HANDLE expectedClient);
+bool VerifyInstallerPipeServer(HANDLE clientPipe, HANDLE expectedServer);
 
 }  // namespace muskeg::windows

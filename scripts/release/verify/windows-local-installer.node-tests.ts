@@ -12,6 +12,7 @@ import type {
 } from '../../../apps/electron/src/main/renderer-transport/windows-installer-client.ts'
 
 const bridge = process.env.MUSKEG_TEST_INSTALLER_BRIDGE
+const endpoints = process.env.MUSKEG_TEST_INSTALLER_ENDPOINTS
 const worker = fileURLToPath(new URL('./windows-local-installer-peer.fixture.ts', import.meta.url))
 const binding: LocalInstallerBinding = {
   host: 'host-1', workspace: 'workspace-1', attachment: 'attachment-1', current: () => true,
@@ -63,6 +64,18 @@ test('shipped connector fails closed with no owner-approved helper', async () =>
   }
   client.close()
 })
+
+for (const [mode, description] of [
+  ['mutual', 'both native endpoints attest the held local process before exchanging data'],
+  ['wrong-server', 'native client refuses an unrelated expected server'],
+  ['wrong-client', 'native server refuses an unrelated expected client before sending data'],
+] as const) {
+  test(description, { skip: !endpoints, timeout: 25_000 }, async () => {
+    const child = spawn(endpoints!, [mode, String(process.pid)],
+      { stdio: 'ignore', windowsHide: true, timeout: 20_000 })
+    assert.deepEqual(await once(child, 'close'), [0, null])
+  })
+}
 
 test('native bridge attests the expected local helper before sending operation-bound cancellation',
   { skip: !bridge, timeout: 30_000 }, async () => {

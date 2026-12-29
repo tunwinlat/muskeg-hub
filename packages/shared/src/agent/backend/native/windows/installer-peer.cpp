@@ -26,28 +26,46 @@ bool queryIdentity(HANDLE process, Identity& identity) {
       IsValidSid(identity.sid());
 }
 
-}  // namespace
+enum class PipeEnd { Server, Client };
 
-bool VerifyInstallerPipePeer(HANDLE pipe, HANDLE expectedProcess) {
-  ULONG clientId = 0;
-  ULONG clientSession = 0;
+bool verifyPeer(HANDLE pipe, HANDLE expectedProcess, PipeEnd localEnd) {
+  ULONG peerId = 0;
+  ULONG peerSession = 0;
   DWORD flags = 0;
   const DWORD expectedId = GetProcessId(expectedProcess);
   if (!expectedId || expectedId == GetCurrentProcessId() ||
       GetFileType(pipe) != FILE_TYPE_PIPE ||
-      !GetNamedPipeInfo(pipe, &flags, nullptr, nullptr, nullptr) || !(flags & PIPE_SERVER_END) ||
-      !GetNamedPipeClientProcessId(pipe, &clientId) || clientId != expectedId ||
-      !GetNamedPipeClientSessionId(pipe, &clientSession) || clientSession == 0 ||
+      !GetNamedPipeInfo(pipe, &flags, nullptr, nullptr, nullptr) ||
+      ((flags & PIPE_SERVER_END) != 0) != (localEnd == PipeEnd::Server) ||
       WaitForSingleObject(expectedProcess, 0) != WAIT_TIMEOUT) return false;
+
+  const bool identified = localEnd == PipeEnd::Server
+      ? GetNamedPipeClientProcessId(pipe, &peerId) && GetNamedPipeClientSessionId(pipe, &peerSession)
+      : GetNamedPipeServerProcessId(pipe, &peerId) && GetNamedPipeServerSessionId(pipe, &peerSession);
+  if (!identified || peerId != expectedId || peerSession == 0) return false;
+
+  Token impersonation;
+  if (OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &impersonation.handle) ||
+      GetLastError() != ERROR_NO_TOKEN) return false;
 
   Identity local;
   Identity peer;
   if (!queryIdentity(GetCurrentProcess(), local) || !queryIdentity(expectedProcess, peer)) return false;
   const auto& ownerLogon = local.statistics.AuthenticationId;
   const auto& peerLogon = peer.statistics.AuthenticationId;
-  return clientSession == local.session && clientSession == peer.session &&
+  return peerSession == local.session && peerSession == peer.session &&
       ownerLogon.HighPart == peerLogon.HighPart && ownerLogon.LowPart == peerLogon.LowPart &&
       EqualSid(local.sid(), peer.sid()) && WaitForSingleObject(expectedProcess, 0) == WAIT_TIMEOUT;
+}
+
+}  // namespace
+
+bool VerifyInstallerPipeClient(HANDLE serverPipe, HANDLE expectedClient) {
+  return verifyPeer(serverPipe, expectedClient, PipeEnd::Server);
+}
+
+bool VerifyInstallerPipeServer(HANDLE clientPipe, HANDLE expectedServer) {
+  return verifyPeer(clientPipe, expectedServer, PipeEnd::Client);
 }
 
 }  // namespace muskeg::windows
