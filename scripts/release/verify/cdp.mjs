@@ -10,6 +10,7 @@
 //   wait-ready <seconds>              wait until the main window exposes window.electronAPI
 //   version                           print the running app version
 //   codex-runtime <ready|unavailable> validate the installed runtime with a signed-out profile
+//   codex-mac-refusal <workspace>      verify packaged macOS refusal with synthetic turns
 //   update-info                       print getUpdateInfo() as JSON
 //   assert-mac-update-gate            verify platform refusal before and after an explicit check
 //   wait-update-ready <ver> <seconds> wait until the update to <ver> is downloaded (state "ready")
@@ -303,6 +304,46 @@ async function main() {
           return await a.testLlmConnection(slug)
         `))
         check('installed Native Codex account read', status.success === false && status.error === expected, JSON.stringify(status))
+        break
+      }
+      case 'codex-mac-refusal': {
+        if (args.length !== 1) throw new Error('usage: codex-mac-refusal <workspace>')
+        const workspaceId = await c.eval(api(`
+          const workspace = await a.createWorkspace(${JSON.stringify(args[0])}, 'Isolated Codex smoke')
+          await a.switchWorkspace(workspace.id)
+          return workspace.id
+        `))
+        for (const mode of ['safe', 'ask', 'guarded', 'allow-all']) {
+          const refused = await c.eval(api(`
+            const session = await a.createSession(${JSON.stringify(workspaceId)}, {
+              name: 'Synthetic Codex refusal', workingDirectory: 'none',
+              llmConnection: 'chatgpt-codex-native', model: 'codex/auto',
+              permissionMode: ${JSON.stringify(mode)},
+            })
+            const expected = 'Native Codex execution is unavailable on macOS while Private session isolation is being verified.'
+            let timer, unsubscribe
+            const observed = new Promise(resolve => {
+              timer = setTimeout(() => resolve(false), 8000)
+              unsubscribe = a.onSessionEvent(event => {
+                if (event.sessionId !== session.id) return
+                if (event.type === 'error') resolve(event.error === expected)
+                if (event.type === 'typed_error') resolve(event.error.message === expected)
+                if (['complete', 'tool_start', 'text_delta', 'text_complete'].includes(event.type)) resolve(false)
+              })
+            })
+            try {
+              const sent = a.sendMessage(session.id, 'Synthetic refusal fixture. Reply with a greeting.')
+              const rejected = new Promise(resolve => {
+                sent.catch(error => resolve(error?.message === expected))
+              })
+              return await Promise.race([observed, rejected])
+            } finally {
+              clearTimeout(timer)
+              unsubscribe?.()
+            }
+          `))
+          check('installed macOS Native Codex refusal', refused === true, mode)
+        }
         break
       }
       case 'assert-mac-update-gate': {

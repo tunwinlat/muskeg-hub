@@ -1,96 +1,128 @@
 name: Release
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      architecture:
+        description: Architecture to qualify
+        type: choice
+        required: true
+        default: both
+        options: [both, arm64, x64]
 
 permissions:
   contents: read
 
 jobs:
-  isolation-prototype:
-    name: Integrated executor (${{ matrix.arch }})
-    if: github.ref == 'refs/heads/test/258-codex-xpc-integrated'
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 14
+  qualify:
+    if: github.ref == 'refs/heads/test/258-mac-dmg-acceptance'
+    name: Installed DMG acceptance (${{ matrix.arch }})
+    runs-on: ${{ matrix.arch == 'arm64' && 'macos-15' || 'macos-15-intel' }}
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - arch: arm64
-            runner: macos-15
-            machine: arm64
-            target: aarch64-apple-darwin
-            sha512: d7d206f1f3469b034fa9d90ff44bac7c324a08fd627b1afe5aaa6050c4810f97d2b2d2b6e69e06fa0e30e371b5325bb6f3a3c8fa71440d6c80d5b8d5493c4024
-          - arch: x64
-            runner: macos-15-intel
-            machine: x86_64
-            target: x86_64-apple-darwin
-            sha512: 01cb5ac96899d6c395402664644305cd1079784622f016a27ac6aff902d94a4c231fc6533cc45554cffd991907457bf42d876c8d8ac4afca242923cd8aa98708
+        arch: ${{ fromJSON(inputs.architecture == 'both' && '["arm64","x64"]' || format('["{0}"]', inputs.architecture)) }}
     env:
       ARCH: ${{ matrix.arch }}
-      MACHINE: ${{ matrix.machine }}
-      CODEX_TARGET: ${{ matrix.target }}
-      CODEX_SHA512: ${{ matrix.sha512 }}
+      MACHINE: ${{ matrix.arch == 'arm64' && 'arm64' || 'x86_64' }}
+      UNPACKED: ${{ matrix.arch == 'arm64' && 'mac-arm64' || 'mac' }}
+      BASE: 41c508280b9be64b9d6b2bc761c9756b9986dd2f
+      CODEX_VERSION: '0.180.0'
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Verify workflow and isolate test data
+          fetch-depth: 0
+      - name: Verify test checkout and native host
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git merge-base --is-ancestor "$BASE" HEAD
+          test "$(uname -s)" = Darwin
           test "$(uname -m)" = "$MACHINE"
-          umask 077
-          mkdir "$RUNNER_TEMP/isolated-fixture" "$RUNNER_TEMP/receipts"
-          printf 'harness=%s\narchitecture=%s\nmacOS=%s\n' \
-            "$GITHUB_SHA" "$ARCH" "$(sw_vers -productVersion)" > "$RUNNER_TEMP/receipts/host.txt"
+          mkdir -m 700 "$RUNNER_TEMP/private-receipt"
+          printf 'base=%s\nharness=%s\narch=%s\nmacOS=%s\n' \
+            "$BASE" "$GITHUB_SHA" "$ARCH" "$(sw_vers -productVersion)" \
+            > "$RUNNER_TEMP/private-receipt/host.txt"
+          git apply --check --unidiff-zero scripts/release/verify/codex-0180-package.patch
+          git apply --unidiff-zero scripts/release/verify/codex-0180-package.patch
+          test "$(git diff --name-only)" = "$(printf 'bun.lock\npackages/shared/package.json')"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
-          bun-version: '1.3.10'
+          bun-version: "1.3.10"
           no-cache: true
-      - name: Verify and extract pinned platform binary
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install locked packaging dependencies
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bun install --frozen-lockfile
+      - name: Verify vendor archive and locked runtime
         run: |
-          umask 077
-          root="$RUNNER_TEMP/isolated-fixture"
-          # This archive digest was bound to the OpenAI tag by npm signature and SLSA checks.
-          curl --silent --show-error --fail --proto '=https' --max-time 90 \
-            "https://registry.npmjs.org/@openai/codex/-/codex-0.180.0-darwin-$ARCH.tgz" -o "$root/codex.tgz"
-          test "$(shasum -a 512 "$root/codex.tgz" | cut -d' ' -f1)" = "$CODEX_SHA512"
-          mkdir "$root/pin"
-          tar -xzf "$root/codex.tgz" -C "$root/pin"
-          binary="$root/pin/package/vendor/$CODEX_TARGET/bin/codex"
-          test "$(lipo -archs "$binary")" = "$MACHINE"
-          mkdir "$root/version"
-          test "$(env -i HOME="$root/version" PATH=/usr/bin:/bin "$binary" --version)" = 'codex-cli 0.180.0'
-          printf 'archive.sha512 %s\nbinary.sha256 %s\n' "$CODEX_SHA512" "$(shasum -a 256 "$binary" | cut -d' ' -f1)" \
-            > "$RUNNER_TEMP/receipts/vendor.txt"
-      - name: Build the ad hoc bundled XPC executor fixture
-        if: ${{ !cancelled() && hashFiles('scripts/release/verify/mac-codex-xpc-prototype/fixture.m') != '' }}
+          bash scripts/release/verify/mac-codex-0180-vendor.sh fetch
+      - name: Build candidate DMG and ZIP
         run: |
-          mkdir -m 700 "$RUNNER_TEMP/isolated-fixture/mac"
-          bash scripts/release/verify/mac-codex-xpc-prototype/launch-fixture.sh "$RUNNER_TEMP/isolated-fixture/mac" \
-            "$RUNNER_TEMP/receipts/xpc.json" \
-            "$RUNNER_TEMP/isolated-fixture/pin/package/vendor/$CODEX_TARGET/bin/codex"
-      - name: Route Codex through the native sandbox worker
-        if: ${{ !cancelled() && hashFiles('scripts/release/verify/mac-codex-xpc-prototype/routing.mjs') != '' }}
+          bun run --silent release:check-env --forbid-github-token
+          bash apps/electron/scripts/build-dmg.sh "$ARCH" --prepare-only
+          (
+            cd apps/electron
+            env -u CSC_LINK -u CSC_KEY_PASSWORD -u CSC_NAME \
+              CSC_IDENTITY_AUTO_DISCOVERY=false ../../node_modules/.bin/electron-builder \
+              --mac dmg zip "--$ARCH" --publish never -c.mac.identity=- -c.mac.hardenedRuntime=false \
+              -c.mac.notarize=false -c.dmg.sign=false -c.dmg.writeUpdateInfo=false \
+              "-c.afterPack=$GITHUB_WORKSPACE/scripts/release/verify/mac-codex-0180-after-pack.cjs"
+          )
+          bun run scripts/check-bundle-telemetry.ts \
+            "apps/electron/release/$UNPACKED/Muskeg Hub.app/Contents/Resources/app/dist"
+      - name: Verify, install and smoke the candidate package
         run: |
-          umask 077
-          bun_path=$(command -v bun)
-          root="$RUNNER_TEMP/isolated-fixture"
-          test -s "$RUNNER_TEMP/receipts/vendor.txt"
-          mkdir "$root/protocol"
-          cd "$root"
-          probe_status=0
-          "$bun_path" run --no-env-file "$GITHUB_WORKSPACE/scripts/release/verify/mac-codex-xpc-prototype/routing.mjs" \
-            "$root/pin/package/vendor/$CODEX_TARGET/bin/codex" "$root/protocol" "$RUNNER_TEMP/receipts/routing.json" native-xpc \
-            "$root/mac/Workspace Isolation Fixture.app" || probe_status=$?
-          cat "$RUNNER_TEMP/receipts/routing.json"
-          exit "$probe_status"
-      - name: Retain sanitized test receipts
+          release=apps/electron/release
+          dmg="$release/Muskeg-Hub-$ARCH.dmg"
+          zip="$release/Muskeg-Hub-$ARCH.zip"
+          app="$release/$UNPACKED/Muskeg Hub.app"
+          checker=apps/electron/scripts/check-macos-bundle.sh
+          bash "$checker" "$ARCH" "$app"
+          python3 apps/electron/scripts/check-macos-zip.py "$zip"
+          bun run --silent release:check-env --scan "$app/Contents/Resources"
+          version=$(node -p 'require("./package.json").version')
+          bun run --silent release:check "v$version" --app-update-yml "$app/Contents/Resources/app-update.yml"
+          codesign --verify --deep --strict "$app"
+          shasum -a 256 "$dmg" "$zip" > "$RUNNER_TEMP/private-receipt/packages.sha256"
+          hdiutil verify "$dmg"
+          if ! bash scripts/release/verify/mac-codex-dmg-smoke.sh "$dmg" "$ARCH" "$RUNNER_TEMP/private-installed" "$version" \
+            > "$RUNNER_TEMP/private-installed.log" 2>&1; then
+            echo "::error::Installed DMG smoke failed. Raw fixture output is withheld."
+            printf '%s\n' 'installed_app_smoke=fail' >> "$RUNNER_TEMP/private-receipt/installed-smoke.txt"
+          else
+            printf '%s\n' 'installed_app_smoke=pass' >> "$RUNNER_TEMP/private-receipt/installed-smoke.txt"
+          fi
+          shasum -a 256 -c "$RUNNER_TEMP/private-receipt/packages.sha256"
+          installed="$RUNNER_TEMP/private-installed/install/Muskeg Hub.app"
+          bash "$checker" "$ARCH" "$installed"
+          ditto -x -k "$zip" "$RUNNER_TEMP/private-zip"
+          get_hash() {
+            codesign -d --verbose=4 "$1" 2>&1 | sed -n 's/^CDHash=//p'
+          }
+          hash=$(get_hash "$app")
+          [[ "$hash" =~ ^[0-9a-f]{40}$ ]]
+          for copy in "$installed" "$RUNNER_TEMP/private-zip/Muskeg Hub.app"; do
+            codesign --verify --deep --strict "$copy"
+            test "$(lipo -archs "$copy/Contents/MacOS/Muskeg Hub")" = "$MACHINE"
+            test "$(get_hash "$copy")" = "$hash"
+          done
+          printf 'cdhash=%s\n' "$hash" >> "$RUNNER_TEMP/private-receipt/host.txt"
+          bash scripts/release/verify/mac-codex-0180-vendor.sh installed "$app" "$installed" "$RUNNER_TEMP/private-zip/Muskeg Hub.app"
+          grep -qx installed_app_smoke=pass "$RUNNER_TEMP/private-receipt/installed-smoke.txt"
+      - name: Retain sanitized qualification evidence
         if: ${{ always() && !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: mac-xpc-integrated-${{ matrix.arch }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/receipts
+          name: codex-dmg-acceptance-${{ matrix.arch }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/private-receipt
           retention-days: 14
           if-no-files-found: error
