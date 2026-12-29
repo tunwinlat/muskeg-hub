@@ -4,17 +4,17 @@ This file accumulates release notes for the next unreleased version. PRs that ad
 
 ## Features
 
-- **Refresh Pi models** — In AI settings on desktop or in the Web UI, open a Pi connection’s menu and choose **Refresh Models**. For direct Anthropic and OpenAI API-key connections, refreshing keeps your saved tier selections and default model. — [#248](https://github.com/tunwinlat/muskeg-hub/pull/248) — `1b1de7518`
-
 - **Linked projects** — Connect projects in the same workspace so their orchestrators can coordinate work across repositories. Link or unlink from either project while both orchestrators are idle. Switching providers keeps the links intact.
 
+- **Refresh Pi models** — In AI settings on desktop or in the Web UI, open a Pi connection’s menu and choose **Refresh Models**. For direct Anthropic and OpenAI API-key connections, refreshing keeps your saved tier selections and default model. — [#248](https://github.com/tunwinlat/muskeg-hub/pull/248) — `1b1de7518`
+
 ## Improvements
+
+- **Queued prompt delivery** — Queued prompts run in order after the active turn finishes. Pressing Stop returns pending prompts to the composer and keeps them out of the queue after a restart. — `f70cf6ff3`
 
 - **Automatic Pi model discovery** — Direct Anthropic and OpenAI API-key connections refresh model availability automatically. Pi can use new Anthropic models when Anthropic reports the capabilities Pi needs. OpenAI discovery shows account models that the bundled SDK supports. If discovery fails, Pi can use cached or bundled choices. — [#250](https://github.com/tunwinlat/muskeg-hub/pull/250) — `2f8572f41`
 
 - **Pi SDK update** — Updated the bundled Pi SDK from 1.9.0 to 1.11.0. — [#249](https://github.com/tunwinlat/muskeg-hub/pull/249) — `aa08f8a71`
-
-- **Queued prompt delivery** — Queued prompts run in order after the active turn finishes. Pressing Stop returns pending prompts to the composer and keeps them out of the queue after a restart. — `f70cf6ff3`
 
 ## Bug Fixes
 
