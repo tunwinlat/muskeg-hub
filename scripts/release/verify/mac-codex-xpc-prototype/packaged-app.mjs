@@ -1,0 +1,81 @@
+import assert from 'node:assert/strict'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const cdpScript = fileURLToPath(new URL('../cdp.mjs', import.meta.url))
+
+export async function startPackagedFixture(app, root) {
+  const node = Bun.which('node')
+  assert(node, 'packaged app fixture requires Node')
+  const scratch = Object.fromEntries(['home', 'temp', 'config', 'profile', 'workspace'].map(name => {
+    const path = join(root, `app-${name}`)
+    mkdirSync(path, { mode: 0o700 })
+    return [name, path]
+  }))
+  const allocated = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response(null, { status: 404 }) })
+  const port = allocated.port
+  await allocated.stop(true)
+  const env = {
+    HOME: scratch.home, TMPDIR: scratch.temp, PATH: '/usr/bin:/bin:/usr/sbin:/sbin',
+    CRAFT_CONFIG_DIR: scratch.config, MUSKEG_TEST_CODEX_ROOT: root,
+    HTTPS_PROXY: 'http://127.0.0.1:1', HTTP_PROXY: 'http://127.0.0.1:1',
+    ALL_PROXY: 'http://127.0.0.1:1', NO_PROXY: '127.0.0.1,localhost',
+  }
+  async function invoke(command, ...args) {
+    const proc = Bun.spawn([node, cdpScript, String(port), command, ...args], {
+      env, stdout: 'pipe', stderr: 'ignore', timeout: 60_000,
+    })
+    const result = await new Response(proc.stdout).text()
+    assert.equal(await proc.exited, 0, `packaged renderer ${command} failed`)
+    return result
+  }
+  let child
+  async function launch() {
+    assert(!child)
+    child = Bun.spawn([join(app, 'Contents/MacOS/Muskeg Hub'), `--user-data-dir=${scratch.profile}`,
+      '--remote-debugging-address=127.0.0.1', `--remote-debugging-port=${port}`], {
+      env, stdin: 'ignore', stdout: 'ignore', stderr: 'ignore',
+    })
+    await invoke('wait-ready', '45')
+    assert.equal(child.exitCode, null, 'packaged app exited before readiness')
+  }
+  async function close() {
+    if (!child) return
+    child.kill()
+    if (await Promise.race([child.exited, Bun.sleep(4000).then(() => null)]) === null) {
+      child.kill('SIGKILL')
+      assert.notEqual(await Promise.race([child.exited, Bun.sleep(2000).then(() => null)]), null,
+        'packaged app did not quit')
+    }
+    child = undefined
+  }
+  try {
+    await launch()
+  } catch (error) {
+    await close()
+    throw error
+  }
+  let session
+  return {
+    async grant(stage, controllerHome) {
+      assert(!session)
+      session = JSON.parse(await invoke('mac-codex-fixture-session', scratch.workspace, stage))
+      for (const key of ['sessionId', 'workspaceId', 'connectionSlug']) {
+        assert(typeof session[key] === 'string' && session[key].length > 0, 'missing synthetic session identity')
+      }
+      const { sessionId, workspaceId, connectionSlug } = session
+      writeFileSync(join(root, 'session.json'), JSON.stringify({ version: 1, sessionId, workspaceId, connectionSlug,
+        stage, controllerHome }) + '\n', { mode: 0o600, flag: 'wx' })
+    },
+    async turn(prompt) {
+      assert(session)
+      return JSON.parse(await invoke('mac-codex-fixture-turn', session.workspaceId, session.sessionId, prompt))
+    },
+    async restart() {
+      await close()
+      await launch()
+    },
+    close,
+  }
+}

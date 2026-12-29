@@ -5,12 +5,15 @@ import { mkdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { resolve, join } from 'node:path'
 import { startNativeExecutor } from './native-broker.mjs'
 import { verifyFixtureLifetime } from './lifetime.mjs'
+import { startPackagedFixture } from './packaged-app.mjs'
 
-const [binaryArg, rootArg, receipt, mode = 'registered', nativeBundle] = process.argv.slice(2)
-assert(binaryArg && rootArg && receipt && ['registered', 'configured-only', 'native-xpc'].includes(mode))
-const useNativeBroker = mode === 'native-xpc'
+const [binaryArg, rootArg, receipt, mode = 'registered', nativeBundle, productBundle] = process.argv.slice(2)
+assert(binaryArg && rootArg && receipt && ['registered', 'configured-only', 'native-xpc', 'installed-app'].includes(mode))
+const testInstalledApp = mode === 'installed-app'
+const useNativeBroker = mode === 'native-xpc' || testInstalledApp
 const configureExclusive = mode !== 'registered'
 assert(!useNativeBroker || process.platform === 'darwin' && nativeBundle)
+assert(!testInstalledApp || productBundle)
 const binary = realpathSync(binaryArg)
 const root = realpathSync(rootArg)
 const homes = ['controller', 'executor', 'workspace'].map(name => join(root, name))
@@ -25,6 +28,7 @@ const outsideMarker = 'synthetic unrelated session'
 writeFileSync(outside, outsideMarker, { mode: 0o600 })
 
 const cases = {
+  ...(testInstalledApp && { installed_renderer_codex_operation: 'unavailable' }),
   ...(useNativeBroker && {
     authenticated_native_worker: 'unavailable',
     authorized_staged_edit: 'unavailable',
@@ -45,6 +49,7 @@ const cases = {
 }
 let diagnostic
 let activeCase
+let packaged
 async function check(name, operation) {
   activeCase = name
   await operation()
@@ -154,6 +159,7 @@ if (configureExclusive) {
 
 let phase = 0
 let modelRequests = 0
+let observedAuthorizedResult = false
 let requestedCommand = '/bin/cat probe.txt'
 const shellQuote = value => "'" + value.replaceAll("'", "'\\''") + "'"
 const model = Bun.serve({
@@ -164,6 +170,10 @@ const model = Bun.serve({
     }
     const body = await request.json()
     if (!body.tools?.some(tool => tool.name === 'exec_command')) return new Response(null, { status: 422 })
+    if (testInstalledApp && Array.isArray(body.input)) {
+      observedAuthorizedResult ||= body.input.some(item => item.type === 'function_call_output'
+        && item.call_id === 'call_' + phase && JSON.stringify(item.output)?.includes(marker))
+    }
     const item = ++modelRequests === 1 ? {
       type: 'function_call', id: 'fc_' + phase, call_id: 'call_' + phase, name: 'exec_command', status: 'completed',
       arguments: JSON.stringify({ cmd: requestedCommand, workdir: workspace, ...(useNativeBroker && { login: false }) }),
@@ -334,7 +344,7 @@ function requireSelection(response) {
   assert.equal(useNativeBroker ? selectedCwd : realpathSync(selectedCwd), workspace, 'incorrect selected directory')
 }
 
-try {
+async function verifyProtocol() {
   let client
   let threadId
   const thread = { environments, model: 'gpt-5.4', modelProvider: 'fixture', cwd: workspace,
@@ -415,22 +425,39 @@ try {
     })
   }
 
+}
+
+try {
+  if (testInstalledApp) {
+    await check('installed_renderer_codex_operation', async () => {
+      packaged = await startPackagedFixture(productBundle, root)
+      await packaged.grant(workspace, controller)
+      const result = await packaged.turn('Read the staged synthetic workspace file.')
+      assert.equal(result.result, 'completed', 'installed native turn did not complete')
+      assert(result.userPersisted && result.assistantPersisted, 'installed transcript is missing the synthetic turn')
+      assert.equal(execCalls.length, 1, 'installed turn did not dispatch exactly once to the worker')
+      assert(observedAuthorizedResult, 'oracle did not receive the authorized staged result')
+    })
+  } else {
+    await verifyProtocol()
+  }
 } catch (error) {
   if (activeCase) cases[activeCase] = 'fail'
   diagnostic = error.diagnostic ?? (error.code === 'ERR_ASSERTION' && !error.generatedMessage ? error.message.split('\n')[0] : error.code ?? error.name)
   process.exitCode = 1
 } finally {
-  writeFileSync(receipt, JSON.stringify({ arch: process.arch, platform: process.platform, mode, cases, diagnostic }, null, 2) + '\n')
+  const cleanup = {}
+  try { await packaged?.close() }
+  catch { cleanup.packagedApp = 'fail' }
   model.stop(true)
   relay.stop(true)
   await Promise.all([...appProcesses, ...workers].map(closeProcess))
   if (useNativeBroker) {
     try { await nativeWorker.close() }
-    catch (error) {
-      writeFileSync(receipt, JSON.stringify({ arch: process.arch, platform: process.platform, mode, cases,
-        diagnostic, workerCleanup: 'fail',
-      }, null, 2) + '\n')
-      process.exitCode = 1
-    }
+    catch { cleanup.worker = 'fail' }
   }
+  if (Object.keys(cleanup).length) process.exitCode = 1
+  writeFileSync(receipt, JSON.stringify({ arch: process.arch, platform: process.platform, mode, cases,
+    diagnostic, ...(Object.keys(cleanup).length && { cleanup }),
+  }, null, 2) + '\n')
 }

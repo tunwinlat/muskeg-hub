@@ -28,6 +28,7 @@
 import { writeFileSync, readFileSync } from 'node:fs'
 import { parseCdpReply } from './cdp-reply.mjs'
 import { macChatTranscript, macChatTurn } from './mac-chat-loopback.mjs'
+import { createNativeFixtureSession, runNativeFixtureTurn } from './mac-codex-xpc-prototype/packaged-renderer.mjs'
 
 const [, , portArg, cmd, ...args] = process.argv
 const port = Number(portArg)
@@ -353,6 +354,14 @@ async function main() {
       case "mac-chat-transcript":
         if (args.length !== 2) throw new Error("mac-chat-transcript requires workspace and session IDs")
         console.log(JSON.stringify(await c.callFunction(macChatTranscript, args)))
+        break
+      case 'mac-codex-fixture-session':
+        if (args.length !== 2) throw new Error('fixture session requires workspace and stage paths')
+        console.log(JSON.stringify(await c.callFunction(createNativeFixtureSession, args)))
+        break
+      case 'mac-codex-fixture-turn':
+        if (args.length !== 3) throw new Error('fixture turn requires workspace and session IDs and prompt')
+        console.log(JSON.stringify(await c.callFunction(runNativeFixtureTurn, args)))
         break
       case 'eval':
         console.log(JSON.stringify(await c.eval(api(`return (${args[0]})`)), null, 2))
