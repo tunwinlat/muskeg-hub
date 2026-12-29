@@ -17,6 +17,7 @@ const RETENTION_MS = 7 * 24 * 60 * 60 * 1000
 export const COORDINATION_INVALID = 'COORDINATION_INVALID'
 export const COORDINATION_UNAVAILABLE = 'COORDINATION_UNAVAILABLE'
 export const COORDINATION_CONFLICT = 'COORDINATION_CONFLICT'
+export const COORDINATION_RUN_CAPACITY = 'COORDINATION_RUN_CAPACITY'
 
 export function coordinationId(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= 200 && !/[\u0000-\u001f\u007f]/.test(value)
@@ -219,6 +220,7 @@ export class CoordinationRunStore {
       }
     })
     state.runs = state.runs.filter(run => run.status === 'running' || run.startedAt + RETENTION_MS > now)
+    if (state.runs.length >= MAX_RUNS) throw new Error(COORDINATION_RUN_CAPACITY)
     const run: StoredRun = {
       id: randomUUID(), requestId: input.requestId, hubProjectId: input.hubProjectId, budget,
       startedAt: now, deadline: now + budget.durationMinutes * 60_000, attempts: 0, status: 'running', peers,

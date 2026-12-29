@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { CoordinationRunStore, type CoordinationHost } from './coordination-run-store'
 import { CoordinationRecords } from './coordination-records'
 import type { CoordinationTask } from './coordination-contract'
+import { isErrorCode } from '../protocol/types'
 
 function fixture(adapter?: ConstructorParameters<typeof CoordinationRunStore>[2]) {
   const dir = mkdtempSync(join(tmpdir(), 'coordination-'))
@@ -83,6 +84,24 @@ test('deduplication and peer views preserve distinct briefs', () => {
   expect(runs.runs('C')[0]!.briefs).toEqual([{ projectId: 'C', text: 'brief C' }])
   expect(runs.policies('B').some(p => p.fromProjectId === 'C' || p.toProjectId === 'C')).toBe(false)
 }, 20000)
+
+test('retained run capacity preserves retries and frees expired stopped runs', () => {
+  const f = fixture()
+  let now = 1_000_000
+  const store = new CoordinationRunStore(f.dir, f.host, undefined, () => now)
+  const first = store.start(f.input)
+  store.stop('A', first.id)
+  for (let i = 1; i < 30; i++) store.start({ ...f.input, requestId: `run-${i}` })
+  const next = { ...f.input, requestId: 'run-30' }
+  expect(isErrorCode('COORDINATION_RUN_CAPACITY')).toBe(true)
+  expect(() => store.start(next)).toThrow(/^COORDINATION_RUN_CAPACITY$/)
+  expect(store.start(f.input).id).toBe(first.id)
+  now += 7 * 24 * 60 * 60 * 1000 - 1
+  expect(() => store.start(next)).toThrow(/^COORDINATION_RUN_CAPACITY$/)
+  now++
+  expect(store.start(next).id).not.toBe(first.id)
+  expect(store.runs('A')).toHaveLength(30)
+})
 
 test('each dispatch receives only its own brief and results stay scoped', async () => {
   const seen: Array<[string, string]> = []

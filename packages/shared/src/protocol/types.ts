@@ -110,6 +110,7 @@ export type ErrorCode =
   | 'COORDINATION_STOPPED'
   | 'COORDINATION_INVALID_REPLY'
   | 'COORDINATION_CONFLICT'
+  | 'COORDINATION_RUN_CAPACITY'
 
 const KNOWN_ERROR_CODES: ReadonlySet<string> = new Set<ErrorCode>([
   'HANDLER_ERROR',
@@ -144,6 +145,7 @@ const KNOWN_ERROR_CODES: ReadonlySet<string> = new Set<ErrorCode>([
   'COORDINATION_STOPPED',
   'COORDINATION_INVALID_REPLY',
   'COORDINATION_CONFLICT',
+  'COORDINATION_RUN_CAPACITY',
 ])
 
 export function isErrorCode(value: unknown): value is ErrorCode {
