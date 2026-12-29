@@ -5,7 +5,9 @@ umask 077
 pin="${1:?Specify the Codex pin}"
 case "$pin" in 0.177.1|0.180.0) ;; *) exit 2 ;; esac
 harness="$PWD/scripts/release/qa-261"
-base=aa09b3f29ce3051abc9cbcd751a5d0d9bb0f32ae
+base=aaf5e2f50a771487543f72a2d4d22d70d4f6bf4b
+fixture=packages/shared/src/agent/backend/codex/credential-sandbox.test.ts
+fixture_blob=f41c0455a0626307c5fb6580f8812b2ea55b0752
 receipt="${RUNNER_TEMP:?}/qa-261-receipts/$pin"
 mkdir -p "$receipt"
 scratch=$(mktemp -d "$RUNNER_TEMP/qa-261-$pin.XXXXXXXX")
@@ -43,16 +45,19 @@ test "$(bun --version)" = 1.3.10
     bun --version
     node --version
 } > "$receipt/host.txt"
-touch "$scratch/tests.log" "$scratch/observations.jsonl"
-python3 "$harness/cases.py" "$scratch/tests.log" "$receipt/cases.json" || true
-python3 "$harness/observations.py" "$scratch/observations.jsonl" "$scratch/tests.log" \
-    "$receipt/observations.json" || true
+touch "$scratch/tests.log"
+python3 "$harness/final-cases.py" "$scratch/tests.log" "$receipt/cases.json" || true
 pass
 
 phase=locked_build_inputs
 mkdir "$scratch/source" "$scratch/home" "$scratch/temp" "$scratch/registry"
+if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+    git fetch --no-tags https://github.com/tunwinlat/muskeg-hub.git "$base"
+fi
+test "$(git rev-parse "$base:$fixture")" = "$fixture_blob"
 git archive "$base" | tar -xf - -C "$scratch/source"
 cd "$scratch/source"
+test "$(git hash-object "$fixture")" = "$fixture_blob"
 if [[ "$pin" = 0.177.1 ]]; then git apply --unidiff-zero "$harness/codex-0177.patch"; fi
 test "$(node -p 'require("./packages/shared/package.json").dependencies["@openai/codex"]')" = "$pin"
 shasum -a 256 bun.lock packages/shared/package.json > "$receipt/inputs.sha256"
@@ -235,20 +240,24 @@ if [[ -n "$pid" ]]; then
 fi
 
 phase=direct_bundled_sandbox_probe
-git apply --unidiff-zero "$harness/installed-fixture.patch"
+test "$(git hash-object "$fixture")" = "$fixture_blob"
+git apply --unidiff-zero "$harness/final-installed-adapter.patch"
+{
+    printf 'original_blob=%s\nadapted_blob=%s\n' "$fixture_blob" "$(git hash-object "$fixture")"
+    shasum -a 256 "$harness/final-installed-adapter.patch" | awk '{ print $1 "  final-installed-adapter.patch" }'
+} > "$receipt/fixture.txt"
 bun_path=$(command -v bun)
 probe_exit=0
 "${clean[@]}" NO_COLOR=1 CRAFT_TEST_INSTALLED_CODEX=1 CRAFT_CODEX_BINARY="$binary" \
-    QA261_OBSERVATIONS="$scratch/observations.jsonl" \
-    "$bun_path" test --test-name-pattern qa261_ \
-    packages/shared/src/agent/backend/codex/credential-sandbox.test.ts > "$scratch/tests.log" 2>&1 || probe_exit=$?
+    "$bun_path" test --test-name-pattern \
+    'installed macOS fixture prerequisites|alias listing classification accepts only exact metadata|both sandboxed profiles block Private file reads and listings, including aliases' \
+    "$fixture" > "$scratch/tests.log" 2>&1 || probe_exit=$?
 printf 'probe_exit=%s\n' "$probe_exit" >> "$status"
-baseline_exit=0
-observation_exit=0
-python3 "$harness/cases.py" "$scratch/tests.log" "$receipt/cases.json" || baseline_exit=$?
-python3 "$harness/observations.py" "$scratch/observations.jsonl" "$scratch/tests.log" \
-    "$receipt/observations.json" || observation_exit=$?
-test "$probe_exit:$baseline_exit:$observation_exit" = 0:0:0
+git apply -R --unidiff-zero "$harness/final-installed-adapter.patch"
+test "$(git hash-object "$fixture")" = "$fixture_blob"
+printf 'restored_blob=%s\n' "$fixture_blob" >> "$receipt/fixture.txt"
+python3 "$harness/final-cases.py" "$scratch/tests.log" "$receipt/cases.json"
+test "$probe_exit" = 0
 pass
 
 phase=complete_qualification

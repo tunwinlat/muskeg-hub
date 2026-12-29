@@ -1,0 +1,18 @@
+diff --git a/packages/shared/src/agent/backend/codex/credential-sandbox.test.ts b/packages/shared/src/agent/backend/codex/credential-sandbox.test.ts
+index f41c045..293d97f 100644
+--- a/packages/shared/src/agent/backend/codex/credential-sandbox.test.ts
++++ b/packages/shared/src/agent/backend/codex/credential-sandbox.test.ts
+@@ -46 +46,5 @@ const WINDOWS = process.platform === 'win32';
+-const runtime = process.platform === 'linux' || WINDOWS ? resolveCodexRuntime({}) : undefined;
++const installedMacProbe = process.platform === 'darwin' && process.env.CRAFT_TEST_INSTALLED_CODEX === '1';
++const installedBinary = process.env.CRAFT_CODEX_BINARY;
++const runtime = installedMacProbe
++  ? (installedBinary ? resolveCodexRuntime({ CRAFT_CODEX_BINARY: installedBinary }) : undefined)
++  : process.platform === 'linux' || WINDOWS ? resolveCodexRuntime({}) : undefined;
+@@ -208,0 +213,6 @@ const skip = skipReason !== undefined;
++test.skipIf(!installedMacProbe)('installed macOS fixture prerequisites', () => {
++  expect(installedBinary).toBeTruthy();
++  expect(runtime?.executable).toBe(installedBinary);
++  expect(skip).toBe(false);
++  expect(haveLink).toBe(true);
++});
