@@ -1,5 +1,5 @@
 import { expect, it } from 'bun:test'
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import WebSocket from 'ws'
@@ -8,6 +8,10 @@ it('persists manual coordination across standalone server restarts', async () =>
   const root = mkdtempSync(join(tmpdir(), 'coordination-restart-'))
   const config = join(root, 'config')
   mkdirSync(config, { recursive: true })
+  const sentinel = join(root, 'provider-fetches')
+  const preloadMarker = join(root, 'preload-marker')
+  const preload = join(root, 'block-fetch.ts')
+  writeFileSync(preload, `import { appendFileSync } from 'node:fs'\nappendFileSync(${JSON.stringify(preloadMarker)}, '1\\n')\nglobalThis.fetch = async (input) => {\n  const url = String(input instanceof Request ? input.url : input)\n  if (url.includes('/v1/responses') || url.includes('/v1/messages')) appendFileSync(${JSON.stringify(sentinel)}, '1\\n')\n  throw new Error('Synthetic fixture blocks outbound fetch')\n}\n`)
   process.env.CRAFT_CONFIG_DIR = config
   const { saveConfig, loadStoredConfig, addWorkspace } = await import('@craft-agent/shared/config')
   const { RPC_CHANNELS } = await import('@craft-agent/shared/protocol')
@@ -18,7 +22,7 @@ it('persists manual coordination across standalone server restarts', async () =>
   let proc: ReturnType<typeof Bun.spawn> | undefined
   let ws: WebSocket | undefined
   async function start() {
-    proc = Bun.spawn([process.execPath, 'run', join(import.meta.dir, '..', 'index.ts')], {
+    proc = Bun.spawn([process.execPath, '--no-env-file', `--preload=${preload}`, join(import.meta.dir, '..', 'index.ts')], {
       env: { PATH: process.env.PATH ?? '', HOME: root, USERPROFILE: root, TMPDIR: root, CRAFT_CONFIG_DIR: config, CRAFT_SERVER_TOKEN: token, CRAFT_RPC_PORT: '0', CRAFT_RPC_HOST: '127.0.0.1', CRAFT_HEALTH_PORT: '0' },
       stdout: 'pipe', stderr: 'inherit',
     })
@@ -99,6 +103,8 @@ it('persists manual coordination across standalone server restarts', async () =>
     expect(final.activity.filter((x: any) => x.kind === 'manual_reply')).toHaveLength(2)
     await call(p.SET_LINK, workspace.id, a.id, b.id, false)
     await expect(call(p.COORDINATION_SUBMITREPLY, workspace.id, b.id, run.id, replyB)).rejects.toThrow()
+    await expect(call(p.COORDINATION_COMPLETE, workspace.id, a.id, run.id)).rejects.toThrow('COORDINATION_CONFLICT')
+    expect((await call(p.COORDINATION_GET, workspace.id, a.id)).runs.find((x: any) => x.id === run.id).status).toBe('completed')
     await call(p.SET_LINK, workspace.id, a.id, b.id, true)
     await expect(call(p.COORDINATION_SUBMITREPLY, workspace.id, b.id, run.id, replyB)).rejects.toThrow()
     for (const [fromProjectId, toProjectId] of [[a.id, b.id], [b.id, a.id]]) {
@@ -126,6 +132,8 @@ it('persists manual coordination across standalone server restarts', async () =>
     saveConfig({ ...loadStoredConfig()!, defaultLlmConnection: 'second' })
     await start()
     await expect(call(p.COORDINATION_SUBMITREPLY, workspace.id, b.id, swapRun.id, { requestId: 'swap-reply', approval: swapBeta.manualReplyApproval, text: 'Refused' })).rejects.toThrow('COORDINATION_UNAVAILABLE')
+    expect(existsSync(sentinel) ? readFileSync(sentinel, 'utf8') : '').toBe('')
+    expect(readFileSync(preloadMarker, 'utf8').trim().split('\n')).toHaveLength(5)
   } finally {
     ws?.close()
     if (proc) { proc.kill('SIGTERM'); await proc.exited }
