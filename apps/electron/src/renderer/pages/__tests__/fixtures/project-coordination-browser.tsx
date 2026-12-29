@@ -15,7 +15,7 @@ const calls: unknown[][] = []
 const reads: string[] = []
 let finishReply: (() => void) | undefined
 let runs: any[] = []
-let rejectCapacity = true
+const startErrors: unknown[] = [Object.assign(new Error('private details'), { code: 'COORDINATION_RUN_CAPACITY' }), new Error('Error: COORDINATION_RUN_CAPACITY: refused'), new Error('NOT_COORDINATION_RUN_CAPACITY_EXTRA')]
 let savedTask: any
 const api: any = {
   async getProjectLinks(_w: string, projectId: string) { return { projectId, projects: peers } },
@@ -24,7 +24,7 @@ const api: any = {
     return { projectId, policies: [], runApprovals: [{ projectId: 'a', approval: 'stamp-a' }, { projectId: 'b', approval: 'stamp-b' }, { projectId: 'c', approval: 'stamp-c' }], runs, tasks: [], contracts: [] }
   },
   async startProjectCoordination(workspace: string, input: any) {
-    if (rejectCapacity) { rejectCapacity = false; throw Object.assign(new Error('private details'), { code: 'COORDINATION_RUN_CAPACITY' }) }
+    if (startErrors.length) throw startErrors.shift()
     calls.push(['start', workspace, input])
     runs = [{ id: 'run-1', hubProjectId: input.hubProjectId, briefs: input.briefs, budget: input.budget, attempts: 0, startedAt: 1, deadline: Date.now() + 600000, status: 'running', results: [], activity: [] }]
   },
@@ -70,6 +70,10 @@ try {
   await click(button('projectCoordination.approveStart'))
   check(document.querySelector('[role=alert]')?.textContent === i18n.t('projectCoordination.runCapacity'), 'Capacity message missing')
   check(calls.length === 0, 'Capacity refusal started a run')
+  await click(button('projectCoordination.approveStart'))
+  check(document.querySelector('[role=alert]')?.textContent === i18n.t('projectCoordination.runCapacity'), 'Message-only capacity missing')
+  await click(button('projectCoordination.approveStart'))
+  check(document.querySelector('[role=alert]')?.textContent === i18n.t('projectCoordination.mutationFailed'), 'Partial token matched capacity')
   await click(button('projectCoordination.approveStart'))
   check(calls.slice().length === 1, 'Expected exactly one start')
   const [kind, workspace, input] = calls[0] as [string, string, any]

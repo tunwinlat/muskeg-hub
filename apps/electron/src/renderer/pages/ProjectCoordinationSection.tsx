@@ -20,6 +20,13 @@ function newCoordinationId() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('')
 }
 
+function isRunCapacityError(error: unknown): boolean {
+  if (typeof error === 'string') return /\bCOORDINATION_RUN_CAPACITY\b/.test(error)
+  if (!error || typeof error !== 'object') return false
+  if ('code' in error && error.code === 'COORDINATION_RUN_CAPACITY') return true
+  return 'message' in error && typeof error.message === 'string' && /\bCOORDINATION_RUN_CAPACITY\b/.test(error.message)
+}
+
 const statusLabels = {
   running: 'projectCoordination.running', needs_review: 'projectCoordination.reviewStatus', completed: 'projectCoordination.replied', stopped: 'projectCoordination.stopped', expired: 'projectCoordination.expired',
 }
@@ -117,8 +124,7 @@ function CoordinationContent({ workspaceId, projectId, api }: { workspaceId: str
       await load()
     } catch (error) {
       if (request === generation.current || request + 1 === generation.current) {
-        const capacity = typeof error === 'object' && error !== null && 'code' in error && error.code === 'COORDINATION_RUN_CAPACITY'
-        setFailure(t(capacity ? 'projectCoordination.runCapacity' : 'projectCoordination.mutationFailed'))
+        setFailure(t(isRunCapacityError(error) ? 'projectCoordination.runCapacity' : 'projectCoordination.mutationFailed'))
       }
     } finally {
       busy.current = false
