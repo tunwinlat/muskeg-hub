@@ -63,6 +63,23 @@ export async function startPackagedFixture(app, root, endpointPorts, observe) {
     return result
   }
   let child
+  async function verifyListeners() {
+    assert(child && child.exitCode === null, 'packaged candidate process is unavailable')
+    const expectedPid = `p${child.pid}`
+    for (const listener of listeners) {
+      const query = Bun.spawn(['/usr/sbin/lsof', '-nP', '-a', `-iTCP:${listener}`, '-sTCP:LISTEN', '-Fpn'], {
+        env, stdout: 'pipe', stderr: 'ignore', timeout: 2000,
+      })
+      const rows = (await new Response(query.stdout).text()).trim().split('\n')
+      assert.equal(await query.exited, 0, 'fixture listener is unavailable')
+      const owners = rows.filter(row => row.startsWith('p'))
+      const addresses = rows.filter(row => row.startsWith('n'))
+      assert(owners.length > 0 && owners.every(owner => owner === expectedPid), 'fixture listener owner differs')
+      assert(addresses.includes(`n127.0.0.1:${listener}`) &&
+        addresses.every(address => [`n127.0.0.1:${listener}`, `n[::1]:${listener}`].includes(address)),
+      'fixture listener is not IPv4 loopback confined')
+    }
+  }
   async function launch() {
     assert(!child)
     observe('packaged_app_launch')
@@ -71,11 +88,21 @@ export async function startPackagedFixture(app, root, endpointPorts, observe) {
       env, stdin: 'ignore', stdout: 'ignore', stderr: 'ignore',
     })
     observe('packaged_renderer_ready')
-    await Promise.race([
-      invoke('wait-ready', '45'),
-      child.exited.then(() => { throw new Error('packaged app exited before renderer readiness') }),
-    ])
+    let waiting = true
+    try {
+      await Promise.race([
+        invoke('wait-ready', '45'),
+        child.exited.then(() => {
+          if (waiting) observe('packaged_child_early_exit')
+          throw new Error('packaged app exited before renderer readiness')
+        }),
+      ])
+    } finally { waiting = false }
     assert.equal(child.exitCode, null, 'packaged app exited before readiness')
+    observe('owned_loopback_listeners')
+    await verifyListeners()
+    observe('renderer_readonly_rpc')
+    assert.equal(JSON.parse(await invoke('mac-codex-fixture-app-rpc')), true, 'embedded renderer RPC is unavailable')
   }
   async function close() {
     if (!child) return
@@ -97,6 +124,8 @@ export async function startPackagedFixture(app, root, endpointPorts, observe) {
   return {
     async grant(stage, controllerHome, broker, register) {
       assert(!session)
+      observe('owned_loopback_listeners')
+      await verifyListeners()
       observe('synthetic_session_create')
       session = JSON.parse(await invoke('mac-codex-fixture-session', scratch.workspace, stage))
       for (const key of ['sessionId', 'workspaceId', 'connectionSlug']) {
@@ -110,6 +139,9 @@ export async function startPackagedFixture(app, root, endpointPorts, observe) {
     },
     async turn(prompt) {
       assert(session)
+      observe('owned_loopback_listeners')
+      await verifyListeners()
+      observe('installed_renderer_turn')
       return JSON.parse(await invoke('mac-codex-fixture-turn', session.workspaceId, session.sessionId, prompt))
     },
     async restart() {

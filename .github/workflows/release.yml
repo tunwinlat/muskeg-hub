@@ -48,8 +48,9 @@ jobs:
       - name: Verify test checkout and native host
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "$BASE"
+          git merge-base --is-ancestor "$BASE" HEAD
           expected=$(printf '%s\n' .github/workflows/release.yml \
+            scripts/release/verify/cdp.mjs \
             scripts/release/verify/mac-codex-xpc-prototype/packaged-app.mjs)
           test "$(git diff --name-only "$BASE" HEAD)" = "$expected"
           test -z "$(git status --porcelain)"
@@ -211,6 +212,7 @@ jobs:
           phases = {
               "unauthenticated_lease_control", "unconfined_network_control", "sandboxed_allowed_endpoint",
               "sandboxed_denied_endpoint", "packaged_app_launch", "packaged_renderer_ready",
+              "packaged_child_early_exit", "owned_loopback_listeners", "renderer_readonly_rpc",
               "synthetic_session_create", "synthetic_session_register", "authenticated_lease_control",
               "installed_renderer_turn",
           }

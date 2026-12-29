@@ -359,6 +359,12 @@ async function main() {
         if (args.length !== 2) throw new Error('fixture session requires workspace and stage paths')
         console.log(JSON.stringify(await c.callFunction(createNativeFixtureSession, args)))
         break
+      case 'mac-codex-fixture-app-rpc':
+        if (args.length) throw new Error('fixture RPC control takes no arguments')
+        console.log(JSON.stringify(await c.callFunction(async function readDesktopWorkspaces() {
+          return Array.isArray(await window.electronAPI.getWorkspaces())
+        }, [])))
+        break
       case 'mac-codex-fixture-turn':
         if (args.length !== 3) throw new Error('fixture turn requires workspace and session IDs and prompt')
         console.log(JSON.stringify(await c.callFunction(runNativeFixtureTurn, args)))
