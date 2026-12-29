@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+"""Prepare read-only QA media from a clean tracked checkout and locked dependencies.
+
+Package installation is intentionally online and runs with lifecycle scripts disabled
+and a fresh environment. This tool is not wired into any updater workflow.
+"""
+
+import argparse
+import hashlib
+import importlib.util
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import zipfile
+from pathlib import Path
+
+HEX40 = re.compile(r"[0-9a-f]{40}\Z")
+BLOCKED_NAMES = {".git", ".npmrc", ".netrc", ".git-credentials", "credentials.enc", "auth.json"}
+BUN_ARCHIVE_SHA256 = "f57bc0187e39623de716ba3a389fda5486b2d7be7131a980ba54dc7b733d2e08"
+
+
+def sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def validate_tree(root: Path) -> None:
+    base = root.resolve(strict=True)
+    for directory, subdirs, files in os.walk(base, followlinks=False):
+        for name in subdirs + files:
+            path = Path(directory) / name
+            if name in BLOCKED_NAMES or name == ".env" or (name.startswith(".env.") and not name.endswith(".example")):
+                raise ValueError("credential-like or git metadata path in staged tree")
+            if path.is_symlink():
+                try:
+                    path.resolve(strict=True).relative_to(base)
+                except (OSError, ValueError) as exc:
+                    raise ValueError("dangling or escaping staged symlink") from exc
+            elif not (path.is_file() or path.is_dir()):
+                raise ValueError("special file in staged tree")
+
+
+def verify_tracked(root: Path, entries: bytes, algorithm: str) -> None:
+    if algorithm not in ("sha1", "sha256"):
+        raise ValueError("unsupported Git object format")
+    for entry in entries.split(b"\0"):
+        if not entry:
+            continue
+        meta, name = entry.split(b"\t", 1)
+        mode, kind, expected = meta.decode("ascii").split()
+        relative = Path(name.decode("utf-8", errors="strict"))
+        if relative.is_absolute() or ".." in relative.parts or kind != "blob" or mode not in ("100644", "100755", "120000"):
+            raise ValueError("unsupported tracked entry")
+        path = root / relative
+        h = hashlib.new(algorithm)
+        if mode == "120000":
+            if not path.is_symlink():
+                raise ValueError("tracked symlink missing")
+            content = os.readlink(path).encode("utf-8")
+            h.update(f"blob {len(content)}\0".encode())
+            h.update(content)
+        else:
+            if path.is_symlink() or not path.is_file():
+                raise ValueError("tracked file missing")
+            if bool(path.stat().st_mode & 0o111) != (mode == "100755"):
+                raise ValueError("tracked executable mode changed")
+            h.update(f"blob {path.stat().st_size}\0".encode())
+            with path.open("rb") as stream:
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    h.update(chunk)
+        if h.hexdigest() != expected:
+            raise ValueError("tracked content differs from Git commit")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source", type=Path, required=True)
+    parser.add_argument("--commit", required=True)
+    parser.add_argument("--bun-archive", type=Path, required=True)
+    parser.add_argument("--inrelease", type=Path, required=True)
+    parser.add_argument("--index", type=Path, required=True)
+    parser.add_argument("--package", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    try:
+        if not HEX40.fullmatch(args.commit) or args.output.exists():
+            raise ValueError("invalid commit or existing output")
+        spec = importlib.util.spec_from_file_location("package", Path(__file__).with_name("qa-vm-package.py"))
+        package = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(package)
+        package.verify_signature(args.inrelease)
+        package_sha = package.verify_files(args.inrelease, args.index, args.package)
+        source = args.source.resolve(strict=True)
+        if sha256(args.bun_archive) != BUN_ARCHIVE_SHA256:
+            raise ValueError("Bun archive digest mismatch")
+        with tempfile.TemporaryDirectory(prefix="codex-qa-stage-") as directory:
+            temp = Path(directory)
+            bun = temp / "bun"
+            with zipfile.ZipFile(args.bun_archive) as archive:
+                members = [item for item in archive.infolist() if item.filename == "bun-linux-x64/bun"]
+                if len(members) != 1 or members[0].is_dir() or members[0].file_size > 256 * 1024 * 1024:
+                    raise ValueError("invalid Bun archive entry")
+                with archive.open(members[0]) as src, bun.open("wb") as dst:
+                    shutil.copyfileobj(src, dst, 1024 * 1024)
+            bun.chmod(0o755)
+            env = {"HOME": str(temp), "TMPDIR": str(temp), "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8",
+                   "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
+                   "BUN_INSTALL_CACHE_DIR": str(temp / "bun-cache")}
+            def run(args: list[str], **kwargs):
+                return subprocess.run(args, check=True, stdin=subprocess.DEVNULL, env=env, **kwargs)
+            git = ["/usr/bin/git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", str(source)]
+            head = run([*git, "rev-parse", "HEAD"], stdout=subprocess.PIPE).stdout.decode().strip()
+            status = run([*git, "status", "--porcelain", "--untracked-files=no"], stdout=subprocess.PIPE).stdout
+            if head != args.commit or status:
+                raise ValueError("source checkout is not the exact clean tracked commit")
+            object_format = run([*git, "rev-parse", "--show-object-format"], stdout=subprocess.PIPE).stdout.decode().strip()
+            entries = run([*git, "ls-tree", "-rz", "--full-tree", args.commit], stdout=subprocess.PIPE).stdout
+            if run([str(bun), "--version"], stdout=subprocess.PIPE).stdout.decode().strip() != "1.3.10":
+                raise ValueError("unexpected Bun version")
+            root = temp / "media"
+            tree = root / "tree"
+            tree.mkdir(parents=True)
+            archive = temp / "tracked.tar"
+            with archive.open("wb") as out:
+                run([*git, "archive", "--format=tar", args.commit], stdout=out)
+            with tarfile.open(archive, "r:") as tar:
+                if any(not (member.isfile() or member.isdir() or member.issym()) for member in tar.getmembers()):
+                    raise ValueError("unexpected tracked archive entry")
+                tar.extractall(tree, filter="data")
+            validate_tree(tree)
+            verify_tracked(tree, entries, object_format)
+            run([str(bun), "install", "--frozen-lockfile", "--ignore-scripts", "--registry", "https://registry.npmjs.org"], cwd=tree)
+            validate_tree(tree)
+            verify_tracked(tree, entries, object_format)
+            (root / "bin").mkdir()
+            (root / "packages").mkdir()
+            shutil.copy2(bun, root / "bin" / "bun")
+            shutil.copy2(args.package, root / "packages" / "bubblewrap.deb")
+            if sha256(root / "packages" / "bubblewrap.deb") != package_sha:
+                raise ValueError("staged Bubblewrap changed after verification")
+            manifest = {"commit": args.commit, "bun_version": "1.3.10", "bun_archive_sha256": BUN_ARCHIVE_SHA256,
+                        "bun_sha256": sha256(bun),
+                        "lock_sha256": sha256(tree / "bun.lock"), "bubblewrap_version": package.VERSION,
+                        "bubblewrap_sha256": package_sha}
+            (root / "input-manifest.json").write_text(json.dumps(manifest, sort_keys=True) + "\n", encoding="utf-8")
+            run(["/usr/bin/genisoimage", "-quiet", "-iso-level", "3", "-rock", "-uid", "19874", "-gid", "19874",
+                 "-output", str(args.output.resolve()), "-volid", "CODEXQA", str(root)],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        print(json.dumps({"commit": args.commit, "payload_sha256": sha256(args.output), **manifest}, sort_keys=True))
+    except (OSError, ValueError, UnicodeError, tarfile.TarError, zipfile.BadZipFile, subprocess.SubprocessError) as exc:
+        print(f"offline VM staging failed: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

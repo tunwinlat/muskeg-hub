@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+# QA-only guest supervisor. Installed root-owned by a trusted offline seed.
+# Nothing here is wired into the updater or the production CI workflow.
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+umask 077
+
+test "$(id -u)" = 0
+exec > /dev/ttyS0 2>&1
+nonce=$(cat /root/codex-qa/nonce)
+commit=$(cat /root/codex-qa/commit)
+payload_sha=$(cat /root/codex-qa/payload-sha256)
+[[ "$nonce" =~ ^[a-f0-9]{64}$ && "$commit" =~ ^[a-f0-9]{40}$ && "$payload_sha" =~ ^[a-f0-9]{64}$ ]]
+result=FAIL
+stage=boot
+finish() {
+  printf 'MUSKEG_CODEX_QA_V1 %s %s %s %s %s\n' "$nonce" "$commit" "$payload_sha" "$result" "$stage"
+  sync
+  poweroff -f
+}
+trap finish EXIT
+
+# The fixed virtio device order is guest, seed, payload. Verify the entire payload
+# before mounting it and do not allow tests to mutate the mounted tree.
+stage=payload
+[[ "$(sha256sum /dev/vdc | cut -d' ' -f1)" == "$payload_sha" ]]
+mkdir -p /mnt/codex-qa
+mount -t iso9660 -o ro,nosuid,nodev /dev/vdc /mnt/codex-qa
+findmnt -n -o OPTIONS /mnt/codex-qa | tr ',' '\n' | grep -qx ro
+/usr/bin/python3 -I -c '
+import hashlib, json, pathlib, sys
+root = pathlib.Path("/mnt/codex-qa")
+manifest = json.loads((root / "input-manifest.json").read_text())
+if manifest.get("commit") != sys.argv[1] or manifest.get("bun_version") != "1.3.10" or manifest.get("bubblewrap_version") != "0.6.1-1ubuntu0.3": raise SystemExit(1)
+for path, field in (("bin/bun", "bun_sha256"), ("tree/bun.lock", "lock_sha256"), ("packages/bubblewrap.deb", "bubblewrap_sha256")):
+    with (root / path).open("rb") as stream:
+        h = hashlib.sha256()
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""): h.update(chunk)
+    if h.hexdigest() != manifest.get(field): raise SystemExit(1)
+' "$commit"
+
+# This official package was authenticated against the Ubuntu archive metadata by the
+# staging step. dpkg fails closed if the image lacks its declared dependencies.
+stage=package
+dpkg -i /mnt/codex-qa/packages/bubblewrap.deb >/dev/null
+test "$(dpkg-query -W -f='${Status}' bubblewrap)" = 'install ok installed'
+
+# No network adapter or non-loopback route may exist, but the existing synthetic
+# provider fixtures require functioning guest loopback.
+stage=controls
+test "$(find /sys/class/net -mindepth 1 -maxdepth 1 -printf '%f\n')" = lo
+ip link set lo up
+test -z "$(ip -4 route show)"
+test -z "$(ip -6 route show | grep -v '^::1 ' || true)"
+
+groupadd --gid 19874 codexqa
+useradd --uid 19874 --gid 19874 --no-create-home --shell /usr/sbin/nologin codexqa
+mkdir -p /tmp/codex-qa-home /tmp/codex-qa-tmp
+chown 19874:19874 /tmp/codex-qa-home /tmp/codex-qa-tmp
+chmod 0700 /tmp/codex-qa-home /tmp/codex-qa-tmp
+chmod 0600 /dev/ttyS0 /dev/console
+chmod 0700 /var/lib/cloud
+if test -d /run/cloud-init; then chmod 0700 /run/cloud-init; fi
+for path in /var/log/cloud-init.log /var/log/cloud-init-output.log; do
+  if test -e "$path"; then chmod 0600 "$path"; fi
+done
+drop=(/usr/bin/setpriv --reuid 19874 --regid 19874 --clear-groups
+  --inh-caps=-all --ambient-caps=-all --bounding-set=-all --no-new-privs)
+
+# Serial, seed, secrets and cloud-init copies must be inaccessible to the test user.
+stage=identity
+for path in /dev/ttyS0 /dev/console /dev/tty0 /dev/tty1 /dev/ttyprintk /dev/kmsg /dev/vda /dev/vdb /dev/vdc \
+  /proc/1/fd/1 /proc/1/fd/2 /root/codex-qa/nonce /var/lib/cloud/instance/user-data.txt \
+  /var/log/cloud-init.log /var/log/cloud-init-output.log; do
+  if "${drop[@]}" /usr/bin/test -r "$path" || "${drop[@]}" /usr/bin/test -w "$path"; then
+    exit 1
+  fi
+done
+
+# Validate IDs and capability sets under the same fixed drop used for the suite.
+stage=controls
+"${drop[@]}" /usr/bin/python3 -I -c '
+import errno, os, socket
+s = dict(line.split(":", 1) for line in open("/proc/self/status") if ":" in line)
+if os.getuid() != 19874 or os.geteuid() != 19874 or os.getgid() != 19874 or os.getegid() != 19874 or os.getgroups(): raise SystemExit(1)
+if any(int(x) != 19874 for x in s["Uid"].split() + s["Gid"].split()): raise SystemExit(1)
+if any(int(s[k], 16) for k in ("CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb")): raise SystemExit(1)
+if s["NoNewPrivs"].strip() != "1": raise SystemExit(1)
+with open("/tmp/codex-qa-tmp/write-control", "w") as f: f.write("ok")
+try:
+    fd = os.open("/mnt/codex-qa/tree/scripts/codex-updater/compatibility.sh", os.O_WRONLY)
+except OSError as exc:
+    if exc.errno != errno.EROFS: raise
+else:
+    os.close(fd)
+    raise SystemExit(1)
+if {name for _, name in socket.if_nameindex()} != {"lo"}: raise SystemExit(1)
+with socket.socket() as server:
+    server.bind(("127.0.0.1", 0)); server.listen()
+    with socket.create_connection(server.getsockname(), timeout=2):
+        peer, _ = server.accept(); peer.close()
+with socket.socket() as external:
+    external.settimeout(2)
+    try: external.connect(("192.0.2.1", 443))
+    except OSError as exc:
+        if exc.errno != errno.ENETUNREACH: raise
+    else: raise SystemExit(1)
+'
+
+# The original offline branch runs the complete pinned suite and refuses a skipped
+# credential sandbox. Never stream candidate output onto the supervisor channel.
+cd /mnt/codex-qa/tree
+ulimit -f 2048
+stage=suite
+if ! /usr/bin/python3 -I /root/codex-qa/executor.py; then
+  if grep -Fq '[credential-sandbox.test] skipped:' /root/codex-qa/test.log; then stage=credential-skip; fi
+  exit 1
+fi
+if grep -Eq '\[credential-sandbox\.test\] skipped:|[1-9][0-9]* skip' \
+  <(sed -n '/credential-sandbox.test.ts:/,$p' /root/codex-qa/test.log); then
+  stage=credential-skip
+  exit 1
+fi
+result=PASS
+stage=complete

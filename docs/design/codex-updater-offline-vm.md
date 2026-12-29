@@ -87,3 +87,39 @@ availability, cloud-init bootstrap without network, authenticated offline packag
 closure, exact inner Codex sandbox behavior, receipt non-forgeability and runtime bounds
 are open. GitHub describes nested virtualization on hosted runners as experimental, so
 runner compatibility must be established and failure must remain closed.
+
+## QA-only implementation under review
+
+The `scripts/codex-updater/qa-vm-*` helpers are an isolated draft, not production wiring.
+The image has been changed to the independently researched Ubuntu Minimal Jammy amd64
+release `20261216`, SHA-256
+`c6a20ae560937359db570f9cd8e2be69671c3344eba122796ef769e78fbadd58`.
+The image verifier requires the Ubuntu cloud-image signing fingerprint
+`D2EB44626FDDC30B513D5BB71A5D6C4C7DB87C81` and the exact image digest. The package
+verifier checks Bubblewrap `0.6.1-1ubuntu0.3` against the Ubuntu archive keyring,
+signed Jammy updates metadata, index digest and package digest. The guest image's
+published manifest lists the declared Bubblewrap dependencies `libc6`, `libcap2` and
+`libselinux1`; the guest `dpkg` operation remains fail-closed if they are not actually
+available. Guest test dependencies beyond that closure are not yet proven.
+
+The QA orchestrator expects a separate clean checkout at the exact candidate commit. It
+pins Bun 1.3.10's official Linux x64 archive SHA-256 to
+`f57bc0187e39623de716ba3a389fda5486b2d7be7131a980ba54dc7b733d2e08` and
+verifies it before extracting or executing Bun. It checks KVM device/group metadata before downloading, prepares package
+and image inputs, stages tracked source with frozen dependency installation and scripts
+disabled, and creates read-only payload media. The final launcher requires the original
+UID/GID, exactly the scoped KVM supplementary group, zero capabilities, no-new-privs and
+a fresh host network namespace. It generates its own private seed and nonce, selects q35
+and KVM only, disables the default NIC and host sharing, and bounds serial output. The
+guest root supervisor runs the existing `--offline` test branch as an unprivileged user;
+the VM replaces the old outer host Bubblewrap wrapper, which is **not** exercised by
+this direct guest QA. Reviewers must assess equivalence of the new VM boundary before
+any production wiring.
+
+Only local unit/syntax checks and image-manifest verification have been performed. No
+guest boot, end-to-end media build, KVM-host launch, original-wrapper equivalence or
+candidate suite result is established. In particular, the seed's confidentiality,
+guest device ordering and mount behavior, bounded completion channel, offline package
+closure and live credential controls all still require independent review and positive
+and negative hosted qualification. This implementation must not be used as a release or
+updater gate merely because the helpers exist.
