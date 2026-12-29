@@ -41,3 +41,10 @@ test.each([
     rmSync(profile, { recursive: true, force: true })
   }
 })
+
+ test('shell environment setup stays free of profile-dependent logging before preflight', () => {
+  const shell = readFileSync(new URL('../shell-env.ts', import.meta.url), 'utf8')
+  expect(shell).not.toContain("from './logger'")
+  expect(shell).toContain("import { readShellEnvironment } from './shell-env-command'")
+  expect(shell.indexOf('loadShellEnv()\nconst warning')).toBeGreaterThan(0)
+})
