@@ -24,6 +24,8 @@ import { join } from 'path';
 
 /** Reserved profile child for Chromium's deferred upload reads. */
 export const BROWSER_UPLOAD_STAGING_DIRECTORY = '.browser-upload-staging';
+/** Reserved before creation for server-owned delegation recovery authority. */
+export const DELEGATION_RECOVERY_DIRECTORY = '.delegation-recovery';
 
 export const DEFAULT_CONFIG_DIR_NAME = '.craft-agent';
 

@@ -67,6 +67,8 @@ describe('getProtectedReadPaths', () => {
     expect(paths).toContain(join(missing, 'credentials.enc'));
     expect(paths).toContain(join(missing, 'codex'));
     expect(paths).toContain(join(missing, 'sdk-recovery-receipts'));
+    expect(paths).toContain(join(missing, '.delegation-recovery'));
+    expect(isProtectedReadPath(join(missing, '.delegation-recovery', 'authority.db-wal'), paths)).toBe(true);
     expect(isProtectedReadPath(join(missing, 'sdk-recovery-receipts', 'receipt.json'), paths)).toBe(true);
   });
 

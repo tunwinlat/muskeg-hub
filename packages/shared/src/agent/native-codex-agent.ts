@@ -36,7 +36,7 @@ import {
   type ToolResult as SessionToolResult,
 } from '@craft-agent/session-tools-core';
 import { createToolProgressReporter } from './tool-call-options.ts';
-import { BROWSER_UPLOAD_STAGING_DIRECTORY, CONFIG_DIR, resolveConfigDir } from '../config/paths.ts';
+import { BROWSER_UPLOAD_STAGING_DIRECTORY, CONFIG_DIR, DELEGATION_RECOVERY_DIRECTORY, resolveConfigDir } from '../config/paths.ts';
 import type { Workspace } from '../config/storage.ts';
 import { getRtkEnabled, getRtkExcludeCommands } from '../config/storage.ts';
 import { formatPreferencesForPrompt, getCoAuthorPreference } from '../config/preferences.ts';
@@ -326,11 +326,11 @@ export function codexPermissionProfiles(roots: CodexPolicyRoots): Record<string,
   const protectedPaths = roots.protectedPaths ?? [];
   const caseInsensitive = process.platform === 'darwin' || process.platform === 'win32';
   const fold = (value: string) => caseInsensitive ? value.toLowerCase() : value;
-  const stagingEntries = protectedPaths.filter(path => fold(basename(path)) === BROWSER_UPLOAD_STAGING_DIRECTORY);
+  const stagingEntries = protectedPaths.filter(path => [BROWSER_UPLOAD_STAGING_DIRECTORY, DELEGATION_RECOVERY_DIRECTORY].includes(fold(basename(path))));
   // Use the real profile parent even when staging doesn't exist. The upload writer never accepts
   // a symlink at the staging leaf. Give bubblewrap one spelling of the directory to mount.
   const staging = [...new Set(stagingEntries.map(path =>
-    join(resolveThroughExistingAncestor(dirname(path)), BROWSER_UPLOAD_STAGING_DIRECTORY)))];
+    join(resolveThroughExistingAncestor(dirname(path)), basename(path))))];
   const stagingForms = [...stagingEntries, ...staging];
   // Keep the physical directory containing every component of a profile alias. Resolving only
   // the full path loses intermediate parents when there are multiple symlink hops.
