@@ -1,0 +1,31 @@
+name: Codex capability boundary diagnostic
+on:
+  push:
+    branches: [test/codex-261-cap-diagnostic]
+permissions: {}
+jobs:
+  boundary:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Report tools and trusted runner identity
+        run: |
+          set -euo pipefail
+          /usr/bin/uname -srmo
+          /usr/bin/grep -E '^(NAME|VERSION_ID|PRETTY_NAME)=' /etc/os-release
+          /usr/bin/bwrap --version
+          /usr/bin/setpriv --version
+          /usr/bin/stat -c '%a %U:%G %n' /usr/bin/bwrap /usr/bin/setpriv
+          /usr/bin/id -u
+          /usr/bin/id -g
+      - name: Report trusted command state at sandbox boundary
+        run: |
+          set -euo pipefail
+          scratch=$(/usr/bin/mktemp -d "$RUNNER_TEMP/cap-boundary.XXXXXX")
+          /usr/bin/sudo -n /usr/bin/env -i /usr/bin/unshare --net -- /usr/bin/bash -ec '
+            /usr/sbin/ip link set lo up
+            exec /usr/bin/bwrap --die-with-parent --unshare-pid \
+              --cap-drop ALL --cap-add CAP_SETUID --cap-add CAP_SETGID --cap-add CAP_SETPCAP \
+              --ro-bind / / --chdir / --dev /dev --proc /proc --tmpfs /run --bind "$1" /tmp -- \
+              /usr/bin/grep -E "^(Uid|Gid|Groups|Cap|NoNewPrivs)" /proc/self/status
+          ' /usr/bin/bash "$scratch"
