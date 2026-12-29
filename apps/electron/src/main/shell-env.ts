@@ -9,8 +9,9 @@
  * like Homebrew (gh, brew), nvm, pyenv, etc. are available to the agent.
  */
 
+import '@craft-agent/shared/config/apply-env-aliases'
+import { applyMuskegEnvAliases, formatMuskegEnvConflictWarning } from '@craft-agent/shared/config/env-aliases'
 import { execSync } from 'child_process'
-import { mainLog } from './logger'
 
 // Environment variables that should NOT be imported from the shell
 // VITE_* vars from dev mode would make packaged app try to load from localhost
@@ -25,7 +26,7 @@ const shouldSkipEnvVar = (key: string): boolean => {
  * It spawns the user's login shell to get the full environment including
  * PATH modifications from .zshrc, .bashrc, .zprofile, etc.
  */
-export function loadShellEnv(): void {
+function loadShellEnv(): void {
   // Only needed on macOS where GUI apps have minimal environment
   if (process.platform !== 'darwin') {
     return
@@ -33,12 +34,12 @@ export function loadShellEnv(): void {
 
   // Skip in dev mode - terminal launches already have full environment
   if (process.env.VITE_DEV_SERVER_URL) {
-    mainLog.info('[shell-env] Skipping in dev mode (already have shell environment)')
+    console.info('[shell-env] Skipping in dev mode (already have shell environment)')
     return
   }
 
   const shell = process.env.SHELL || '/bin/zsh'
-  mainLog.info(`[shell-env] Loading environment from ${shell}`)
+  console.info(`[shell-env] Loading environment from ${shell}`)
 
   try {
     // Run login shell to get full environment
@@ -76,17 +77,17 @@ export function loadShellEnv(): void {
       }
     }
 
-    mainLog.info(`[shell-env] Loaded ${count} environment variables`)
+    console.info(`[shell-env] Loaded ${count} environment variables`)
 
     // Log PATH for debugging
     if (process.env.PATH) {
       const pathCount = process.env.PATH.split(':').length
-      mainLog.info(`[shell-env] PATH has ${pathCount} entries`)
+      console.info(`[shell-env] PATH has ${pathCount} entries`)
     }
   } catch (error) {
     // Don't fail app startup if shell env loading fails
-    mainLog.warn(`[shell-env] Failed to load shell environment: ${error}`)
-    mainLog.warn('[shell-env] Adding common paths as fallback')
+    console.warn(`[shell-env] Failed to load shell environment: ${error}`)
+    console.warn('[shell-env] Adding common paths as fallback')
 
     // Fallback: add common paths that are likely to be needed
     const fallbackPaths = [
@@ -107,3 +108,9 @@ export function loadShellEnv(): void {
     process.env.PATH = newPath
   }
 }
+
+// The macOS login shell can supply the final profile path. No logger or config
+// module should read it until the shell and its aliases have been loaded.
+loadShellEnv()
+const warning = formatMuskegEnvConflictWarning(applyMuskegEnvAliases(process.env).conflicts)
+if (warning) console.warn(warning)

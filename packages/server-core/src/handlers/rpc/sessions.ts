@@ -461,7 +461,18 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
       }
 
       sessionManager
-        .sendMessage(sessionId, message, attachments, storedAttachments, options, undefined, undefined, onAck, { callerClientId, ...(authorizeAdmission && { authorizeAdmission }) })
+        .sendMessage(sessionId, message, attachments, storedAttachments, options, undefined, undefined, onAck, {
+          callerClientId,
+          ...(authorizeAdmission && { authorizeAdmission }),
+          authorizeProtectedContext: () => {
+            const session = sessionManager.getSessionSnapshot(sessionId)
+            if (!ctx.workspaceId || session?.workspaceId !== ctx.workspaceId) {
+              throw new Error('Session unavailable in this workspace')
+            }
+            authorizeAdmission?.()
+            guardSession(ctx, sessionId)
+          },
+        })
         .then(() => {
           // sendMessage finished without firing onAck — should not happen in
           // practice (every code path that creates a user message acks).

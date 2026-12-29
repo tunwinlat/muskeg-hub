@@ -23,6 +23,9 @@ cd packages/shared && bun run tsc --noEmit
 ```
 
 ## Hard rules
+- Delegation completions carry a server-generated report identity. Keep it with the pending outcome and any deferred receipt so recovery does not mistake an earlier outcome from the same child for the current one. Legacy pending reports lack this identity and retain their historical best-effort matching.
+- Workspace registration epochs are internal config state. Preserve them on ordinary settings writes and rotate them when a registration is removed and re-added, even under the same workspace ID. Keep epochs out of workspace DTOs and session files.
+- Reserve the delegation recovery directory and its independent startup fence before either exists. Enumeration, verified file reads and agent profiles must protect both names.
 - Native provider account probes, device sign-in, remote sign-in, and turns require Linux isolation. Only the explicitly authorized local Antigravity browser sign-in may start a direct child. Bind login controls to the owner and login ID, and retain ownership until its children drain. Authorize native connection removal through host management and scope it to that connection. Provision Muse profile paths only during authorized device sign-in and verify persistence in a fresh confined process. Keep production setup and turns closed on Windows and macOS.
 - Pi direct OpenAI and Anthropic API-key model discovery filters account listings through validated chat metadata; provider errors and empty results retain a connection-scoped live cache before falling back to bundled models. User-owned tiers keep their chosen IDs and order. Unknown Anthropic pricing is an SDK-only sentinel and must be omitted from app cost reporting while token counts remain available. Keep discovery scoped to the connection's credential and endpoint, and never route custom endpoints through these fixed provider URLs.
 - Permission modes are fixed: `safe`, `ask`, `allow-all`.

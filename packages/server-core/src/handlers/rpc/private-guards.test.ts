@@ -639,6 +639,110 @@ describe('public-only attachment storage', () => {
   })
 })
 
+describe('recovery filesystem enumeration', () => {
+  let previousConfig: string | undefined
+  let profile: string
+  let reserved: string
+
+  beforeEach(() => {
+    previousConfig = process.env.CRAFT_CONFIG_DIR
+    profile = mkdtempSync(join(root, 'profile-'))
+    reserved = join(profile, '.delegation-recovery')
+    process.env.CRAFT_CONFIG_DIR = profile
+  })
+
+  afterEach(() => {
+    if (previousConfig === undefined) delete process.env.CRAFT_CONFIG_DIR
+    else process.env.CRAFT_CONFIG_DIR = previousConfig
+  })
+
+  it('refuses reserved bases and aliases before and after creation, with ordinary navigation available', async () => {
+    const { call } = unlockedHarness()
+    const alias = join(profile, 'browse-alias')
+    const visible = join(profile, 'browse-folder')
+    mkdirSync(visible)
+    symlinkSync(visible, join(profile, 'browse-link'), 'dir')
+    symlinkSync(reserved, alias, 'dir')
+    writeFileSync(join(visible, 'browse.txt'), '')
+
+    for (const created of [false, true]) {
+      if (created) {
+        mkdirSync(join(reserved, 'nested'), { recursive: true })
+        writeFileSync(join(reserved, 'browse.txt'), '')
+        symlinkSync(join(reserved, 'browse.txt'), join(profile, 'browse-file'))
+      }
+
+      for (const base of [reserved, alias, join(alias, 'nested')]) {
+        expect(await call(UNLOCKED, RPC_CHANNELS.fs.SEARCH, base, '')).toEqual([])
+        await expect(call(UNLOCKED, RPC_CHANNELS.fs.LIST_DIRECTORY, base))
+          .rejects.toThrow('Directory is unavailable')
+      }
+      const results = await call(UNLOCKED, RPC_CHANNELS.fs.SEARCH, profile, 'browse') as Array<{ name: string }>
+      expect(results.map(result => result.name).sort()).toEqual(['browse-folder', 'browse-link', 'browse.txt'])
+      const listing = await call(UNLOCKED, RPC_CHANNELS.fs.LIST_DIRECTORY, profile) as { entries: Array<{ name: string }> }
+      expect(listing.entries.map(entry => entry.name)).toEqual(['browse-folder', 'browse-link'])
+    }
+    expect(await call(UNLOCKED, RPC_CHANNELS.fs.SEARCH, visible, 'browse')).toHaveLength(1)
+    expect(await call(UNLOCKED, RPC_CHANNELS.fs.LIST_DIRECTORY, visible)).toMatchObject({ parentPath: profile })
+  })
+
+  it('refuses a base that becomes reserved while its entries are in flight', async () => {
+    for (const channel of [RPC_CHANNELS.fs.SEARCH, RPC_CHANNELS.fs.LIST_DIRECTORY]) {
+      const { call, sessionManager } = unlockedHarness()
+      profile = mkdtempSync(join(root, 'profile-'))
+      reserved = join(profile, '.delegation-recovery')
+      process.env.CRAFT_CONFIG_DIR = profile
+      const base = mkdtempSync(join(root, 'browse-'))
+      writeFileSync(join(base, 'browse.txt'), '')
+      let checks = 0
+      sessionManager.waitForSessionsLoaded = async () => {
+        if (++checks === 3) symlinkSync(base, reserved, 'dir')
+      }
+      const result = call(UNLOCKED, channel, base, 'browse')
+      if (channel === RPC_CHANNELS.fs.SEARCH) expect(await result).toEqual([])
+      else await expect(result).rejects.toThrow('Directory is unavailable')
+      expect(checks).toBeGreaterThanOrEqual(3)
+    }
+  })
+
+  it('omits the operator fence and its alias from authenticated search', async () => {
+    const { call } = unlockedHarness()
+    const fence = join(profile, '.delegation-recovery-required')
+    const visible = join(profile, 'browse-control.txt')
+    const alias = join(profile, 'browse-fence.txt')
+    writeFileSync(visible, '')
+    symlinkSync(fence, alias)
+    for (const provisioned of [false, true]) {
+      if (provisioned) writeFileSync(fence, 'synthetic fence')
+      expect(await call(UNLOCKED, RPC_CHANNELS.fs.SEARCH, fence, '')).toEqual([])
+      expect(await call(UNLOCKED, RPC_CHANNELS.fs.SEARCH, alias, '')).toEqual([])
+      const results = await call(UNLOCKED, RPC_CHANNELS.fs.SEARCH, profile, 'browse') as Array<{ name: string }>
+      expect(results.map(result => result.name)).toEqual(['browse-control.txt'])
+    }
+  })
+
+  it('drops candidates that become aliases of the reserved root after collection', async () => {
+    for (const [channel, finalCheck] of [[RPC_CHANNELS.fs.SEARCH, 4], [RPC_CHANNELS.fs.LIST_DIRECTORY, 3]] as const) {
+      const { call, sessionManager } = unlockedHarness()
+      profile = mkdtempSync(join(root, 'profile-'))
+      reserved = join(profile, '.delegation-recovery')
+      process.env.CRAFT_CONFIG_DIR = profile
+      const target = mkdtempSync(join(root, 'target-'))
+      const ordinary = mkdtempSync(join(root, 'ordinary-'))
+      symlinkSync(target, join(profile, 'browse-target'), 'dir')
+      symlinkSync(ordinary, join(profile, 'browse-ordinary'), 'dir')
+      let checks = 0
+      sessionManager.waitForSessionsLoaded = async () => {
+        if (++checks === finalCheck) symlinkSync(target, reserved, 'dir')
+      }
+      const result = await call(UNLOCKED, channel, profile, 'browse') as Array<{ name: string }> | { entries: Array<{ name: string }> }
+      const rows = Array.isArray(result) ? result : result.entries
+      expect(checks).toBeGreaterThanOrEqual(finalCheck)
+      expect(rows.map(row => row.name)).toEqual(['browse-ordinary'])
+    }
+  })
+})
+
 describe('unlock lifetime', () => {
   it('two connections: only the one that unlocked can read', async () => {
     const { call, locked } = unlockedHarness()
