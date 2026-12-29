@@ -14,15 +14,10 @@ jobs:
       matrix:
         include:
           - arch: arm64
-            runner: macos-15
+            runner: macos-26
             machine: arm64
             target: aarch64-apple-darwin
             sha512: d7d206f1f3469b034fa9d90ff44bac7c324a08fd627b1afe5aaa6050c4810f97d2b2d2b6e69e06fa0e30e371b5325bb6f3a3c8fa71440d6c80d5b8d5493c4024
-          - arch: x64
-            runner: macos-15-intel
-            machine: x86_64
-            target: x86_64-apple-darwin
-            sha512: 01cb5ac96899d6c395402664644305cd1079784622f016a27ac6aff902d94a4c231fc6533cc45554cffd991907457bf42d876c8d8ac4afca242923cd8aa98708
     env:
       ARCH: ${{ matrix.arch }}
       MACHINE: ${{ matrix.machine }}
