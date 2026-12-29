@@ -1,4 +1,5 @@
 import { bindRecoveryCandidate } from './sdk-recovery-binding'
+import type { DelegationRecoveryCoordinator } from './delegation-recovery-coordinator'
 import type { EventSink, RpcServer } from '@craft-agent/server-core/transport'
 import type { PrivateSessionRef } from './private-access'
 import { isPrivateSession, CodedError } from '@craft-agent/shared/protocol'
@@ -12,7 +13,7 @@ import { createScopedLogger, CONSOLE_LOGGER, type PlatformServices, type Logger 
 import { basename, dirname, join, resolve } from 'path'
 import { CONFIG_DIR } from '@craft-agent/shared/config/paths'
 import { readProjectLinkGraph, setProjectLinkGraph, removeProjectFromLinkGraph, readProjectLinkInbox, writeProjectLinkInbox, type ProjectLinkState } from '@craft-agent/shared/projects'
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } from 'fs'
 import { readFile, writeFile, mkdir, readdir } from 'fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
 import { type AgentEvent, type ChatOptions, getPermissionMode, setPermissionMode, setGuardedModeActiveResolver, clampPermissionMode, planExecutionMode, parsePermissionMode, hydratePreviousPermissionMode, getPermissionModeDiagnostics, type PermissionMode, unregisterSessionScopedToolCallbacks, mergeSessionScopedToolCallbacks, AbortReason, type AuthRequest, type AuthResult, type CredentialAuthRequest, type BrowserPaneFns, generateConversationSummary, resolveKeepBackgroundTasksAlive } from '@craft-agent/shared/agent'
@@ -1515,6 +1516,8 @@ export function canSteerTextPayload(
 }
 
 export class SessionManager implements ISessionManager {
+  // Test-only injection: no production bootstrap installs this coordinator yet.
+  private protectedDelegationRecovery?: DelegationRecoveryCoordinator
   // Retain settled failures as well as pending writes for privacy transitions.
   private recoveryOwnershipWrites = new Map<string, Promise<void>>()
 
@@ -4419,7 +4422,7 @@ export class SessionManager implements ISessionManager {
     internal?: {
       emitCreatedEvent?: boolean
       privacySourceSessionId?: string
-      preparePublication?: (isPrivate: boolean) => void
+      preparePublication?: (isPrivate: boolean, childId: string) => void
       authorizeBranchSource?: (sessionId: string) => void
     },
   ): Promise<Session> {
@@ -4940,7 +4943,7 @@ export class SessionManager implements ISessionManager {
           throw new Error('Private sessions are no longer enabled for this workspace')
         }
         if (internal?.preparePublication) {
-          internal.preparePublication(managed.isPrivate === true)
+          internal.preparePublication(managed.isPrivate === true, storedSession.id)
         } else if (managed.isPrivate && managed.taskSlug && !managed.parentSessionId) {
           setTaskPrivate(workspaceRootPath, managed.taskSlug, true)
         }
@@ -11210,7 +11213,13 @@ export class SessionManager implements ISessionManager {
       workingDirectory: parent.workingDirectory,
       parentSessionId: parent.id,
       unattended: !isAttendedSession(parent) || undefined,
-    }, handoverPrivacy)
+    }, this.protectedDelegationRecovery ? {
+      ...handoverPrivacy,
+      preparePublication: (isPrivate, childId) => {
+        handoverPrivacy?.preparePublication(isPrivate)
+        this.protectedDelegationRecovery!.register({ workspace: realpathSync(parent.workspace.rootPath), parent: parent.id, child: childId, lifetime: randomUUID() })
+      },
+    } : handoverPrivacy)
     const child = this.sessions.get(created.id)
     if (!child) throw new Error('The team session could not be created.')
     child.team = { teamSlug: team.slug, profileId: profile.id }
@@ -11400,6 +11409,14 @@ export class SessionManager implements ISessionManager {
     opts: { cascade?: boolean; deferReason?: string } = {},
   ): boolean {
     if (child.delegation?.status !== 'running') return false
+    if (this.protectedDelegationRecovery) {
+      if (child.delegation.kind === 'worker' || !child.parentSessionId) throw new Error('Protected delegation recovery does not support workers or unbound children')
+      const scope = this.protectedDelegationRecovery.lookup(realpathSync(child.workspace.rootPath), child.parentSessionId, child.id)
+      const current = this.protectedDelegationRecovery.get(scope)
+      // Until a durable active-run token exists, never capture a second completion for this lifetime.
+      if (current.sequence !== 0) throw new Error('Protected delegation repeat completion is not wired')
+      this.protectedDelegationRecovery.capture(scope, current.sequence, randomUUID(), JSON.stringify({ outcome, text, deferReason: opts.deferReason }))
+    }
     if (child.delegation.kind === 'worker') {
       // Parse the structured result, book stats and cost, audit the ceiling (R15, §7)
       const done = this.workers.onTaskFinish(child, outcome, text)
@@ -11423,7 +11440,7 @@ export class SessionManager implements ISessionManager {
       backgroundWorkPending: undefined,
       // Persisted before the report is handed over; cleared once it has been (resendPendingReports)
       reportPending: hasParent || undefined,
-      reportId: hasParent ? randomUUID() : undefined,
+      reportId: hasParent && !this.protectedDelegationRecovery ? randomUUID() : undefined,
       // A cascade stop: written with the stop, so a re-send after a restart is held back too
       deferReport: opts.deferReason,
     }
@@ -11432,7 +11449,7 @@ export class SessionManager implements ISessionManager {
     if (outcome !== 'delivered' && opts.cascade !== false) {
       this.stopDelegatedDescendants(child.id, `the session that assigned it ${outcome === 'stopped' ? 'was stopped' : 'failed'}`)
     }
-    if (parent) {
+    if (parent && !this.protectedDelegationRecovery) {
       const isPrivate = child.isPrivate === true && !parent.isPrivate
       const report: TeamReportSnapshot = {
         private: isPrivate,
@@ -11469,6 +11486,7 @@ export class SessionManager implements ISessionManager {
   }
 
   private async deliverReportNow(child: ManagedSession, report?: TeamReportSnapshot): Promise<void> {
+    if (this.protectedDelegationRecovery) throw new Error('Protected delegation delivery and restart recovery are not wired')
     if (!child.delegation?.reportPending) return
     // A child being deleted still reports (its parent must not wait for it), but writes nothing
     if (!this.isDeletedOrDeleting(child)) await this.flushSession(child.id)
@@ -12058,7 +12076,10 @@ export class SessionManager implements ISessionManager {
       setSessionPermissionMode: (id, mode) => this.setSessionPermissionMode(id, mode),
       delegationDepth: session => this.delegationDepth(session),
       isUnattended: session => !isAttendedSession(session),
-      createSession: (workspaceId, options) => this.createSession(workspaceId, options as never),
+      createSession: (workspaceId, options) => {
+        if (this.protectedDelegationRecovery) throw new Error('Protected delegation recovery does not support workers')
+        return this.createSession(workspaceId, options as never)
+      },
       admitMessage: (id, message) => this.admitMessage(id, message),
       persistSession: session => this.persistSession(session),
       sendEvent: (event, workspaceId) => this.sendEvent(event as never, workspaceId),

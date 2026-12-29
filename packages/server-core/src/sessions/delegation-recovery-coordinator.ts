@@ -36,6 +36,9 @@ export class DelegationRecoveryCoordinator {
       authority.register(scope)
     })
   }
+  lookup(workspace: string, parent: string, child: string): Scope {
+    return this.transact((bindings) => ({ workspace, parent, child, lifetime: bindings.lookup(workspace, parent, child).lifetime }))
+  }
   capture(scope: Scope, sequence: number, id: string, body: string): void {
     this.withScope(scope, (authority, checked) => authority.capture(checked, sequence, id, body))
   }

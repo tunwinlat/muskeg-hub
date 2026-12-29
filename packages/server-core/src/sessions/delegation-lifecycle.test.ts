@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setPermissionMode } from '@craft-agent/shared/agent'
 import { getSessionPath as getSessionStoragePath, pickSessionFields } from '@craft-agent/shared/sessions'
 import type { AgentTeam, SessionDelegation } from '@craft-agent/shared/teams/types'
 import { SessionManager, createManagedSession, type SessionCompletionEvent } from './SessionManager.ts'
+import { DelegationRecoveryStore } from './delegation-recovery-store.bun.ts'
+import { DelegationRecoveryCoordinator, emptyCompositeRecoveryState, parseCompositeRecoveryState } from './delegation-recovery-coordinator.ts'
 
 /**
  * #23: the delegation lifecycle stays consistent with what actually runs. The watchdog leaves work
@@ -112,6 +114,32 @@ describe('delegation lifecycle (#23)', () => {
     (sm as any).onDelegatedTurnEnded({ workspaceId: 'ws-test', reason: 'complete', fromUser: true, ...evt })
   const reportsTo = (id: string) => admitted.filter(a => a.sessionId === id)
   const deferredFile = (m: Managed) => join(getSessionStoragePath(tmpRoot, m.id), 'deferred-team-reports.json')
+
+  it.skipIf(process.platform !== 'linux')('captures a protected completion before finishing and never sends a legacy report', async () => {
+    const parent = session('parent')
+    const child = session('child', { parent, delegation: { kind: 'member' } })
+    mkdirSync(getSessionStoragePath(tmpRoot, parent.id), { recursive: true })
+    mkdirSync(getSessionStoragePath(tmpRoot, child.id), { recursive: true })
+    mkdirSync(join(tmpRoot, 'profile'), { mode: 0o700 })
+    const open = () => new DelegationRecoveryStore(join(tmpRoot, 'profile'), emptyCompositeRecoveryState(), parseCompositeRecoveryState)
+    const store = open()
+    const coordinator = new DelegationRecoveryCoordinator(store)
+    const scope = { workspace: tmpRoot, parent: parent.id, child: child.id, lifetime: 'lifetime' }
+    coordinator.register(scope)
+    ;(sm as any).protectedDelegationRecovery = coordinator
+    expect((sm as any).finishDelegation(child, 'delivered', 'result')).toBe(true)
+    const reopened = open()
+    expect(new DelegationRecoveryCoordinator(reopened).get(scope).outcomes[0]?.body).toContain('result')
+    child.delegation!.status = 'running'
+    expect(() => (sm as any).finishDelegation(child, 'delivered', 'result')).toThrow('repeat completion')
+    expect(new DelegationRecoveryCoordinator(reopened).get(scope).outcomes).toHaveLength(1)
+    reopened.close()
+    store.close()
+    expect(child.delegation?.reportPending).toBe(true)
+    expect(child.delegation?.reportId).toBeUndefined()
+    await expect((sm as any).deliverReport(child)).rejects.toThrow('not wired')
+    expect(admitted).toHaveLength(0)
+  })
 
   describe('watchdog and background work', () => {
     it('ends the turn as a failure if the wait snapshot cannot be written', async () => {
