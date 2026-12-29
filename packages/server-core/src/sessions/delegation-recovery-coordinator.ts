@@ -55,11 +55,11 @@ export class DelegationRecoveryCoordinator {
       return id
     })
   }
-  captureRun(scope: Scope, id: string, body: string): void {
+  captureRun(scope: Scope, id: string, body: string, parentWaitToken?: string): void {
     this.withScope(scope, (authority, checked, state) => {
       const order = (state.lastCaptureOrder ?? 0) + 1
       if (!Number.isSafeInteger(order)) throw new Error('Recovery capture order exhausted')
-      if (authority.captureRun(checked, id, body, order)) state.lastCaptureOrder = order
+      if (authority.captureRun(checked, id, body, order, parentWaitToken)) state.lastCaptureOrder = order
     })
   }
   endRun(scope: Scope, id: string): void { this.withScope(scope, (authority, checked) => authority.endRun(checked, id)) }
@@ -154,11 +154,12 @@ export class DelegationRecoveryCoordinator {
       return true
     })
   }
-  hasCurrentManualWait(workspace: string, parent: string): boolean {
+  hasCurrentManualWait(workspace: string, parent: string, token: string, includesChild: (childId: string) => boolean): boolean {
     const state = parseCompositeRecoveryState(this.store.read())
     return state.authority.lifetimes.some(({ scope, generation, outcomes }) => {
-      if (scope.workspace !== workspace || scope.parent !== parent
-        || !outcomes.some(outcome => outcome.generation === generation && (outcome.waitReason === 'cap' || outcome.manualRecovery))) return false
+      if (scope.workspace !== workspace || scope.parent !== parent || !includesChild(scope.child)
+        || !outcomes.some(outcome => outcome.generation === generation && outcome.parentWaitToken === token
+          && (outcome.waitReason === 'cap' || outcome.manualRecovery))) return false
       const checked = this.lookupFromState(state, scope.workspace, scope.parent, scope.child)
       return checked.lifetime === scope.lifetime
     })

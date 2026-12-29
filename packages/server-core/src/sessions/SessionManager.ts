@@ -8466,7 +8466,14 @@ export class SessionManager implements ISessionManager {
     let protectedContinuationId: string | undefined
     if (rpcContext?.callerClientId !== undefined && !activationResend && !_isAuthRetry && !existingMessageId && !options?.hidden && !teamReport) {
       if (!this.protectedDelegationRecovery) this.resetReportRounds(managed)
-      else if (!isCompactCommand) protectedContinuationId = generateMessageId()
+      else if (!isCompactCommand) {
+        if (!rpcContext.authorizeProtectedContext) throw new Error('Protected user continuation requires transport authorization')
+        if (managed.isProcessing || managed.pendingQueueReplays || managed.messageQueue.length) {
+          throw new Error('Queued user continuation is unavailable in protected recovery')
+        }
+        rpcContext.authorizeProtectedContext()
+        protectedContinuationId = generateMessageId()
+      }
     }
     // Clear any pending plan execution state when a new user message is sent.
     // The explicit /compact turn immediately after "Accept & Compact" is the
@@ -11448,15 +11455,19 @@ export class SessionManager implements ISessionManager {
     opts: { cascade?: boolean; deferReason?: string; protectedRun?: string } = {},
   ): boolean {
     if (child.delegation?.status !== 'running') return false
+    const parent = child.parentSessionId ? this.sessions.get(child.parentSessionId) : undefined
     if (this.protectedDelegationRecovery) {
       if (child.delegation.kind === 'worker' || !child.parentSessionId) throw new Error('Protected delegation recovery does not support workers or unbound children')
       const scope = this.protectedDelegationRecovery.lookup(realpathSync(child.workspace.rootPath), child.parentSessionId, child.id)
       const current = this.protectedDelegationRecovery.get(scope)
       if (!current.activeRun) throw new Error('Protected delegation run is not reserved')
       if (opts.protectedRun && opts.protectedRun !== current.activeRun.id) return false
+      const wait = parent && this.readChildReportWait(parent)
+      const waitToken = wait && wait.state !== 'clear' && wait.members.includes(this.childWaitDigest(wait.token, child.id))
+        ? wait.token : undefined
       this.protectedDelegationRecovery.captureRun(scope, opts.protectedRun ?? current.activeRun.id, JSON.stringify({
         outcome, text, privateAtCapture: child.isPrivate === true, holdAtCapture: opts.deferReason !== undefined,
-      }))
+      }), waitToken)
     }
     if (child.delegation.kind === 'worker') {
       // Parse the structured result, book stats and cost, audit the ceiling (R15, §7)
@@ -11464,7 +11475,6 @@ export class SessionManager implements ISessionManager {
       outcome = done.outcome
       text = done.text
     }
-    const parent = child.parentSessionId ? this.sessions.get(child.parentSessionId) : undefined
     const hasParent = !!parent
     // A lead can have been idle for longer than the watchdog grace while its last child ran.
     // Start a fresh grace period before that child stops counting as running: its report still
@@ -12339,21 +12349,23 @@ export class SessionManager implements ISessionManager {
       && match?.content === SessionManager.PROTECTED_REPORT_CARD_CONTENT
   }
 
-  private reconcileProtectedReportWait(parent: ManagedSession, childId: string): void {
+  private reconcileProtectedReportWait(parent: ManagedSession, childId: string, token?: string): void {
+    if (!token) return
     if (parent.delegation?.status !== 'running' || this.reportDeferral(parent) || parent.isProcessing || parent.messageQueue.length) return
     const wait = this.readChildReportWait(parent)
-    if (!wait || wait.state === 'clear' || !wait.members.includes(this.childWaitDigest(wait.token, childId))) return
+    if (!wait || wait.token !== token || wait.state === 'clear' || !wait.members.includes(this.childWaitDigest(token, childId))) return
+    if (wait.state !== 'manual') this.writeChildReportWait(parent, { ...wait, state: 'manual' })
     if (parent.delegation.childReportWait !== 'manual') {
-      if (wait.state !== 'manual') this.writeChildReportWait(parent, { ...wait, state: 'manual' })
       parent.delegation = { ...parent.delegation, childReportWait: 'manual' }
       this.persistSession(parent)
     }
   }
 
-  private clearProtectedReportWait(parent: ManagedSession): void {
-    if (parent.delegation?.childReportWait !== 'manual') return
+  private clearProtectedReportWait(parent: ManagedSession, expectedToken?: string): void {
     const wait = this.readChildReportWait(parent)
+    if (expectedToken && wait?.token !== expectedToken) return
     if (wait?.state === 'manual') this.writeChildReportWait(parent, { ...wait, state: 'clear' })
+    if (parent.delegation?.childReportWait !== 'manual') return
     parent.delegation = { ...parent.delegation, childReportWait: undefined }
     this.persistSession(parent)
   }
@@ -12375,9 +12387,14 @@ export class SessionManager implements ISessionManager {
     const needsProjection = (charges: number) => !!child.delegation
       && (child.delegation.status !== body.outcome || child.delegation.reportPending || child.delegation.reportId !== undefined
         || (child.delegation.rounds ?? 0) !== charges)
-    if (report.waitReason === 'cap' || report.manualRecovery) {
-      if (lifetime.generation === report.generation) this.reconcileProtectedReportWait(parent, child.id)
-      else if (!recovery.hasCurrentManualWait(scope.workspace, parent.id)) this.clearProtectedReportWait(parent)
+    if ((report.waitReason === 'cap' || report.manualRecovery) && report.parentWaitToken) {
+      const token = report.parentWaitToken
+      const wait = this.readChildReportWait(parent)
+      if (lifetime.generation === report.generation) this.reconcileProtectedReportWait(parent, child.id, token)
+      else if (wait?.token === token && wait.members.includes(this.childWaitDigest(token, child.id))
+        && !recovery.hasCurrentManualWait(scope.workspace, parent.id, token, id => wait.members.includes(this.childWaitDigest(token, id)))) {
+        this.clearProtectedReportWait(parent, token)
+      }
     }
     if (report.acknowledged && (!isLatest(lifetime) || !needsProjection(lifetime.charges))) return
     if (isLatest(lifetime) && !report.acknowledged && child.delegation && !child.delegation.reportPending) {
@@ -12403,11 +12420,11 @@ export class SessionManager implements ISessionManager {
       if (!afterWrite.dispatchBatch) return { scope, outcomeId: decided.id, sequence: decided.sequence, generation: decided.generation, cardId: decided.cardId }
       const manualRecovery = afterWrite.dispatchBatch !== observedBatch
       if (!afterWrite.acknowledged && manualRecovery && recovery.get(scope).generation === afterWrite.generation) {
-        this.reconcileProtectedReportWait(parent, child.id)
+        this.reconcileProtectedReportWait(parent, child.id, afterWrite.parentWaitToken)
       }
       recovery.acknowledgeAdmission(scope, report.id, report.sequence, report.generation, manualRecovery)
     } else {
-      if (decided.waitReason === 'cap' && current.generation === decided.generation) this.reconcileProtectedReportWait(parent, child.id)
+      if (decided.waitReason === 'cap' && current.generation === decided.generation) this.reconcileProtectedReportWait(parent, child.id, decided.parentWaitToken)
       recovery.acknowledgeHeld(scope, report.id, report.sequence, report.generation)
     }
     // Projection can lag across a process crash. Never clear a newer pending run.

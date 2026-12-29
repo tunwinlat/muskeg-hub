@@ -69,13 +69,14 @@ function validateLifetime(value: unknown, cardIds: Set<string>, captureOrders: S
   let firstGeneration = generation
   for (const [index, value] of outcomes.entries()) {
     const outcome = record(value, ['id', 'sequence', 'body', 'generation', 'decision', 'charged', 'acknowledged'],
-      ['cardId', 'waitReason', 'dispatchBatch', 'captureOrder', 'manualRecovery'])
+      ['cardId', 'waitReason', 'dispatchBatch', 'captureOrder', 'manualRecovery', 'parentWaitToken'])
     const { id, body, decision, charged, acknowledged, cardId, waitReason, dispatchBatch } = outcome
     const capturedGeneration = outcome.generation
     requireValid(authorityId(id) && !outcomeIds.has(id) && typeof body === 'string')
     requireValid(outcome.sequence === fence + index + 1)
     requireValid(count(capturedGeneration) && capturedGeneration >= previousGeneration && capturedGeneration <= generation)
     requireValid(typeof acknowledged === 'boolean')
+    requireValid(outcome.parentWaitToken === undefined || authorityId(outcome.parentWaitToken))
     if (outcome.captureOrder !== undefined) {
       const order = outcome.captureOrder
       requireValid(count(order) && order > previousOrder && order <= lastCaptureOrder && !captureOrders.has(order))
