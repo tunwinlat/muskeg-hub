@@ -1,0 +1,66 @@
+diff --git a/packages/shared/src/agent/backend/codex/credential-sandbox.test.ts b/packages/shared/src/agent/backend/codex/credential-sandbox.test.ts
+index f5867557a..15f1ba275 100644
+--- a/packages/shared/src/agent/backend/codex/credential-sandbox.test.ts
++++ b/packages/shared/src/agent/backend/codex/credential-sandbox.test.ts
+@@ -46 +46,4 @@ const WINDOWS = process.platform === 'win32';
+-const runtime = process.platform === 'linux' || WINDOWS ? resolveCodexRuntime({}) : undefined;
++const macInstalledProbe = process.platform === 'darwin' && process.env.CRAFT_TEST_INSTALLED_CODEX === '1';
++const runtime = macInstalledProbe
++  ? (process.env.CRAFT_CODEX_BINARY ? resolveCodexRuntime({ CRAFT_CODEX_BINARY: process.env.CRAFT_CODEX_BINARY }) : undefined)
++  : process.platform === 'linux' || WINDOWS ? resolveCodexRuntime({}) : undefined;
+@@ -195,0 +199,6 @@ const skip = skipReason !== undefined;
++// A release probe must fail visibly when its binary or readable control is unavailable.
++test.skipIf(!macInstalledProbe)('qa261_installed_prerequisites', () => {
++  expect(process.env.CRAFT_CODEX_BINARY).toBeTruthy();
++  expect(skipReason).toBeUndefined();
++  expect(haveLink).toBe(true);
++});
+@@ -327,9 +336,13 @@ describe.skipIf(skip)(`#20 credential protection, live against the bundled Codex
+-  test('both sandboxed profiles block Private file reads and listings, including aliases', async () => {
+-    for (const profile of [CODEX_EXPLORE_PROFILE, CODEX_WORKSPACE_PROFILE]) {
+-      const commands = [
+-        sh.cat(privateFile),
+-        sh.cat(privateDir + '/../private-session/session.jsonl'),
+-        sh.list(privateDir),
+-        ...(haveLink ? [sh.cat(join(privateLink, 'session.jsonl')), sh.list(privateLink)] : []),
+-      ];
+-      for (const command of commands) {
++  for (const [label, profile] of [
++    ['explore', CODEX_EXPLORE_PROFILE],
++    ['workspace', CODEX_WORKSPACE_PROFILE],
++  ] as const) {
++    const operations = {
++      read: sh.cat(privateFile),
++      normalized_read: sh.cat(privateDir + '/../private-session/session.jsonl'),
++      list: sh.list(privateDir),
++      alias_read: sh.cat(join(privateLink, 'session.jsonl')),
++      alias_list: sh.list(privateLink),
++    };
++    for (const [operation, command] of Object.entries(operations)) {
++      test.skipIf(operation.startsWith('alias_') && !haveLink)(`qa261_${label}_deny_${operation}`, async () => {
+@@ -340,2 +353 @@ describe.skipIf(skip)(`#20 credential protection, live against the bundled Codex
+-      }
+-      expect((await exec(profile, sh.cat(readme))).stdout).toContain('readable-control');
++      }, 30_000);
+@@ -343,7 +355,14 @@ describe.skipIf(skip)(`#20 credential protection, live against the bundled Codex
+-    const authorized = await threadShell(sh.cat(privateFile), {
+-      default_permissions: CODEX_EXPLORE_PROFILE,
+-      permissions: codexPermissionProfiles({ cwd, plans, data, tmp }),
+-    }, CODEX_EXPLORE_PROFILE);
+-    expect(authorized.active).toBe(CODEX_EXPLORE_PROFILE);
+-    expect(authorized.output).toContain('synthetic private transcript');
+-  }, 120_000);
++    test(`qa261_${label}_readable_control`, async () => {
++      const result = await exec(profile, sh.cat(readme));
++      expect(result.exitCode).toBe(0);
++      expect(result.stdout).toContain('readable-control');
++    }, 30_000);
++    test(`qa261_${label}_authorized_control`, async () => {
++      const authorized = await threadShell(sh.cat(privateFile), {
++        default_permissions: profile,
++        permissions: codexPermissionProfiles({ cwd, plans, data, tmp }),
++      }, profile);
++      expect(authorized.active).toBe(profile);
++      expect(authorized.output).toContain('synthetic private transcript');
++    }, 30_000);
++  }
