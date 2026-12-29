@@ -140,6 +140,8 @@ App-owned read-only Git probes disable optional locks; mutating Git operations r
 
 ## Renderer layouts
 
+- Same-ID queue-state changes must update the rendered user-message badge.
+
 - Pi model refresh uses the existing connection refresh RPC and the connection-change event.
   The tier editor requests choices for the saved connection and keeps its current selections
   when those choices refresh. Setup without a saved connection uses the bundled provider list.
@@ -151,6 +153,8 @@ App-owned read-only Git probes disable optional locks; mutating Git operations r
   Keep workspace switching, project actions, notes, and completed team activity reachable
   from Project details, and surface work that needs attention directly above the transcript.
   The compact composer should keep attach, permission mode, and send or stop available as a draft grows.
+- The project Map follows the orchestrator through layout changes until the user navigates the
+  canvas. Fit uses the measured scrollport and can zoom below the manual minimum.
 - Opening the project Map refreshes session metadata for the project without fetching transcripts.
   Preserve live updates received while the list is in flight, and honor fresh Private redaction
   before applying the snapshot.
