@@ -344,6 +344,7 @@ export const REMOTE_ELIGIBLE_CHANNELS = new Set<string>([
   RPC_CHANNELS.codex.CANCEL_OAUTH,
   RPC_CHANNELS.codex.LOGOUT,
   RPC_CHANNELS.codex.DEVICE_CODE,
+  RPC_CHANNELS.nativeAgent.SETUP,
 
   // Claude OAuth — runs on workspace server so credentials and connection config
   // end up on the same server that will use them. Browser opening is client-side.
@@ -488,6 +489,15 @@ export const REMOTE_ELIGIBLE_CHANNELS = new Set<string>([
   RPC_CHANNELS.projects.GET_STATE,
   RPC_CHANNELS.projects.GET_LINKS,
   RPC_CHANNELS.projects.SET_LINK,
+  RPC_CHANNELS.projects.COORDINATION_GET,
+  RPC_CHANNELS.projects.COORDINATION_SETPOLICY,
+  RPC_CHANNELS.projects.COORDINATION_START,
+  RPC_CHANNELS.projects.COORDINATION_STOP,
+  RPC_CHANNELS.projects.COORDINATION_SUBMITREPLY,
+  RPC_CHANNELS.projects.COORDINATION_COMPLETE,
+  RPC_CHANNELS.projects.COORDINATION_SETTASK,
+  RPC_CHANNELS.projects.COORDINATION_DRAFTCONTRACT,
+  RPC_CHANNELS.projects.COORDINATION_APPROVECONTRACT,
   RPC_CHANNELS.projects.CHANGED,
 
   // pages — workspace pages (mini dashboards)

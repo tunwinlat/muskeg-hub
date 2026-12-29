@@ -148,6 +148,13 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Run macOS startup and Codex transport regressions
+        if: runner.os == 'macOS'
+        run: |
+          bun test apps/electron/src/main/__tests__/recovery-profile-startup.test.ts \
+            apps/electron/src/main/__tests__/shell-env-command.test.ts \
+            packages/shared/src/agent/backend/codex/app-server-client.test.ts
+
       # These tests create real links in the runner's temp directory. Setup failures fail the job.
       - name: Run verified read and route regressions
         shell: bash

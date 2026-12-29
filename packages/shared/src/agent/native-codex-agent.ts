@@ -36,7 +36,7 @@ import {
   type ToolResult as SessionToolResult,
 } from '@craft-agent/session-tools-core';
 import { createToolProgressReporter } from './tool-call-options.ts';
-import { BROWSER_UPLOAD_STAGING_DIRECTORY, CONFIG_DIR, resolveConfigDir } from '../config/paths.ts';
+import { BROWSER_UPLOAD_STAGING_DIRECTORY, CONFIG_DIR, DELEGATION_RECOVERY_DIRECTORY, resolveConfigDir } from '../config/paths.ts';
 import type { Workspace } from '../config/storage.ts';
 import { getRtkEnabled, getRtkExcludeCommands } from '../config/storage.ts';
 import { formatPreferencesForPrompt, getCoAuthorPreference } from '../config/preferences.ts';
@@ -157,9 +157,10 @@ interface ActiveTurn {
   resolve: () => void;
 }
 
-interface SteerInFlight {
-  message: string;
-  messageId?: string;
+interface SteerInFlight extends PendingSteer {
+  explicitSteer?: true;
+  /** Retained until handoff even if the stream has not consumed the event yet. */
+  outcome?: PendingSteer;
   /** Codex answered the turn/steer request. */
   answered: boolean;
   /** Reported to the session as steer_undelivered (the turn was force-ended first). */
@@ -325,11 +326,11 @@ export function codexPermissionProfiles(roots: CodexPolicyRoots): Record<string,
   const protectedPaths = roots.protectedPaths ?? [];
   const caseInsensitive = process.platform === 'darwin' || process.platform === 'win32';
   const fold = (value: string) => caseInsensitive ? value.toLowerCase() : value;
-  const stagingEntries = protectedPaths.filter(path => fold(basename(path)) === BROWSER_UPLOAD_STAGING_DIRECTORY);
+  const stagingEntries = protectedPaths.filter(path => [BROWSER_UPLOAD_STAGING_DIRECTORY, DELEGATION_RECOVERY_DIRECTORY].includes(fold(basename(path))));
   // Use the real profile parent even when staging doesn't exist. The upload writer never accepts
   // a symlink at the staging leaf. Give bubblewrap one spelling of the directory to mount.
   const staging = [...new Set(stagingEntries.map(path =>
-    join(resolveThroughExistingAncestor(dirname(path)), BROWSER_UPLOAD_STAGING_DIRECTORY)))];
+    join(resolveThroughExistingAncestor(dirname(path)), basename(path))))];
   const stagingForms = [...stagingEntries, ...staging];
   // Keep the physical directory containing every component of a profile alias. Resolving only
   // the full path loses intermediate parents when there are multiple symlink hops.
@@ -1373,7 +1374,13 @@ export class NativeCodexAgent extends BaseAgent {
     });
 
     try {
-      yield* active.events.drain();
+      for await (const event of active.events.drain()) {
+        yield event;
+        if (event.type === 'steer_undelivered' && event.messageId) {
+          const steer = active.steers?.find(item => item.messageId === event.messageId);
+          if (steer) steer.outcome = undefined;
+        }
+      }
     } finally {
       if (!active.settled) {
         active.stopped = true;
@@ -1761,7 +1768,7 @@ export class NativeCodexAgent extends BaseAgent {
     for (const steer of active.steers ?? []) {
       if (steer.answered || steer.reported || steer.transferred) continue;
       steer.reported = true;
-      active.events.enqueue({ type: 'steer_undelivered', message: steer.message, ...(steer.messageId && { messageId: steer.messageId }) });
+      this.publishSteerOutcome(active, steer, !!steer.explicitSteer);
     }
     const usage = active.mapper.usage;
     active.events.enqueue({ type: 'complete', ...(usage && { usage }) });
@@ -1841,19 +1848,34 @@ export class NativeCodexAgent extends BaseAgent {
   }
 
   /**
-   * Steers the session must replay: ones Codex refused after their turn ended, plus ones it has not
-   * answered yet (the session calls this synchronously when it stops, hands off, or disposes the
-   * turn). Each is handed over once; a later answer for it is ignored.
+   * Transfer steer outcomes synchronously when the session stops, hands off or
+   * disposes the turn. Explicit steers without a reply carry an uncertainty marker.
    */
   takePendingSteers(): PendingSteer[] {
     const taken = this.undeliveredSteers.splice(0);
     for (const steer of this.steerTurn?.steers ?? []) {
-      if (steer.answered || steer.transferred) continue;
+      if (steer.transferred || (steer.answered && !steer.outcome)) continue;
       steer.transferred = true;
-      taken.push({ message: steer.message, ...(steer.messageId && { messageId: steer.messageId }) });
+      taken.push(steer.outcome ?? this.pendingSteer(steer, !!steer.explicitSteer));
     }
     return taken;
   }
+
+  private pendingSteer(steer: SteerInFlight, uncertain: boolean): PendingSteer {
+    return {
+      message: steer.message,
+      ...(steer.messageId && { messageId: steer.messageId }),
+      ...(uncertain && { deliveryUncertain: true }),
+    };
+  }
+
+  private publishSteerOutcome(active: ActiveTurn, steer: SteerInFlight, uncertain: boolean): void {
+    const outcome = this.pendingSteer(steer, uncertain);
+    if (steer.explicitSteer) steer.outcome = outcome;
+    active.events.enqueue({ type: 'steer_undelivered', ...outcome });
+  }
+
+  readonly supportsExplicitSteer = true;
 
   /** A turn is running in Codex and can take more input. */
   override canSteerNow(): boolean {
@@ -1870,7 +1892,7 @@ export class NativeCodexAgent extends BaseAgent {
   override redirect(message: string, options?: RedirectMetadata): boolean {
     const active = this.active;
     if (!this.canSteerNow() || !active?.turnId) {
-      if (this.isCompactionInFlight()) return false;
+      if (options?.explicitSteer || this.isCompactionInFlight()) return false;
       // Codex ended the turn; Craft completes it once pending steers are answered. Queue instead.
       if (active && !active.settled && active.codexEnded) return false;
       this.forceAbort(AbortReason.Redirect);
@@ -1878,7 +1900,7 @@ export class NativeCodexAgent extends BaseAgent {
     }
     const client = this.client!;
     active.steersInFlight = (active.steersInFlight ?? 0) + 1;
-    const steer: SteerInFlight = { message, ...(options?.messageId && { messageId: options.messageId }), answered: false, reported: false, transferred: false };
+    const steer: SteerInFlight = { message, ...options, answered: false, reported: false, transferred: false };
     (active.steers ??= []).push(steer);
     this.steerTurn = active;
     void client.request('turn/steer', {
@@ -1891,8 +1913,19 @@ export class NativeCodexAgent extends BaseAgent {
       this.debug(`Codex steer not delivered: ${error instanceof Error ? error.message : error}`);
       if (steer.reported || steer.transferred) return;
       steer.reported = true;
-      if (!active.settled) active.events.enqueue({ type: 'steer_undelivered', message, ...(options?.messageId && { messageId: options.messageId }) });
-      else this.undeliveredSteers.push({ message, ...(options?.messageId && { messageId: options.messageId }) });
+      // A transport failure can arrive after Codex consumed the input. Only
+      // a protocol refusal with known pre-dispatch semantics is safe to replay.
+      const refusal = error instanceof CodexRpcError ? error.serverMessage : undefined;
+      // These invalid-request messages come from Codex's NotSubmitted branch.
+      const refused = error instanceof CodexRpcError && (
+        error.code === -32601 || error.code === -32602 ||
+        (error.code === -32600 && (refusal === 'no active turn to steer' ||
+          refusal === 'cannot steer a review turn' || refusal === 'cannot steer a compact turn' ||
+          /^expected active turn id `[^`]+` but found `[^`]+`$/.test(refusal ?? '')))
+      );
+      const uncertain = !!steer.explicitSteer && !refused;
+      if (!active.settled) this.publishSteerOutcome(active, steer, uncertain);
+      else this.undeliveredSteers.push(this.pendingSteer(steer, uncertain));
     }).finally(() => {
       steer.answered = true;
       active.steersInFlight = (active.steersInFlight ?? 1) - 1;

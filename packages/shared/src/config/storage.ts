@@ -67,6 +67,8 @@ export interface StoredConfig {
   defaultThinkingLevel?: ThinkingLevel;  // App-level default thinking level for new sessions
 
   workspaces: Workspace[];
+  /** Server-owned registration lifetimes. Kept out of the Workspace DTO. */
+  workspaceRegistrationEpochs?: Record<string, string>;
   activeWorkspaceId: string | null;
   activeSessionId: string | null;  // Currently active session (primary scope)
   // Notifications
@@ -329,6 +331,12 @@ export function loadStoredConfig(): StoredConfig | null {
 
 export function saveConfig(config: StoredConfig): void {
   ensureConfigDir();
+  let previous: StoredConfig | undefined;
+  try {
+    if (existsSync(CONFIG_FILE)) previous = readJsonFileSync<StoredConfig>(CONFIG_FILE);
+  } catch {
+    // A repaired config must get new registration lifetimes.
+  }
 
   // Convert paths to portable form (~ prefix) for cross-machine compatibility
   const storageConfig: StoredConfig = {
@@ -338,8 +346,43 @@ export function saveConfig(config: StoredConfig): void {
       rootPath: toPortablePath(ws.rootPath),
     })),
   };
+  const previousRoots = uniqueWorkspaceRoots(previous?.workspaces);
+  const nextRoots = uniqueWorkspaceRoots(storageConfig.workspaces);
+  storageConfig.workspaceRegistrationEpochs = Object.fromEntries([...nextRoots].map(([id, root]) => {
+    const epoch = Object.hasOwn(previous?.workspaceRegistrationEpochs ?? {}, id)
+      ? previous?.workspaceRegistrationEpochs?.[id] : undefined;
+    return [id, previousRoots.get(id) === root && isWorkspaceRegistrationEpoch(epoch) ? epoch : randomUUID()];
+  }));
 
   atomicWriteFileSync(CONFIG_FILE, JSON.stringify(storageConfig, null, 2), { mode: 0o600 });
+}
+
+function isWorkspaceRegistrationEpoch(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(value);
+}
+
+function uniqueWorkspaceRoots(workspaces: Workspace[] | undefined): Map<string, string> {
+  const roots = new Map<string, string>();
+  const seen = new Set<string>();
+  for (const workspace of Array.isArray(workspaces) ? workspaces : []) {
+    if (!workspace || typeof workspace.id !== 'string' || typeof workspace.rootPath !== 'string') continue;
+    if (seen.has(workspace.id)) roots.delete(workspace.id);
+    else if (!workspace.remoteServer) roots.set(workspace.id, toPortablePath(expandPath(workspace.rootPath)));
+    seen.add(workspace.id);
+  }
+  return roots;
+}
+
+/** Read registration authority without creating workspace directories or repairing config. */
+export function readWorkspaceRecoveryRegistrations(): Array<{ id: string; rootPath: string; epoch?: string }> {
+  const config = readJsonFileSync<StoredConfig>(CONFIG_FILE);
+  const epochs = config.workspaceRegistrationEpochs;
+  if (!Array.isArray(config.workspaces)) throw new Error('Workspace registration unavailable');
+  const roots = uniqueWorkspaceRoots(config.workspaces);
+  return config.workspaces.map(({ id, rootPath }) => {
+    const epoch = Object.hasOwn(epochs ?? {}, id) ? epochs?.[id] : undefined;
+    return { id, rootPath: expandPath(rootPath), epoch: roots.has(id) && isWorkspaceRegistrationEpoch(epoch) ? epoch : undefined };
+  });
 }
 
 // Legacy updateApiKey() removed - use setupLlmConnection IPC handler instead.
@@ -1876,6 +1919,7 @@ function backfillAllConnectionModels(config: StoredConfig): boolean {
   if (!config.llmConnections) return false;
   let changed = false;
   for (const connection of config.llmConnections) {
+    if (connection.providerType === 'antigravity' || connection.providerType === 'muse') continue;
     if (connection.providerType === 'codex') {
       if (normalizeNativeCodexModels(connection)) changed = true;
       continue;
@@ -2926,6 +2970,8 @@ export function addLlmConnection(connection: LlmConnection): boolean {
 
   // Add connection with timestamp
   const next = { ...connection, createdAt: connection.createdAt || Date.now() };
+  if ((next.providerType === 'antigravity' || next.providerType === 'muse') &&
+    (next.authType !== 'none' || next.baseUrl !== undefined || next.customEndpoint !== undefined || next.piAuthProvider !== undefined)) return false;
   if (next.providerType === 'codex') {
     if (getNativeCodexConnectionError(next)) return false;
     normalizeNativeCodexModels(next);
@@ -2961,7 +3007,7 @@ export function updateLlmConnection(slug: string, updates: Partial<Omit<LlmConne
   const existing = connections[index]!;
   // A native connection is always a new slug, never a conversion of a Pi/Claude connection.
   if (updates.providerType !== undefined && updates.providerType !== existing.providerType
-    && (updates.providerType === 'codex' || existing.providerType === 'codex')) return false;
+    && (['codex', 'antigravity', 'muse'].includes(updates.providerType) || ['codex', 'antigravity', 'muse'].includes(existing.providerType))) return false;
   const toModelIds = (models?: Array<{ id: string } | string>): string[] =>
     (models ?? []).map(m => typeof m === 'string' ? m : m.id);
 
@@ -3004,6 +3050,8 @@ export function updateLlmConnection(slug: string, updates: Partial<Omit<LlmConne
   };
 
   const updated = connections[index]!;
+  if ((updated.providerType === 'antigravity' || updated.providerType === 'muse') &&
+    (updated.authType !== 'none' || updated.baseUrl !== undefined || updated.customEndpoint !== undefined || updated.piAuthProvider !== undefined)) return false;
   if (updated.providerType === 'codex') {
     if (getNativeCodexConnectionError(updated)) return false;
     normalizeNativeCodexModels(updated);

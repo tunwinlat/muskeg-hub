@@ -45,6 +45,9 @@ export interface AdmittedMessage {
 }
 
 export interface ISessionManager {
+  /** Trusted runtime enforces endpoint identity, policies and live authorization on every operation. */
+  coordinationApi?: import('@craft-agent/shared/projects').CoordinationApi
+
   // ---------------------------------------------------------------------------
   // Lifecycle
   // ---------------------------------------------------------------------------
@@ -191,7 +194,7 @@ export interface ISessionManager {
     existingMessageId?: string,
     _isAuthRetry?: boolean,
     onAck?: (messageId: string, outcome: MessageAdmission) => void,
-    rpcContext?: { callerClientId?: string; authorizeAdmission?: () => void },
+    rpcContext?: { callerClientId?: string; authorizeAdmission?: () => void; authorizeProtectedContext?: () => void },
   ): Promise<void>
   /**
    * Hand a message to a session without waiting for its turn. Resolves once the message is on

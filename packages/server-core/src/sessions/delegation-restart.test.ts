@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setPermissionMode } from '@craft-agent/shared/agent'
@@ -29,9 +29,28 @@ const TEAMS: AgentTeam[] = [
 
 type Managed = ReturnType<typeof createManagedSession>
 
-// Session writes fsync their file before the rename (#185), which takes tens of milliseconds on a
-// real disk, so a report that waits for its write needs more than a bare tick
-const settle = () => new Promise(resolve => setTimeout(resolve, 400))
+// Report delivery and session persistence both outlive the synchronous turn-ending callback.
+// Drain their actual work instead of guessing how long fsync and admission will take.
+const tracked: SessionManager[] = []
+const settle = async () => {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const drain = async () => {
+    for (;;) {
+      const chains = tracked.flatMap(sm => [...(sm as any).reportChains.values()] as Promise<void>[])
+      await Promise.all(chains)
+      for (const sm of tracked) for (const id of (sm as any).sessions.keys()) await (sm as any).flushSession(id)
+      if (tracked.every(sm => (sm as any).reportChains.size === 0)) return
+    }
+  }
+  try {
+    await Promise.race([drain(), new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('Timed out draining report delivery and persistence')), 10_000)
+    })])
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
 
 describe('delegation state across a restart (#23)', () => {
   let tmpRoot: string
@@ -43,13 +62,21 @@ describe('delegation state across a restart (#23)', () => {
     admitted = []
   })
 
-  afterEach(() => rmSync(tmpRoot, { recursive: true, force: true }))
+  afterEach(async () => {
+    try {
+      await settle()
+      rmSync(tmpRoot, { recursive: true, force: true })
+    } finally {
+      tracked.length = 0
+    }
+  })
 
   const workspace = () => ({ id: 'ws-test', name: 'Test Workspace', rootPath: tmpRoot, createdAt: 1 })
 
   /** A SessionManager that persists for real; reports are captured instead of started. */
   function manager(): SessionManager {
     const sm = new SessionManager()
+    tracked.push(sm)
     const s = sm as any
     s.loadTeamsSafe = () => TEAMS
     s.existingSourceSlugs = () => []
@@ -105,6 +132,153 @@ describe('delegation state across a restart (#23)', () => {
   const reportsTo = (id: string) => admitted.filter(a => a.sessionId === id)
   const turnEnded = (sm: SessionManager, sessionId: string, finalText: string) =>
     (sm as any).onDelegatedTurnEnded({ sessionId, workspaceId: 'ws-test', reason: 'complete', finalText, fromUser: true })
+
+  it('keeps a capped member report and manual wait across restart', async () => {
+    const before = manager()
+    const chief = session(before, 'chief')
+    const lead = session(before, 'lead', { parent: chief, team: ['field-research', 'pi'], delegation: { kind: 'team' } })
+    const member = session(before, 'member', { parent: lead, team: ['field-research', 'ecologist'], delegation: { rounds: 5 } })
+    turnEnded(before, lead.id, 'INTERIM')
+    turnEnded(before, member.id, 'done')
+    await settle()
+    await flushAll(before)
+    const after = await restart()
+    expect(get(after, 'lead').delegation?.childReportWait).toBe('manual')
+    expect((after as any).readDeferredTeamReports(get(after, 'lead'))).toHaveLength(1)
+    get(after, 'lead').delegation = { ...get(after, 'lead').delegation!, updatedAt: 1 }
+    ;(after as any).checkStalledDelegations()
+    expect(get(after, 'lead').delegation?.status).toBe('running')
+    expect(reportsTo('chief')).toHaveLength(0)
+  })
+
+  it('recovers a cap held during completion cleanup without replay or a false failure', async () => {
+    const before = manager()
+    const chief = session(before, 'chief')
+    const lead = session(before, 'lead', { parent: chief, delegation: { kind: 'team' }, processing: true })
+    const member = session(before, 'member', { parent: lead, delegation: { rounds: 5 } })
+    lead.messages.push({ id: 'final', role: 'assistant', content: 'INTERIM', timestamp: 1 } as never)
+    let release!: () => void
+    let entered = false
+    ;(before as any).getBrowserPaneManagerForSession = () => ({
+      clearVisualsForSession: () => { if (entered) return Promise.resolve(); entered = true; return new Promise<void>(resolve => { release = resolve }) },
+      unbindAllForSession: () => {},
+    })
+    before.onSessionComplete(evt => (before as any).onDelegatedTurnEnded(evt))
+    const done = (before as any).onProcessingStopped(lead.id, 'complete')
+    expect(entered).toBe(true)
+    turnEnded(before, member.id, 'done')
+    await settle()
+    await flushAll(before)
+    const after = await restart()
+    expect(get(after, 'lead').delegation?.childReportWait).toBe('manual')
+    await (after as any).resendPendingReports()
+    expect((after as any).readDeferredTeamReports(get(after, 'lead'))).toHaveLength(1)
+    expect(reportsTo('chief')).toHaveLength(0)
+    release()
+    await done
+  })
+
+  it('recovers the parent-owned snapshot when the parent header has not been written', async () => {
+      const before = manager()
+      const chief = session(before, 'chief')
+      const lead = session(before, 'lead', { parent: chief, delegation: { kind: 'team' } })
+      session(before, 'member', { parent: lead, delegation: { rounds: 5 } })
+      await flushAll(before)
+      ;(before as any).persistSession = () => {}
+      ;(before as any).markWaitingForChildren(lead)
+      expect(readFileSync((before as any).childWaitPath(lead), 'utf8')).not.toContain('"member"')
+      const after = await restart()
+      turnEnded(after, 'member', 'done')
+      await settle()
+      expect(get(after, 'lead').delegation!.childReportWait).toBe('manual')
+      expect(reportsTo('chief')).toHaveLength(0)
+  })
+
+  it('does not revive a cleared wait from a stale parent header', async () => {
+    const before = manager()
+    const chief = session(before, 'chief')
+    const lead = session(before, 'lead', { parent: chief, delegation: { kind: 'team' } })
+    const member = session(before, 'member', { parent: lead, delegation: { rounds: 5 } })
+    turnEnded(before, lead.id, 'INTERIM')
+    turnEnded(before, member.id, 'done')
+    await settle()
+    await flushAll(before)
+    const wait = (before as any).readChildReportWait(lead)
+    ;(before as any).writeChildReportWait(lead, { ...wait, state: 'clear' })
+    const after = await restart()
+    expect(get(after, 'lead').delegation!.childReportWait).toBeUndefined()
+  })
+
+  it('does not trust a copied wait header without its internal snapshot', async () => {
+    const before = manager()
+    const chief = session(before, 'chief')
+    session(before, 'lead', { parent: chief, delegation: { kind: 'team', childReportWait: 'manual' } })
+    await flushAll(before)
+    const after = await restart()
+    expect(get(after, 'lead').delegation!.childReportWait).toBeUndefined()
+  })
+
+  it('waits for a gated child flush before checking the deferred handover report', async () => {
+    const sm = manager()
+    const chief = session(sm, 'chief')
+    const team = session(sm, 'team-a', { parent: chief, delegation: { kind: 'team', status: 'delivered', handedOverTo: 'Lab Analysis' } })
+    const member = session(sm, 'member', { parent: team, delegation: { updatedAt: Date.now() - 600000 } })
+    await flushAll(sm)
+    let release!: () => void
+    let entered!: () => void
+    const enteredGate = new Promise<void>(resolve => { entered = resolve })
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const original = (sm as any).flushSession.bind(sm)
+    ;(sm as any).flushSession = async (id: string) => { if (id === 'member') { entered(); await gate }; return original(id) }
+    ;(sm as any).checkStalledDelegations()
+    await enteredGate
+    const draining = settle()
+    try {
+      expect(member.delegation!.reportPending).toBe(true)
+      expect((sm as any).readDeferredTeamReports(team)).toHaveLength(0)
+      // The old 400 ms sleep could finish while the flush was still blocked.
+      const returnedEarly = await Promise.race([
+        draining.then(() => true),
+        new Promise<false>(resolve => setTimeout(() => resolve(false), 600)),
+      ])
+      expect(returnedEarly).toBe(false)
+    } finally {
+      release()
+    }
+    await draining
+    expect((sm as any).readDeferredTeamReports(team)).toHaveLength(1)
+    expect(admitted).toHaveLength(0)
+    expect(member.delegation!.reportPending).toBeUndefined()
+    await flushAll(sm)
+    const reloaded = await restart()
+    await (reloaded as any).resendPendingReports()
+    await settle()
+    expect((reloaded as any).readDeferredTeamReports(get(reloaded, 'team-a'))).toHaveLength(1)
+    expect(admitted).toHaveLength(0)
+    expect(get(reloaded, 'member').delegation!.reportPending).toBeUndefined()
+  }, 20000)
+
+  it('does not duplicate a deferred report when interrupted before clearing its pending marker', async () => {
+    const before = manager()
+    const chief = session(before, 'chief')
+    const team = session(before, 'team-a', { parent: chief, delegation: { kind: 'team', status: 'delivered', handedOverTo: 'Lab Analysis' } })
+    const member = session(before, 'member', { parent: team, delegation: { updatedAt: Date.now() - 600000 } })
+    await flushAll(before)
+    ;(before as any).clearReportPending = () => {}
+    ;(before as any).checkStalledDelegations()
+    await settle()
+    expect((before as any).readDeferredTeamReports(team)).toHaveLength(1)
+    expect(member.delegation!.reportPending).toBe(true)
+    await flushAll(before)
+    const after = await restart()
+    await (after as any).resendPendingReports()
+    await settle()
+    await (after as any).resendPendingReports()
+    await settle()
+    expect((after as any).readDeferredTeamReports(get(after, 'team-a'))).toHaveLength(1)
+    expect(get(after, 'member').delegation!.reportPending).toBeUndefined()
+    expect(admitted).toHaveLength(0)
+  }, 20000)
 
   describe('handover', () => {
     it('a member report recovered after a crash never wakes the handed-over session; the chief gets one report', async () => {

@@ -252,6 +252,9 @@ export const RPC_CHANNELS = {
     LOGOUT: 'codex:logout',
     DEVICE_CODE: 'codex:deviceCode',
   },
+  nativeAgent: {
+    SETUP: 'nativeAgent:setup',
+  },
   settings: {
     SETUP_LLM_CONNECTION: 'settings:setupLlmConnection',
     TEST_LLM_CONNECTION_SETUP: 'settings:testLlmConnectionSetup',
@@ -520,6 +523,15 @@ export const RPC_CHANNELS = {
     GET_STATE: 'projects:getState',
     GET_LINKS: 'projects:getLinks',
     SET_LINK: 'projects:setLink',
+    COORDINATION_GET: 'projects:coordination:get',
+    COORDINATION_SETPOLICY: 'projects:coordination:setPolicy',
+    COORDINATION_START: 'projects:coordination:start',
+    COORDINATION_STOP: 'projects:coordination:stop',
+    COORDINATION_SUBMITREPLY: 'projects:coordination:submitReply',
+    COORDINATION_COMPLETE: 'projects:coordination:complete',
+    COORDINATION_SETTASK: 'projects:coordination:setTask',
+    COORDINATION_DRAFTCONTRACT: 'projects:coordination:draftContract',
+    COORDINATION_APPROVECONTRACT: 'projects:coordination:approveContract',
     CHANGED: 'projects:changed',
   },
   pages: {

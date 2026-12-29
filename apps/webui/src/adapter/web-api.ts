@@ -13,6 +13,7 @@ import { toast } from 'sonner'
 import { openExternalUrl } from '@craft-agent/ui'
 import { WsRpcClient } from '../../../electron/src/transport/client'
 import { buildClientApi } from '../../../electron/src/transport/build-api'
+import { invokeAttachedNativeSetup, needsNativeSetupAttachment } from '../../../electron/src/transport/native-setup-attachment'
 import { CHANNEL_MAP } from '../../../electron/src/transport/channel-map'
 import {
   createSignInRunner,
@@ -106,7 +107,12 @@ export function createWebApi(options: WebApiOptions): {
 
   // Build the API proxy from the same channel map the Electron app uses
   const baseApi = buildClientApi(
-    client,
+    {
+      invoke: (channel, ...args) => needsNativeSetupAttachment(channel, args)
+        ? invokeAttachedNativeSetup(client, channel, args)
+        : client.invoke(channel, ...args),
+      on: client.on.bind(client),
+    },
     CHANNEL_MAP,
     (ch) => client.isChannelAvailable(ch),
   )

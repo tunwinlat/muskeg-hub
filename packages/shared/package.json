@@ -14,6 +14,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./agent": "./src/agent/index.ts",
+    "./agent/native": "./src/agent/backend/native/service.ts",
     "./agent/codex": "./src/agent/backend/codex/index.ts",
     "./agent/modes": "./src/agent/mode-types.ts",
     "./agent/mode-types": "./src/agent/mode-types.ts",
@@ -45,6 +46,7 @@
     "./sessions/strip-resized-base64": "./src/sessions/strip-resized-base64.ts",
     "./projects": "./src/projects/index.ts",
     "./projects/types": "./src/projects/types.ts",
+    "./projects/coordination-contract": "./src/projects/coordination-contract.ts",
     "./projects/visibility": "./src/projects/visibility.ts",
     "./projects/orchestration-role": "./src/projects/orchestration-role.ts",
     "./projects/orchestrator-name": "./src/projects/orchestrator-name.ts",

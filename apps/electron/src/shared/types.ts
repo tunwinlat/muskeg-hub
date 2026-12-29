@@ -181,6 +181,9 @@ export interface TransportConnectionState {
   lastClose?: TransportCloseInfo
   /** Largest message the connected server accepts (from handshake_ack); absent for older servers */
   maxMessageBytes?: number
+  /** Opaque identity of the currently connected workspace attachment for native setup. */
+  nativeSetupAttachment?: string
+  nativeSetupWorkspaceId?: string
   updatedAt: number
 }
 
@@ -533,6 +536,13 @@ export interface ElectronAPI {
   // Native Codex (ChatGPT sign-in for the bundled Codex runtime)
   startCodexOAuth(): Promise<{ success: boolean; error?: string; connectionSlug?: string }>
   cancelCodexOAuth(): Promise<{ success: boolean }>
+  setupNativeAgent(
+    provider: import('@craft-agent/shared/agent/native').NativeProvider,
+    action: import('@craft-agent/shared/agent/native').NativeAccountAction | import('@craft-agent/shared/agent/native').NativeManagementAction,
+    attachment: string,
+    loginId?: string,
+    authorizationCode?: string,
+  ): Promise<import('@craft-agent/shared/agent/native').NativeStatus>
   logoutCodex(): Promise<{ success: boolean; error?: string }>
   onCodexDeviceCode(callback: (data: { userCode: string; verificationUri: string }) => void): () => void
 
@@ -819,6 +829,7 @@ export interface ElectronAPI {
   listLlmConnectionsWithStatus(): Promise<LlmConnectionWithStatus[]>
   getLlmConnection(slug: string): Promise<LlmConnection | null>
   getLlmConnectionApiKey(slug: string): Promise<string | null>
+  saveNativeAgentConnection(connection: LlmConnection, attachment: string): Promise<{ success: boolean; error?: string }>
   saveLlmConnection(connection: LlmConnection): Promise<{ success: boolean; error?: string }>
   deleteLlmConnection(slug: string): Promise<{ success: boolean; error?: string }>
   testLlmConnection(slug: string): Promise<{ success: boolean; error?: string }>
@@ -856,6 +867,15 @@ export interface ElectronAPI {
   getProjectState(workspaceId: string, projectIdOrSlug: string): Promise<{ markdown: string | null }>
   getProjectLinks(workspaceId: string, projectId: string): Promise<import('@craft-agent/shared/projects/types').ProjectLinkState>
   setProjectLink(workspaceId: string, projectId: string, otherProjectId: string, linked: boolean): Promise<import('@craft-agent/shared/projects/types').ProjectLinkState>
+  getProjectCoordination: import('@craft-agent/shared/projects/coordination-contract').CoordinationApi['get']
+  setProjectCoordinationPolicy: import('@craft-agent/shared/projects/coordination-contract').CoordinationApi['setPolicy']
+  startProjectCoordination: import('@craft-agent/shared/projects/coordination-contract').CoordinationApi['start']
+  stopProjectCoordination: import('@craft-agent/shared/projects/coordination-contract').CoordinationApi['stop']
+  submitProjectCoordinationReply: (workspaceId: string, projectId: string, runId: string, input: { requestId: string; approval: string; text: string }) => Promise<import('@craft-agent/shared/projects/coordination-contract').CoordinationSnapshot>
+  completeProjectCoordination: (workspaceId: string, projectId: string, runId: string) => Promise<import('@craft-agent/shared/projects/coordination-contract').CoordinationSnapshot>
+  setProjectCoordinationTask: import('@craft-agent/shared/projects/coordination-contract').CoordinationApi['setTask']
+  draftProjectCoordinationContract: import('@craft-agent/shared/projects/coordination-contract').CoordinationApi['draftContract']
+  approveProjectCoordinationContract: import('@craft-agent/shared/projects/coordination-contract').CoordinationApi['approveContract']
   onProjectsChanged(callback: (workspaceId: string, projects: unknown) => void): () => void
 
   // Pages (workspace-scoped mini dashboards)

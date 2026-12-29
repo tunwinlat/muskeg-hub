@@ -65,6 +65,7 @@ interface ClientConnection {
   webContentsId: number | null
   /** Authenticated by the Web UI session cookie (a browser), not the bearer token. */
   authenticatedByCookie: boolean
+  tlsOrLoopback: boolean
   capabilities: Set<string>
   missedPongs: number
   alive: boolean
@@ -129,6 +130,8 @@ export interface WsRpcServerOptions {
   serverVersion?: string
   /** Maximum concurrent clients. 0 = unlimited. Default: 50 */
   maxClients?: number
+  /** When false, return 503 for WebSocket upgrades and configured HTTP routes. */
+  isReady?: () => boolean
   /** Called when a client completes handshake. */
   onClientConnected?: (info: { clientId: string; webContentsId: number | null; workspaceId: string | null; capabilities: string[] }) => void
   /** Called when a client disconnects (also on a transient drop it may reconnect from). */
@@ -186,6 +189,7 @@ export class WsRpcServer implements RpcServer {
   /** Largest message this server accepts, advertised in handshake_ack (Bun ignores `maxPayload`). */
   private readonly maxMessageBytes = runtimeMaxMessageBytes()
   private readonly maxClients: number
+  private readonly isReady: WsRpcServerOptions['isReady']
   private readonly onClientConnected: WsRpcServerOptions['onClientConnected']
   private readonly onClientDisconnected: WsRpcServerOptions['onClientDisconnected']
   private readonly onClientGone: WsRpcServerOptions['onClientGone']
@@ -205,12 +209,22 @@ export class WsRpcServer implements RpcServer {
     this.serverVersion = opts?.serverVersion ?? ''
     this.tlsOptions = opts?.tls ?? null
     this.maxClients = opts?.maxClients ?? 50
+    this.isReady = opts?.isReady
     this.onClientConnected = opts?.onClientConnected
     this.onClientDisconnected = opts?.onClientDisconnected
     this.onClientGone = opts?.onClientGone
     this.pushFilter = opts?.pushFilter ?? null
     this.reconnectWindowMs = opts?.reconnectWindowMs ?? DISCONNECTED_CLIENT_TTL_MS
-    this.httpHandler = opts?.httpHandler
+    const httpHandler = opts?.httpHandler
+    if (httpHandler) {
+      this.httpHandler = (req, res) => {
+        if (this.isReady?.() === false) {
+          res.writeHead(503).end()
+          return
+        }
+        httpHandler(req, res)
+      }
+    }
   }
 
   /** The actual port the server is listening on (available after listen()). */
@@ -320,6 +334,13 @@ export class WsRpcServer implements RpcServer {
 
   async listen(): Promise<void> {
     return new Promise((resolve, reject) => {
+      const isReady = this.isReady
+      const wsOptions: import('ws').ServerOptions = {
+        maxPayload: NODE_WS_MAX_MESSAGE_BYTES,
+        verifyClient: isReady
+          ? (_info, done) => done(isReady(), 503, 'Service Unavailable')
+          : undefined,
+      }
       if (this.tlsOptions) {
         // TLS mode: create HTTPS server, attach WebSocketServer to it.
         // When httpHandler is set, regular HTTP requests are served by it
@@ -335,7 +356,7 @@ export class WsRpcServer implements RpcServer {
           this.httpHandler,
         )
 
-        this.wss = new WebSocketServer({ server: this.httpsServer, maxPayload: NODE_WS_MAX_MESSAGE_BYTES })
+        this.wss = new WebSocketServer({ ...wsOptions, server: this.httpsServer })
 
         this.httpsServer.on('error', (err) => reject(err))
 
@@ -351,7 +372,7 @@ export class WsRpcServer implements RpcServer {
         // Plain WS + HTTP handler: create an HTTP server for both.
         this._protocol = 'ws'
         this.httpServer = createHttpServer(this.httpHandler)
-        this.wss = new WebSocketServer({ server: this.httpServer, maxPayload: NODE_WS_MAX_MESSAGE_BYTES })
+        this.wss = new WebSocketServer({ ...wsOptions, server: this.httpServer })
 
         this.httpServer.on('error', (err) => reject(err))
 
@@ -367,9 +388,9 @@ export class WsRpcServer implements RpcServer {
         // Plain WS mode, no HTTP handler
         this._protocol = 'ws'
         this.wss = new WebSocketServer({
+          ...wsOptions,
           host: this.host,
           port: this.requestedPort,
-          maxPayload: NODE_WS_MAX_MESSAGE_BYTES,
         })
 
         this.wss.on('listening', () => {
@@ -546,6 +567,7 @@ export class WsRpcServer implements RpcServer {
               clearTimeout(entry.timer)
               // This connection's credentials decide, not the previous connection's
               prevClient.authenticatedByCookie = authenticatedByCookie
+              prevClient.tlsOrLoopback = upgradeRequest.encrypted || upgradeRequest.loopbackPeer === true
 
               prevClient.ws = ws
               prevClient.alive = true
@@ -645,6 +667,7 @@ export class WsRpcServer implements RpcServer {
           workspaceId: envelope.workspaceId ?? null,
           webContentsId: envelope.webContentsId ?? null,
           authenticatedByCookie,
+          tlsOrLoopback: upgradeRequest.encrypted || upgradeRequest.loopbackPeer === true,
           capabilities: new Set(envelope.clientCapabilities ?? []),
           missedPongs: 0,
           alive: true,
@@ -743,6 +766,7 @@ export class WsRpcServer implements RpcServer {
       workspaceId: client.workspaceId,
       webContentsId: client.webContentsId,
       authenticatedByCookie: client.authenticatedByCookie,
+      tlsOrLoopback: client.tlsOrLoopback,
     }
 
     try {

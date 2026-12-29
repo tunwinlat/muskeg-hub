@@ -255,6 +255,8 @@ export interface StoredAttachment {
 export interface TeamReportMeta {
   /** The delegated session that produced the report. */
   fromSessionId: string;
+  /** Server-generated completion identity; absent on legacy reports. */
+  reportId?: string;
   profileName: string;
   role: string;
   teamName: string;
@@ -644,7 +646,7 @@ export type AgentEvent =
   | { type: 'usage_update'; usage: Pick<AgentEventUsage, 'inputTokens' | 'contextWindow'> }
   | { type: 'context_usage'; contextUsage: ContextUsageSnapshot }
   | { type: 'compaction_failed' }
-  | { type: 'steer_undelivered'; message: string; messageId?: string };
+  | { type: 'steer_undelivered'; message: string; messageId?: string; deliveryUncertain?: true };
 
 /**
  * Generate a unique message ID

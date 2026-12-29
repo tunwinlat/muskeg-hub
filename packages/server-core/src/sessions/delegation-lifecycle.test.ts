@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setPermissionMode } from '@craft-agent/shared/agent'
 import { getSessionPath as getSessionStoragePath, pickSessionFields } from '@craft-agent/shared/sessions'
 import type { AgentTeam, SessionDelegation } from '@craft-agent/shared/teams/types'
 import { SessionManager, createManagedSession, type SessionCompletionEvent } from './SessionManager.ts'
+import { DelegationRecoveryStore } from './delegation-recovery-store.bun.ts'
+import { DelegationRecoveryCoordinator, emptyCompositeRecoveryState, parseCompositeRecoveryState } from './delegation-recovery-coordinator.ts'
 
 /**
  * #23: the delegation lifecycle stays consistent with what actually runs. The watchdog leaves work
@@ -113,7 +115,83 @@ describe('delegation lifecycle (#23)', () => {
   const reportsTo = (id: string) => admitted.filter(a => a.sessionId === id)
   const deferredFile = (m: Managed) => join(getSessionStoragePath(tmpRoot, m.id), 'deferred-team-reports.json')
 
+  it.skipIf(process.platform !== 'linux')('holds successive protected runs in order without waking the parent', async () => {
+    const parent = session('parent')
+    const child = session('child', { parent, delegation: { kind: 'member' } })
+    mkdirSync(getSessionStoragePath(tmpRoot, parent.id), { recursive: true })
+    mkdirSync(getSessionStoragePath(tmpRoot, child.id), { recursive: true })
+    mkdirSync(join(tmpRoot, 'profile'), { mode: 0o700 })
+    const open = () => new DelegationRecoveryStore(join(tmpRoot, 'profile'), emptyCompositeRecoveryState(), parseCompositeRecoveryState)
+    const store = open()
+    const coordinator = new DelegationRecoveryCoordinator(store)
+    const scope = { workspace: tmpRoot, parent: parent.id, child: child.id, lifetime: 'lifetime' }
+    const registrations = new Map([[tmpRoot, { id: workspace().id, epoch: 'test-registration' }]])
+    ;(sm as any).readProtectedRegistrations = () => registrations
+    ;(sm as any).protectedBootRegistrations = registrations
+    coordinator.register(scope, 'member', 'test-registration')
+    coordinator.beginRun(scope, 0, 'reserved-run')
+    ;(sm as any).protectedDelegationRecovery = coordinator
+    expect((sm as any).finishDelegation(child, 'delivered', 'result')).toBe(true)
+    const reopened = open()
+    expect(new DelegationRecoveryCoordinator(reopened).get(scope).outcomes[0]?.body).toContain('result')
+    expect(child.delegation?.reportPending).toBe(true)
+    child.delegation!.status = 'running'
+    expect(() => (sm as any).finishDelegation(child, 'delivered', 'different result')).toThrow('Completion mismatch')
+    expect(new DelegationRecoveryCoordinator(reopened).get(scope).outcomes).toHaveLength(1)
+    ;(sm as any).markDelegationTurnStarted(child)
+    const completion = { sessionId: child.id, workspaceId: child.workspace.id, reason: 'complete', finalText: 'second result' }
+    ;(sm as any).protectedCompletionRuns.set(completion, 'reserved-run')
+    ;(sm as any).onDelegatedTurnEnded(completion)
+    expect(coordinator.get(scope).outcomes).toHaveLength(1)
+    const boundCompletion = { ...completion }
+    ;(sm as any).protectedCompletionRuns.set(boundCompletion, (sm as any).protectedTurnRuns.get(child))
+    ;(sm as any).onDelegatedTurnEnded(boundCompletion)
+    expect(coordinator.get(scope).outcomes).toHaveLength(2)
+    const acknowledge = coordinator.acknowledgeHeld.bind(coordinator)
+    let newerWasPending = false
+    coordinator.acknowledgeHeld = (scope, id, sequence, generation) => {
+      if (sequence === 2) newerWasPending = child.delegation?.reportPending === true
+      acknowledge(scope, id, sequence, generation)
+    }
+    await (sm as any).resendPendingReports()
+    await (sm as any).resendPendingReports()
+    expect(newerWasPending).toBe(true)
+    expect(child.delegation?.reportPending).toBeUndefined()
+    expect(new DelegationRecoveryCoordinator(reopened).get(scope).outcomes.map(outcome => [outcome.sequence, outcome.decision, outcome.acknowledged]))
+      .toEqual([[1, 'held', true], [2, 'held', true]])
+    // A reloaded projection can lag the protected ACK when persistence failed.
+    child.delegation!.status = 'running'
+    await (sm as any).resendPendingReports()
+    expect(String(child.delegation?.status)).toBe('delivered')
+    const reports: string[] = (sm as any).protectedHeldReports(parent)
+    expect(reports).toHaveLength(2)
+    expect(reports[0]).toContain('result')
+    expect(reports[0]).not.toContain('second result')
+    expect(reports[1]).toContain('second result')
+    child.isPrivate = true
+    expect((sm as any).protectedHeldReports(parent).join('\n')).not.toContain('result')
+    expect(existsSync(deferredFile(parent))).toBe(false)
+    reopened.close()
+    store.close()
+    expect(child.delegation?.reportId).toBeUndefined()
+    expect(admitted).toHaveLength(0)
+  })
+
   describe('watchdog and background work', () => {
+    it('ends the turn as a failure if the wait snapshot cannot be written', async () => {
+      const { chief, lead } = tree()
+      lead.isProcessing = true
+      lead.messages.push({ id: 'final', role: 'assistant', content: 'INTERIM', timestamp: 1 } as never)
+      ;(sm as any).writeChildReportWait = () => { throw new Error('synthetic disk failure') }
+      sm.onSessionComplete(evt => (sm as any).onDelegatedTurnEnded(evt))
+      await (sm as any).onProcessingStopped(lead.id, 'complete')
+      await settle()
+      expect(lead.isProcessing).toBe(false)
+      expect(lead.delegation!.status).toBe('failed')
+      expect(reportsTo(chief.id)).toHaveLength(1)
+      expect(reportsTo(chief.id)[0]!.message).toContain('[Team update — FAILED]')
+    })
+
     it('a turn that ends with background work running stays running and is marked as waiting', async () => {
       const chief = session('chief')
       const member = session('member', { parent: chief, team: ['field-research', 'ecologist'], delegation: { updatedAt: 1 } })
@@ -545,7 +623,7 @@ describe('delegation lifecycle (#23)', () => {
       ;(sm as any).finishDelegation(member, 'delivered', 'the full survey')
       await settle()
 
-      expect(JSON.parse(readFileSync(deferredFile(chief), 'utf-8'))).toHaveLength(1)
+      expect(JSON.parse(readFileSync(deferredFile(chief), 'utf-8')).filter((entry: unknown) => typeof entry === 'string')).toHaveLength(1)
       expect('deferredTeamReports' in pickSessionFields(chief)).toBe(false)
       const listed = sm.getSessions().find(x => x.id === chief.id)!
       expect('deferredTeamReports' in listed).toBe(false)
@@ -561,6 +639,207 @@ describe('delegation lifecycle (#23)', () => {
   })
 
   describe('reportPending', () => {
+    it('gives an idle lead time to receive its last child report', async () => {
+      const { lead, m1, m2 } = tree()
+      m2.delegation = { ...m2.delegation!, status: 'delivered' }
+      lead.delegation = { ...lead.delegation!, updatedAt: Date.now() - 600_000 }
+      turnEnded({ sessionId: m1.id, finalText: 'done' })
+      ;(sm as any).checkStalledDelegations()
+      expect(lead.delegation!.status).toBe('running')
+      await settle()
+      expect(reportsTo(lead.id)).toHaveLength(1)
+    })
+
+    it('gives recovered pending reports a bounded grace period', async () => {
+      const { lead, m1, m2 } = tree()
+      m2.delegation = { ...m2.delegation!, status: 'delivered' }
+      lead.delegation = { ...lead.delegation!, updatedAt: 1 }
+      m1.delegation = { ...m1.delegation!, status: 'delivered', reportPending: true, updatedAt: 1 }
+      let release!: () => void
+      let blocked = false
+      ;(sm as any).flushSession = () => {
+        if (blocked) return Promise.resolve()
+        blocked = true
+        return new Promise<void>(resolve => { release = resolve })
+      }
+      const recovery = (sm as any).resendPendingReports()
+      ;(sm as any).checkStalledDelegations()
+      expect(lead.delegation!.status).toBe('running')
+      lead.delegation = { ...lead.delegation!, updatedAt: Date.now() - 600_000 }
+      ;(sm as any).checkStalledDelegations()
+      expect(lead.delegation!.status).toBe('failed')
+      await waitFor(() => !!release, 'recovery flush')
+      release()
+      await recovery
+    })
+
+    it('keeps a waiting lead available for manual continuation when the last report reaches its cap', async () => {
+      const { lead, m1, m2 } = tree()
+      m2.delegation = { ...m2.delegation!, status: 'delivered' }
+      m1.delegation = { ...m1.delegation!, rounds: 5 }
+      turnEnded({ sessionId: lead.id, finalText: 'INTERIM' })
+      expect(lead.delegation!.childReportWait).toBe('children')
+      turnEnded({ sessionId: m1.id, finalText: 'done' })
+      await settle()
+      expect(reportsTo(lead.id)).toHaveLength(0)
+      expect(lead.deferredTeamReports).toHaveLength(1)
+      expect(lead.delegation!.childReportWait).toBe('manual')
+      lead.delegation = { ...lead.delegation!, updatedAt: 1 }
+      ;(sm as any).checkStalledDelegations()
+      expect(lead.delegation!.status).toBe('running')
+      ;(sm as any).markDelegationTurnStarted(lead)
+      expect(lead.delegation!.childReportWait).toBeUndefined()
+    })
+
+    it('does not turn an error-only completed turn into a wait for children', async () => {
+      const { lead } = tree()
+      lead.messages.push({ id: 'failure', role: 'error', content: 'provider failed', timestamp: 1 } as never)
+      turnEnded({ sessionId: lead.id })
+      expect(lead.delegation!.status).toBe('failed')
+      await settle()
+    })
+
+    it('keeps the last capped child finishing during completion cleanup', async () => {
+      const { chief, lead, m1, m2 } = tree()
+      m2.delegation = { ...m2.delegation!, status: 'delivered' }
+      m1.delegation = { ...m1.delegation!, rounds: 5 }
+      lead.isProcessing = true
+      lead.messages.push({ id: 'final', role: 'assistant', content: 'INTERIM', timestamp: 1 } as never)
+      let release!: () => void
+      let entered = false
+      ;(sm as any).getBrowserPaneManagerForSession = () => ({
+        clearVisualsForSession: () => { if (entered) return Promise.resolve(); entered = true; return new Promise<void>(resolve => { release = resolve }) },
+        unbindAllForSession: () => {},
+      })
+      sm.onSessionComplete(evt => (sm as any).onDelegatedTurnEnded(evt))
+      const done = (sm as any).onProcessingStopped(lead.id, 'complete')
+      await waitFor(() => entered, 'completion cleanup')
+      turnEnded({ sessionId: m1.id, finalText: 'done' })
+      await waitFor(() => !!lead.deferredTeamReports?.length, 'capped report')
+      release()
+      await done
+      expect(lead.delegation!.status).toBe('running')
+      expect(lead.delegation!.childReportWait).toBe('manual')
+      expect(reportsTo(chief.id)).toHaveLength(0)
+    })
+
+    it('does not suppress a final when an unrelated capped child appears after the stop boundary', async () => {
+      const { chief, lead, m1, m2 } = tree()
+      m1.delegation = { ...m1.delegation!, status: 'delivered' }
+      m2.delegation = { ...m2.delegation!, status: 'delivered' }
+      lead.isProcessing = true
+      lead.messages.push({ id: 'final', role: 'assistant', content: 'Final result', timestamp: 1 } as never)
+      let release!: () => void
+      let entered = false
+      ;(sm as any).getBrowserPaneManagerForSession = () => ({
+        clearVisualsForSession: () => { if (entered) return Promise.resolve(); entered = true; return new Promise<void>(resolve => { release = resolve }) },
+        unbindAllForSession: () => {},
+      })
+      sm.onSessionComplete(evt => (sm as any).onDelegatedTurnEnded(evt))
+      const done = (sm as any).onProcessingStopped(lead.id, 'complete')
+      await waitFor(() => entered, 'completion cleanup')
+      const late = session('late', { parent: lead, delegation: { rounds: 5 } })
+      turnEnded({ sessionId: late.id, finalText: 'late report' })
+      await waitFor(() => !!lead.deferredTeamReports?.length, 'late report')
+      release()
+      await done
+      await settle()
+      expect(lead.delegation!.status).toBe('delivered')
+      expect(reportsTo(chief.id)).toHaveLength(1)
+    })
+
+    it('passes a held report to a real continuation only once and pushes manual-wait changes', async () => {
+      const { lead, m1, m2 } = tree()
+      m2.delegation = { ...m2.delegation!, status: 'delivered' }
+      m1.delegation = { ...m1.delegation!, rounds: 5 }
+      const events: any[] = []
+      sm.setEventSink((...args: any[]) => { events.push(args[2]) })
+      turnEnded({ sessionId: lead.id, finalText: 'INTERIM' })
+      turnEnded({ sessionId: m1.id, finalText: 'unique held report' })
+      await settle()
+      const contexts: string[] = []
+      ;(sm as any).getOrCreateAgent = async () => ({
+        getModel: () => 'claude-sonnet-4-6', setAllSources: () => {}, getSessionId: () => 'sdk-session', forceAbort: () => {},
+        chat: async function* (_text: string, _attachments: unknown, options: any) { contexts.push(options?.turnContext ?? ''); yield { type: 'complete' } },
+      })
+      await sm.sendMessage(lead.id, '/compact')
+      await settle()
+      expect(lead.delegation!.childReportWait).toBe('manual')
+      await sm.sendMessage(lead.id, 'continue')
+      await settle()
+      await sm.sendMessage(lead.id, 'continue again')
+      await settle()
+      expect(contexts).toHaveLength(3)
+      expect(contexts[0]).not.toContain('unique held report')
+      expect(contexts[1]).toContain('unique held report')
+      expect(contexts[2]).not.toContain('unique held report')
+      expect(lead.delegation!.childReportWait).toBeUndefined()
+      expect(events.some(e => e?.type === 'session_metadata_changed' && e.changes?.delegation?.childReportWait === 'manual')).toBe(true)
+      expect(events.some(e => e?.type === 'session_metadata_changed' && !e.changes?.delegation?.childReportWait)).toBe(true)
+    })
+
+    it('does not include a private child identity or text in the manual-wait metadata event', async () => {
+      const chief = session('chief')
+      const lead = session('lead', { parent: chief, delegation: { kind: 'team' } })
+      const member = session('private-member-secret-id', { parent: lead, delegation: { rounds: 5 } })
+      member.isPrivate = true
+      const events: any[] = []
+      sm.setEventSink((...args: any[]) => { events.push(args[2]) })
+      turnEnded({ sessionId: lead.id, finalText: 'INTERIM' })
+      turnEnded({ sessionId: member.id, finalText: 'private survey secret' })
+      await settle()
+      const event = events.find(e => e?.type === 'session_metadata_changed' && e.sessionId === lead.id && e.changes?.delegation?.childReportWait === 'manual')
+      expect(event).toBeDefined()
+      expect(JSON.stringify(event)).not.toContain(member.id)
+      expect(JSON.stringify(event)).not.toContain('private survey secret')
+      expect(lead.deferredTeamReports![0]).not.toContain('private survey secret')
+    })
+
+    it('does not retain an old parent wait marker on a repeated child turn', async () => {
+      const { lead, m1, m2 } = tree()
+      m2.delegation = { ...m2.delegation!, status: 'delivered' }
+      turnEnded({ sessionId: lead.id, finalText: 'INTERIM' })
+      const wait = (sm as any).readChildReportWait(lead)
+      const digest = (sm as any).childWaitDigest(wait.token, m1.id)
+      expect(wait.members).toContain(digest)
+      turnEnded({ sessionId: m1.id, finalText: 'done' })
+      await settle()
+      ;(sm as any).markDelegationTurnStarted(m1)
+      expect((sm as any).readChildReportWait(lead).members).not.toContain(digest)
+    })
+
+    it('allows an idle manually waiting lead to be stopped', async () => {
+      const { chief, lead, m1, m2 } = tree()
+      m2.delegation = { ...m2.delegation!, status: 'delivered' }
+      m1.delegation = { ...m1.delegation!, rounds: 5 }
+      turnEnded({ sessionId: lead.id, finalText: 'INTERIM' })
+      turnEnded({ sessionId: m1.id, finalText: 'done' })
+      await settle()
+      expect(lead.delegation!.childReportWait).toBe('manual')
+      await sm.cancelProcessing(lead.id)
+      expect(lead.delegation!.status).toBe('stopped')
+      await settle()
+      expect(reportsTo(chief.id)).toHaveLength(1)
+    })
+
+    it('recovers the capped wait after the report was stored but its pending flag survived', async () => {
+      const { lead, m1, m2 } = tree()
+      m2.delegation = { ...m2.delegation!, status: 'delivered' }
+      m1.delegation = { ...m1.delegation!, rounds: 5 }
+      turnEnded({ sessionId: lead.id, finalText: 'INTERIM' })
+      turnEnded({ sessionId: m1.id, finalText: 'done' })
+      await settle()
+      lead.delegation = { ...lead.delegation!, childReportWait: 'children', updatedAt: 1 }
+      const wait = (sm as any).readChildReportWait(lead)
+      ;(sm as any).writeChildReportWait(lead, { ...wait, state: 'children' })
+      m1.delegation = { ...m1.delegation!, reportPending: true }
+      await (sm as any).resendPendingReports()
+      expect(lead.delegation!.childReportWait).toBe('manual')
+      expect(lead.deferredTeamReports).toHaveLength(1)
+      expect(reportsTo(lead.id)).toHaveLength(0)
+      expect(m1.delegation!.reportPending).toBeUndefined()
+    })
+
     it('is on the delegation before the report is admitted, and cleared after', async () => {
       const chief = session('chief')
       const member = session('member', { parent: chief, team: ['field-research', 'ecologist'] })

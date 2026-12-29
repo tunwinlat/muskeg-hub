@@ -15,8 +15,17 @@ mock.module('pdfjs-dist', () => ({ GlobalWorkerOptions: { workerSrc: '' }, getDo
 mock.module('@/context/ThemeContext', () => ({ useTheme: () => ({ isDark: false }) }))
 
 let MappedTreeView: typeof import('../MappedView').MappedTreeView
+let fitMapScale: typeof import('../MappedView').fitMapScale
 beforeAll(async () => {
-  MappedTreeView = (await import('../MappedView')).MappedTreeView
+  ;({ MappedTreeView, fitMapScale } = await import('../MappedView'))
+})
+
+it('fits positive panes without a singular transform, including below manual zoom minimum', () => {
+  const layout = { width: 1000, height: 500 }
+  expect(fitMapScale({ width: 0, height: 0 }, layout)).toBe(1)
+  expect(fitMapScale({ width: Infinity, height: Infinity }, layout)).toBe(1)
+  expect(fitMapScale({ width: 10, height: 10 }, layout)).toBe(0.01)
+  expect(fitMapScale({ width: 400, height: 100 }, layout)).toBe(0.2)
 })
 
 const H = 3_600_000
