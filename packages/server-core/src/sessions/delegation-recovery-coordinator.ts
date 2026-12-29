@@ -92,6 +92,36 @@ export class DelegationRecoveryCoordinator {
     // identity with get() before reading bodies or reconciling a record.
     return outcomes.sort((a, b) => a.outcome.captureOrder - b.outcome.captureOrder)
   }
+  /** Compact acknowledged held bodies outside the newest visible window atomically. */
+  trimHeldBodies(workspace: string, parent: string, limit: number, summarizeBody: (body: string) => string): number {
+    if (!Number.isSafeInteger(limit) || limit < 0 || typeof summarizeBody !== 'function') throw new Error('Invalid retention limit')
+    return this.transact((bindings, _authority, state) => {
+      const lifetimes = state.authority.lifetimes.filter(l => l.scope.workspace === workspace && l.scope.parent === parent)
+      if (!lifetimes.length) throw new Error('Unknown recovery parent')
+      const visible: Outcome[] = []
+      for (const lifetime of lifetimes) {
+        const scope = lifetime.scope
+        const checked = bindings.lookup(scope.workspace, scope.parent, scope.child)
+        if (checked.lifetime !== scope.lifetime) throw new Error('Binding lifetime mismatch')
+        for (const outcome of lifetime.outcomes) {
+          if (outcome.decision !== 'held' || outcome.bodyRetired) continue
+          if (outcome.captureOrder === undefined) throw new Error('Unordered recovery data requires offline migration')
+          visible.push(outcome)
+        }
+      }
+      visible.sort ( (a, b) => a.captureOrder! - b.captureOrder! )
+      let retired = 0
+      for (const outcome of visible.slice(0, Math.max(0, visible.length - limit))) {
+        if (!outcome.acknowledged || outcome.manualRecovery) continue
+        const summary = summarizeBody(outcome.body)
+        if (typeof summary !== 'string' || Buffer.byteLength(summary) > Buffer.byteLength(outcome.body)) throw new Error('Invalid compact recovery body')
+        outcome.body = summary
+        outcome.bodyRetired = true
+        retired++
+      }
+      return retired
+    })
+  }
   hold(scope: Scope, id: string, sequence: number, generation: number): void {
     this.withScope(scope, (authority, checked) => {
       const outcome = this.exactOutcome(authority, checked, id, sequence, generation)

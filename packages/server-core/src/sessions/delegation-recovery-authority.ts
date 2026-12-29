@@ -1,6 +1,6 @@
 // Isolated prototype: bindings and identities must be supplied by server lifecycle code.
 export type Scope = { workspace: string; parent: string; child: string; lifetime: string }
-export type Outcome = { id: string; sequence: number; body: string; generation: number; decision: 'pending' | 'held' | 'admitted'; cardId?: string; charged: boolean; acknowledged: boolean; waitReason?: 'cap' | 'generation' | 'queue'; dispatchBatch?: string; captureOrder?: number; manualRecovery?: true; parentWaitToken?: string }
+export type Outcome = { id: string; sequence: number; body: string; generation: number; decision: 'pending' | 'held' | 'admitted'; cardId?: string; charged: boolean; acknowledged: boolean; waitReason?: 'cap' | 'generation' | 'queue'; dispatchBatch?: string; captureOrder?: number; manualRecovery?: true; bodyRetired?: true; parentWaitToken?: string }
 export type Lifetime = { kind?: 'member' | 'worker'; scope: Scope; sequence: number; generation: number; charges: number; outcomes: Outcome[]; retiredThrough?: number; activeRun?: { id: string; sequence: number } }
 export type RecoveryState = { version: 1; lifetimes: Lifetime[] }
 export interface RecoveryStore { read(): RecoveryState; replace(update: (state: RecoveryState) => RecoveryState): void }

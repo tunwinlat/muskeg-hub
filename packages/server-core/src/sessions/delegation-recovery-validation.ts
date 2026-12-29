@@ -69,7 +69,7 @@ function validateLifetime(value: unknown, cardIds: Set<string>, captureOrders: S
   let firstGeneration = generation
   for (const [index, value] of outcomes.entries()) {
     const outcome = record(value, ['id', 'sequence', 'body', 'generation', 'decision', 'charged', 'acknowledged'],
-      ['cardId', 'waitReason', 'dispatchBatch', 'captureOrder', 'manualRecovery', 'parentWaitToken'])
+      ['cardId', 'waitReason', 'dispatchBatch', 'captureOrder', 'manualRecovery', 'parentWaitToken', 'bodyRetired'])
     const { id, body, decision, charged, acknowledged, cardId, waitReason, dispatchBatch } = outcome
     const capturedGeneration = outcome.generation
     requireValid(authorityId(id) && !outcomeIds.has(id) && typeof body === 'string')
@@ -102,6 +102,7 @@ function validateLifetime(value: unknown, cardIds: Set<string>, captureOrders: S
     requireValid(dispatchBatch === undefined || (decision === 'admitted' && authorityId(dispatchBatch)))
     requireValid(outcome.manualRecovery === undefined || (outcome.manualRecovery === true && acknowledged === true
       && decision === 'admitted' && authorityId(dispatchBatch)))
+    requireValid(outcome.bodyRetired === undefined || (outcome.bodyRetired === true && decision === 'held' && acknowledged === true && outcome.manualRecovery === undefined && outcome.captureOrder !== undefined))
     const needsCard = decision === 'admitted' || waitReason === 'queue'
     requireValid(charged === needsCard)
     if (needsCard) {

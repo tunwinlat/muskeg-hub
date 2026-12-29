@@ -6,6 +6,35 @@ import { DelegationRecoveryStore } from './delegation-recovery-store.bun.ts'
 import { DelegationRecoveryCoordinator, emptyCompositeRecoveryState, parseCompositeRecoveryState } from './delegation-recovery-coordinator.ts'
 
 describe.skipIf(process.platform !== 'linux')('composite recovery coordinator', () => {
+  test('retains the newest held bodies and persists compact markers atomically', () => {
+    const profile = mkdtempSync(join(realpathSync(tmpdir()), 'recovery-profile-'))
+    const workspace = mkdtempSync(join(realpathSync(tmpdir()), 'recovery-workspace-'))
+    for (const id of ['parent', 'child']) mkdirSync(join(workspace, 'sessions', id), { recursive: true })
+    const scope = { workspace, parent: 'parent', child: 'child', lifetime: 'life' }
+    const open = () => new DelegationRecoveryStore(profile, emptyCompositeRecoveryState(), parseCompositeRecoveryState)
+    let store = open()
+    let coordinator = new DelegationRecoveryCoordinator(store)
+    coordinator.register(scope)
+    for (let n = 1; n <= 22; n++) {
+      const id = 'run-' + n
+      coordinator.beginRun(scope, n - 1, id)
+      coordinator.captureRun(scope, id, 'body number ' + n)
+      coordinator.hold(scope, id, n, 0)
+      coordinator.acknowledgeHeld(scope, id, n, 0)
+    }
+    expect(() => coordinator.trimHeldBodies(workspace, 'parent', 20, () => 'x'.repeat(100))).toThrow()
+    expect(coordinator.get(scope).outcomes[0]!.bodyRetired).toBeUndefined()
+    expect(coordinator.trimHeldBodies(workspace, 'parent', 20, () => 'marker')).toBe(2)
+    store.close()
+    store = open()
+    coordinator = new DelegationRecoveryCoordinator(store)
+    const outcomes = coordinator.get(scope).outcomes
+    expect(outcomes[0]).toMatchObject({ id: 'run-1', body: 'marker', bodyRetired: true, acknowledged: true })
+    expect(outcomes[2]!.body).toBe('body number 3')
+    expect(coordinator.trimHeldBodies(workspace, 'parent', 20, () => 'marker')).toBe(0)
+    expect(() => coordinator.trimHeldBodies(workspace, 'missing', 20, () => 'marker')).toThrow()
+    store.close()
+  }, 60_000)
   test('holds only an exact pre-intent queued card and preserves its charge across reopen', () => {
     const profile = mkdtempSync(join(realpathSync(tmpdir()), 'recovery-profile-'))
     const workspace = mkdtempSync(join(realpathSync(tmpdir()), 'recovery-workspace-'))
