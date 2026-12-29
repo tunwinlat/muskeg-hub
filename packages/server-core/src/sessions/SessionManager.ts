@@ -1,5 +1,5 @@
 import { bindRecoveryCandidate } from './sdk-recovery-binding'
-import type { DelegationRecoveryCoordinator } from './delegation-recovery-coordinator'
+import type { DelegationRecoveryCoordinator, OrderedOutcome } from './delegation-recovery-coordinator'
 import type { EventSink, RpcServer } from '@craft-agent/server-core/transport'
 import type { PrivateSessionRef } from './private-access'
 import { isPrivateSession, CodedError } from '@craft-agent/shared/protocol'
@@ -1518,6 +1518,7 @@ export function canSteerTextPayload(
 export class SessionManager implements ISessionManager {
   // Test-only injection: no production bootstrap installs this coordinator yet.
   private protectedDelegationRecovery?: DelegationRecoveryCoordinator
+  private protectedReportReplay = Promise.resolve()
   // Retain settled failures as well as pending writes for privacy transitions.
   private recoveryOwnershipWrites = new Map<string, Promise<void>>()
 
@@ -3917,6 +3918,7 @@ export class SessionManager implements ISessionManager {
    * for the refusals. The caller broadcasts `projects:changed`.
    */
   async replaceProjectOrchestrator(workspaceId: string, projectSlug: string, opts?: import('@craft-agent/shared/projects').ReplaceOrchestratorOptions): Promise<import('@craft-agent/shared/projects').ReplaceOrchestratorResult> {
+    if (this.protectedDelegationRecovery) throw new OrchestrationError('Orchestrator replacement is unavailable in protected recovery.')
     const workspace = getWorkspaceByNameOrId(workspaceId)
     if (!workspace) throw new Error(`Workspace not found: ${workspaceId}`)
     const release = this.beginProjectLinkLifecycle(workspace.id)
@@ -3924,6 +3926,7 @@ export class SessionManager implements ISessionManager {
   }
 
   async adoptRecoveredProjectOrchestrator(workspaceId: string, projectSlug: string, expectedOriginalId: string, targetId: string): Promise<import('@craft-agent/shared/projects').ProjectConfig> {
+    if (this.protectedDelegationRecovery) throw new OrchestrationError('Orchestrator adoption is unavailable in protected recovery.')
     const workspace = getWorkspaceByNameOrId(workspaceId)
     if (!workspace) throw new Error(`Workspace not found: ${workspaceId}`)
     const release = this.beginProjectLinkLifecycle(workspace.id)
@@ -8437,6 +8440,7 @@ export class SessionManager implements ISessionManager {
     // The server's own retry may carry steered corrections, so a legacy renderer's plain copy no
     // longer equals it: it claims the slot directly (that copy is then dropped as a duplicate).
     const teamReport = !!(options?.teamReport || reportMessageIds)
+    if (this.protectedDelegationRecovery && teamReport) throw new Error('Automatic team reports are unavailable in protected recovery')
     const activationResend = ((!teamReport && !existingMessageId) || !!reportMessageIds)
       && managed.pendingActivationResend !== undefined && managed.pendingActivationResend === message
     if (activationResend) {
@@ -8879,7 +8883,8 @@ export class SessionManager implements ISessionManager {
         this.takeProjectStateContext(managed, _isAuthRetry),
       ].filter(Boolean).join('\n\n') || null
       // Team reports recorded while this session wasn't woken by them go with this turn
-      const deferredReports = isCompactCommand ? null : this.takeDeferredTeamReports(managed, _isAuthRetry)
+      const deferredReports = isCompactCommand ? null : this.takeDeferredTeamReports(managed, _isAuthRetry,
+        rpcContext?.callerClientId !== undefined && !teamReport && !options?.hidden && !activationResend)
       if (deferredReports) turnContext.push(deferredReports)
       if (!isCompactCommand && !_isAuthRetry && this.projectWakeBudget.get(sessionId) === managed.processingGeneration) {
         try {
@@ -11418,7 +11423,9 @@ export class SessionManager implements ISessionManager {
       const scope = this.protectedDelegationRecovery.lookup(realpathSync(child.workspace.rootPath), child.parentSessionId, child.id)
       const current = this.protectedDelegationRecovery.get(scope)
       if (!current.activeRun) throw new Error('Protected delegation run is not reserved')
-      this.protectedDelegationRecovery.captureRun(scope, current.activeRun.id, JSON.stringify({ outcome, text, deferReason: opts.deferReason }))
+      this.protectedDelegationRecovery.captureRun(scope, current.activeRun.id, JSON.stringify({
+        outcome, text, privateAtCapture: child.isPrivate === true,
+      }))
     }
     if (child.delegation.kind === 'worker') {
       // Parse the structured result, book stats and cost, audit the ceiling (R15, §7)
@@ -11452,7 +11459,9 @@ export class SessionManager implements ISessionManager {
     if (outcome !== 'delivered' && opts.cascade !== false) {
       this.stopDelegatedDescendants(child.id, `the session that assigned it ${outcome === 'stopped' ? 'was stopped' : 'failed'}`)
     }
-    if (parent && !this.protectedDelegationRecovery) {
+    if (parent && this.protectedDelegationRecovery) {
+      void this.resendProtectedReports().catch(() => sessionLog.warn('[teams] Protected report replay interrupted'))
+    } else if (parent) {
       const isPrivate = child.isPrivate === true && !parent.isPrivate
       const report: TeamReportSnapshot = {
         private: isPrivate,
@@ -11489,7 +11498,7 @@ export class SessionManager implements ISessionManager {
   }
 
   private async deliverReportNow(child: ManagedSession, report?: TeamReportSnapshot): Promise<void> {
-    if (this.protectedDelegationRecovery) throw new Error('Protected delegation delivery and restart recovery are not wired')
+    if (this.protectedDelegationRecovery) return this.resendProtectedReports()
     if (!child.delegation?.reportPending) return
     // A child being deleted still reports (its parent must not wait for it), but writes nothing
     if (!this.isDeletedOrDeleting(child)) await this.flushSession(child.id)
@@ -11744,7 +11753,7 @@ export class SessionManager implements ISessionManager {
   }
 
   /** The team reports recorded without a turn, for this turn's context (taken once, rechecked on retry). */
-  private takeDeferredTeamReports(managed: ManagedSession, authRetry?: boolean): string | null {
+  private takeDeferredTeamReports(managed: ManagedSession, authRetry?: boolean, includeProtected = false): string | null {
     if (!authRetry) {
       const reports = this.readDeferredTeamReports(managed)
       managed.turnDeferredReports = undefined
@@ -11753,9 +11762,12 @@ export class SessionManager implements ISessionManager {
         managed.turnDeferredReports = reports
       }
     }
-    const reports = managed.turnDeferredReports?.map(report => this.redactHeldTeamReport(managed, report))
-    managed.turnDeferredReports = reports
-    if (!reports?.length) return null
+    const legacy = managed.turnDeferredReports?.map(report => this.redactHeldTeamReport(managed, report))
+    managed.turnDeferredReports = legacy
+    // Read protected bodies from their durable source. The draft has no
+    // automatic dispatch or retry path for them, and retains the held records.
+    const reports = [...(legacy ?? []), ...(includeProtected && !authRetry ? this.protectedHeldReports(managed) : [])]
+    if (!reports.length) return null
     return [
       `[Team updates recorded without waking you (${reports.length}) — not acted on yet; take them into account now]`,
       ...reports,
@@ -12142,8 +12154,106 @@ export class SessionManager implements ISessionManager {
     }
   }
 
+  private protectedReportSessions(scope: OrderedOutcome['scope']) {
+    const parent = this.sessions.get(scope.parent)
+    const child = this.sessions.get(scope.child)
+    if (!parent || !child?.delegation || child.parentSessionId !== parent.id || child.workspace.id !== parent.workspace.id
+      || this.isDeletedOrDeleting(parent) || this.isDeletedOrDeleting(child)) return
+    if (realpathSync(parent.workspace.rootPath) !== scope.workspace || realpathSync(child.workspace.rootPath) !== scope.workspace) return
+    return { parent, child }
+  }
+
+  private protectedReportBody(body: string): { outcome: 'delivered' | 'failed' | 'stopped'; text?: string; privateAtCapture: boolean } {
+    const value = JSON.parse(body) as { outcome?: unknown; text?: unknown; privateAtCapture?: unknown }
+    if (!value || (value.outcome !== 'delivered' && value.outcome !== 'failed' && value.outcome !== 'stopped')
+      || (value.text !== undefined && typeof value.text !== 'string') || typeof value.privateAtCapture !== 'boolean') {
+      throw new Error('Invalid protected report')
+    }
+    return { outcome: value.outcome, text: value.text, privateAtCapture: value.privateAtCapture }
+  }
+
+  private protectedHeldReports(parent: ManagedSession): string[] {
+    const recovery = this.protectedDelegationRecovery
+    if (!recovery) return []
+    const reports: string[] = []
+    for (const { scope, outcome } of recovery.orderedOutcomes()) {
+      if (scope.parent !== parent.id || outcome.decision !== 'held') continue
+      try {
+        const sessions = this.protectedReportSessions(scope)
+        if (!sessions || sessions.parent !== parent) continue
+        // Revalidate the directory binding before using the body.
+        const current = recovery.get(scope).outcomes.find(record => record.id === outcome.id && record.sequence === outcome.sequence)
+        if (current?.decision !== 'held') continue
+        const report = this.protectedReportBody(current.body)
+        const { child } = sessions
+        if (!parent.isPrivate && (report.privateAtCapture || this.getSessionPrivacy(child.id)?.isPrivate !== false)) {
+          reports.push(buildPrivateDelegationReport(child.id, report.outcome))
+          continue
+        }
+        reports.push(buildReportMessage({
+          sessionId: child.id,
+          sessionName: child.name ?? child.id,
+          profileName: child.team?.profileId ?? 'Team member',
+          role: 'team member',
+          teamName: child.team?.teamSlug ?? 'team',
+          title: child.delegation?.title ?? '',
+          text: report.text,
+          outcome: report.outcome,
+          ...this.orchestratorReportCap(parent),
+        }))
+      } catch {
+        sessionLog.warn('[teams] Protected held report unavailable')
+      }
+    }
+    return reports.slice(-SessionManager.MAX_DEFERRED_TEAM_REPORTS)
+  }
+
+  private resendProtectedReports(): Promise<void> {
+    const replay = this.protectedReportReplay.then(async () => {
+      const recovery = this.protectedDelegationRecovery
+      if (!recovery) return
+      for (const record of recovery.orderedOutcomes()) {
+        try {
+          await this.reconcileProtectedReport(recovery, record)
+        } catch {
+          sessionLog.warn('[teams] Protected report remains unreconciled')
+        }
+      }
+    })
+    this.protectedReportReplay = replay.catch(() => {})
+    return replay
+  }
+
+  private async reconcileProtectedReport(recovery: DelegationRecoveryCoordinator, { scope, outcome }: OrderedOutcome): Promise<void> {
+    const sessions = this.protectedReportSessions(scope)
+    if (!sessions) return
+    const lifetime = recovery.get(scope)
+    const report = lifetime.outcomes.find(record => record.id === outcome.id && record.sequence === outcome.sequence)
+    if (!report || report.decision === 'admitted') return
+    const body = this.protectedReportBody(report.body)
+    const { child } = sessions
+    const isLatest = (current: typeof lifetime) => current.sequence === report.sequence
+      && (current.activeRun?.sequence ?? current.sequence) === current.sequence
+    if (report.acknowledged && (!isLatest(lifetime) || !child.delegation?.reportPending)) return
+    if (isLatest(lifetime) && !report.acknowledged && child.delegation && !child.delegation.reportPending) {
+      child.delegation = { ...child.delegation, status: body.outcome, reportPending: true, reportId: undefined }
+      this.persistSession(child)
+    }
+    if (isLatest(lifetime) && !report.acknowledged) await this.flushSession(child.id)
+    if (this.protectedReportSessions(scope)?.child !== child) return
+    recovery.hold(scope, report.id, report.sequence, report.generation)
+    recovery.acknowledgeHeld(scope, report.id, report.sequence, report.generation)
+    // Projection can lag across a process crash. Never clear a newer pending run.
+    if (isLatest(recovery.get(scope)) && child.delegation?.reportPending) {
+      child.delegation = { ...child.delegation, status: body.outcome, reportPending: undefined, reportId: undefined }
+      this.persistSession(child)
+      await this.flushSession(child.id)
+    }
+  }
+
   /** At startup: re-send the reports a crash or restart interrupted (`reportPending`). */
   private async resendPendingReports(): Promise<void> {
+    if (this.protectedDelegationRecovery) return this.resendProtectedReports()
     const pending = [...this.sessions.values()].filter(s => s.delegation?.reportPending)
     // Recovery can encounter an old timestamp before it has admitted the interrupted report.
     // Give each recipient a bounded grace period, even when an earlier report takes time to flush.
@@ -12232,6 +12342,10 @@ export class SessionManager implements ISessionManager {
     const status = managed.delegation.status
     if ((status === 'stopped' || status === 'failed') && managed.turnFromUser === false) return
     const wasRunning = status === 'running'
+    if (this.protectedDelegationRecovery && !preserveReportWait && managed.parentSessionId) {
+      const scope = this.protectedDelegationRecovery.lookup(realpathSync(managed.workspace.rootPath), managed.parentSessionId, managed.id)
+      this.protectedDelegationRecovery.reserveNewTurn(scope, randomUUID())
+    }
     const wasManual = managed.delegation.childReportWait === 'manual'
     if (!wasRunning && managed.parentSessionId) {
       const parent = this.sessions.get(managed.parentSessionId)

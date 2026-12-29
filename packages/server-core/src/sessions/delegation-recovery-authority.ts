@@ -1,6 +1,6 @@
 // Isolated prototype: bindings and identities must be supplied by server lifecycle code.
 export type Scope = { workspace: string; parent: string; child: string; lifetime: string }
-export type Outcome = { id: string; sequence: number; body: string; generation: number; decision: 'pending' | 'held' | 'admitted'; cardId?: string; charged: boolean; acknowledged: boolean; waitReason?: 'cap' | 'generation' | 'queue'; dispatchBatch?: string }
+export type Outcome = { id: string; sequence: number; body: string; generation: number; decision: 'pending' | 'held' | 'admitted'; cardId?: string; charged: boolean; acknowledged: boolean; waitReason?: 'cap' | 'generation' | 'queue'; dispatchBatch?: string; captureOrder?: number }
 export type Lifetime = { scope: Scope; sequence: number; generation: number; charges: number; outcomes: Outcome[]; retiredThrough?: number; activeRun?: { id: string; sequence: number } }
 export type RecoveryState = { version: 1; lifetimes: Lifetime[] }
 export interface RecoveryStore { read(): RecoveryState; replace(update: (state: RecoveryState) => RecoveryState): void }
@@ -47,8 +47,9 @@ export class DelegationRecoveryAuthority {
       l.activeRun = { id, sequence: l.sequence + 1 }
     })
   }
-  captureRun(scope: Scope, id: string, body: string): void {
+  captureRun(scope: Scope, id: string, body: string, captureOrder?: number): boolean {
     if (!valid(id) || typeof body !== 'string') throw new Error('Invalid completion')
+    let captured = false
     this.mutate(s => {
       const l = this.lifetime(s, scope)
       const run = l.activeRun
@@ -60,8 +61,11 @@ export class DelegationRecoveryAuthority {
       }
       if (run.sequence !== l.sequence + 1) throw new Error('Stale run')
       l.sequence = run.sequence
-      l.outcomes.push({ id, sequence: run.sequence, body, generation: l.generation, decision: 'pending', charged: false, acknowledged: false })
+      l.outcomes.push({ id, sequence: run.sequence, body, generation: l.generation, decision: 'pending', charged: false, acknowledged: false,
+        ...(captureOrder === undefined ? {} : { captureOrder }) })
+      captured = true
     })
+    return captured
   }
   endRun(scope: Scope, id: string): void {
     this.mutate(s => {

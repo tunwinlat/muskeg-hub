@@ -43,7 +43,7 @@ function directoryPath(value: unknown): string {
   return path
 }
 
-function validateLifetime(value: unknown, cardIds: Set<string>): { scope: Record<string, unknown>; active: number } {
+function validateLifetime(value: unknown, cardIds: Set<string>, captureOrders: Set<number>, lastCaptureOrder: number): { scope: Record<string, unknown>; active: number } {
   const lifetime = record(value, ['scope', 'sequence', 'generation', 'charges', 'outcomes'], ['retiredThrough', 'activeRun'])
   const scope = record(lifetime.scope, ['workspace', 'parent', 'child', 'lifetime'])
   const { sequence, generation, charges, outcomes } = lifetime
@@ -61,16 +61,23 @@ function validateLifetime(value: unknown, cardIds: Set<string>): { scope: Record
   const generationCharges = new Map<number, number>()
   const capHolds = new Set<number>()
   let previousGeneration = 0
+  let previousOrder = 0
   let firstGeneration = generation
   for (const [index, value] of outcomes.entries()) {
     const outcome = record(value, ['id', 'sequence', 'body', 'generation', 'decision', 'charged', 'acknowledged'],
-      ['cardId', 'waitReason', 'dispatchBatch'])
+      ['cardId', 'waitReason', 'dispatchBatch', 'captureOrder'])
     const { id, body, decision, charged, acknowledged, cardId, waitReason, dispatchBatch } = outcome
     const capturedGeneration = outcome.generation
     requireValid(authorityId(id) && !outcomeIds.has(id) && typeof body === 'string')
     requireValid(outcome.sequence === fence + index + 1)
     requireValid(count(capturedGeneration) && capturedGeneration >= previousGeneration && capturedGeneration <= generation)
     requireValid(typeof acknowledged === 'boolean')
+    if (outcome.captureOrder !== undefined) {
+      const order = outcome.captureOrder
+      requireValid(count(order) && order > previousOrder && order <= lastCaptureOrder && !captureOrders.has(order))
+      captureOrders.add(order)
+      previousOrder = order
+    }
     outcomeIds.add(id)
     if (index === 0) firstGeneration = capturedGeneration
     previousGeneration = capturedGeneration
@@ -119,10 +126,12 @@ function validateLifetime(value: unknown, cardIds: Set<string>): { scope: Record
 
 /** Parse a version 1 persistence snapshot and return a detached, validated copy. */
 export function parseCompositeRecoveryState(value: unknown): CompositeRecoveryState {
-  const state = record(value, ['version', 'binding', 'authority'])
+  const state = record(value, ['version', 'binding', 'authority'], ['lastCaptureOrder'])
   const binding = record(state.binding, ['version', 'bindings'])
   const authority = record(state.authority, ['version', 'lifetimes'])
   requireValid(state.version === 1 && binding.version === 1 && authority.version === 1)
+  const lastCaptureOrder = state.lastCaptureOrder ?? 0
+  requireValid(count(lastCaptureOrder))
   requireValid(Array.isArray(binding.bindings) && Array.isArray(authority.lifetimes))
   requireValid(binding.bindings.length === authority.lifetimes.length && binding.bindings.length <= RECORD_LIMIT)
 
@@ -143,9 +152,10 @@ export function parseCompositeRecoveryState(value: unknown): CompositeRecoverySt
   }
 
   const cardIds = new Set<string>()
+  const captureOrders = new Set<number>()
   let active = 0
   for (const value of authority.lifetimes) {
-    const { scope, active: outcomes } = validateLifetime(value, cardIds)
+    const { scope, active: outcomes } = validateLifetime(value, cardIds, captureOrders, lastCaptureOrder)
     requireValid(typeof scope.lifetime === 'string')
     const bound = scopes.get(scope.lifetime)
     requireValid(bound && scope.workspace === bound.workspace && scope.parent === bound.parent && scope.child === bound.child)

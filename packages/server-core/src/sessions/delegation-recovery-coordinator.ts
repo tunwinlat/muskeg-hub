@@ -1,11 +1,12 @@
 // The composite store must serialize replace callbacks atomically.
 import { DelegationRecoveryBindings, emptyBindingState, type BindingState } from './delegation-recovery-bindings.ts'
-import { DelegationRecoveryAuthority, emptyRecoveryState, type RecoveryState, type Scope } from './delegation-recovery-authority.ts'
+import { DelegationRecoveryAuthority, emptyRecoveryState, type Outcome, type RecoveryState, type Scope } from './delegation-recovery-authority.ts'
 import { parseCompositeRecoveryState } from './delegation-recovery-validation.ts'
 
 export { parseCompositeRecoveryState } from './delegation-recovery-validation.ts'
 
-export type CompositeRecoveryState = { version: 1; binding: BindingState; authority: RecoveryState }
+export type CompositeRecoveryState = { version: 1; binding: BindingState; authority: RecoveryState; lastCaptureOrder?: number }
+export type OrderedOutcome = { scope: Scope; outcome: Outcome & { captureOrder: number } }
 export interface CompositeRecoveryStore {
   read(): CompositeRecoveryState
   replace(update: (state: CompositeRecoveryState) => CompositeRecoveryState): void
@@ -14,13 +15,13 @@ export const emptyCompositeRecoveryState = (): CompositeRecoveryState => ({ vers
 
 export class DelegationRecoveryCoordinator {
   constructor(private readonly store: CompositeRecoveryStore) {}
-  private transact<T>(fn: (bindings: DelegationRecoveryBindings, authority: DelegationRecoveryAuthority) => T): T {
+  private transact<T>(fn: (bindings: DelegationRecoveryBindings, authority: DelegationRecoveryAuthority, state: CompositeRecoveryState) => T): T {
     let result!: T
     this.store.replace(raw => {
       const state = parseCompositeRecoveryState(raw)
       const bindings = new DelegationRecoveryBindings({ read: () => state.binding, replace: update => { state.binding = update(state.binding) } })
       const authority = new DelegationRecoveryAuthority({ read: () => state.authority, replace: update => { state.authority = update(state.authority) } })
-      result = fn(bindings, authority)
+      result = fn(bindings, authority, state)
       return parseCompositeRecoveryState(state)
     })
     return result
@@ -35,11 +36,22 @@ export class DelegationRecoveryCoordinator {
     const state = parseCompositeRecoveryState(this.store.read())
     return this.lookupFromState(state, workspace, parent, child)
   }
-  capture(scope: Scope, sequence: number, id: string, body: string): void {
-    this.withScope(scope, (authority, checked) => authority.capture(checked, sequence, id, body))
-  }
   beginRun(scope: Scope, expectedSequence: number, id: string): void { this.withScope(scope, (authority, checked) => authority.beginRun(checked, expectedSequence, id)) }
-  captureRun(scope: Scope, id: string, body: string): void { this.withScope(scope, (authority, checked) => authority.captureRun(checked, id, body)) }
+  reserveNewTurn(scope: Scope, id: string): void {
+    this.withScope(scope, (authority, checked) => {
+      const { sequence, activeRun } = authority.get(checked)
+      if (activeRun?.sequence === sequence + 1) return
+      if (activeRun) authority.endRun(checked, activeRun.id)
+      authority.beginRun(checked, sequence, id)
+    })
+  }
+  captureRun(scope: Scope, id: string, body: string): void {
+    this.withScope(scope, (authority, checked, state) => {
+      const order = (state.lastCaptureOrder ?? 0) + 1
+      if (!Number.isSafeInteger(order)) throw new Error('Recovery capture order exhausted')
+      if (authority.captureRun(checked, id, body, order)) state.lastCaptureOrder = order
+    })
+  }
   endRun(scope: Scope, id: string): void { this.withScope(scope, (authority, checked) => authority.endRun(checked, id)) }
   get(scope: Scope) {
     const state = parseCompositeRecoveryState(this.store.read())
@@ -53,11 +65,50 @@ export class DelegationRecoveryCoordinator {
   decide(scope: Scope, id: string, generation: number, decision: 'held' | 'admitted', cardId?: string): void {
     this.withScope(scope, (authority, checked) => authority.decide(checked, id, generation, decision, cardId))
   }
-  private withScope<T>(scope: Scope, operation: (authority: DelegationRecoveryAuthority, scope: Scope) => T): T {
-    return this.transact((bindings, authority) => {
+  orderedOutcomes(): OrderedOutcome[] {
+    const state = parseCompositeRecoveryState(this.store.read())
+    const outcomes: OrderedOutcome[] = []
+    for (const lifetime of state.authority.lifetimes) {
+      for (const outcome of lifetime.outcomes) {
+        if (outcome.captureOrder !== undefined) {
+          outcomes.push({ scope: lifetime.scope, outcome: { ...outcome, captureOrder: outcome.captureOrder } })
+        }
+      }
+    }
+    // This is an index of protected state. The caller must reverify directory
+    // identity with get() before reading bodies or reconciling a record.
+    return outcomes.sort((a, b) => a.outcome.captureOrder - b.outcome.captureOrder)
+  }
+  hold(scope: Scope, id: string, sequence: number, generation: number): void {
+    this.withScope(scope, (authority, checked) => {
+      const outcome = this.exactOutcome(authority, checked, id, sequence, generation)
+      if (outcome.decision === 'held') return
+      if (outcome.decision !== 'pending') throw new Error('Protected completion cannot be held')
+      if (authority.get(checked).outcomes.some(record => record.sequence < sequence && record.decision === 'pending')) {
+        throw new Error('Earlier protected completion is pending')
+      }
+      authority.decide(checked, id, generation, 'held')
+    })
+  }
+  acknowledgeHeld(scope: Scope, id: string, sequence: number, generation: number): void {
+    this.withScope(scope, (authority, checked) => {
+      const outcome = this.exactOutcome(authority, checked, id, sequence, generation)
+      if (outcome.decision !== 'held') throw new Error('Protected completion is not durably held')
+      if (!outcome.acknowledged) authority.acknowledge(checked, id, sequence, generation)
+      if (authority.get(checked).activeRun?.sequence === sequence) authority.endRun(checked, id)
+    })
+  }
+  private exactOutcome(authority: DelegationRecoveryAuthority, scope: Scope, id: string, sequence: number, generation: number): Outcome {
+    const match = authority.get(scope).outcomes.find(outcome => outcome.id === id && outcome.sequence === sequence
+      && outcome.generation === generation && outcome.captureOrder !== undefined)
+    if (!match) throw new Error('Protected completion does not match')
+    return match
+  }
+  private withScope<T>(scope: Scope, operation: (authority: DelegationRecoveryAuthority, scope: Scope, state: CompositeRecoveryState) => T): T {
+    return this.transact((bindings, authority, state) => {
       const binding = bindings.lookup(scope.workspace, scope.parent, scope.child)
       if (binding.lifetime !== scope.lifetime) throw new Error('Binding lifetime mismatch')
-      return operation(authority, scope)
+      return operation(authority, scope, state)
     })
   }
   private lookupFromState(state: CompositeRecoveryState, workspace: string, parent: string, child: string): Scope {

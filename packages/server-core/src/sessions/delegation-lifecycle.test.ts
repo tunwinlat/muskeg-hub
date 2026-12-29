@@ -115,7 +115,7 @@ describe('delegation lifecycle (#23)', () => {
   const reportsTo = (id: string) => admitted.filter(a => a.sessionId === id)
   const deferredFile = (m: Managed) => join(getSessionStoragePath(tmpRoot, m.id), 'deferred-team-reports.json')
 
-  it.skipIf(process.platform !== 'linux')('captures a protected completion before finishing and never sends a legacy report', async () => {
+  it.skipIf(process.platform !== 'linux')('holds successive protected runs in order without waking the parent', async () => {
     const parent = session('parent')
     const child = session('child', { parent, delegation: { kind: 'member' } })
     mkdirSync(getSessionStoragePath(tmpRoot, parent.id), { recursive: true })
@@ -131,14 +131,35 @@ describe('delegation lifecycle (#23)', () => {
     expect((sm as any).finishDelegation(child, 'delivered', 'result')).toBe(true)
     const reopened = open()
     expect(new DelegationRecoveryCoordinator(reopened).get(scope).outcomes[0]?.body).toContain('result')
+    expect(child.delegation?.reportPending).toBe(true)
     child.delegation!.status = 'running'
     expect(() => (sm as any).finishDelegation(child, 'delivered', 'different result')).toThrow('Completion mismatch')
     expect(new DelegationRecoveryCoordinator(reopened).get(scope).outcomes).toHaveLength(1)
+    ;(sm as any).markDelegationTurnStarted(child)
+    expect((sm as any).finishDelegation(child, 'delivered', 'second result')).toBe(true)
+    const acknowledge = coordinator.acknowledgeHeld.bind(coordinator)
+    let newerWasPending = false
+    coordinator.acknowledgeHeld = (scope, id, sequence, generation) => {
+      if (sequence === 2) newerWasPending = child.delegation?.reportPending === true
+      acknowledge(scope, id, sequence, generation)
+    }
+    await (sm as any).resendPendingReports()
+    await (sm as any).resendPendingReports()
+    expect(newerWasPending).toBe(true)
+    expect(child.delegation?.reportPending).toBeUndefined()
+    expect(new DelegationRecoveryCoordinator(reopened).get(scope).outcomes.map(outcome => [outcome.sequence, outcome.decision, outcome.acknowledged]))
+      .toEqual([[1, 'held', true], [2, 'held', true]])
+    const reports: string[] = (sm as any).protectedHeldReports(parent)
+    expect(reports).toHaveLength(2)
+    expect(reports[0]).toContain('result')
+    expect(reports[0]).not.toContain('second result')
+    expect(reports[1]).toContain('second result')
+    child.isPrivate = true
+    expect((sm as any).protectedHeldReports(parent).join('\n')).not.toContain('result')
+    expect(existsSync(deferredFile(parent))).toBe(false)
     reopened.close()
     store.close()
-    expect(child.delegation?.reportPending).toBe(true)
     expect(child.delegation?.reportId).toBeUndefined()
-    await expect((sm as any).deliverReport(child)).rejects.toThrow('not wired')
     expect(admitted).toHaveLength(0)
   })
 
