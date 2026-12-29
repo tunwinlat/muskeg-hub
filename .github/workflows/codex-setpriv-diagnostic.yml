@@ -1,0 +1,55 @@
+name: Codex setpriv diagnostic
+on:
+  push:
+    branches: [test/codex-261-setpriv-diagnostic]
+permissions: {}
+jobs:
+  diagnostic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Report tool metadata
+        run: |
+          set -euo pipefail
+          /usr/bin/uname -srmo
+          /usr/bin/grep -E '^(NAME|VERSION_ID|PRETTY_NAME)=' /etc/os-release
+          /usr/bin/bwrap --version
+          /usr/bin/setpriv --version
+          /usr/bin/stat -c '%a %U:%G %n' /usr/bin/bwrap /usr/bin/setpriv /usr/bin/grep
+          if [[ -x /usr/sbin/getcap ]]; then
+            /usr/sbin/getcap /usr/bin/setpriv /usr/bin/grep
+          elif [[ -x /usr/bin/getcap ]]; then
+            /usr/bin/getcap /usr/bin/setpriv /usr/bin/grep
+          else
+            echo 'getcap unavailable'
+          fi
+          printf 'runner uid=%s gid=%s\n' "$(/usr/bin/id -u)" "$(/usr/bin/id -g)"
+      - name: Compare fixed helper transitions
+        run: |
+          set -euo pipefail
+          uid=$(/usr/bin/id -u)
+          gid=$(/usr/bin/id -g)
+          test "$uid" -ne 0
+          test "$gid" -ne 0
+          scratch=$(/usr/bin/mktemp -d "$RUNNER_TEMP/setpriv-boundary.XXXXXX")
+          for variant in full minimal; do
+            printf 'variant=%s\n' "$variant"
+            if /usr/bin/sudo -n /usr/bin/env -i /usr/bin/unshare --net -- /usr/bin/bash -ec '
+              /usr/sbin/ip link set lo up
+              scratch=$1 uid=$2 gid=$3 variant=$4
+              flags=()
+              if [[ "$variant" == full ]]; then
+                flags=(--inh-caps=-all --ambient-caps=-all --bounding-set=-all)
+              fi
+              exec /usr/bin/bwrap --die-with-parent --unshare-pid \
+                --cap-drop ALL --cap-add CAP_SETUID --cap-add CAP_SETGID --cap-add CAP_SETPCAP \
+                --ro-bind / / --chdir / --dev /dev --proc /proc --tmpfs /run --bind "$scratch" /tmp -- \
+                /usr/bin/setpriv --reuid "$uid" --regid "$gid" --clear-groups "${flags[@]}" --no-new-privs \
+                /usr/bin/grep -E "^(Uid|Gid|Groups|Cap|NoNewPrivs)" /proc/self/status
+            ' /usr/bin/bash "$scratch" "$uid" "$gid" "$variant"; then
+              echo 'exit=0'
+            else
+              rc=$?
+              printf 'exit=%s\n' "$rc"
+            fi
+          done
