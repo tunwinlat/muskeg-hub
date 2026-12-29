@@ -7,20 +7,24 @@ if [[ "${1:-}" != --offline ]]; then
   test_tmp=$(mktemp -d)
   trap 'rm -rf -- "$test_tmp"' EXIT
   mkdir "$test_tmp/home"
-  offline=(env -i "PATH=$PATH" HOME=/tmp/home TMPDIR=/tmp LANG=C.UTF-8 bash "$0" --offline "$version")
+  offline=(/usr/bin/env -i "PATH=$PATH" HOME=/tmp/home TMPDIR=/tmp LANG=C.UTF-8
+    /usr/bin/bash -ec 'cd -- "$1"; shift; exec "$@"' bash "$PWD" /usr/bin/bash "$0" --offline "$version" "$(/usr/bin/id -u)" "$(/usr/bin/id -g)")
   # The host checkout and runner outputs are read-only to candidate code. A fresh
   # PID namespace hides runner processes; /tmp is the only writable test storage.
-  sudo -n unshare --net -- bash -ec '
-    ip link set lo up
+  /usr/bin/sudo -n /usr/bin/unshare --net -- /usr/bin/bash -ec '
+    /usr/sbin/ip link set lo up
     temp=$1 uid=$2 gid=$3
     shift 3
-    exec bwrap --die-with-parent --unshare-pid --ro-bind / / --dev /dev --proc /proc \
+    exec /usr/bin/bwrap --die-with-parent --unshare-pid \
+      --cap-drop ALL --cap-add CAP_SETUID --cap-add CAP_SETGID --cap-add CAP_SETPCAP --ro-bind / / --chdir / --dev /dev --proc /proc \
       --tmpfs /run --bind "$temp" /tmp -- \
-      setpriv --reuid "$uid" --regid "$gid" --init-groups --no-new-privs "$@"
-  ' bash "$test_tmp" "$(id -u)" "$(id -g)" "${offline[@]}"
+      /usr/bin/setpriv --reuid "$uid" --regid "$gid" --clear-groups \
+        --inh-caps=-all --bounding-set=-all --no-new-privs "$@"
+  ' /usr/bin/bash "$test_tmp" "$(/usr/bin/id -u)" "$(/usr/bin/id -g)" "${offline[@]}"
   exit
 fi
 
+/usr/bin/python3 -I scripts/codex-updater/offline-control.py "$3" "$4"
 export NO_COLOR=1
 bun -e 'import { ensureConfigDir } from "./packages/shared/src/config/storage.ts"; ensureConfigDir();'
 version=$2
