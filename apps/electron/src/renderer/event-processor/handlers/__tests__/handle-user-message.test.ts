@@ -88,6 +88,15 @@ describe('handleUserMessage queued replay', () => {
     }
   })
 
+  it('starts one queued prompt while another remains queued', () => {
+    const state = makeState([
+      { id: 'optimistic-follow-up', role: 'user', content: 'follow up', timestamp: 200, isQueued: true },
+      { id: 'second', role: 'user', content: 'second', timestamp: 201, isQueued: true },
+    ])
+    const next = handleUserMessage(state, processingEvent(300))
+    expect(next.state.session.messages.map(m => m.isQueued)).toEqual([false, true])
+  })
+
   it('ignores a late queued event after the message is already processing', () => {
     const state = makeState([
       {
