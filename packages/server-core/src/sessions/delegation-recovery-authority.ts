@@ -1,0 +1,65 @@
+// Isolated prototype: bindings and identities must be supplied by server lifecycle code.
+export type Scope = { workspace: string; parent: string; child: string; lifetime: string }
+export type Outcome = { id: string; sequence: number; body: string; generation: number; decision: 'pending' | 'held' | 'admitted'; cardId?: string; charged: boolean; acknowledged: boolean }
+export type Lifetime = { scope: Scope; sequence: number; generation: number; charges: number; outcomes: Outcome[] }
+export type RecoveryState = { version: 1; lifetimes: Lifetime[] }
+export interface RecoveryStore { read(): RecoveryState; replace(update: (state: RecoveryState) => RecoveryState): void }
+export const emptyRecoveryState = (): RecoveryState => ({ version: 1, lifetimes: [] })
+const same = (a: Scope, b: Scope) => a.workspace === b.workspace && a.parent === b.parent && a.child === b.child && a.lifetime === b.lifetime
+const valid = (s: string) => typeof s === 'string' && s.length > 0 && s.length <= 512
+
+export class DelegationRecoveryAuthority {
+  constructor(private store: RecoveryStore, private limits = { lifetimes: 10000, active: 10000, bytes: 8 * 1024 * 1024 }) {}
+  private mutate(fn: (state: RecoveryState) => void): void {
+    this.store.replace(current => {
+      const state = structuredClone(current)
+      if (state.version !== 1 || !Array.isArray(state.lifetimes)) throw new Error('Invalid recovery state')
+      fn(state)
+      if (state.lifetimes.length > this.limits.lifetimes || state.lifetimes.reduce((n, l) => n + l.outcomes.length, 0) > this.limits.active || new TextEncoder().encode(JSON.stringify(state)).length > this.limits.bytes) throw new Error('Recovery capacity exceeded')
+      return state
+    })
+  }
+  private lifetime(state: RecoveryState, scope: Scope): Lifetime {
+    const found = state.lifetimes.find(l => same(l.scope, scope))
+    if (!found) throw new Error('Unknown recovery scope')
+    return found
+  }
+  register(scope: Scope): void {
+    if (![scope.workspace, scope.parent, scope.child, scope.lifetime].every(valid)) throw new Error('Invalid recovery scope')
+    this.mutate(s => {
+      if (s.lifetimes.some(l => same(l.scope, scope))) return
+      if (s.lifetimes.some(l => l.scope.lifetime === scope.lifetime)) throw new Error('Lifetime already bound')
+      s.lifetimes.push({ scope: { ...scope }, sequence: 0, generation: 0, charges: 0, outcomes: [] })
+    })
+  }
+  get(scope: Scope): Lifetime { return structuredClone(this.lifetime(this.store.read(), scope)) }
+  capture(scope: Scope, expectedSequence: number, id: string, body: string): void {
+    if (!valid(id) || typeof body !== 'string') throw new Error('Invalid completion')
+    this.mutate(s => {
+      const l = this.lifetime(s, scope)
+      if (l.sequence !== expectedSequence || l.outcomes.some(o => o.id === id)) throw new Error('Stale or duplicate completion')
+      if (!Number.isSafeInteger(l.sequence + 1)) throw new Error('Sequence exhausted')
+      l.sequence++
+      l.outcomes.push({ id, sequence: l.sequence, body, generation: l.generation, decision: 'pending', charged: false, acknowledged: false })
+    })
+  }
+  decide(scope: Scope, id: string, generation: number, decision: 'held' | 'admitted', cardId?: string): void {
+    this.mutate(s => {
+      const l = this.lifetime(s, scope); const o = l.outcomes.find(x => x.id === id)
+      if (!o || o.acknowledged || l.generation !== generation || o.generation !== generation || o.decision !== 'pending') throw new Error('Stale recovery decision')
+      if (decision !== 'held' && decision !== 'admitted') throw new Error('Invalid decision')
+      if (decision === 'admitted') {
+        if (!cardId || !valid(cardId) || s.lifetimes.some(x => x.outcomes.some(y => y.cardId === cardId))) throw new Error('Invalid or duplicate card')
+        o.cardId = cardId; o.charged = true; l.charges++
+      }
+      o.decision = decision
+    })
+  }
+  acknowledge(scope: Scope, id: string, sequence: number, generation: number): void {
+    this.mutate(s => {
+      const l = this.lifetime(s, scope); const o = l.outcomes.find(x => x.id === id && x.sequence === sequence)
+      if (!o || o.decision === 'pending' || o.generation !== generation || l.generation !== generation) throw new Error('Invalid acknowledgement')
+      o.acknowledged = true
+    })
+  }
+}
