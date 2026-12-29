@@ -6,6 +6,34 @@ import { DelegationRecoveryStore } from './delegation-recovery-store.bun.ts'
 import { DelegationRecoveryCoordinator, emptyCompositeRecoveryState, parseCompositeRecoveryState } from './delegation-recovery-coordinator.ts'
 
 describe.skipIf(process.platform !== 'linux')('composite recovery coordinator', () => {
+  test('holds only an exact pre-intent queued card and preserves its charge across reopen', () => {
+    const profile = mkdtempSync(join(realpathSync(tmpdir()), 'recovery-profile-'))
+    const workspace = mkdtempSync(join(realpathSync(tmpdir()), 'recovery-workspace-'))
+    for (const id of ['parent', 'child']) mkdirSync(join(workspace, 'sessions', id), { recursive: true })
+    const scope = { workspace, parent: 'parent', child: 'child', lifetime: 'life' }
+    const open = () => new DelegationRecoveryStore(profile, emptyCompositeRecoveryState(), parseCompositeRecoveryState)
+    let store = open()
+    let coordinator = new DelegationRecoveryCoordinator(store)
+    coordinator.register(scope)
+    coordinator.beginRun(scope, 0, 'run')
+    coordinator.captureRun(scope, 'run', 'body')
+    coordinator.admitWake(scope, 'run', 1, 0, 'card')
+    expect(() => coordinator.deferAdmission(scope, 'wrong', 1, 0)).toThrow()
+    expect(() => coordinator.deferAdmission(scope, 'run', 1, 1)).toThrow()
+    coordinator.deferAdmission(scope, 'run', 1, 0)
+    store.close()
+    store = open()
+    coordinator = new DelegationRecoveryCoordinator(store)
+    coordinator.deferAdmission(scope, 'run', 1, 0)
+    coordinator.acknowledgeHeld(scope, 'run', 1, 0)
+    expect(coordinator.get(scope)).toMatchObject({ charges: 1, outcomes: [{ body: 'body', decision: 'held', waitReason: 'queue', cardId: 'card', charged: true, acknowledged: true }] })
+    coordinator.beginRun(scope, 1, 'next')
+    coordinator.captureRun(scope, 'next', 'body 2')
+    coordinator.admitWake(scope, 'next', 2, 0, 'card-2')
+    coordinator.recordParentDispatchIntent({ parent: { workspace, parent: 'parent' }, batchId: 'batch', entries: [{ scope, outcomeId: 'next', sequence: 2, generation: 0, cardId: 'card-2' }] })
+    expect(() => coordinator.deferAdmission(scope, 'next', 2, 0)).toThrow()
+    store.close()
+  })
   for (const [kind, cap] of [['member', 5], ['worker', 1]] as const) {
     test(`${kind} admission is durable, idempotent and capped`, () => {
       const profile = mkdtempSync(join(realpathSync(tmpdir()), 'recovery-profile-'))

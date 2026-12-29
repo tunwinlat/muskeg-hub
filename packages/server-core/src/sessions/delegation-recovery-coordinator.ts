@@ -103,6 +103,19 @@ export class DelegationRecoveryCoordinator {
       authority.decide(checked, id, generation, 'held')
     })
   }
+  /** Move only the exact pre-dispatch queued card to durable manual delivery. */
+  deferAdmission(scope: Scope, id: string, sequence: number, generation: number): Outcome {
+    return this.withScope(scope, (authority, checked) => {
+      const outcome = this.exactOutcome(authority, checked, id, sequence, generation)
+      if (!outcome.cardId || !outcome.charged || outcome.dispatchBatch) {
+        throw new Error('Protected queued card does not match')
+      }
+      if (outcome.decision === 'held' && outcome.waitReason === 'queue') return outcome
+      if (outcome.acknowledged || outcome.decision !== 'admitted') throw new Error('Protected queued card cannot be held')
+      authority.holdQueued(checked, id, sequence)
+      return this.exactOutcome(authority, checked, id, sequence, generation)
+    })
+  }
   admitWake(scope: Scope, id: string, sequence: number, generation: number, cardId: string): Outcome {
     return this.withScope(scope, (authority, checked) => {
       const outcome = this.exactOutcome(authority, checked, id, sequence, generation)
