@@ -65,6 +65,9 @@ it('refuses to branch the orchestrator before copying anything, and says so in t
 
   expect(h.supportsBranching(orchestratorSessionId!)).toBe(false)
   expect((await h.manager.getSession(orchestratorSessionId!))?.supportsBranching).toBe(false)
+  expect(h.manager.getSessions(h.workspace.id).find(s => s.id === orchestratorSessionId)?.supportsMessageDeliveryQueue).toBe(true)
+  expect((await h.manager.getSession(orchestratorSessionId!))?.supportsMessageDeliveryQueue).toBe(true)
+  expect(h.manager.getSessionSnapshot(orchestratorSessionId!)?.supportsMessageDeliveryQueue).toBe(true)
   expect(h.manager.getSessionSnapshot(orchestratorSessionId!)?.supportsBranching).toBe(false)
 
   const before = h.sessionDirs()

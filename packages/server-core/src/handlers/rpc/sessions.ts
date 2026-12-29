@@ -429,18 +429,22 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
     const callerClientId = ctx.clientId
     const uploads = claimPublicUploads(sessionManager, callerClientId, sessionId, storedAttachments)
     let privacyDenied = false
-    const authorizeAdmission = options?.publicSessionOnly === true || uploads
+    const publicOnly = options?.publicSessionOnly === true || !!uploads
+    const explicitDelivery = options?.delivery !== undefined
+    // Explicit delivery uses the same connection's current PIN entitlement at each admission check.
+    const authorizeAdmission = publicOnly || explicitDelivery
       ? () => {
           const session = sessionManager.getSessionSnapshot(sessionId)
-          if (!session || session.isPrivate === true) {
+          if (publicOnly && (!session || session.isPrivate === true)) {
             privacyDenied = true
             throw new Error('Session not available.')
           }
+          if (explicitDelivery) assertCanSeeSession({ clientId: callerClientId }, session, privateUnlocks)
         }
       : undefined
     try {
       authorizeAdmission?.()
-      guardSession(ctx, sessionId)
+      if (!explicitDelivery) guardSession(ctx, sessionId)
     } catch (error) {
       uploads?.finish(privacyDenied)
       throw error

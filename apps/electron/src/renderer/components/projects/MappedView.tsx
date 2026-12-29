@@ -23,13 +23,14 @@
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
-import { useAtomValue } from 'jotai'
+import { useAtom, useAtomValue } from 'jotai'
 import {
   AlertTriangle, Bot, CheckCircle2, ChevronDown, Circle, CircleSlash, Columns3, Flag, Hand, History, Maximize, Network, Rows3, X, ZoomIn, ZoomOut,
 } from 'lucide-react'
 import { Spinner } from '@craft-agent/ui'
 import type { ProjectConfig } from '@craft-agent/shared/projects/types'
 import { sessionMetaMapAtom } from '@/atoms/sessions'
+import { mappedWorkersShownAtom } from '@/atoms/mapped-workers'
 import { useTeams } from '@/atoms/teams'
 import { useAppShellContext } from '@/context/AppShellContext'
 import { orchestratorSessionName } from '@craft-agent/shared/projects/orchestrator-name'
@@ -39,7 +40,7 @@ import { cn } from '@/lib/utils'
 import { formatAge } from '../teams/chat/team-chat-helpers'
 import { rollupCost } from '@craft-agent/shared/teams/cost'
 import {
-  buildMappedTree, costDisplay, displayTier, filterInactiveTeams, isBranchActive, snapshotStates, stateChanges, visibleWorkers, type StateChange,
+  buildMappedTree, costDisplay, displayTier, filterInactiveTeams, isBranchActive, snapshotStates, stateChanges, mappedVisibleWorkers, type StateChange,
   type CostDisplay, type MappedCost, type MappedNodeState, type MappedTask, type MappedTeamNode, type MappedTree,
   type VisibleWorkers, type WorkerSummary,
 } from './mapped-tree'
@@ -149,16 +150,24 @@ function useContainerWidth(ref: React.RefObject<HTMLElement | null>): number {
 }
 
 /** Width and height of an element (Infinity until measured, e.g. on the server or in a test). */
+export function fitMapScale(pane: { width: number; height: number }, layout: { width: number; height: number }): number {
+  const fit = Math.min(1, pane.width / layout.width, pane.height / layout.height)
+  return Number.isFinite(fit) && fit > 0 ? fit : 1
+}
+
 function useElementSize(ref: React.RefObject<HTMLElement | null>): { width: number; height: number } {
   const [size, setSize] = React.useState({ width: Number.POSITIVE_INFINITY, height: Number.POSITIVE_INFINITY })
   React.useEffect(() => {
     const el = ref.current
     if (!el || typeof ResizeObserver === 'undefined') return
-    setSize({ width: el.clientWidth || Number.POSITIVE_INFINITY, height: el.clientHeight || Number.POSITIVE_INFINITY })
-    const observer = new ResizeObserver(entries => {
-      const rect = entries[0]?.contentRect
-      if (rect) setSize({ width: rect.width, height: rect.height })
-    })
+    const measure = () => {
+      const css = getComputedStyle(el)
+      const width = el.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight)
+      const height = el.clientHeight - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom)
+      if (width > 0 && height > 0) setSize({ width, height })
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
     observer.observe(el)
     return () => observer.disconnect()
   }, [ref])
@@ -203,7 +212,7 @@ export interface MappedTreeViewProps {
   initialExpanded?: readonly string[]
   /** Starting zoom: 'fit' or a scale (default 1); fixtures and tests */
   initialZoom?: 'fit' | number
-  /** Member node ids (`member:<team>:<key>`) whose idle workers start drawn; the container persists this per project */
+  /** Member node ids (`member:<team>:<key>`) whose idle workers are drawn; the container persists this per project */
   shownWorkers?: readonly string[]
   onShownWorkersChange?: (ids: string[]) => void
   /** The "+n more" node: open the member's worker list (team settings) */
@@ -225,22 +234,23 @@ export function MappedTreeView(props: MappedTreeViewProps) {
   const hiddenKeys = React.useMemo(() => new Set(hiddenTeams.map(h => h.key)), [hiddenTeams])
 
   // Which members also draw their idle workers (the chevron on the member card), kept per project
-  const [workersShown, setWorkersShown] = React.useState<ReadonlySet<string>>(() => new Set(props.shownWorkers ?? []))
+  const [localWorkersShown, setLocalWorkersShown] = React.useState(() => new Set(props.shownWorkers ?? []))
+  const onShownWorkersChange = props.onShownWorkersChange
+  const controlledWorkers = onShownWorkersChange ? props.shownWorkers : undefined
+  const workersShown = React.useMemo(() => controlledWorkers ? new Set(controlledWorkers) : localWorkersShown, [controlledWorkers, localWorkersShown])
   const toggleWorkersShown = React.useCallback((id: string) => {
-    setWorkersShown(prev => {
-      const next = new Set(prev)
-      if (!next.delete(id)) next.add(id)
-      props.onShownWorkersChange?.([...next])
-      return next
-    })
-  }, [props.onShownWorkersChange]) // eslint-disable-line react-hooks/exhaustive-deps
+    const next = new Set(workersShown)
+    if (!next.delete(id)) next.add(id)
+    if (!controlledWorkers) setLocalWorkersShown(next)
+    onShownWorkersChange?.([...next])
+  }, [controlledWorkers, onShownWorkersChange, workersShown])
   // Worker nodes drawn under each member (collapse rules), by member layout id
   const drawn = React.useMemo(() => {
     const out = new Map<string, VisibleWorkers>()
     for (const team of shownTeams) {
       for (const m of team.members) {
         const id = mappedMemberId(team.key, m.key)
-        out.set(id, visibleWorkers(m, { showIdle: workersShown.has(id), now }))
+        out.set(id, mappedVisibleWorkers(team, m, workersShown, now))
       }
     }
     return out
@@ -299,19 +309,23 @@ export function MappedTreeView(props: MappedTreeViewProps) {
   const scrollRef = React.useRef<HTMLDivElement>(null)
   const paneSize = useElementSize(scrollRef)
   const [zoom, setZoom] = React.useState<Zoom>(props.initialZoom ?? 1)
-  const fitScale = Math.max(ZOOM_MIN, Math.min(1, paneSize.width / layout.width, paneSize.height / layout.height))
-  const scale = zoom === 'fit' ? (Number.isFinite(fitScale) ? fitScale : 1) : zoom
-  // Bring the root into view when the pane first shows the tree or the orientation flips (a wide
-  // vertical tree would otherwise open scrolled to its left corner, with the orchestrator off-screen)
-  const latest = React.useRef({ root: undefined as PositionedNode | undefined, scale })
-  latest.current = { root: positions.get(MAPPED_ORCHESTRATOR_ID), scale }
-  React.useEffect(() => {
+  const scale = zoom === 'fit' ? fitMapScale(paneSize, layout) : zoom
+  // Follow late layout changes until navigation; an explicit orientation switch resumes following.
+  // Fit resets scroll and tracks the content box, even below the manual zoom minimum.
+  const followingRoot = React.useRef(true)
+  const root = positions.get(MAPPED_ORCHESTRATOR_ID)
+  React.useLayoutEffect(() => {
     const el = scrollRef.current
-    const { root, scale: s } = latest.current
-    if (!el || !root) return
-    el.scrollLeft = Math.max(0, (root.x + root.width / 2) * s - el.clientWidth / 2)
-    el.scrollTop = Math.max(0, (root.y + root.height / 2) * s - el.clientHeight / 2)
-  }, [orientation])
+    if (!el) return
+    if (zoom === 'fit') {
+      el.scrollLeft = 0
+      el.scrollTop = 0
+    } else if (followingRoot.current && root) {
+      el.scrollLeft = Math.max(0, (root.x + root.width / 2) * scale - el.clientWidth / 2 + 8)
+      el.scrollTop = Math.max(0, (root.y + root.height / 2) * scale - el.clientHeight / 2)
+    }
+  }, [root, scale, paneSize.width, paneSize.height, zoom])
+  const stopFollowing = () => { followingRoot.current = false }
   const zoomBy = (delta: number) => setZoom(Math.round(Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, scale + delta)) * 100) / 100)
 
   // Session each tree item opens, by tree key (no parsing of the key: it may carry a `#lead-id` suffix)
@@ -396,7 +410,7 @@ export function MappedTreeView(props: MappedTreeViewProps) {
           <button type="button" className={iconButton} onClick={() => zoomBy(ZOOM_STEP)} disabled={scale >= ZOOM_MAX} aria-label={t('mappedView.zoomIn')} title={t('mappedView.zoomIn')}>
             <ZoomIn aria-hidden="true" className="size-4" />
           </button>
-          <button type="button" className={iconButton} onClick={() => setZoom('fit')} aria-pressed={zoom === 'fit'} aria-label={t('mappedView.zoomFit')} title={t('mappedView.zoomFit')}>
+          <button type="button" className={iconButton} onClick={() => { setZoom('fit'); scrollRef.current?.scrollTo(0, 0) }} aria-pressed={zoom === 'fit'} aria-label={t('mappedView.zoomFit')} title={t('mappedView.zoomFit')}>
             <Maximize aria-hidden="true" className="size-4" />
           </button>
         </div>
@@ -404,7 +418,7 @@ export function MappedTreeView(props: MappedTreeViewProps) {
           <button
             type="button"
             className={iconButton}
-            onClick={() => props.onOrientationChange(horizontal ? 'vertical' : 'horizontal')}
+            onClick={() => { followingRoot.current = true; props.onOrientationChange(horizontal ? 'vertical' : 'horizontal') }}
             aria-label={t(horizontal ? 'mappedView.layoutVertical' : 'mappedView.layoutHorizontal')}
             title={t(horizontal ? 'mappedView.layoutVertical' : 'mappedView.layoutHorizontal')}
           >
@@ -414,8 +428,8 @@ export function MappedTreeView(props: MappedTreeViewProps) {
       </div>
 
       {/* The pane scrolls (both axes) when the tree is wider or taller than it; zoom scales the canvas inside */}
-      <div ref={scrollRef} className="min-h-0 flex-1 overflow-auto px-2 pb-2">
-        <div className="relative" style={{ width: layout.width * scale, height: layout.height * scale }}>
+      <div ref={scrollRef} className="min-h-0 flex-1 overflow-auto px-2 pb-2" onWheel={stopFollowing} onTouchStart={stopFollowing} onPointerDown={stopFollowing} onKeyDown={stopFollowing} onFocusCapture={stopFollowing}>
+        <div className="relative overflow-hidden" style={{ width: layout.width * scale, height: layout.height * scale }}>
           <div
             className="absolute left-0 top-0"
             style={{ width: layout.width, height: layout.height, transform: scale === 1 ? undefined : `scale(${scale})`, transformOrigin: '0 0' }}
@@ -986,7 +1000,13 @@ export interface MappedViewProps {
 }
 
 export function MappedView({ project, orchestratorSessionId, onOpenOrchestrator, onEscape }: MappedViewProps) {
-  const { activeWorkspaceId, pendingPermissions, onDismissFailedStatus } = useAppShellContext()
+  const { activeWorkspaceId, pendingPermissions, onDismissFailedStatus, refreshProjectMapMetadata } = useAppShellContext()
+  React.useEffect(() => {
+    if (!activeWorkspaceId) return
+    let current = true
+    void refreshProjectMapMetadata(project.id, () => current)
+    return () => { current = false }
+  }, [activeWorkspaceId, project.id, refreshProjectMapMetadata])
   const metaMap = useAtomValue(sessionMetaMapAtom)
   const teams = useTeams(activeWorkspaceId)
   const now = useNow(60_000)
@@ -1037,8 +1057,7 @@ export function MappedView({ project, orchestratorSessionId, onOpenOrchestrator,
   }, [tree, split, t])
 
   // Members whose idle workers are drawn: remembered per project, like the orientation
-  const [shownWorkers] = React.useState<string[]>(() => storage.get<string[]>(storage.KEYS.mappedViewWorkersShown, [], project.id))
-  const onShownWorkersChange = React.useCallback((ids: string[]) => storage.set(storage.KEYS.mappedViewWorkersShown, ids, project.id), [project.id])
+  const [shownWorkers, onShownWorkersChange] = useAtom(mappedWorkersShownAtom(project.id))
 
   const open = (sessionId: string) => {
     if (sessionId === orchestratorSessionId) onOpenOrchestrator()

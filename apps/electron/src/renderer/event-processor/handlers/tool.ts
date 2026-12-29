@@ -8,6 +8,7 @@
 import type { SessionState, ToolStartEvent, ToolResultEvent, TaskBackgroundedEvent, ShellBackgroundedEvent, TaskProgressEvent, TaskCompletedEvent } from '../types'
 import type { Message } from '../../../shared/types'
 import { isParentTaskTool } from '@craft-agent/shared/utils/toolNames'
+import { liveToolStartMarker, markLiveTool } from '../live-tool-marker'
 import {
   findToolMessage,
   updateMessageAt,
@@ -33,6 +34,7 @@ export function handleToolStart(
   if (existingIndex !== -1) {
     // Update with complete input (second event has full input)
     const updatedSession = updateMessageAt(session, existingIndex, {
+      ...(session.isProcessing && session.messages[existingIndex]?.toolStatus === 'executing' ? liveToolStartMarker() : {}),
       toolInput: event.toolInput,
       toolIntent: event.toolIntent,
       toolDisplayName: event.toolDisplayName,
@@ -60,8 +62,9 @@ export function handleToolStart(
     toolDisplayMeta: event.toolDisplayMeta,
   }
 
+  const liveMessage = session.isProcessing ? markLiveTool(toolMessage) : toolMessage
   return {
-    session: appendMessage(session, toolMessage),
+    session: appendMessage(session, liveMessage),
     streaming,
   }
 }

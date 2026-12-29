@@ -31,6 +31,7 @@ function logCall(method: string) {
 // `useActiveWorkspace()` resolves to the playground workspace. Demos that need
 // more (the chat header) spread it and override.
 export const playgroundAppShellValue: AppShellContextType = {
+  refreshProjectMapMetadata: async () => {},
   workspaces: [PLAYGROUND_WORKSPACE],
   activeWorkspaceId: PLAYGROUND_WORKSPACE.id,
   activeWorkspaceSlug: PLAYGROUND_WORKSPACE.slug,

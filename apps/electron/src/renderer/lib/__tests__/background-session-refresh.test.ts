@@ -7,6 +7,8 @@ import { acceptPrivateUnlockAtom, pendingPrivateLocksAtom, privateUnlockedWorksp
 import { extractSessionMeta, reconnectGenerationAtom, loadedSessionsAtom, sessionAtomFamily, sessionMetaMapAtom, windowWorkspaceIdAtom } from '../../atoms/sessions'
 import { addCreatedSessionFromMetadata, applyCreatedSessionMetadata, isSessionOnScreen, refreshOffScreenSessionMetadata } from '../background-session-refresh'
 
+import { createVisibleSessionSync } from '../visible-session-sync'
+
 const WS = 'ws-1'
 type Store = ReturnType<typeof createStore>
 
@@ -261,5 +263,59 @@ describe('addCreatedSessionFromMetadata', () => {
     seed(store, [])
     expect(await addCreatedSessionFromMetadata(store, 'gone', fetcher(null).fetchMetadata)).toBeNull()
     expect(store.get(sessionMetaMapAtom).size).toBe(0)
+  })
+})
+
+describe('browser foreground sync', () => {
+  function harness(local: Session, remote: Session) {
+    const store = createStore()
+    seed(store, [local], ['s1'])
+    store.set(panelStackAtom, [panel('a', routes.view.allSessions('s1'))])
+    const reads: string[] = []
+    const refreshes: string[] = []
+    let visible = true
+    const sync = createVisibleSessionSync(store, {
+      metadata: async id => { reads.push(id); return remote },
+      refresh: async (id, valid) => { if (valid()) refreshes.push(id) },
+      visible: () => visible,
+    })
+    return { store, sync, reads, refreshes, hide: () => { visible = false } }
+  }
+
+  it('detects a lost completion and coalesces overlapping probes', async () => {
+    const h = harness(session({ isProcessing: true }), session({ isProcessing: false }))
+    await Promise.all([h.sync(false), h.sync(true)])
+    expect(h.reads).toEqual(['s1'])
+    expect(h.refreshes).toEqual(['s1'])
+  })
+
+  it('checks an idle tab on resume for a turn submitted elsewhere', async () => {
+    const h = harness(session(), session({ isProcessing: true }))
+    await h.sync(false)
+    expect(h.reads).toEqual([])
+    await h.sync(true)
+    expect(h.refreshes).toEqual(['s1'])
+  })
+
+  it('repairs a missed prompt while both clients report processing', async () => {
+    const h = harness(session({ isProcessing: true }), session({ isProcessing: true, messageCount: 2 }))
+    await h.sync(false)
+    expect(h.refreshes).toEqual(['s1'])
+  })
+
+  it('does not replace newer messages or reload an unopened, hidden or locked chat', async () => {
+    const h = harness(session({ isProcessing: true }), session())
+    const request = h.sync(true)
+    h.store.set(sessionAtomFamily('s1'), session({ messages: [msg('live')] }))
+    await request
+    expect(h.refreshes).toEqual([])
+    h.store.set(loadedSessionsAtom, new Set())
+    await h.sync(true)
+    h.hide()
+    await h.sync(true)
+    expect(h.reads).toEqual(['s1'])
+    const locked = harness(session({ isPrivate: true }), session())
+    await locked.sync(true)
+    expect(locked.reads).toEqual([])
   })
 })

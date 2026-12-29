@@ -32,12 +32,12 @@ describe('message admission', () => {
   })
 
   /** A session whose agent holds each turn open until the test releases it. */
-  function idleSession(id: string) {
+  function idleSession(id: string, withReply = false) {
     const workspace = { id: 'ws-test', name: 'Test Workspace', rootPath: tmpRoot, createdAt: Date.now() }
     // Named, so the first message doesn't start title generation.
     const managed = createManagedSession({ id, name: 'admission test' }, workspace as never, { messagesLoaded: true })
     ;(sm as unknown as { sessions: Map<string, unknown> }).sessions.set(id, managed)
-    const turns: Array<{ message: string; release: () => void }> = []
+    const turns: Array<{ message: string; release: () => void; queuedIdsOnDisk: string[] }> = []
     const agent = {
       getModel: () => 'claude-sonnet-4-6',
       setAllSources: () => {},
@@ -45,8 +45,9 @@ describe('message admission', () => {
       chat: async function* (message: string) {
         let release!: () => void
         const held = new Promise<void>(resolve => { release = resolve })
-        turns.push({ message, release })
+        turns.push({ message, release, queuedIdsOnDisk: persistedMessages(id).filter(card => card.isQueued).map(card => card.id) })
         await held
+        if (withReply) yield { type: 'text_complete', text: 'Finished', turnId: 'test-turn' }
         yield { type: 'complete' }
       },
     }
@@ -55,10 +56,14 @@ describe('message admission', () => {
   }
 
   function persistedMessageIds(sessionId: string): string[] {
+    return persistedMessages(sessionId).map(message => message.id)
+  }
+
+  function persistedMessages(sessionId: string): Array<{ id: string; isQueued?: boolean }> {
     const path = getSessionFilePath(tmpRoot, sessionId)
     if (!existsSync(path)) return []
     // First line is the header, the rest are messages.
-    return readFileSync(path, 'utf-8').trim().split('\n').slice(1).map(line => JSON.parse(line).id as string)
+    return readFileSync(path, 'utf-8').trim().split('\n').slice(1).map(line => JSON.parse(line))
   }
 
   async function waitFor(condition: () => boolean, what: string) {
@@ -166,6 +171,40 @@ describe('message admission', () => {
 
   it('rejects for an unknown session', async () => {
     await expect(sm.admitMessage('missing', 'hello')).rejects.toThrow('not found')
+  })
+
+  it('delivers a queued card once on normal completion while the read write is slow and fails', async () => {
+    const { managed, turns } = idleSession('slow-read-write', true)
+    managed.hidden = true // Avoid unrelated turn-outcome and title decisions.
+    sm.setActiveViewingSession(managed.id, managed.workspace.id)
+    const markRead = sm.markSessionRead.bind(sm)
+    let failRead!: (error: Error) => void
+    const read = spyOn(sm, 'markSessionRead').mockImplementationOnce(async (...args) => {
+      await markRead(...args)
+      await new Promise<void>((_resolve, reject) => { failRead = reject })
+    })
+
+    await sm.admitMessage(managed.id, 'first')
+    await waitFor(() => turns.length === 1, 'the first turn')
+    const queued = await sm.admitMessage(managed.id, 'send once')
+    // Source-activation retry dedup applies to duplicate sends, not an admitted card.
+    managed.autoRetryPending = { content: 'send once', deadlineMs: Date.now() + 60_000, committed: true }
+    turns[0]!.release()
+
+    try {
+      await waitFor(() => turns.length === 2, 'queued delivery during the pending read write')
+      expect(read.mock.calls).toEqual([[managed.id, true]])
+      expect(managed.lastReadMessageId).toBe(managed.lastFinalMessageId)
+      expect(turns[1]!.message).toBe('send once')
+      expect(turns[1]!.queuedIdsOnDisk).not.toContain(queued.messageId)
+      expect(managed.messageQueue).toHaveLength(0)
+    } finally {
+      failRead?.(new Error('read metadata write failed'))
+      turns[1]?.release()
+    }
+    await waitFor(() => events.some(e => e.type === 'complete'), 'complete')
+    expect(turns.map(turn => turn.message)).toEqual(['first', 'send once'])
+    expect(persistedMessageIds(managed.id).filter(id => id === queued.messageId)).toHaveLength(1)
   })
 
   it('rejects when the message cannot be persisted, leaving the session idle and admitting later sends', async () => {
@@ -492,6 +531,69 @@ describe('message admission', () => {
     turns[1]!.release()
     await waitFor(() => events.some(e => e.type === 'complete'), 'complete')
     expectNoQueuedAfterProcessing()
+  })
+
+  it('recovers the same card only once when persisting while a cold load waits', async () => {
+    const { managed, turns } = idleSession('recover-during-load')
+    managed.messages = [{ id: 'saved-queued', role: 'user', content: 'recover once', timestamp: Date.now(), isQueued: true }]
+    const internal = sm as unknown as {
+      pendingNamePatches: Map<string, Promise<void>>
+      persistSession(session: typeof managed): void
+    }
+    internal.persistSession(managed)
+    await sm.flushSession(managed.id)
+    managed.messages = []
+    managed.messagesLoaded = false
+
+    let releasePatch!: () => void
+    internal.pendingNamePatches.set(managed.id, new Promise<void>(resolve => { releasePatch = resolve }))
+    const loading = sm.getSession(managed.id)
+    internal.persistSession(managed)
+    releasePatch()
+    await loading
+
+    await waitFor(() => turns.length === 1, 'the recovered turn')
+    expect(turns[0]!.message).toBe('recover once')
+    expect(managed.messageQueue).toHaveLength(0)
+    turns[0]!.release()
+    await waitFor(() => events.some(e => e.type === 'complete'), 'the recovered turn to finish')
+    expect(turns).toHaveLength(1)
+  })
+
+  it('durably removes cancelled queued messages before a running turn drains', async () => {
+    const { managed } = idleSession('stop-persistence')
+    managed.isProcessing = true
+    const queued = await sm.admitMessage(managed.id, 'cancel this')
+    expect(persistedMessageIds(managed.id)).toContain(queued.messageId)
+
+    await sm.cancelProcessing(managed.id)
+
+    expect(managed.isProcessing).toBe(true)
+    expect(managed.messageQueue).toHaveLength(0)
+    expect(persistedMessageIds(managed.id)).not.toContain(queued.messageId)
+    managed.isProcessing = false // disarm the Stop timeout
+  })
+
+  it('does not dispatch a replay stopped during its queue-state flush', async () => {
+    const { managed, turns } = idleSession('stop-replay-flush')
+    await sm.admitMessage(managed.id, 'first')
+    await waitFor(() => turns.length === 1, 'the first turn')
+    await sm.admitMessage(managed.id, 'queued')
+
+    let finishFlush!: () => void
+    const flush = spyOn(sm, 'flushSession').mockImplementationOnce(() =>
+      new Promise<void>(resolve => { finishFlush = resolve }))
+    turns[0]!.release()
+    await waitFor(() => flush.mock.calls.length === 1, 'the claimed replay flush')
+
+    try {
+      await sm.cancelProcessing(managed.id)
+    } finally {
+      finishFlush()
+    }
+    await waitFor(() => events.some(e => e.type === 'complete'), 'the stopped replay to finish')
+    expect(turns.map(turn => turn.message)).toEqual(['first'])
+    expect(managed.messageQueue).toHaveLength(0)
   })
 
   it('admits later sends after a recovered replay fails before it starts its turn', async () => {

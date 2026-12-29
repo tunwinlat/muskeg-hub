@@ -31,6 +31,13 @@ function processingEvent(timestamp: number): UserMessageEvent {
 }
 
 describe('handleUserMessage queued replay', () => {
+  it('keeps identical prompts submitted from different clients', () => {
+    const state = makeState([{ ...processingEvent(200).message, id: 'other-client' }])
+    const event = processingEvent(300)
+    const result = handleUserMessage(state, event)
+    expect(result.state.session.messages.map(m => m.id)).toEqual(['other-client', event.message.id])
+  })
+
   it('applies the canonical replay timestamp without replacing the optimistic id', () => {
     const state = makeState([
       {
@@ -79,6 +86,15 @@ describe('handleUserMessage queued replay', () => {
     if (assistantTurn?.type === 'assistant') {
       expect(assistantTurn.response?.text).toBe('complete answer')
     }
+  })
+
+  it('starts one queued prompt while another remains queued', () => {
+    const state = makeState([
+      { id: 'optimistic-follow-up', role: 'user', content: 'follow up', timestamp: 200, isQueued: true },
+      { id: 'second', role: 'user', content: 'second', timestamp: 201, isQueued: true },
+    ])
+    const next = handleUserMessage(state, processingEvent(300))
+    expect(next.state.session.messages.map(m => m.isQueued)).toEqual([false, true])
   })
 
   it('ignores a late queued event after the message is already processing', () => {

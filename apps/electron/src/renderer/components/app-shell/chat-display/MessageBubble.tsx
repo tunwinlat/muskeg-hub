@@ -9,6 +9,7 @@ import type { Message } from "../../../../shared/types"
 import { ErrorMessage } from "./ErrorMessage"
 import { TeamReportMessage } from "./TeamReportMessage"
 import { isTeamReport } from "./team-report"
+import { messageBubblePropsEqual } from "./message-bubble-memo"
 
 /**
  * MessageBubble - Renders a single message based on its role
@@ -196,19 +197,4 @@ export function MessageBubble({
  * This wrapper skips re-renders for messages that haven't changed,
  * significantly improving performance for long conversations.
  */
-export const MemoizedMessageBubble = React.memo(MessageBubble, (prev, next) => {
-  // Always re-render streaming messages (content is changing)
-  if (prev.message.isStreaming || next.message.isStreaming) {
-    return false
-  }
-  // Skip re-render if key props unchanged
-  return (
-    prev.message.id === next.message.id &&
-    prev.message.content === next.message.content &&
-    prev.message.role === next.message.role &&
-    prev.message.teamReport?.fromSessionId === next.message.teamReport?.fromSessionId &&
-    prev.message.teamReport?.outcome === next.message.teamReport?.outcome &&
-    prev.sessionId === next.sessionId &&
-    prev.compactMode === next.compactMode
-  )
-})
+export const MemoizedMessageBubble = React.memo(MessageBubble, messageBubblePropsEqual)
