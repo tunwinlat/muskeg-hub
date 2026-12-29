@@ -252,6 +252,9 @@ export const RPC_CHANNELS = {
     LOGOUT: 'codex:logout',
     DEVICE_CODE: 'codex:deviceCode',
   },
+  nativeAgent: {
+    SETUP: 'nativeAgent:setup',
+  },
   settings: {
     SETUP_LLM_CONNECTION: 'settings:setupLlmConnection',
     TEST_LLM_CONNECTION_SETUP: 'settings:testLlmConnectionSetup',

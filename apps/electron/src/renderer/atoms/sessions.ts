@@ -1,4 +1,5 @@
 import { mergeLiveTranscript } from '../lib/live-transcript'
+import { selectProjectMapRows } from '../lib/project-map-refresh'
 import { indexDelegations, type DelegationIndex, type DelegatedSession } from "../components/teams/chat/team-chat-helpers"
 /**
  * Per-Session State Management with Jotai
@@ -614,11 +615,12 @@ export const revokePrivateMetadataAndEvictAtom = atom(null, (get, set, payload: 
   generationsBefore: ReadonlyMap<string, number>
   clearCaches?: () => void
   redactedSession?: Pick<Session, 'id' | 'workspaceId'>
+  redactedSessions?: ReadonlyArray<Pick<Session, 'id' | 'workspaceId'>>
 }) => {
   const revoked = set(revokePrivateUnlocksFromMetadataAtom, payload)
-  const redacted = payload.redactedSession
   const workspacesToEvict = new Set(revoked)
-  if (redacted && !get(privateUnlockedWorkspacesAtom).has(redacted.workspaceId)) {
+  for (const redacted of [...(payload.redactedSessions ?? []), ...(payload.redactedSession ? [payload.redactedSession] : [])]) {
+    if (get(privateUnlockedWorkspacesAtom).has(redacted.workspaceId)) continue
     const meta = get(sessionMetaMapAtom).get(redacted.id)
     if (meta?.workspaceId === redacted.workspaceId) {
       if (!meta.isPrivate) set(setSessionMetaAtom, redacted.id, { ...meta, isPrivate: true })
@@ -630,6 +632,24 @@ export const revokePrivateMetadataAndEvictAtom = atom(null, (get, set, payload: 
     payload.clearCaches?.()
   }
   return revoked
+})
+
+/** Apply a Map snapshot only within the authorization generation that requested it. */
+export const applyProjectMapMetadataAtom = atom(null, (get, set, payload: {
+  rows: Session[]; workspaceId: string; projectId: string
+  before: ReadonlyMap<string, SessionMeta>; touched: ReadonlySet<string>
+  unlockedBefore: ReadonlySet<string>; generationsBefore: ReadonlyMap<string, number>
+  clearCaches: () => void
+}) => {
+  const { workspaceId, generationsBefore } = payload
+  if ((get(privateUnlockGenerationsAtom).get(workspaceId) ?? 0) !== (generationsBefore.get(workspaceId) ?? 0)) return
+  const scoped = selectProjectMapRows(payload.rows, workspaceId, payload.projectId, payload.before, get(sessionMetaMapAtom), payload.touched)
+  const locked = scoped.filter(s => s.isPrivate && s.privateLocked)
+  set(revokePrivateMetadataAndEvictAtom, {
+    workspaceIds: locked.map(s => s.workspaceId), unlockedBefore: payload.unlockedBefore,
+    generationsBefore, redactedSessions: locked, clearCaches: payload.clearCaches,
+  })
+  set(refreshSessionsMetadataAtom, { sessions: scoped, loadedSessionIds: get(loadedSessionsAtom), removeMissing: false })
 })
 
 /**

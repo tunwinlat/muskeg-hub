@@ -65,6 +65,7 @@ interface ClientConnection {
   webContentsId: number | null
   /** Authenticated by the Web UI session cookie (a browser), not the bearer token. */
   authenticatedByCookie: boolean
+  tlsOrLoopback: boolean
   capabilities: Set<string>
   missedPongs: number
   alive: boolean
@@ -546,6 +547,7 @@ export class WsRpcServer implements RpcServer {
               clearTimeout(entry.timer)
               // This connection's credentials decide, not the previous connection's
               prevClient.authenticatedByCookie = authenticatedByCookie
+              prevClient.tlsOrLoopback = upgradeRequest.encrypted || upgradeRequest.loopbackPeer === true
 
               prevClient.ws = ws
               prevClient.alive = true
@@ -645,6 +647,7 @@ export class WsRpcServer implements RpcServer {
           workspaceId: envelope.workspaceId ?? null,
           webContentsId: envelope.webContentsId ?? null,
           authenticatedByCookie,
+          tlsOrLoopback: upgradeRequest.encrypted || upgradeRequest.loopbackPeer === true,
           capabilities: new Set(envelope.clientCapabilities ?? []),
           missedPongs: 0,
           alive: true,
@@ -743,6 +746,7 @@ export class WsRpcServer implements RpcServer {
       workspaceId: client.workspaceId,
       webContentsId: client.webContentsId,
       authenticatedByCookie: client.authenticatedByCookie,
+      tlsOrLoopback: client.tlsOrLoopback,
     }
 
     try {

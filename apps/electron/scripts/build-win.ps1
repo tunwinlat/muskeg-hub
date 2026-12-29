@@ -1,6 +1,8 @@
 # Build script for Windows NSIS installer
 # Usage: powershell -ExecutionPolicy Bypass -File scripts/build-win.ps1
 
+param([switch]$IncludeSyntheticBroker)
+
 $ErrorActionPreference = "Stop"
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -89,6 +91,19 @@ foreach ($folder in $foldersToClean) {
             }
         }
     }
+}
+
+# Fail native QA builds before the Electron and NSIS build stages.
+$builderArgs = @("--win", "--x64")
+if ($IncludeSyntheticBroker) {
+    $BrokerExe = "$ElectronDir\vendor\native-agent\muskeg-native-broker.exe"
+    $compile = @{
+        Source = "$RootDir\packages\shared\src\agent\backend\native\windows\broker.cpp"
+        Output = $BrokerExe
+        Libraries = @("userenv.lib", "advapi32.lib", "shell32.lib", "ole32.lib", "uuid.lib")
+    }
+    & "$ScriptDir\compile-win-x64.ps1" @compile
+    $builderArgs += @("--config", "scripts/windows-broker-builder.cjs")
 }
 
 # 2. Install dependencies
@@ -390,7 +405,7 @@ while (-not $builderSuccess -and $builderRetry -lt $maxBuilderRetries) {
 
     # --publish never: builds never touch GitHub. The release workflow creates the release and
     # uploads the files printed at the end of this script (docs/releasing.md).
-    npx electron-builder --win --x64 --publish never 2>&1 | Tee-Object -Variable builderOutput
+    npx electron-builder @builderArgs --publish never 2>&1 | Tee-Object -Variable builderOutput
 
     if ($LASTEXITCODE -eq 0) {
         $builderSuccess = $true
@@ -440,6 +455,14 @@ if (-not (Select-String -Path $LatestYml -Pattern "^path: $([regex]::Escape($Ins
     Write-Host "ERROR: latest.yml does not reference $InstallerName" -ForegroundColor Red
     Get-Content $LatestYml
     exit 1
+}
+$PackagedBroker = "$ReleaseDir\win-unpacked\resources\native-agent\muskeg-native-broker.exe"
+if ((Test-Path -LiteralPath $PackagedBroker -PathType Leaf) -ne $IncludeSyntheticBroker.IsPresent) {
+    throw "Unpacked broker presence does not match the QA opt-in."
+}
+$BrokerInAppFiles = "$ReleaseDir\win-unpacked\resources\app\vendor\native-agent\muskeg-native-broker.exe"
+if (Test-Path -LiteralPath $BrokerInAppFiles) {
+    throw "The synthetic broker leaked into the app file set."
 }
 $InstallerPath = Get-Item $InstallerFile
 

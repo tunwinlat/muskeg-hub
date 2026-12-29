@@ -1,4 +1,5 @@
 import { bindRecoveryCandidate } from './sdk-recovery-binding'
+import { nativeWorkingDirectory } from './native-working-directory'
 import type { EventSink, RpcServer } from '@craft-agent/server-core/transport'
 import type { PrivateSessionRef } from './private-access'
 import { isPrivateSession, CodedError } from '@craft-agent/shared/protocol'
@@ -20,6 +21,7 @@ import {
   resolveSessionConnection,
   createBackendFromConnection,
   resolveBackendContext,
+  resolveModelForProvider,
   createBackendFromResolvedContext,
   cleanupSourceRuntimeArtifacts,
   providerTypeToAgentProvider,
@@ -891,6 +893,7 @@ export interface ManagedSession {
   llmConnection?: string
   // Whether the connection is locked (cannot be changed after first agent creation)
   connectionLocked?: boolean
+  nativeProvider?: 'antigravity' | 'muse'
   // Thinking level for this session ('off', 'think', 'max')
   thinkingLevel?: ThinkingLevel
   // Media models picked in the chat's media picker, per role (always used for that role)
@@ -1293,15 +1296,20 @@ export function createManagedSession(
   return managed
 }
 
-/**
- * Resolve supportsBranching for a managed session.
- * Prefers the live agent instance; falls back to true for all backends.
- */
+function boundNativeProvider(managed: Pick<ManagedSession, 'nativeProvider' | 'sdkSessionId'>): ManagedSession['nativeProvider'] {
+  if (managed.sdkSessionId?.startsWith('antigravity:')) return 'antigravity'
+  if (managed.sdkSessionId?.startsWith('muse:')) return 'muse'
+  return managed.nativeProvider
+}
+
+/** Resolve branching support without loading connection settings for every cold session. */
 function resolveSupportsBranching(managed: ManagedSession): boolean {
   // If agent is live, use its instance property (authoritative)
   if (managed.agent) {
     return managed.agent.supportsBranching
   }
+
+  if (boundNativeProvider(managed)) return false
 
   return true // default: branching enabled for all backends (Codex forks its thread)
 }
@@ -1327,7 +1335,7 @@ function sameBoundPr(
  * Uses pickSessionFields() for persistent fields so new fields propagate automatically.
  */
 function managedToSession(m: ManagedSession, overrides?: Partial<Session>): Session {
-  const { recoveredFrom: _recoveredFrom, ...visibleFields } = pickSessionFields(m)
+  const { recoveredFrom: _recoveredFrom, nativeProvider: _nativeProvider, ...visibleFields } = pickSessionFields(m)
   return {
     ...visibleFields,
     isRecovered: !!m.recoveredFrom,
@@ -1345,6 +1353,8 @@ function managedToSession(m: ManagedSession, overrides?: Partial<Session>): Sess
     isProcessing: m.isProcessing,
     sessionFolderPath: getSessionStoragePath(m.workspace.rootPath, m.id),
     supportsBranching: resolveSupportsBranching(m),
+    supportsMessageDeliveryQueue: true,
+    supportsMessageDeliverySteer: true,
     // The source's session folder is named by its id
     branchFromSessionId: m.branchFromSessionPath ? basename(m.branchFromSessionPath) : undefined,
     // Server-side team bookkeeping, not for the renderer
@@ -1500,7 +1510,7 @@ export function canSteerTextPayload(
 ): boolean {
   if (attachments?.length || storedAttachments?.length) return false
   return !Object.entries(options ?? {}).some(([key, value]) => {
-    if (value === undefined || key === 'optimisticMessageId' || key === 'publicSessionOnly') return false
+    if (value === undefined || key === 'optimisticMessageId' || key === 'publicSessionOnly' || key === 'delivery') return false
     if ((key === 'skillSlugs' || key === 'badges') && Array.isArray(value) && !value.length) return false
     if (key === 'hidden' && value === false) return false
     // Unknown future options conservatively use the full-payload path.
@@ -3198,7 +3208,7 @@ export class SessionManager implements ISessionManager {
    * If agent is null (session hasn't sent any messages), skip - fresh build happens on next message.
    */
   private async reloadSessionSources(managed: ManagedSession): Promise<void> {
-    if (!managed.agent) return  // No agent = nothing to update (fresh build on next message)
+    if (!managed.agent || boundNativeProvider(managed)) return
 
     const workspaceRootPath = managed.workspace.rootPath
     sessionLog.info(`Reloading sources for session ${managed.id}`)
@@ -3384,6 +3394,7 @@ export class SessionManager implements ISessionManager {
         enabledSourceSlugs: meta.enabledSourceSlugs,
         workingDirectory: meta.workingDirectory ?? wsDefaultWorkingDir,
       })
+      this.recoverChildReportWait(managed)
 
       // Older auto-labelling stored values on plain labels (`bug::bug`, `bug::Bug`) and empty values
       // (`trip::`). Read them in canonical form before the automation snapshot below, so the cleanup
@@ -3391,7 +3402,7 @@ export class SessionManager implements ISessionManager {
       if (labelTree) managed.labels = this.canonicalLabels(workspaceRootPath, managed.labels, labelTree)
 
       // Migration: clear orphaned llmConnection references (e.g., after connection was deleted)
-      if (managed.llmConnection) {
+      if (managed.llmConnection && !boundNativeProvider(managed)) {
         const conn = resolveSessionConnection(managed.llmConnection, undefined)
         if (!conn) {
           sessionLog.warn(`Session ${meta.id} has orphaned llmConnection "${managed.llmConnection}", clearing`)
@@ -4598,6 +4609,9 @@ export class SessionManager implements ISessionManager {
         throw new Error(ORCHESTRATOR_BRANCH_ERROR)
       }
 
+      if (boundNativeProvider(sourceManaged ?? sourceSession) || targetProviderType === 'antigravity' || targetProviderType === 'muse') {
+        throw new Error('Native agents do not support branching.')
+      }
       const sourceBackendContext = resolveBackendContext({
         sessionConnectionSlug: sourceManaged?.llmConnection || sourceSession.llmConnection,
         workspaceDefaultConnectionSlug: wsConfig?.defaults?.defaultLlmConnection,
@@ -4605,6 +4619,9 @@ export class SessionManager implements ISessionManager {
       })
       const sourceProviderType = sourceBackendContext.connection?.providerType
         ?? sourceBackendContext.provider
+      if (sourceProviderType === 'antigravity' || sourceProviderType === 'muse') {
+        throw new Error('Native agents do not support branching.')
+      }
       const sourcePiAuthProvider = sourceBackendContext.connection?.piAuthProvider
       if ((sourceProviderType === 'codex') !== (targetProviderType === 'codex')) {
         throw new Error('Branching between Native Codex and another provider is not supported.')
@@ -4746,6 +4763,9 @@ export class SessionManager implements ISessionManager {
     })
     const isPrivate = options?.isPrivate === true || inheritsPrivacy() || validatedBranch?.sourceSession.isPrivate === true
       || (!!options?.taskSlug && isTaskPrivate(workspaceRootPath, options.taskSlug))
+    if (isPrivate && (targetBackendContext.provider === 'antigravity' || targetBackendContext.provider === 'muse')) {
+      throw new Error('Native agents cannot run in Private sessions.')
+    }
     if (isPrivate && !loadWorkspaceConfig(workspaceRootPath)?.privateSessions) {
       throw new Error('Private sessions are not enabled for this workspace. Turn them on in Workspace settings.')
     }
@@ -4869,7 +4889,9 @@ export class SessionManager implements ISessionManager {
         workingDirectory: resolvedWorkingDir,
         model: resolvedModel,
         // A native session must not turn into a Pi/Claude session if the default is changed again.
-        llmConnection: resolvedContext.provider === 'codex' ? resolvedContext.connection?.slug : options?.llmConnection,
+        llmConnection: resolvedContext.provider === 'codex' || resolvedContext.provider === 'antigravity' || resolvedContext.provider === 'muse'
+          ? resolvedContext.connection?.slug : options?.llmConnection,
+        nativeProvider: resolvedContext.provider === 'antigravity' || resolvedContext.provider === 'muse' ? resolvedContext.provider : undefined,
         thinkingLevel: defaultThinkingLevel,
         // Coding mode: branch source → caller → workspace default. Stored only when on, so default sessions stay unchanged.
         codingMode: (validatedBranch ? branchSourceCodingMode : options?.codingMode ?? wsConfig?.defaults?.codingMode) || undefined,
@@ -5114,12 +5136,20 @@ export class SessionManager implements ISessionManager {
 
     if (!managed.agent) return
 
+    this.assertNativeConnectionAvailable(managed)
     const workspaceConfig = loadWorkspaceConfig(managed.workspace.rootPath)
     const backendContext = resolveBackendContext({
       sessionConnectionSlug: managed.llmConnection,
       workspaceDefaultConnectionSlug: workspaceConfig?.defaults?.defaultLlmConnection,
       managedModel: managed.model,
     })
+    if ((backendContext.provider === 'antigravity' || backendContext.provider === 'muse') &&
+      (this.recoveryPrivacyInFlight.has(managed.id) || managed.team || managed.delegation || this.orchestratorProjectOf(managed))) {
+      throw new Error('Native agents are unavailable for this session.')
+    }
+    if (isPrivateSession(managed) && (backendContext.provider === 'antigravity' || backendContext.provider === 'muse')) {
+      throw new Error('Native agents cannot run in Private sessions.')
+    }
     const connection = backendContext.connection
     const sigInput = {
       connection,
@@ -5232,6 +5262,13 @@ export class SessionManager implements ISessionManager {
     }
   }
 
+  private assertNativeConnectionAvailable(managed: ManagedSession): void {
+    const provider = boundNativeProvider(managed)
+    if (provider && (!managed.llmConnection || getLlmConnection(managed.llmConnection)?.providerType !== provider)) {
+      throw new Error('The native agent connection for this session is unavailable.')
+    }
+  }
+
   /**
    * Get or create agent for a session (lazy loading)
    * Creates the appropriate backend agent based on LLM connection.
@@ -5246,6 +5283,7 @@ export class SessionManager implements ISessionManager {
     // Refresh runtime config in-place when the connection has drifted since
     // the agent was created. May null out `managed.agent` if the in-place
     // refresh fails, in which case the create branch below rebuilds it.
+    this.assertNativeConnectionAvailable(managed)
     await this.tryRefreshAgentRuntime(managed, 'send-path refresh')
 
     const workspaceConfig = loadWorkspaceConfig(managed.workspace.rootPath)
@@ -5254,6 +5292,14 @@ export class SessionManager implements ISessionManager {
       workspaceDefaultConnectionSlug: workspaceConfig?.defaults?.defaultLlmConnection,
       managedModel: managed.model,
     })
+    this.assertNativeConnectionAvailable(managed)
+    if ((backendContext.provider === 'antigravity' || backendContext.provider === 'muse') &&
+      (this.recoveryPrivacyInFlight.has(managed.id) || managed.team || managed.delegation || this.orchestratorProjectOf(managed))) {
+      throw new Error('Native agents are unavailable for this session.')
+    }
+    if (isPrivateSession(managed) && (backendContext.provider === 'antigravity' || backendContext.provider === 'muse')) {
+      throw new Error('Native agents cannot run in Private sessions.')
+    }
     const connection = backendContext.connection
     const sigInput = {
       connection,
@@ -5271,6 +5317,7 @@ export class SessionManager implements ISessionManager {
       // This ensures the session always uses the same provider
       if (connection && !managed.connectionLocked) {
         managed.llmConnection = connection.slug
+        if (backendContext.provider === 'antigravity' || backendContext.provider === 'muse') managed.nativeProvider = backendContext.provider
         managed.connectionLocked = true
         sessionLog.info(`Locked session ${managed.id} to connection "${connection.slug}"`)
         this.persistSession(managed)
@@ -5310,8 +5357,9 @@ export class SessionManager implements ISessionManager {
       // ============================================================
 
       const sessionPath = getSessionStoragePath(managed.workspace.rootPath, managed.id)
-      const enabledSlugs = managed.enabledSourceSlugs || []
-      const allSources = loadAllSources(managed.workspace.rootPath)
+      const nativeHost = provider === 'antigravity' || provider === 'muse'
+      const enabledSlugs = nativeHost ? [] : managed.enabledSourceSlugs || []
+      const allSources = nativeHost ? [] : loadAllSources(managed.workspace.rootPath)
       const enabledSources = allSources.filter(s =>
         enabledSlugs.includes(s.config.slug) && isSourceUsable(s)
       )
@@ -5319,16 +5367,17 @@ export class SessionManager implements ISessionManager {
       // Build server configs for enabled sources
       const { mcpServers, apiServers } = await buildServersFromSources(enabledSources, sessionPath, managed.tokenRefreshManager)
 
-      // Create centralized MCP client pool (all backends use it)
-      managed.mcpPool = new McpClientPool({ debug: (msg) => sessionLog.debug(msg), workspaceRootPath: managed.workspace.rootPath, sessionPath })
+      // Host-managed agents run without a Hub source bridge.
+      const pool = nativeHost ? undefined : new McpClientPool({ debug: (msg) => sessionLog.debug(msg), workspaceRootPath: managed.workspace.rootPath, sessionPath })
+      managed.mcpPool = pool
 
       // Backends that run as external subprocesses need an HTTP pool server
       let poolServerUrl: string | undefined
-      if (backendContext.capabilities.needsHttpPoolServer) {
-        managed.poolServer = new McpPoolServer(managed.mcpPool, { debug: (msg) => sessionLog.debug(msg) })
-        managed.mcpPool.onToolsChanged = () => managed.poolServer?.notifyToolsChanged()
+      if (pool && backendContext.capabilities.needsHttpPoolServer) {
+        managed.poolServer = new McpPoolServer(pool, { debug: (msg) => sessionLog.debug(msg) })
+        pool.onToolsChanged = () => managed.poolServer?.notifyToolsChanged()
         poolServerUrl = await managed.poolServer.start()
-        await managed.mcpPool.sync(mcpServers) // Ensure pool has tools before SDK connects
+        await pool.sync(mcpServers) // Ensure pool has tools before SDK connects
       }
 
       // Per-session env overrides
@@ -6849,7 +6898,19 @@ export class SessionManager implements ISessionManager {
         throw new Error(`LLM connection "${connectionSlug}" not found`)
       }
 
+      if ((connection.providerType === 'antigravity' || connection.providerType === 'muse') &&
+        (isPrivateSession(managed) || this.recoveryPrivacyInFlight.has(managed.id) || managed.team || managed.delegation || this.orchestratorProjectOf(managed))) {
+        throw new Error('Native agents are unavailable for this session.')
+      }
+
+      const previousNative = boundNativeProvider(managed)
+      const nativeProvider = connection.providerType === 'antigravity' || connection.providerType === 'muse' ? connection.providerType : undefined
+      const previousModel = managed.model
       managed.llmConnection = connectionSlug
+      managed.nativeProvider = nativeProvider
+      if (nativeProvider || previousNative) {
+        managed.model = resolveModelForProvider(providerTypeToAgentProvider(connection.providerType), undefined, connection) || undefined
+      }
       if (connection.providerType === 'codex' && !managed.model?.startsWith('codex/')) {
         managed.model = connection.defaultModel?.startsWith('codex/') ? connection.defaultModel : NATIVE_CODEX_MODEL_ID
       }
@@ -6865,6 +6926,9 @@ export class SessionManager implements ISessionManager {
         connectionSlug,
         supportsBranching: this.sessionSupportsBranching(managed),
       }, managed.workspace.id)
+      if ((nativeProvider || previousNative) && managed.model !== previousModel) {
+        this.sendEvent({ type: 'session_model_changed', sessionId, model: managed.model ?? null }, managed.workspace.id)
+      }
     })
   }
 
@@ -7389,6 +7453,7 @@ export class SessionManager implements ISessionManager {
     if (!managed) {
       throw new Error(`Session not found: ${sessionId}`)
     }
+    if (sourceSlugs.length && boundNativeProvider(managed)) throw new Error('Native agents do not support workspace sources.')
 
     const workspaceRootPath = managed.workspace.rootPath
     sessionLog.info(`Setting sources for session ${sessionId}:`, sourceSlugs)
@@ -7412,7 +7477,7 @@ export class SessionManager implements ISessionManager {
     this.workers.onUserSetSources(managed, sourceSlugs)
 
     // If agent exists, build and apply servers immediately
-    if (managed.agent) {
+    if (managed.agent && !boundNativeProvider(managed)) {
       const sources = getSourcesBySlugs(workspaceRootPath, sourceSlugs)
       // Pass session path so large API responses can be saved to session folder
       const sessionPath = getSessionStoragePath(workspaceRootPath, sessionId)
@@ -7805,9 +7870,25 @@ export class SessionManager implements ISessionManager {
    * confusing "bash shell runs from a different directory" warning when the user
    * changes the working directory before their first message.
    */
+  private resolveNativeWorkingDirectory(managed: ManagedSession, path: string | undefined): string {
+    const workspaceRoot = managed.workspace.rootPath
+    const workspaceDirectory = loadWorkspaceConfig(workspaceRoot)?.defaults?.workingDirectory
+    const project = managed.projectId ? loadProjectById(workspaceRoot, managed.projectId) : undefined
+    if (managed.projectId && !project) throw new Error('Native agent project is unavailable.')
+    const projectDirectory = project?.config.workingDirectory
+    return nativeWorkingDirectory(path, [workspaceDirectory, projectDirectory])
+  }
+
   updateWorkingDirectory(sessionId: string, path: string): void {
     const managed = this.sessions.get(sessionId)
     if (managed) {
+      const provider = resolveBackendContext({ sessionConnectionSlug: managed.llmConnection,
+        workspaceDefaultConnectionSlug: loadWorkspaceConfig(managed.workspace.rootPath)?.defaults?.defaultLlmConnection,
+        managedModel: managed.model }).provider
+      if (provider === 'antigravity' || provider === 'muse') {
+        if (managed.isProcessing || managed.agent?.isProcessing()) throw new Error('Cannot change a native agent working directory during a turn.')
+        path = this.resolveNativeWorkingDirectory(managed, path)
+      }
       const validation = isValidWorkingDirectory(path)
       if (!validation.valid) {
         sessionLog.warn(`Session ${sessionId}: rejected working directory "${path}" — ${validation.reason}`)
@@ -7864,11 +7945,26 @@ export class SessionManager implements ISessionManager {
     if (managed) {
       // Also update connection if provided and not already locked
       if (connection && !managed.connectionLocked) {
-        managed.llmConnection = connection
+        const target = getLlmConnection(connection)
+        if (model && (target?.providerType === 'antigravity' || target?.providerType === 'muse') &&
+          resolveModelForProvider(target.providerType, model, target) !== model) {
+          throw new Error('Choose a model from the active native agent connection.')
+        }
+        if (managed.llmConnection !== connection && (boundNativeProvider(managed) || target?.providerType === 'antigravity' || target?.providerType === 'muse')) {
+          await this.setSessionConnection(sessionId, connection)
+        } else {
+          managed.llmConnection = connection
+        }
       }
+      this.assertNativeConnectionAvailable(managed)
       const wsConfig = loadWorkspaceConfig(managed.workspace.rootPath)
       const sessionConn = resolveSessionConnection(managed.llmConnection, wsConfig?.defaults?.defaultLlmConnection)
       if (sessionConn?.providerType === 'codex' && !model?.startsWith('codex/')) model = NATIVE_CODEX_MODEL_ID
+      if (sessionConn?.providerType === 'antigravity' || sessionConn?.providerType === 'muse') {
+        const selected = resolveModelForProvider(sessionConn.providerType, model ?? undefined, sessionConn)
+        if (!selected || (model && selected !== model)) throw new Error('Choose a model from the active native agent connection.')
+        model = selected
+      }
       managed.model = model ?? undefined
       // Persist to disk (include connection if it was updated)
       const updates: { model?: string; llmConnection?: string } = { model: model ?? undefined }
@@ -8234,6 +8330,9 @@ export class SessionManager implements ISessionManager {
      */
     rpcContext?: { callerClientId?: string; authorizeAdmission?: () => void; authorizeDispatch?: () => void },
   ): Promise<void> {
+    if (options?.delivery !== undefined && options.delivery !== 'queue' && options.delivery !== 'steer') {
+      throw new Error('Invalid message delivery preference')
+    }
     // A chat that is being replaced as its project's orchestrator takes no new turn (a message from the
     // app, a messaging channel or another session): it could start a delegation the switch would miss
     if (this.replacingOrchestrators.has(sessionId)) {
@@ -8332,7 +8431,8 @@ export class SessionManager implements ISessionManager {
   private async setUpTurnAgent(managed: ManagedSession, sendSpan: ReturnType<typeof perf.span>): Promise<AgentInstance> {
     const sessionId = managed.id
     const workspaceRootPath = managed.workspace.rootPath
-    const enabledSlugs = managed.enabledSourceSlugs ?? []
+    const nativeHost = !!boundNativeProvider(managed)
+    const enabledSlugs = nativeHost ? [] : managed.enabledSourceSlugs ?? []
     const hasSources = enabledSlugs.length > 0
 
     // Load enabled sources up-front so we can refresh tokens BEFORE getOrCreateAgent
@@ -8360,7 +8460,7 @@ export class SessionManager implements ISessionManager {
     sendSpan.mark('agent.ready')
 
     // Always set all sources for context (even if none are enabled), including built-ins
-    const allSources = loadAllSources(workspaceRootPath)
+    const allSources = boundNativeProvider(managed) ? [] : loadAllSources(workspaceRootPath)
     agent.setAllSources(allSources)
     sendSpan.mark('sources.loaded')
 
@@ -8528,9 +8628,13 @@ export class SessionManager implements ISessionManager {
       // it corrects the running work and should be steered in (steerQueuedIfDecided). Recording
       // first keeps send order and leaves the queue the single source of truth.
       const reportsAhead = managed.messageQueue.some(entry => entry.reportQueuedAt !== undefined)
-      const decideDelivery = !reportsAhead && canSteerTextPayload(attachments, storedAttachments, options)
+      const decideDelivery = options?.delivery === undefined && !reportsAhead && canSteerTextPayload(attachments, storedAttachments, options)
         && this.decisionFeatureActive('midTurnMessages')
-      const behavior = decideDelivery ? 'queue' : configured
+      const explicitSteer = options?.delivery === 'steer'
+      const agent = managed.agent
+      const behavior = explicitSteer && agent?.supportsExplicitSteer && agent.canSteerNow?.()
+        ? 'steer'
+        : options?.delivery !== undefined || decideDelivery ? 'queue' : configured
 
       // Create user message for UI
       const userMessage: Message = {
@@ -8547,16 +8651,17 @@ export class SessionManager implements ISessionManager {
       }
       managed.messages.push(userMessage)
 
-      const agent = managed.agent
       // Redirect is text-only. Any semantic options/attachments use the normal
       // host queue, without aborting the current turn or dropping the payload.
       const textOnly = canSteerTextPayload(attachments, storedAttachments, options)
       // A manual compaction owns the turn: nothing consumes steers, so queue for
       // replay after `complete` instead of steering (OSS #1058). Not an interruption.
       const compactionInFlight = agent?.isCompactionInFlight?.() === true
-      const attemptedSteer = !behindQueuedMessages && !reportsAhead && shouldAttemptMidStreamSteer(behavior, textOnly, agent)
+      const olderQueuedSend = explicitSteer && managed.messageQueue.length > 0
+      const attemptedSteer = !behindQueuedMessages && !reportsAhead && !olderQueuedSend
+        && shouldAttemptMidStreamSteer(behavior, textOnly, agent)
       const steered = attemptedSteer && agent
-        ? agent.redirect(message, { messageId: userMessage.id })
+        ? agent.redirect(message, { messageId: userMessage.id, ...(explicitSteer && { explicitSteer: true }) })
         : false
       const payload: ManagedSession['messageQueue'][number] = { message, attachments, storedAttachments, options, messageId: userMessage.id, optimisticMessageId: options?.optimisticMessageId }
       if (steered && agent?.takePendingSteers) {
@@ -8565,7 +8670,7 @@ export class SessionManager implements ISessionManager {
       if (steered) (managed.turnSteers ??= []).push(message)
       sessionLog.info('mid-stream send', { sessionId, behavior, steered, textOnly, compactionInFlight, behindQueuedMessages, queueLengthBefore: managed.messageQueue.length })
 
-      const delivery = resolveMidStreamDeliveryOutcome(attemptedSteer ? 'steer' : 'queue', steered)
+      const delivery = resolveMidStreamDeliveryOutcome(attemptedSteer && !explicitSteer ? 'steer' : 'queue', steered)
       userMessage.isQueued = delivery.shouldQueue
 
       // Emit to UI — 'accepted' iff a steer succeeded; 'queued' otherwise
@@ -8756,7 +8861,7 @@ export class SessionManager implements ISessionManager {
     // Pre-enable sources required by invoked skills (Issue #249)
     // This eliminates the two-turn penalty where the agent discovers missing sources at runtime.
     // Uses targeted loadSkillBySlug() instead of loadAllSkills() to avoid O(N) filesystem scans.
-    if (options?.skillSlugs?.length) this.preEnableSkillSources(managed, options.skillSlugs)
+    if (options?.skillSlugs?.length && !boundNativeProvider(managed)) this.preEnableSkillSources(managed, options.skillSlugs)
 
     // Decision-model checks for this turn run while the agent is set up below.
     const preTurnDecisions = teamReport ? undefined : this.startPreTurnDecisions(managed, message, options, { activationResend, authRetry: _isAuthRetry, attachments })
@@ -8807,6 +8912,10 @@ export class SessionManager implements ISessionManager {
         workspaceDefaultConnectionSlug: loadWorkspaceConfig(workspaceRootPath)?.defaults?.defaultLlmConnection,
         managedModel: managed.model,
       })
+      const isNativeTurn = messageBackendContext.provider === 'antigravity' || messageBackendContext.provider === 'muse'
+      if (isNativeTurn && (attachments?.length || storedAttachments?.length)) {
+        throw new Error('Native agents do not support attachments.')
+      }
       const modelInputAttachments = filterAttachmentsForModelInput(
         attachments,
         messageBackendContext.connection,
@@ -8849,6 +8958,14 @@ export class SessionManager implements ISessionManager {
         if (!superseded) this.onProcessingStopped(sessionId, 'interrupted')
         return
       }
+      this.assertNativeConnectionAvailable(managed)
+      if (isNativeTurn) {
+        if (isPrivateSession(managed) || this.recoveryPrivacyInFlight.has(managed.id) || managed.team || managed.delegation || this.orchestratorProjectOf(managed)) {
+          throw new Error('Native agents are unavailable for this session.')
+        }
+        if (agent.getPermissionMode() !== 'allow-all') throw new Error('Native agents require Execute mode.')
+        agent.updateWorkingDirectory(this.resolveNativeWorkingDirectory(managed, managed.workingDirectory))
+      }
       if (suggestionHint) turnContext.push(suggestionHint)
       if (routingHint) turnContext.push(routingHint)
       // A /compact turn takes no context: text around it would become compaction instructions (a
@@ -8871,7 +8988,7 @@ export class SessionManager implements ISessionManager {
         }
       }
       if (!_isAuthRetry) {
-        this.markDelegationTurnStarted(managed)
+        this.markDelegationTurnStarted(managed, isCompactCommand)
         // R15: a worker running above the mode or sources it was given is stopped, not run
         if (!this.workers.auditTurnStart(managed)) {
           sendSpan.end()
@@ -9413,11 +9530,23 @@ export class SessionManager implements ISessionManager {
   }
 
   /** Reconcile an accepted steer with its original bubble and full host payload. */
-  private recoverUndeliveredSteer(managed: ManagedSession, steer: { message: string; messageId?: string }): void {
+  private recoverUndeliveredSteer(managed: ManagedSession, steer: { message: string; messageId?: string; deliveryUncertain?: true }): void {
     const payload = steer.messageId ? managed.acceptedSteers?.get(steer.messageId) : { message: steer.message }
     // Identity-bearing events are idempotent, including trailing events after Stop.
     if (!payload) return
     if (steer.messageId) managed.acceptedSteers?.delete(steer.messageId)
+    if (steer.deliveryUncertain) {
+      const notice: Message = {
+        id: generateMessageId(),
+        role: 'info',
+        content: 'Could not confirm whether the active turn received your message. Automatic retry was skipped.',
+        timestamp: this.monotonic(),
+      }
+      managed.messages.push(notice)
+      this.sendEvent({ type: 'info', sessionId: managed.id, message: notice.content, level: 'warning', timestamp: notice.timestamp }, managed.workspace.id)
+      this.persistSession(managed)
+      return
+    }
     const existing = payload.messageId ? managed.messages.find(m => m.id === payload.messageId) : undefined
     if (existing) {
       existing.isQueued = true
@@ -9474,6 +9603,18 @@ export class SessionManager implements ISessionManager {
     // The replay starts in step 5.
     let releaseReplay = managed.messageQueue.length > 0 ? this.reserveQueueReplay(managed) : undefined
     try {
+      // Capture running children before cleanup makes the lead idle and yields. A failed durable
+      // snapshot ends this turn as an error; it must neither strand processing nor publish a final.
+      if (reason === 'complete' && managed.isProcessing && managed.delegation?.status === 'running' && managed.delegation.childReportWait !== 'manual'
+          && !managed.messageQueue.length) {
+        const lastUserIndex = managed.messages.map(m => m.role).lastIndexOf('user')
+        if (!managed.messages.slice(lastUserIndex + 1).some(m => m.role === 'error')) {
+          try { this.markWaitingForChildren(managed) } catch (error) {
+            sessionLog.error('Could not persist delegation wait snapshot:', error)
+            reason = 'error'
+          }
+        }
+      }
       this.setProcessing(managed, false)
       managed.stopRequested = false  // Reset for next turn
       // The request is over unless a source activation is about to re-send it.
@@ -10645,6 +10786,15 @@ export class SessionManager implements ISessionManager {
     const changed = [...family].filter(session =>
       !!session.isPrivate !== isPrivate || this.pendingPrivateWrites.has(session),
     )
+    if (isPrivate && changed.some(session => {
+      if (boundNativeProvider(session)) return true
+      const provider = resolveBackendContext({
+        sessionConnectionSlug: session.llmConnection,
+        workspaceDefaultConnectionSlug: loadWorkspaceConfig(session.workspace.rootPath)?.defaults?.defaultLlmConnection,
+        managedModel: session.model,
+      }).provider
+      return provider === 'antigravity' || provider === 'muse'
+    })) throw new Error('Native agent sessions cannot be made Private.')
     if (isPrivate && changed.length) {
       const directory = this.projectLinkDirectory(root.workspace.rootPath)
       const inbox = readProjectLinkInbox(directory)
@@ -11266,6 +11416,47 @@ export class SessionManager implements ISessionManager {
     return false
   }
 
+  private markWaitingForChildren(parent: ManagedSession): void {
+    const children = [...this.sessions.values()].filter(child => child.parentSessionId === parent.id && child.delegation?.status === 'running')
+    if (!children.length || !parent.delegation) return
+    const token = randomUUID()
+    this.writeChildReportWait(parent, { token, members: children.map(child => this.childWaitDigest(token, child.id)), state: 'children' })
+    parent.delegation = { ...parent.delegation, childReportWait: 'children', updatedAt: Date.now() }
+    this.persistSession(parent)
+  }
+
+  private childWaitPath(parent: ManagedSession): string {
+    return join(getSessionStoragePath(parent.workspace.rootPath, parent.id), 'session.jsonl.team-wait')
+  }
+
+  private childWaitDigest(token: string, childId: string): string {
+    return createHash('sha256').update(token).update('\0').update(childId).digest('hex')
+  }
+
+  private readChildReportWait(parent: ManagedSession): { token: string; members: string[]; state: 'children' | 'manual' | 'clear' } | undefined {
+    try {
+      const value = JSON.parse(readFileSync(this.childWaitPath(parent), 'utf8'))
+      if (typeof value.token !== 'string' || !Array.isArray(value.members) || !value.members.every((x: unknown) => typeof x === 'string') || !['children', 'manual', 'clear'].includes(value.state)) return undefined
+      return value
+    } catch { return undefined }
+  }
+
+  private writeChildReportWait(parent: ManagedSession, value: { token: string; members: string[]; state: 'children' | 'manual' | 'clear' }): void {
+    const path = this.childWaitPath(parent)
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+    atomicWriteFileSync(path, JSON.stringify(value), { mode: 0o600 })
+  }
+
+  private recoverChildReportWait(parent: ManagedSession): void {
+    if (parent.delegation?.status !== 'running') return
+    const wait = this.readChildReportWait(parent)
+    if (!wait) {
+      if (parent.delegation.childReportWait) parent.delegation = { ...parent.delegation, childReportWait: undefined }
+      return
+    }
+    parent.delegation = { ...parent.delegation, childReportWait: wait.state === 'clear' ? undefined : wait.state }
+  }
+
   /**
    * A delegated session finished a turn: deliver its final message to the parent (which wakes it),
    * or report the failure. A session still waiting on its own delegations (a lead whose members are
@@ -11282,14 +11473,15 @@ export class SessionManager implements ISessionManager {
       this.sendEvent({ type: 'session_metadata_changed', sessionId: child.id, changes: { delegation: child.delegation } }, child.workspace.id)
       return
     }
-    if (evt.reason === 'complete' && this.hasRunningDelegations(child.id)) {
-      child.delegation = { ...child.delegation, updatedAt: Date.now() }
+    const lastUserIndex = child.messages.map(m => m.role).lastIndexOf('user')
+    const turnError = child.messages.slice(lastUserIndex + 1).reverse().find(m => m.role === 'error')?.content
+    if (evt.reason === 'complete' && !turnError && (this.hasRunningDelegations(child.id) || child.delegation.childReportWait)) {
+      if (!child.delegation.childReportWait) this.markWaitingForChildren(child)
+      child.delegation = { ...child.delegation!, updatedAt: Date.now() }
       this.persistSession(child)
       return
     }
     // This turn's error, if it ended with one (after the last message it was sent)
-    const lastUserIndex = child.messages.map(m => m.role).lastIndexOf('user')
-    const turnError = child.messages.slice(lastUserIndex + 1).reverse().find(m => m.role === 'error')?.content
     // An error, timeout or stop also ends whatever it delegated (finishDelegation cascades), so a
     // member finishing later can't wake it into a second, conflicting report.
     if (evt.reason === 'complete' && evt.finalText?.trim()) {
@@ -11325,6 +11517,13 @@ export class SessionManager implements ISessionManager {
     }
     const parent = child.parentSessionId ? this.sessions.get(child.parentSessionId) : undefined
     const hasParent = !!parent
+    // A lead can have been idle for longer than the watchdog grace while its last child ran.
+    // Start a fresh grace period before that child stops counting as running: its report still
+    // has to be flushed and admitted asynchronously.
+    if (parent?.delegation?.status === 'running') {
+      parent.delegation = { ...parent.delegation, updatedAt: Date.now() }
+      this.persistSession(parent)
+    }
     child.delegation = {
       ...child.delegation,
       status: outcome,
@@ -11391,6 +11590,10 @@ export class SessionManager implements ISessionManager {
     if (!report) {
       // A re-send after a restart. A delegation running again reports its next result instead.
       if (delegation.status === 'running' || await this.parentHasReport(parent, child)) {
+        if (delegation.status !== 'running' && delegation.kind !== 'worker' && (delegation.rounds ?? 0) >= MAX_REPORT_ROUNDS && this.readDeferredTeamReports(parent).some(held => readDelegationReportHeader(held)?.sessionId === child.id)) {
+          this.markCappedReportWait(parent, child.id)
+          await this.flushSession(parent.id)
+        }
         sessionLog.info(`[teams] ${child.id}: no report to re-send to ${parent.id} (${delegation.status === 'running' ? 'running again' : 'already delivered'})`)
         this.clearReportPending(child)
         return
@@ -11436,7 +11639,7 @@ export class SessionManager implements ISessionManager {
     const maxRounds = delegation.kind === 'worker' ? MAX_WORKER_REPORT_ROUNDS : MAX_REPORT_ROUNDS
     if (rounds >= maxRounds) {
       sessionLog.info(`[teams] ${child.id} ${report.outcome} → recorded for ${parent.id} without a turn (report limit of ${maxRounds} reached)`)
-      await this.deferTeamReport(parent, message, `${profileName} ${report.outcome} its task (session ${child.id}), but this delegation has already woken the session ${maxRounds} ${maxRounds === 1 ? 'time' : 'times'} on its own, so nothing was started automatically. Continue manually: send a message here (the report goes with it), or open that session.`, isPrivate)
+      await this.deferTeamReport(parent, message, `${profileName} ${report.outcome} its task (session ${child.id}), but this delegation has already woken the session ${maxRounds} ${maxRounds === 1 ? 'time' : 'times'} on its own, so nothing was started automatically. Continue manually: send a message here (the report goes with it), or open that session.`, isPrivate, delegation.kind !== 'worker' ? child.id : undefined)
       this.clearReportPending(child, report.finishedAt)
       return
     }
@@ -11559,7 +11762,7 @@ export class SessionManager implements ISessionManager {
    * Record a team report or notice on `session` without starting a turn: a short line in its
    * transcript for the user, and the full text kept (persisted) for its next turn.
    */
-  private async deferTeamReport(session: ManagedSession, report: string, infoLine: string, alreadyPrivate = false): Promise<void> {
+  private async deferTeamReport(session: ManagedSession, report: string, infoLine: string, alreadyPrivate = false, cappedChildId?: string): Promise<void> {
     await this.ensureMessagesLoaded(session)
     if (this.isDeletedOrDeleting(session)) return
     const currentReport = this.redactHeldTeamReport(session, report)
@@ -11567,6 +11770,7 @@ export class SessionManager implements ISessionManager {
     const privateNotice = header ? privateDelegationReportHeader(header.sessionId, header.outcome) : '[Team update] Private delegation.'
     const content = alreadyPrivate || currentReport !== report ? privateNotice : `[Team update] ${infoLine}`
     this.writeDeferredTeamReports(session, [...this.readDeferredTeamReports(session), currentReport].slice(-SessionManager.MAX_DEFERRED_TEAM_REPORTS))
+    if (cappedChildId) this.markCappedReportWait(session, cappedChildId)
     const notice: Message = { id: generateMessageId(), role: 'info', content, timestamp: this.monotonic() }
     session.messages.push(notice)
     this.persistSession(session)
@@ -11578,6 +11782,16 @@ export class SessionManager implements ISessionManager {
       await this.flushSession(session.id)
     }
     this.sendEvent({ type: 'info', sessionId: session.id, message: notice.content, level: 'info', timestamp: notice.timestamp }, session.workspace.id)
+  }
+
+  private markCappedReportWait(session: ManagedSession, childId: string): void {
+    if (session.delegation?.status !== 'running' || this.reportDeferral(session)) return
+    const wait = this.readChildReportWait(session)
+    if (!wait || wait.state !== 'children' || !wait.members.includes(this.childWaitDigest(wait.token, childId)) || session.delegation.childReportWait !== 'children' || session.isProcessing || session.messageQueue.length) return
+    this.writeChildReportWait(session, { ...wait, state: 'manual' })
+    session.delegation = { ...session.delegation, childReportWait: 'manual' }
+    this.persistSession(session)
+    this.sendEvent({ type: 'session_metadata_changed', sessionId: session.id, changes: { delegation: session.delegation } }, session.workspace.id)
   }
 
   /** Protect a held report if its source moved into Private after the report was written. */
@@ -11974,6 +12188,15 @@ export class SessionManager implements ISessionManager {
   /** At startup: re-send the reports a crash or restart interrupted (`reportPending`). */
   private async resendPendingReports(): Promise<void> {
     const pending = [...this.sessions.values()].filter(s => s.delegation?.reportPending)
+    // Recovery can encounter an old timestamp before it has admitted the interrupted report.
+    // Give each recipient a bounded grace period, even when an earlier report takes time to flush.
+    for (const child of pending) {
+      const parent = child.parentSessionId ? this.sessions.get(child.parentSessionId) : undefined
+      if (parent?.delegation?.status === 'running') {
+        parent.delegation = { ...parent.delegation, updatedAt: Date.now() }
+        this.persistSession(parent)
+      }
+    }
     if (pending.length > 0) sessionLog.info(`[teams] re-sending ${pending.length} pending report(s)`)
     for (const child of pending) {
       try {
@@ -11994,6 +12217,7 @@ export class SessionManager implements ISessionManager {
     for (const managed of this.sessions.values()) {
       if (!managed.delegation || managed.delegation.status !== 'running') continue
       if (this.hasRunningDelegations(managed.id)) continue
+      if (managed.delegation.childReportWait === 'manual') continue
       const backgroundWorkRunning = this.countRunningBackgroundWork(managed)
       if (backgroundWorkRunning > 0) {
         // Waiting on its background work: the grace period starts when that work ends (#23)
@@ -12046,20 +12270,34 @@ export class SessionManager implements ISessionManager {
    * reported). A hidden system turn (a background agent's completion) doesn't revive a delegation
    * that was stopped or failed: only a message someone sent does (#23).
    */
-  private markDelegationTurnStarted(managed: ManagedSession): void {
+  private markDelegationTurnStarted(managed: ManagedSession, preserveReportWait = false): void {
     if (!managed.delegation) return
     const status = managed.delegation.status
     if ((status === 'stopped' || status === 'failed') && managed.turnFromUser === false) return
     const wasRunning = status === 'running'
+    const wasManual = managed.delegation.childReportWait === 'manual'
+    if (!wasRunning && managed.parentSessionId) {
+      const parent = this.sessions.get(managed.parentSessionId)
+      const wait = parent && this.readChildReportWait(parent)
+      if (parent && wait && wait.state !== 'clear') {
+        const digest = this.childWaitDigest(wait.token, managed.id)
+        if (wait.members.includes(digest)) this.writeChildReportWait(parent, { ...wait, members: wait.members.filter(member => member !== digest) })
+      }
+    }
+    if (!preserveReportWait && managed.delegation.childReportWait) {
+      const wait = this.readChildReportWait(managed)
+      if (wait) this.writeChildReportWait(managed, { ...wait, state: 'clear' })
+    }
     managed.delegation = {
       ...managed.delegation,
       status: 'running',
       updatedAt: Date.now(),
       backgroundWorkPending: undefined,
+      ...(preserveReportWait ? {} : { childReportWait: undefined }),
       ...(wasRunning ? {} : { summary: undefined, handedOverTo: undefined, deferReport: undefined }),
     }
     this.persistSession(managed)
-    if (!wasRunning) {
+    if (!wasRunning || (wasManual && !preserveReportWait)) {
       this.sendEvent({ type: 'session_metadata_changed', sessionId: managed.id, changes: { delegation: managed.delegation } }, managed.workspace.id)
     }
   }
@@ -13771,6 +14009,7 @@ export class SessionManager implements ISessionManager {
     workspace: ManagedSession['workspace'],
     options: { id: string; llmConnection?: string; model?: string; managed?: ManagedSession },
   ): AgentInstance {
+    if (options.managed) this.assertNativeConnectionAvailable(options.managed)
     const workspaceRootPath = workspace.rootPath
     const wsConfig = loadWorkspaceConfig(workspaceRootPath)
     const backendContext = resolveBackendContext({
@@ -14118,6 +14357,7 @@ export class SessionManager implements ISessionManager {
       workingDirectory: header.workingDirectory,
       model: header.model,
       llmConnection: header.llmConnection,
+      nativeProvider: header.nativeProvider,
       connectionLocked: header.connectionLocked,
       thinkingLevel: header.thinkingLevel,
       // Keeps the SDK session (and its pinned prompt/tool profile) when not forked, so the mode travels with it
@@ -14164,6 +14404,7 @@ export class SessionManager implements ISessionManager {
         }
         storedSession.sdkSessionId = undefined
         storedSession.llmConnection = undefined
+        storedSession.nativeProvider = undefined
         storedSession.connectionLocked = false
       }
       // Clear thinking level so the session inherits the workspace default
@@ -14185,7 +14426,7 @@ export class SessionManager implements ISessionManager {
     }
 
     // Check LLM connection compatibility for move mode (fork already cleared above)
-    if (mode === 'move' && storedSession.llmConnection) {
+    if (mode === 'move' && storedSession.llmConnection && !boundNativeProvider(storedSession)) {
       sessionLog.info(`[import] Checking LLM connection: "${storedSession.llmConnection}"`)
       const conn = resolveSessionConnection(storedSession.llmConnection, undefined)
       if (!conn) {
@@ -14219,6 +14460,9 @@ export class SessionManager implements ISessionManager {
       messagesLoaded: true,
       workingDirectory: storedSession.workingDirectory,
     })
+    // Bundles do not carry the internal wait snapshot, so a copied header alone is not evidence of
+    // a pending child report on this host.
+    this.recoverChildReportWait(managed)
     managed.messages = bundleMessages.map(storedToMessage)
 
     setPermissionMode(sessionId, managed.permissionMode ?? 'ask', { changedBy: 'restore' })

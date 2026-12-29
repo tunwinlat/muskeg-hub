@@ -1,3 +1,4 @@
+import { canSteerComposer } from '@/lib/message-delivery'
 import * as React from 'react'
 import { useTranslation } from "react-i18next"
 import { toast } from 'sonner'
@@ -114,8 +115,10 @@ export interface FreeFormInputProps {
   disabled?: boolean
   /** Whether the session is currently processing */
   isProcessing?: boolean
+  supportsMessageDeliveryQueue?: boolean
+  canSteerOrchestrator?: boolean
   /** Callback when message is submitted (skillSlugs from @mentions) */
-  onSubmit: (message: string, attachments?: FileAttachment[], skillSlugs?: string[]) => void
+  onSubmit: (message: string, attachments?: FileAttachment[], skillSlugs?: string[], delivery?: 'queue' | 'steer') => void
   /** Callback to stop processing. Pass silent=true to skip "Response interrupted" message */
   onStop?: (silent?: boolean) => void
   /** External ref for the input */
@@ -253,6 +256,8 @@ export function FreeFormInput({
   placeholder,
   disabled = false,
   isProcessing = false,
+  supportsMessageDeliveryQueue = false,
+  canSteerOrchestrator = false,
   onSubmit,
   onStop,
   inputRef: externalInputRef,
@@ -1174,7 +1179,7 @@ export function FreeFormInput({
   }
 
   // Submit message - backend handles queueing and interruption
-  const submitMessage = React.useCallback(() => {
+  const submitMessage = React.useCallback((delivery?: 'queue' | 'steer') => {
     const hasContent = input.trim() || attachments.length > 0 || followUpItems.length > 0
     if (!hasContent || disabled) return false
 
@@ -1207,7 +1212,8 @@ export function FreeFormInput({
     onSubmit(
       input.trim(),
       attachmentSnapshot.length > 0 ? attachmentSnapshot : undefined,
-      mentions.skills.length > 0 ? mentions.skills : undefined
+      mentions.skills.length > 0 ? mentions.skills : undefined,
+      delivery
     )
     setInput('')
     setAttachments([])
@@ -1493,6 +1499,9 @@ export function FreeFormInput({
 
   const hasContent = input.trim() || attachments.length > 0 || followUpItems.length > 0
 
+  const canSendNow = canSteerComposer({ processing: isProcessing, orchestrator: canSteerOrchestrator,
+    capability: canSteerOrchestrator, provider: effectiveConnectionDetails?.providerType, text: input,
+    attachmentCount: attachments.length, followUpCount: followUpItems.length, loadingCount })
   const expandedProjectComposer = compactProjectComposer && Boolean(input || attachments.length || loadingCount || followUpItems.length)
 
   // Pre-flight image-support check: warn when staged images would be silently
@@ -1675,7 +1684,7 @@ export function FreeFormInput({
         </div>
 
         {compactProjectComposer && (
-          <div data-project-composer-primary className="flex shrink-0 items-center justify-end gap-0.5 px-1 py-0.5">
+          <div data-project-composer-primary className="flex shrink-0 flex-wrap items-center justify-end gap-0.5 px-1 py-0.5">
             <IconButton
               aria-label={t('chat.attachFiles')}
               tooltip={t('chat.attachFilesTooltip')}
@@ -1699,8 +1708,8 @@ export function FreeFormInput({
             >
               <Ellipsis aria-hidden="true" className="size-5" />
             </button>
-            <div className="grid size-11 shrink-0 place-items-center [&_button]:!size-11">
-              <SendButton isProcessing={isProcessing} disabled={!hasContent || disabled || disableSend} onStop={() => handleStop(false)} />
+            <div className="flex max-w-full shrink-0 flex-wrap items-center justify-end gap-1">
+              <SendButton isProcessing={isProcessing} disabled={!hasContent || disabled || disableSend} onStop={() => handleStop(false)} onSendBusy={() => submitMessage(supportsMessageDeliveryQueue ? 'queue' : undefined)} supportsQueue={supportsMessageDeliveryQueue} canSendNow={canSendNow} onSendNow={() => submitMessage('steer')} />
             </div>
           </div>
         )}
@@ -1716,7 +1725,7 @@ export function FreeFormInput({
           {/* Toolbar (mockup `.cx-bar`): attach · sources · folder · spacer · mode · model · context · send */}
           {/* The first icon's glyph lines up with the draft text (card-pad, 14px): 28px desktop
               buttons pad 6px, 36px compact ones 10px, so the row insets 8px / 4px. */}
-          <div id={projectToolsId} className={cn("flex items-center gap-1 pb-1.5", compactMode ? "px-1" : "px-2", isCollapsedInCompact && "pt-1.5", compactProjectComposer && (projectToolsOpen ? 'flex-wrap border-t border-subtle pt-1' : 'hidden'))}>
+          <div id={projectToolsId} className={cn("flex items-center gap-1 pb-1.5", compactMode ? "px-1" : "px-2", isProcessing && "flex-wrap", isCollapsedInCompact && "pt-1.5", compactProjectComposer && (projectToolsOpen ? 'flex-wrap border-t border-subtle pt-1' : 'hidden'))}>
           {/* Hidden file input for attach button (shared by compact and desktop) */}
           <input
             ref={fileInputRef}
@@ -1902,12 +1911,16 @@ export function FreeFormInput({
             onCompact={() => onSubmit('/compact', [])}
           />
 
-          {/* Send/Stop Button - Always show stop when processing */}
+          {/* Keep Stop and Send available together during a turn. */}
           {!compactProjectComposer && (
             <SendButton
               isProcessing={isProcessing}
               disabled={!hasContent || disabled || disableSend}
               onStop={() => handleStop(false)}
+              onSendBusy={() => submitMessage(supportsMessageDeliveryQueue ? 'queue' : undefined)}
+              supportsQueue={supportsMessageDeliveryQueue}
+              canSendNow={canSendNow}
+              onSendNow={() => submitMessage('steer')}
             />
           )}
           </div>

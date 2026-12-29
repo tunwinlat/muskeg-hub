@@ -1,0 +1,227 @@
+# Windows synthetic broker contract
+
+This describes a test-only helper; it does not enable Windows provider setup or turns.
+The helper is a standalone executable built from broker.cpp and linked against userenv
+and advapi32. The installed test invokes its absolute packaged path with no arguments.
+The helper resolves its own executable path and starts only fixed internal fixture modes.
+No external executable, argument, path, environment, or job handle is accepted.
+
+The proposed control stream is bounded ASCII lines over inherited stdin/stdout:
+
+- The broker reports `READY <leader-pid> <descendant-pid>` only after creating the suspended fixture
+  atomically in a no-breakaway kill-on-close unnamed job and a no-capability
+  AppContainer, verifying its process identity and job membership, and resuming it.
+- `CANCEL` terminates the job. `CANCELLED` is emitted only after querying the job
+  and observing zero active processes and both retained verified process handles
+  signaling, within one 10-second deadline. Unknown, oversized, or malformed input fails
+  closed; EOF also closes the job. The control wait expires after 45 seconds.
+  Abrupt broker death closes its last job handle. Input and output must be pipes.
+  Failure to query or drain the job and failure to delete the profile are reported
+  on stderr; profile cleanup failure also changes an otherwise successful exit.
+
+The fixture process tree must not inherit the broker job handle. Standard handles
+must be limited by an explicit handle list; the child receives a sanitized environment.
+The fixture receives only LOCALAPPDATA, resolved with the Windows known-folder API
+for the broker process token, and uses the system directory as its working directory.
+This follows the earlier synthetic probe; installed tests must verify it works. Do not
+fall back to inheriting the host environment. The broker links shell32, ole32 and uuid
+in addition to userenv and advapi32 for known-folder lookup and memory cleanup.
+Direct fixture entry requires a no-capability AppContainer and job membership, and
+both fixture modes expire after 60 seconds. Entry does not authenticate the synthetic
+profile name: the broker independently verifies the expected profile SID and job
+before reporting READY. Fixture entry itself provides no production authority.
+Package traversal/read permissions must be established by the test installation, not
+by modifying the installed tree from the broker. Elevated and service contexts are
+not admitted. Profile cleanup after an abrupt broker death requires separate recovery;
+the process-tree guarantee does not prove profile or registry cleanup.
+
+The implementation is synthetic only and is not evidence of containment until tested on Windows.
+Installed Windows tests must cover denial and failure paths, cancellation, EOF, and
+abrupt broker death before this contract can be considered verified.
+
+## Dedicated launch scope candidate
+
+`scope-admission.h` exposes `AdmitPreparedScope` for the trusted launcher.
+Link Advapi32, Secur32, Userenv, Shell32, Ole32 and Uuid. The launcher provides
+a fresh 128-bit random scope ID encoded as 32 lowercase hex characters. It
+supplies the authorized workspace ID from the host, using 1–128 ASCII
+letters, digits, underscores or hyphens. It
+retains the scope through process drain, then calls `deleteProfileAfterDrain()`
+and reports a cleanup failure. The object holds directory handles and owns
+the package SID and admitted user SID returned by `packageSid()` and
+`userSid()`. It cannot infer process liveness and never deletes an
+AppContainer profile from its destructor.
+
+The broker accepts a non-elevated, unrestricted local interactive primary
+token in a nonzero Windows session. The authentication session SID must match
+the token user. With thread impersonation refused, the current user's known
+folder API resolves LocalAppData independently of inherited environment.
+The supported path is short, drive-qualified, fixed NTFS. Each ancestor is
+opened with reparse traversal disabled at the final component and checked
+against the normalized handle path before opening its child. Pins refuse
+ordinary write and delete sharing using directory-list handles. Attribute-only updates fall outside the
+sharing check. A same-user unrestricted process, administrative volume changes
+and kernel access remain outside this boundary.
+
+Admission atomically creates a private reservation in LocalAppData. It refuses
+occupied names and creates fresh, empty workspace and provider-profile children
+with protected ACLs and a low integrity label. No existing workspace tree or
+credential path is staged or granted. Directory hardlinks are unavailable
+under the supported NTFS layout and no preexisting files are admitted. The
+package SID has root list/traverse/create rights and inherited file
+modification rights. Root metadata and ACL modification rights are withheld.
+The Windows profile is separately created for the same single-use package SID.
+The launcher must request LPAC with zero capability SIDs, verify the child token,
+and supply a sanitized environment using only the admitted directories and
+explicit system dependencies. Windows process creation uses the admitted
+token's actual LocalAppData as the input LOCALAPPDATA for AppContainer
+redirection. The fixture separately passes absolute scope paths for the file
+checks. The hosted Windows build refused `GetTokenInformation` for
+`TokenIsLessPrivilegedAppContainer` with error 87. The fixture exercises
+effective access through a disposable file readable to the ordinary account
+and All Application Packages. The regular AppContainer can read it, while the
+opt-out AppContainer must be denied. The fixture also checks the package SID
+and zero capability count on the suspended processes. Scope admission alone
+does not qualify network,
+browser, registry, IPC, launcher image, or vendor behavior.
+
+The launcher candidate supplies token-derived LocalAppData as the input for
+Windows redirection, and the prepared profile as `USERPROFILE`, `TEMP` and
+`TMP`. In unsigned profile-control run 52049546455 on candidate 9ff75dd1f,
+all effective paths and four file round trips matched the expected fixture
+profile scope. This evidence covers that fixture and build, not vendor
+behavior or other Windows builds. A rejected `CreateProcess` does not
+establish descendant exit or cleanup. Effective paths, access boundaries and
+lifecycle still require qualification before production admission. Do not
+fall back to inherited environment or invent a location when redirection fails.
+
+On Windows Server 2025, the console fixture with `CREATE_NO_WINDOW` did not
+reach its entry marker in single-process run 52050015044. A GUI fixture control
+reached entry in run 52050711318. With `DETACHED_PROCESS` for single-process
+launches, the console fixture reached its raw pre-CRT entry marker and passed
+the hosted checks in run 52051021176 against candidate b1871b613. These runs
+retain the LPAC, child policy, job limit and inherited stdio configuration;
+they do not establish the underlying cause or qualify vendor behavior. The
+fixture does not establish that a real provider loader or workload can operate
+under the single-process policy.
+
+`scope-token-policy.h` provides `CheckPackageAccessPolicy` for the held
+suspended process and the expected user and package SIDs from trusted
+admission. It checks identity and zero capabilities, duplicates the process
+token for `AccessCheck`, and measures one read right against three in-memory
+DACLs. User plus package must allow. User alone must deny. With both controls
+satisfied, user plus All Application Packages denial returns `Match` and
+allowance returns `Mismatch`. A contradicted control or failed API call
+returns `Unavailable`. Only `Match` qualifies. The fixture checks the
+ordinary and opt-out processes before resume, then corroborates the decisions
+with a real file. Validate the comparison on each target Windows build before
+using it as an admission criterion. This measures effective access on the
+tested descriptor and build.
+
+[Microsoft's AccessCheck contract](https://learn.microsoft.com/windows/win32/api/securitybaseapi/nf-securitybaseapi-accesscheck)
+specifies the impersonation token and separate operation and access results.
+
+The reservation survives normal termination and abrupt death. Exact unsigned
+fixture run 52052254274 exercised crash inspection with the earlier
+fixture-only receipt bridge.
+
+Admission now flushes a versioned receipt outside both provider-writable
+roots, then writes and flushes a commit file holding the receipt's file ID.
+Both files must be present and match before restart inspection.
+It binds the authorized workspace and launch ID to the Windows user and
+pinned reservation and lease identities. A failed write or publish blocks
+launch and leaves the occupied reservation preserved. An uncommitted
+receipt carries no authority. After restart, the trusted host supplies the
+previously authorized workspace and launch ID. Inspection reads the
+committed receipt under the admitted user's LocalAppData and verifies the
+record and filesystem identities before checking the lease. A busy lease is
+Active. An acquired lease is Quarantined at that instant. Missing, stale or
+ambiguous evidence is Unknown. Inspection does not establish process exit or
+authorize deletion, ACL changes, or reuse.
+
+Unsigned Windows Server 2025 QA at `0abc65a4d` restarted the synthetic broker
+after abrupt termination and checked its persisted receipts using only the
+host-assigned launch IDs. It verified that the abandoned leader handle
+signaled, and that the abandoned scope, the concurrent live scope, and
+unrelated data retained their identities and contents. Missing, uncommitted,
+truncated, replaced, wrong-workspace, foreign-scope and stale-lease cases
+were refused. The fixture was denied read, write and delete access to the
+broker receipt files. [Windows QA run](https://github.com/tunwinlat/muskeg-hub/actions/runs/52212509622)
+
+The local same-user trust boundary still applies. Restart inspection is
+by exact host-authorized key. A product caller must authorize that key, retain
+its operation identifiers across restart, and enforce allocation and storage
+limits before routing. Reclamation and recovery after power loss are outside
+the broker-process restart contract. Treat provider-created content as untrusted. A
+future staging/export flow must reverify handles, reject linked and reparsed
+entries, and enforce file and byte bounds before reading or copying. Do not
+mount or copy a live workspace or use any shared profile in this milestone.
+
+Microsoft sources for the supported APIs are
+[Launch an AppContainer](https://learn.microsoft.com/windows/win32/secauthz/implementing-an-appcontainer),
+[CreateAppContainerProfile](https://learn.microsoft.com/windows/win32/api/userenv/nf-userenv-createappcontainerprofile),
+[SHGetKnownFolderPath](https://learn.microsoft.com/windows/win32/api/shlobj_core/nf-shlobj_core-shgetknownfolderpath),
+[CreateFileW](https://learn.microsoft.com/windows/win32/api/fileapi/nf-fileapi-createfilew),
+and [file access rights](https://learn.microsoft.com/windows/win32/fileio/file-access-rights-constants).
+The [file-system algorithm for setting a reparse point](https://learn.microsoft.com/openspecs/windows_protocols/ms-fsa/4aeefef8-92c3-4abc-af7a-a610caf8a165)
+requires data-write or attribute-write access. The fixture exercises denial of
+both kinds of root handle while allowing creation of files inside the roots.
+
+## Settings installer helper admission
+
+The desktop stays per-user. Electron main derives the current local workspace
+attachment and accepts only fixed provider and operation fields. The packaged
+connector returns unsupported until the owner-approved helper package and
+native bridge are available. Remote clients cannot request the local helper.
+
+The proposed release boundary has three checks.
+
+1. **Installed image identity.** Provision the bridge and per-transaction helper
+   together under a protected local NTFS root. Release metadata must bind each
+   absolute image to its architecture, digest and allowed signer identity.
+   Pin the protected path and executable before validating the held file with
+   Authenticode and the approved revocation policy. Retain the pins through
+   launch and bind the created process to the admitted image. An elevation
+   mechanism must return a verifiable process identity and preserve that file
+   binding. A publisher display string, a path supplied by the renderer, and a
+   PID received over IPC carry no launch authority.
+2. **Reciprocal local IPC authentication.** Use a private, first-instance pipe
+   with local-only mode and a narrowly scoped security descriptor. Each side
+   must have its expected live process handle from trusted launch or
+   rendezvous. Verify the kernel-reported peer process and Windows session
+   against that handle before sending or accepting operation data. Bind the
+   transaction to the authorized local user and logon. The client opens with
+   identification-only SQOS so the server cannot act under the client token.
+   Keep the handle for the transaction and retire the channel on disconnect.
+   A production rendezvous must securely deliver these expected handles across
+   the UAC boundary. Same-session and same-user checks alone cannot supply them.
+3. **Operation authorization.** The helper independently validates a
+   bounded, single-use, local request issued for the current workspace
+   attachment, provider, action and immutable catalog release. It owns
+   verification, staging and atomic activation. Status and cancellation can
+   affect only the bound operation. Disconnect and restart cannot recreate
+   consent. An automatic rollback is confined to the immediate predecessor and
+   exact failed activation nonce within that transaction, with the predecessor
+   revalidated against the signed catalog admission policy.
+
+`installer-peer.h` implements the reciprocal, same-logon portion of step 2.
+It checks pipe direction, kernel PID and session, liveness of the expected
+handle, user SID and authentication logon ID. It refuses an impersonating
+verifier thread. The unsigned Windows QA fixture passes a single expected
+process handle through an explicit inheritance list, tests both directions and
+rejects a different live process as either expected endpoint. This fixture
+incurs no elevation and the separate Settings fixture exercises the
+operation protocol. Neither fixture implements the UAC rendezvous.
+
+The owner must select the protected signing and update chain for both binaries,
+approve signer rotation and revocation, and define whether the supported UAC
+flow is same-account administrator consent or also allows another administrator
+account. The latter requires an explicit separate model for authenticating the
+requesting user's logon. Before release, qualify the real non-elevated desktop,
+trusted helper rendezvous, consent and cancellation, protected activation and
+rollback, and normal fixture-free packaging on installed Windows 11. Vendor
+login and workload compatibility require their own qualification.
+
+[Microsoft's named-pipe APIs](https://learn.microsoft.com/windows/win32/ipc/pipe-functions)
+describe endpoint identity. [The WinVerifyTrust file contract](https://learn.microsoft.com/windows/win32/api/wintrust/ns-wintrust-wintrust_file_info)
+describes verifying an open file handle.
