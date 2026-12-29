@@ -58,15 +58,16 @@ export async function startPackagedFixture(app, root) {
   }
   let session
   return {
-    async grant(stage, controllerHome) {
+    async grant(stage, controllerHome, broker, register) {
       assert(!session)
       session = JSON.parse(await invoke('mac-codex-fixture-session', scratch.workspace, stage))
       for (const key of ['sessionId', 'workspaceId', 'connectionSlug']) {
         assert(typeof session[key] === 'string' && session[key].length > 0, 'missing synthetic session identity')
       }
       const { sessionId, workspaceId, connectionSlug } = session
+      register({ sessionId, workspaceId, connectionSlug, stage, generation: broker.generation })
       writeFileSync(join(root, 'session.json'), JSON.stringify({ version: 1, sessionId, workspaceId, connectionSlug,
-        stage, controllerHome }) + '\n', { mode: 0o600, flag: 'wx' })
+        stage, controllerHome, broker }) + '\n', { mode: 0o600, flag: 'wx' })
     },
     async turn(prompt) {
       assert(session)

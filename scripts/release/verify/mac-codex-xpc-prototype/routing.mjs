@@ -28,7 +28,10 @@ const outsideMarker = 'synthetic unrelated session'
 writeFileSync(outside, outsideMarker, { mode: 0o600 })
 
 const cases = {
-  ...(testInstalledApp && { installed_renderer_codex_operation: 'unavailable' }),
+  ...(testInstalledApp && {
+    installed_worker_lease_authenticated: 'unavailable',
+    installed_renderer_codex_operation: 'unavailable',
+  }),
   ...(useNativeBroker && {
     authenticated_native_worker: 'unavailable',
     authorized_staged_edit: 'unavailable',
@@ -102,16 +105,32 @@ if (useNativeBroker) {
 const execCalls = []
 const workers = new Set()
 const bearer = randomUUID()
+const leaseBearer = randomUUID()
+const leaseGeneration = randomUUID()
+let leasedSession
+let nativeRelaySocket
 const relay = Bun.serve({
   hostname: '127.0.0.1', port: 0,
   fetch(request, server) {
+    if (new URL(request.url).pathname === '/fixture-lease') {
+      if (!testInstalledApp || request.method !== 'GET') return new Response(null, { status: 404 })
+      if (request.headers.get('Authorization') !== 'Bearer ' + leaseBearer) return new Response(null, { status: 401 })
+      if (workerRevoked || !nativeWorker?.isConnected() || !leasedSession) return new Response(null, { status: 503 })
+      return Response.json(leasedSession, { headers: { 'Cache-Control': 'no-store' } })
+    }
     if (request.headers.get('Authorization') !== 'Bearer ' + bearer) return new Response(null, { status: 401 })
     if (workerRevoked) return new Response(null, { status: 503 })
+    if (useNativeBroker && nativeRelaySocket) return new Response(null, { status: 409 })
     if (!server.upgrade(request, { data: {} })) return new Response(null, { status: 426 })
   },
   websocket: {
     open(socket) {
       if (useNativeBroker) {
+        if (nativeRelaySocket || !nativeWorker.isConnected()) {
+          socket.close(1008, 'fixture executor unavailable')
+          return
+        }
+        nativeRelaySocket = socket
         socket.data.native = nativeWorker
         nativeWorker.subscribe(msg => socket.send(JSON.stringify(msg)), () => socket.close())
         return
@@ -142,7 +161,10 @@ const relay = Bun.serve({
       }
     },
     close(socket) {
-      if (useNativeBroker) return
+      if (useNativeBroker) {
+        if (nativeRelaySocket === socket) nativeRelaySocket = undefined
+        return
+      }
       socket.data.child?.stdin.end()
     },
   },
@@ -193,7 +215,7 @@ writeFileSync(join(controller, 'config.toml'), [
   'model_provider = "fixture"', 'web_search = "disabled"', 'approval_policy = "never"', 'sandbox_mode = "read-only"',
   '[features]', 'deferred_executor = true', '[model_providers.fixture]', 'name = "fixture"',
   'base_url = "http://127.0.0.1:' + model.port + '/v1"', 'wire_api = "responses"', '',
-].join('\n'))
+].join('\n'), { mode: 0o600 })
 
 const environments = [{ environmentId: 'workspace', cwd: workspace, runtimeWorkspaceRoots: [workspace] }]
 const appProcesses = new Set()
@@ -429,9 +451,19 @@ async function verifyProtocol() {
 
 try {
   if (testInstalledApp) {
-    await check('installed_renderer_codex_operation', async () => {
+    await check('installed_worker_lease_authenticated', async () => {
+      const url = `http://127.0.0.1:${relay.port}/fixture-lease`
+      assert.equal((await fetch(url)).status, 401, 'lease was available without authentication')
       packaged = await startPackagedFixture(productBundle, root)
-      await packaged.grant(workspace, controller)
+      await packaged.grant(workspace, controller, {
+        url, bearer: leaseBearer, generation: leaseGeneration,
+      }, lease => { leasedSession = lease })
+      const response = await fetch(url, { headers: { Authorization: 'Bearer ' + leaseBearer } })
+      assert.equal(response.status, 200, 'bound worker lease is unavailable')
+      const observed = await response.json()
+      assert(observed.stage === workspace && observed.generation === leaseGeneration, 'lease identity mismatch')
+    })
+    await check('installed_renderer_codex_operation', async () => {
       const result = await packaged.turn('Read the staged synthetic workspace file.')
       assert.equal(result.result, 'completed', 'installed native turn did not complete')
       assert(result.userPersisted && result.assistantPersisted, 'installed transcript is missing the synthetic turn')

@@ -22,6 +22,7 @@ export async function startNativeExecutor(app, scope, outsideRead) {
   let report
   let onMessage
   let onClose
+  let transportClosed = false
   const server = Bun.listen({
     unix: socketPath,
     socket: {
@@ -52,7 +53,11 @@ export async function startNativeExecutor(app, scope, outsideRead) {
           if (!report) ready.reject(new Error('broker proof refused'))
         }
       },
-      close(socket) { if (socket === active) onClose?.() },
+      close(socket) {
+        if (socket !== active) return
+        transportClosed = true
+        onClose?.()
+      },
       error(socket) { socket.end() },
     },
   })
@@ -77,6 +82,7 @@ export async function startNativeExecutor(app, scope, outsideRead) {
   let closing
   return {
     ...report,
+    isConnected() { return !transportClosed && active !== undefined },
     subscribe(message, closed) {
       onMessage = message
       onClose = closed
