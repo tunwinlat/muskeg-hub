@@ -1,0 +1,46 @@
+name: Codex identity and policy diagnostic
+on:
+  push:
+    branches: [test/codex-261-lsm-diagnostic]
+permissions: {}
+jobs:
+  diagnostic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Compare fixed transitions in one network namespace
+        run: |
+          set -euo pipefail
+          uid=$(/usr/bin/id -u)
+          gid=$(/usr/bin/id -g)
+          test "$uid" -ne 0
+          test "$gid" -ne 0
+          printf 'runner uid=%s gid=%s\n' "$uid" "$gid"
+          /usr/bin/bwrap --version
+          /usr/bin/setpriv --version
+          scratch=$(/usr/bin/mktemp -d "$RUNNER_TEMP/lsm-boundary.XXXXXX")
+          probe='
+            printf "shell-before\n"
+            while IFS= read -r line; do
+              case "$line" in Uid:*|Gid:*|Groups:*|CapInh:*|CapPrm:*|CapEff:*|CapBnd:*|CapAmb:*|NoNewPrivs:*|Seccomp:*|Seccomp_filters:*) printf "%s\n" "$line";; esac
+            done < /proc/self/status
+            for map in uid_map gid_map; do
+              printf "%s: " "$map"
+              while IFS= read -r line; do printf "%s\n" "$line"; done < /proc/self/$map
+            done
+            if IFS= read -r profile < /proc/self/attr/current; then printf "shell-profile: %s\n" "$profile"; else printf "shell-profile: unavailable\n"; fi
+            printf "setpriv-dump\n"
+            /usr/bin/setpriv --dump | /usr/bin/grep -E "^(uid|euid|gid|egid|Supplementary groups|no_new_privs|Inheritable capabilities|Ambient capabilities|Capability bounding set|Securebits|AppArmor profile):"
+            exec /usr/bin/setpriv --reuid "$1" --regid "$2" --clear-groups --no-new-privs /usr/bin/grep -E "^(Uid|Gid|Groups|Cap|NoNewPrivs|Seccomp)" /proc/self/status
+          '
+          /usr/bin/sudo -n /usr/bin/env -i /usr/bin/unshare --net -- /usr/bin/bash -ec '
+            /usr/sbin/ip link set lo up
+            scratch=$1 uid=$2 gid=$3 probe=$4
+            echo variant=outside
+            if /usr/bin/bash -ec "$probe" /usr/bin/bash "$uid" "$gid"; then echo exit=0; else printf "exit=%s\n" "$?"; fi
+            echo variant=inside
+            if /usr/bin/bwrap --die-with-parent --unshare-pid \
+              --cap-drop ALL --cap-add CAP_SETUID --cap-add CAP_SETGID --cap-add CAP_SETPCAP \
+              --ro-bind / / --chdir / --dev /dev --proc /proc --tmpfs /run --bind "$scratch" /tmp -- \
+              /usr/bin/bash -ec "$probe" /usr/bin/bash "$uid" "$gid"; then echo exit=0; else printf "exit=%s\n" "$?"; fi
+          ' /usr/bin/bash "$scratch" "$uid" "$gid" "$probe"
