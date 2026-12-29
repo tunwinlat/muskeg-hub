@@ -2,6 +2,8 @@
 
 The production Codex provider uses the bundled app-server runtime and a Craft-owned profile. `NativeCodexAgent` receives its session runtime from the host, which authorizes workspace access and handles session lifecycle. Device login, event mapping, MCP bridging, and runtime resolution are part of this provider.
 
+Native Codex thread and turn operations are unavailable on macOS in all permission modes while Private session isolation is being verified. This includes resumed sessions, compaction, and auxiliary completions. The transport allows only explicitly listed setup, account, model and cleanup RPCs; unknown RPCs are refused. A server or desktop restart is required when installing this guard so that previously running turns are stopped.
+
 ## Permission modes
 
 `codexPolicy` (in `native-codex-agent.ts`) maps Craft's modes to Codex 0.177.1 **permission profiles**. `codexPermissionProfiles` defines them on every `thread/start` / `resume` / `fork` (`config.permissions`, `config.default_permissions`, and the `permissions` field). Each `turn/start` selects one:

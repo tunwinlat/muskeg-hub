@@ -12,7 +12,7 @@ Scope for 1.0.x:
 |---|---|---|
 | Windows x64 | NSIS, per user (`Muskeg-Hub-x64.exe`) | Yes |
 | Linux x64 | AppImage (`Muskeg-Hub-x86_64.AppImage`) | Yes, when run as an AppImage |
-| macOS | Not released | No (unsigned macOS apps can't auto-update; the app never checks) |
+| macOS | Apple Silicon and Intel DMGs starting with the first signed Mac release | Manual installation while signed in-app upgrades are being qualified |
 
 Releases live at <https://github.com/tunwinlat/muskeg-hub/releases>.
 
@@ -230,20 +230,16 @@ must not change between releases: `latest*.yml`, the install scripts and the doc
 | `latest.yml` | Windows | Update manifest: version, file name, sha512, size | **Yes** |
 | `Muskeg-Hub-x86_64.AppImage` | Linux | AppImage (block map embedded in the file) | **Yes** |
 | `latest-linux.yml` | Linux | Update manifest: version, file name, sha512, size, blockMapSize | **Yes** |
-| `SHA256SUMS` | — | `sha256sum` of the five files above, made by the workflow | **Yes** |
+| `Muskeg-Hub-arm64.dmg`, `Muskeg-Hub-x64.dmg` | macOS | Signed and notarized drag-and-drop installers | **Yes** |
+| `Muskeg-Hub-arm64.zip`, `Muskeg-Hub-x64.zip` | macOS | The matching Developer ID-signed app bundles for future full-file updates | **Yes** |
+| `latest-mac.yml` | macOS | One manifest naming both ZIPs with SHA-512 and byte sizes | **Yes** |
+| `SHA256SUMS` | — | SHA-256 of every other released asset, made by the workflow | **Yes** |
 | `win-unpacked/`, `linux-unpacked/`, `builder-*.yml`, `builder-debug.yml` | both | build intermediates | No |
-| `*.dmg`, `*.zip`, `latest-mac.yml` | macOS | not built or released in 1.0.x | No |
+| Mac blockmaps, per-architecture builder manifests, unpacked apps | macOS | Build intermediates | No |
 
-So every release has exactly **six** assets:
-
-```
-Muskeg-Hub-x64.exe
-Muskeg-Hub-x64.exe.blockmap
-latest.yml
-Muskeg-Hub-x86_64.AppImage
-latest-linux.yml
-SHA256SUMS
-```
+The exact asset list for Mac-enabled releases is in `scripts/release/assets.txt`. Existing Windows
+and Linux releases through v1.0.4 have the original six assets. Their update feeds and installer names
+are unchanged.
 
 Notes:
 
@@ -279,7 +275,7 @@ section 11.
 
 | Trigger | What runs | Release environment, release, attestations |
 |---|---|---|
-| Push of a tag `v*.*.*` (only the owner can create `v*` tags) | gate → build → assemble → **publish** → post-release | Yes: publish waits for the owner's approval |
+| Push of a tag `v*.*.*` (only the owner can create `v*` tags) | gate → build and protected Mac signing → assemble → **publish** → post-release | Separate `macos-signing` and `release` approvals |
 | `workflow_dispatch` (Actions → Release → Run workflow), from any branch | gate → build → assemble: a **dry run** for `v` + the root `package.json` version | **Never**: no environment, no release, no attestation |
 
 There is no re-run-from-dispatch mode: to retry a failed tag release, re-run the failed jobs of that
@@ -287,8 +283,12 @@ tag's run (section "Re-running" below). Concurrency is one run per ref, never ca
 
 ### Runners, permissions and pinning
 
-- GitHub-hosted runners only (`ubuntu-latest`, `windows-latest`). Every action, including
-  `actions/*`, is pinned to a full commit SHA with a `# vX.Y.Z` comment. No `actions/cache` and no
+- GitHub-hosted runners only (`ubuntu-latest`, `windows-latest`, `macos-15` for Apple Silicon,
+  and `macos-26-intel` for Intel). The Apple Silicon build and fresh-install verification use
+  the native macOS 15 image after repeated macOS 26 runner cancellations before jobs were assigned.
+  Automated Apple Silicon coverage is on macOS 15. macOS 26 on Apple Silicon remains a manual
+  check. Every action, including `actions/*`, is pinned to a full commit SHA with a `# vX.Y.Z`
+  comment. No `actions/cache` and no
   setup-action caches (cache poisoning); every run installs from scratch with
   `bun install --frozen-lockfile`. Bun `1.3.10` (same as `validate.yml`), Node.js 22.
 - Workflow-level `permissions: {}`. `gate`, `build`, `assemble`: `contents: read`.
@@ -314,28 +314,34 @@ tag's run (section "Re-running" below). Concurrency is one run per ref, never ca
 
    Uploads `build-windows-x64` (`Muskeg-Hub-x64.exe`, `.exe.blockmap`, `latest.yml`) and
    `build-linux-x64` (`Muskeg-Hub-x86_64.AppImage`, `latest-linux.yml`).
-3. **assemble** (ubuntu, no environment; runs in dry runs too): downloads `build-windows-x64` and
-   `build-linux-x64` by name into one directory, runs
-   `release:check "$TAG" --manifest latest.yml --manifest latest-linux.yml` there, writes
-   `SHA256SUMS` over the five files, checks the directory holds exactly the six assets of section 5,
-   and uploads them as the `release-assets` artifact. It passes `sha256(SHA256SUMS)` to publish as a
-   job output and writes it, with all hashes, to the run summary. **A dry run ends here**:
-   `release-assets` is exactly what a release would publish.
+   The Mac matrix uses native builders and checks `uname -m`. Dispatch jobs build ad hoc
+   signed DMGs and ZIPs with no distribution environment. Tagged jobs stage the app without
+   distribution credentials, check the exact remote tag, then sign and notarize in
+   `macos-signing`. Both paths validate packaged Mach-O files, the embedded feed, and the
+   installed DMG on each architecture. Release evidence records deployment targets. The
+   GitHub runner OS versions do not establish a minimum supported macOS version.
+3. **assemble** (ubuntu): downloads the Windows and Linux artifacts and stages each Mac archive
+   by its exact build artifact name. It verifies that each Mac archive contains exactly its own
+   nonempty DMG and ZIP before extraction. Stable names let failed-job retries reuse the successful
+   architecture's build. It checks the Windows and Linux manifests and generates
+   `latest-mac.yml` from the final ZIPs. It writes
+   `SHA256SUMS` and requires the exact inventory in `scripts/release/assets.txt`. It uploads
+   the `release-assets` artifact and sends the checksum file's own digest to publish and
+   public verification. A dry run ends after assembly with its test-only Mac artifacts.
 4. **publish** (ubuntu, `release` environment, tag pushes only; starts after the owner approves):
    1. Re-verifies the downloaded assets: `SHA256SUMS` has the digest assemble output, then
-      `sha256sum -c SHA256SUMS`, `release:check --manifest` and exactly six files. Checks that
+      `sha256sum -c SHA256SUMS`, `release:check --manifest` and the exact asset inventory. Checks that
       `refs/tags/vX.Y.Z` (dereferenced if annotated) still points at the built commit.
-   2. Provenance: `actions/attest-build-provenance` on all six assets.
+   2. Provenance: `actions/attest-build-provenance` on all release assets.
    3. Refuses if a published release already exists for the tag; re-uses an existing **draft**
-      (from an earlier attempt), resetting its title and body and deleting any asset that isn't one
-      of the six.
+      (from an earlier attempt), resetting its title and body and dropping assets outside the inventory.
    4. Otherwise creates the draft:
       `gh release create "$TAG" --draft --verify-tag --title "Muskeg Hub X.Y.Z" --notes-file release-notes.md`.
       `--verify-tag`: the workflow never creates a tag.
-   5. Uploads the six assets (`gh release upload "$TAG" … --clobber`).
+   5. Uploads the release assets (`gh release upload "$TAG" … --clobber`).
    6. Re-downloads the draft's assets into a fresh directory and checks the `SHA256SUMS` digest
-      again, `sha256sum -c SHA256SUMS`, `release:check --manifest` on both manifests, exactly the
-      six asset names, still a draft, and the body equals `release-notes.md`.
+      again. Verifies all payload hashes and manifests, the exact asset names, draft status, and
+      that the body equals `release-notes.md`.
    7. Publishes: `gh release edit "$TAG" --draft=false --prerelease=false --latest`.
 
    Assets go up before publishing for two reasons: installed apps poll every 6 hours, and a published
@@ -343,12 +349,12 @@ tag's run (section "Re-running" below). Concurrency is one run per ref, never ca
    with immutable releases on, assets can't be added or changed after publishing.
 5. **post-release** (ubuntu): section 9 checks 1–2. `github.com/…/releases/latest` redirects to
    the tag (retried for up to 5 minutes); the API shows the release not draft, not prerelease,
-   Latest, with six assets; the published assets pass `sha256sum -c` and `release:check --manifest`;
-   and `gh attestation verify` passes for all six assets, with the signer workflow
+   Latest, with the exact asset inventory. Anonymous downloads pass `sha256sum -c` and `release:check --manifest`;
+   and `gh attestation verify` passes for all release assets, with the signer workflow
    `.github/workflows/release.yml`, source ref `refs/tags/vX.Y.Z` and no self-hosted runners.
 
 **Required end state:** release `vX.Y.Z` is published, not a draft, not a prerelease, marked Latest,
-has exactly the six assets with provenance attestations, and its body equals
+has the exact assets with provenance attestations, and its body equals
 `apps/electron/resources/release-notes/X.Y.Z.md` at the tagged commit.
 
 ### Owner's release steps
@@ -357,14 +363,14 @@ has exactly the six assets with provenance attestations, and its body equals
    reset, README and issue-template version) into `main`. `validate.yml` must be green.
 2. Optional but recommended: run a dry run on `main` (Actions → Release → Run workflow). Wait for it
    to go green and check the `release-assets` hashes in the run summary.
-3. Tag the merged commit on `main` and push the tag:
+3. Complete the Mac signing setup below and authorize the exact upcoming tag. Tag the merged commit on `main` and push the tag:
    ```bash
    git fetch origin && git checkout origin/main
    bun run --silent release:check vX.Y.Z > /dev/null    # same gate the workflow runs
    git tag -a vX.Y.Z -m "Muskeg Hub X.Y.Z"
    git push origin vX.Y.Z
    ```
-4. Wait for `gate`, `build` and `assemble` to pass. Then approve the `publish` deployment
+4. Review the exact tagged commit and approve the `macos-signing` deployment. Wait for builds, signing\n   verification and assembly to pass. Then approve the separate `publish` deployment
    (the run page → Review deployments → `release` → Approve). Don't approve if anything before it
    failed or looks wrong; leaving it pending publishes nothing.
 5. Wait for `post-release` to go green, then do the installed-app checks in section 9.
@@ -398,7 +404,7 @@ has exactly the six assets with provenance attestations, and its body equals
 
 ## 8. Signing
 
-**1.0.x installers are unsigned.**
+**Windows installers and Linux AppImages remain unsigned.**
 
 - Windows: SmartScreen shows "Windows protected your PC" when a browser-downloaded installer runs for
   the first time (More info → Run anyway). In-app updates install silently: electron-updater
@@ -414,7 +420,49 @@ has exactly the six assets with provenance attestations, and its body equals
 - **Never set `verifyUpdateCodeSignature: false`**, now or later. It turns off the only check that
   binds updates to the publisher once signing exists.
 - Linux: AppImages are not signed; nothing changes for updates.
-- macOS: out of scope (not built, updates disabled at runtime).
+- macOS tagged distribution requires Developer ID Application signing and Apple notarization for
+  both architectures. Mac in-app updates stay disabled pending a signed upgrade rehearsal.
+
+### Mac command-line installer
+
+`scripts/install-app.sh` selects the exact ZIP for the hardware. An Intel Mac selects
+`Muskeg-Hub-x64.zip`. An Apple Silicon Mac selects `Muskeg-Hub-arm64.zip`, including from a
+terminal running under Rosetta. The script needs Apple Command Line Tools for architecture and
+stapled-ticket checks. It stages the candidate beside the current installation, verifies its
+release digest, Developer ID Application signature, bundle identity, stapled ticket and Gatekeeper
+assessment, then replaces the app. When the current app has a valid Developer ID Application
+signature for Muskeg Hub, the candidate must use the same Apple Team ID. First installs rely on
+the official GitHub release and Apple verification. Unsigned or unstapled downloads cannot be
+installed with this script.
+
+### Protected Mac distribution setup
+
+The repository owner creates the `macos-signing` environment with required reviewers and a
+custom deployment tag policy limited to release tags. Disable administrator bypass and prevent
+self-review where reviewer availability permits. Keep Apple credentials exclusively in that
+environment. Use environment secrets `MACOS_SIGNING_ENABLED` (set to `true`),
+`MACOS_SIGNING_TEAM_ID`, `CSC_LINK` (base64 Developer ID Application P12),
+`CSC_KEY_PASSWORD`, `APPLE_API_KEY_BASE64`, `APPLE_API_KEY_ID`, and `APPLE_API_ISSUER`.
+Provision these through GitHub's environment secret UI. Use a repository variable
+`MACOS_SIGNING_TEAM_ID` containing the public Team ID for independent post-release verification.
+Set repository variable `MACOS_SIGNING_RELEASE_TAG` to the exact release tag before pushing it
+and clear it once that release is complete. The workflow requires that single-tag authorization
+and checks the environment's public protection metadata before entering it. The signing job
+fails on missing inputs or a failed signature, Apple submission, stapler, or Gatekeeper check.
+
+After publication, run **Release path verification** with `platforms=macos`,
+`to_version` set to Latest, and `require_jump=false`. It checks the public DMG and ZIP hashes,
+Developer ID and notarization and launches a copied app on each native architecture. The
+legacy `all` mode still supports Windows and Linux releases that predate Mac assets.
+
+Before enabling Mac updates, run a separate owner-approved rehearsal of two signed test
+versions on a throwaway feed. Use the same bundle identity and approved signing team for both.
+Install the older signed DMG on each native architecture, seed profile and session data, then
+publish the newer signed candidate to that feed and exercise check, download, restart and
+relaunch with the preview runtime gate enabled only on the rehearsal branch. Verify the
+matching ZIP, retained settings and sessions, and rejection of a wrong signer. Include a
+Rosetta run on Apple Silicon if claiming the x64-to-arm64 migration. v1.0.4 provides no Mac
+baseline. The normal release dry run uses ad hoc signatures and does not cover this gate.
 
 ### Migrating to signed Windows builds
 
@@ -584,7 +632,7 @@ Do once (repository/account setup), and re-check before each release:
 - [ ] **Release flow:** draft → upload the `.exe`, `.exe.blockmap`, AppImage, `latest.yml`,
       `latest-linux.yml` and `SHA256SUMS` → re-download and verify `SHA256SUMS` and every manifest's
       sha512 (`release:check --manifest`) → publish (section 6).
-- [ ] **Provenance:** `actions/attest-build-provenance` on all six assets; verifiable with
+- [ ] **Provenance:** `actions/attest-build-provenance` on all release assets; verifiable with
       `gh attestation verify <file> -R tunwinlat/muskeg-hub`.
 - [ ] **Version integrity:** tag == every package version (`release:check`); prerelease flag matches
       the semver suffix (no suffix → not a prerelease).
@@ -703,7 +751,17 @@ because GitHub's Windows runners are Windows Server images without SmartScreen.
 ### What a run does
 
 `release-verify.yml` is `workflow_dispatch` only. It has `contents: read` and uses the token
-for release metadata and downloads. The installed app runs without the token.
+for release metadata and downloads. The Mac job also has `attestations: read`. The installed
+app runs without the token.
+
+In `platforms=macos` mode, the native runners require the selected tag to be the stable Latest
+release. Each checks the GitHub release asset digest and the tagged release workflow's Sigstore
+provenance for `SHA256SUMS`. The job checks the downloaded Mac manifest, both ZIPs and its own
+DMG against the API digests and authenticated checksum entries. It checks `latest-mac.yml` against
+both ZIPs' exact names, sizes and SHA-512 digests and the target version. It then verifies the
+selected DMG and ZIP's distribution signatures, notarization and app version before the fresh
+install smoke test. Missing metadata, provenance or inconsistent bytes fail verification before
+the app is launched.
 
 The update preflight checks that `from_tag` (`vX.Y.Z`) and `to_version` (`X.Y.Z`) are stable
 published releases, the base version is older, and the target is GitHub Latest. Set

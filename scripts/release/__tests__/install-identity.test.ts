@@ -48,11 +48,10 @@ describe('electron-builder install identity', () => {
   it('build scripts never publish', () => {
     for (const script of ['build-linux.sh', 'build-win.ps1', 'build-dmg.sh']) {
       const text = readFileSync(join(ELECTRON_DIR, 'scripts', script), 'utf8')
-      const calls = text.split('\n').filter((line) => /^\s*(npx electron-builder|BUILDER_ARGS=)/.test(line))
+      const calls = text.replace(/\\\r?\n/g, ' ').split('\n')
+        .filter((line) => /(?:\bnpx |\.bin\/)electron-builder\s/.test(line) && !line.trim().startsWith('#'))
       expect(calls.length).toBeGreaterThan(0)
       for (const call of calls) {
-        // build-dmg.sh runs `npx electron-builder $BUILDER_ARGS`; the flag is in BUILDER_ARGS=.
-        if (call.includes('$BUILDER_ARGS')) continue
         expect(call).toContain('--publish never')
       }
     }

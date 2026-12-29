@@ -11,7 +11,7 @@
 
 import '@craft-agent/shared/config/apply-env-aliases'
 import { applyMuskegEnvAliases, formatMuskegEnvConflictWarning } from '@craft-agent/shared/config/env-aliases'
-import { execSync } from 'child_process'
+import { readShellEnvironment } from './shell-env-command'
 
 // Environment variables that should NOT be imported from the shell
 // VITE_* vars from dev mode would make packaged app try to load from localhost
@@ -46,21 +46,16 @@ function loadShellEnv(): void {
     // -l = login shell (sources profile files like .zprofile)
     // -i = interactive shell (sources rc files like .zshrc)
     // We use a marker to separate shell startup output from env output
-    const output = execSync(`${shell} -l -i -c 'echo __ENV_START__ && env'`, {
-      encoding: 'utf-8',
-      timeout: 5000,
-      env: {
-        HOME: process.env.HOME,
-        USER: process.env.USER,
-        SHELL: shell,
-        TERM: 'xterm-256color',
-        TMPDIR: process.env.TMPDIR,
-        // Prevent macOS from showing "Install Command Line Developer Tools" dialog
-        // when the shell hits the /usr/bin/git shim on systems without Xcode CLT
-        APPLE_SUPPRESS_DEVELOPER_TOOL_POPUP: '1',
-        GIT_TERMINAL_PROMPT: '0',
-      },
-      stdio: ['pipe', 'pipe', 'pipe'],
+    const output = readShellEnvironment(shell, {
+      HOME: process.env.HOME,
+      USER: process.env.USER,
+      SHELL: shell,
+      TERM: 'xterm-256color',
+      TMPDIR: process.env.TMPDIR,
+      // Prevent macOS from showing "Install Command Line Developer Tools" dialog
+      // when the shell hits the /usr/bin/git shim on systems without Xcode CLT
+      APPLE_SUPPRESS_DEVELOPER_TOOL_POPUP: '1',
+      GIT_TERMINAL_PROMPT: '0',
     })
 
     // Parse environment after marker and set variables (excluding blocked ones)

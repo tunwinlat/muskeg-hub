@@ -52,7 +52,16 @@ Each item below is a pull request merged into this fork's `main`. To list every 
 
 ## Getting started
 
-From 1.0.1, this fork publishes a Windows installer (`Muskeg-Hub-x64.exe`) and a Linux AppImage on [GitHub Releases](https://github.com/tunwinlat/muskeg-hub/releases). macOS has no prebuilt installer; build it from source. The Windows installer is unsigned, so SmartScreen may warn the first time you run it.
+Choose the installer for your computer from [GitHub Releases](https://github.com/tunwinlat/muskeg-hub/releases).
+
+| Platform | Installer |
+|---|---|
+| macOS, Apple Silicon | `Muskeg-Hub-arm64.dmg` on Mac-enabled releases |
+| macOS, Intel | `Muskeg-Hub-x64.dmg` on Mac-enabled releases |
+| Windows, x64 | `Muskeg-Hub-x64.exe` |
+| Linux, x64 | `Muskeg-Hub-x86_64.AppImage` |
+
+Releases through v1.0.4 offer Windows and Linux installers. The Windows installer is unsigned, so SmartScreen may warn on first launch.
 
 > **Upstream installers install upstream, not this fork.** The one-line installers hosted on `thecraftagents.com` and the official downloads install the upstream Craft Agents app. This repo's own `scripts/install-app.sh` and `scripts/install-app.ps1` download from this fork's GitHub Releases. Until a release is published there, they stop with a "build from source" message.
 

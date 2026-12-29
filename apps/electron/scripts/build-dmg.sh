@@ -1,5 +1,5 @@
 #!/bin/bash
-set -e
+set -eo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ELECTRON_DIR="$(dirname "$SCRIPT_DIR")"
@@ -18,42 +18,18 @@ require_path() {
     fi
 }
 
-# Sync secrets from 1Password if CLI is available
-if command -v op &> /dev/null; then
-    echo "1Password CLI detected, syncing secrets..."
-    cd "$ROOT_DIR"
-    if bun run sync-secrets 2>/dev/null; then
-        echo "Secrets synced from 1Password"
-    else
-        echo "Warning: Failed to sync secrets from 1Password (continuing with existing .env if present)"
-    fi
-fi
-
-# Load environment variables from .env
-if [ -f "$ROOT_DIR/.env" ]; then
-    set -a
-    source "$ROOT_DIR/.env"
-    set +a
-fi
-
 # Parse arguments
 ARCH="arm64"
-UPLOAD=false
-UPLOAD_LATEST=false
-UPLOAD_SCRIPT=false
+PREPARE_ONLY=false
 
 show_help() {
     cat << EOF
-Usage: build-dmg.sh [arm64|x64]
+Usage: build-dmg.sh [arm64|x64] [--prepare-only]
 
 Arguments:
   arm64|x64    Target architecture (default: arm64)
 
-Environment variables (from .env or environment):
-  APPLE_SIGNING_IDENTITY    - Code signing identity
-  APPLE_ID                  - Apple ID for notarization
-  APPLE_TEAM_ID             - Apple Team ID
-  APPLE_APP_SPECIFIC_PASSWORD - App-specific password
+  --prepare-only  Stage build inputs for the protected signing step
 
 The upstream --upload/--latest/--script options are disabled in Muskeg Hub.
 EOF
@@ -63,6 +39,7 @@ EOF
 while [[ $# -gt 0 ]]; do
     case $1 in
         arm64|x64)     ARCH="$1"; shift ;;
+        --prepare-only) PREPARE_ONLY=true; shift ;;
         --upload|--latest|--script)
             # Uploading went to upstream's release bucket via scripts/upload.ts, which this
             # fork does not ship. Publish by attaching release/ artifacts to a GitHub release.
@@ -79,14 +56,20 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+# Native package installs provide architecture-specific ripgrep, Codex and N-API dependencies.
+case "${ARCH}" in
+    arm64) MACHINE=arm64 ;;
+    x64) MACHINE=x86_64 ;;
+esac
+if [[ $(uname -s) != Darwin || $(uname -m) != "$MACHINE" ]]; then
+    echo "ERROR: ${ARCH} packaging requires a native ${MACHINE} Mac." >&2
+    exit 1
+fi
+
 # Configuration
 BUN_VERSION="bun-v1.3.9"  # Pinned version for reproducible builds
 
 echo "=== Building Muskeg Hub DMG (${ARCH}) using electron-builder ==="
-if [ "$UPLOAD" = true ]; then
-    echo "Will upload to S3 after build"
-fi
-
 # 1. Clean previous build artifacts
 echo "Cleaning previous builds..."
 rm -rf "$ELECTRON_DIR/vendor"
@@ -123,6 +106,14 @@ unzip -o "$TEMP_DIR/${BUN_DOWNLOAD}.zip" -d "$TEMP_DIR"
 cp "$TEMP_DIR/${BUN_DOWNLOAD}/bun" "$ELECTRON_DIR/vendor/bun/"
 chmod +x "$ELECTRON_DIR/vendor/bun/bun"
 
+CODEX_SOURCE="$ROOT_DIR/node_modules/@openai/codex-darwin-${ARCH}"
+CODEX_MACHINE="$MACHINE"
+if [ "$ARCH" = arm64 ]; then CODEX_MACHINE=aarch64; fi
+CODEX_VENDOR="$CODEX_SOURCE/vendor/${CODEX_MACHINE}-apple-darwin"
+require_path "$CODEX_SOURCE/package.json" "Codex platform package" "Install locked optional dependencies."
+require_path "$CODEX_VENDOR/codex-package.json" "Codex vendor manifest"
+require_path "$CODEX_VENDOR/bin/codex" "Codex binary"
+
 # 4. Copy SDK from root node_modules (monorepo hoisting)
 # Note: The SDK is hoisted to root node_modules by the package manager.
 # We copy it here because electron-builder only sees apps/electron/.
@@ -141,28 +132,11 @@ mkdir -p "$ELECTRON_DIR/node_modules/@anthropic-ai"
 rm -rf "$ELECTRON_DIR/node_modules/@anthropic-ai/claude-agent-sdk"
 cp -r "$SDK_SOURCE" "$ELECTRON_DIR/node_modules/@anthropic-ai/"
 
-# 4a. Resolve the target arch's binary package. If the host arch matches the
-#     target, bun install already placed it in node_modules/@anthropic-ai/.
-#     Otherwise, fetch and unpack the matching tarball directly via npm.
+# 4a. Use the architecture-specific package installed by the frozen lockfile.
 SDK_BIN_PKG="claude-agent-sdk-darwin-${ARCH}"
 SDK_BIN_SOURCE="$ROOT_DIR/node_modules/@anthropic-ai/${SDK_BIN_PKG}"
-if [ ! -d "$SDK_BIN_SOURCE" ]; then
-    echo "Cross-arch build: ${SDK_BIN_PKG} not in node_modules — fetching from npm..."
-    SDK_VERSION=$(node -p "require('$ROOT_DIR/package.json').dependencies['@anthropic-ai/claude-agent-sdk']" | tr -d '"')
-    PKG_TMP=$(mktemp -d)
-    trap "rm -rf $PKG_TMP" RETURN
-    (
-        cd "$PKG_TMP"
-        npm pack "@anthropic-ai/${SDK_BIN_PKG}@${SDK_VERSION}" >/dev/null
-        TARBALL=$(ls anthropic-ai-*.tgz | head -1)
-        tar -xzf "$TARBALL"
-    )
-    mkdir -p "$SDK_BIN_SOURCE"
-    cp -r "$PKG_TMP/package/." "$SDK_BIN_SOURCE/"
-fi
-
 require_path "$SDK_BIN_SOURCE" "SDK native binary package (${SDK_BIN_PKG})" \
-  "Run 'bun install' from the repository root, or check your network for the npm cross-fetch."
+    "Install locked optional dependencies on the target architecture."
 
 echo "Staging SDK native binary as claude-agent-sdk-binary alias..."
 ALIAS_DEST="$ELECTRON_DIR/node_modules/@anthropic-ai/claude-agent-sdk-binary"
@@ -212,40 +186,33 @@ echo "Building Electron app..."
 cd "$ROOT_DIR"
 bun run electron:build
 
+# Match the Windows and Linux packaging layout for the bundled Pi subprocess.
+# Keep this list in sync with BUNDLE_FILES in packages/pi-agent-server/build.ts.
+PI_SOURCE="$ROOT_DIR/packages/pi-agent-server/dist"
+PI_DEST="$ELECTRON_DIR/resources/pi-agent-server"
+PI_FILES=(index.js image-resize-worker.js photon_rs_bg.wasm)
+for file in "${PI_FILES[@]}"; do
+    require_path "$PI_SOURCE/$file" "Pi agent server bundle file $file"
+done
+rm -rf "$PI_DEST"
+mkdir -p "$PI_DEST"
+for file in "${PI_FILES[@]}"; do
+    cp "$PI_SOURCE/$file" "$PI_DEST/"
+done
+
 # 7. Package with electron-builder
 echo "Packaging app with electron-builder..."
 cd "$ELECTRON_DIR"
 
-# Set up environment for electron-builder
-export CSC_IDENTITY_AUTO_DISCOVERY=true
-
-# Build electron-builder arguments
-# --publish never: builds never touch GitHub (docs/releasing.md). macOS updates stay disabled.
-BUILDER_ARGS="--mac --${ARCH} --publish never"
-
-# Add code signing if identity is available
-if [ -n "$APPLE_SIGNING_IDENTITY" ]; then
-    # Strip "Developer ID Application: " prefix if present (electron-builder adds it automatically)
-    CSC_NAME_CLEAN="${APPLE_SIGNING_IDENTITY#Developer ID Application: }"
-    echo "Using signing identity: $CSC_NAME_CLEAN"
-    export CSC_NAME="$CSC_NAME_CLEAN"
+if [ "$PREPARE_ONLY" = true ]; then
+    exit 0
 fi
 
-# Add notarization if all credentials are available
-if [ -n "$APPLE_ID" ] && [ -n "$APPLE_TEAM_ID" ] && [ -n "$APPLE_APP_SPECIFIC_PASSWORD" ]; then
-    echo "Notarization enabled"
-    export APPLE_ID="$APPLE_ID"
-    export APPLE_TEAM_ID="$APPLE_TEAM_ID"
-    export APPLE_APP_SPECIFIC_PASSWORD="$APPLE_APP_SPECIFIC_PASSWORD"
-
-    # Enable notarization in electron-builder by setting env vars
-    # The electron-builder.yml has notarize section commented out,
-    # but we can enable it via environment
-    export NOTARIZE=true
-fi
-
-# Run electron-builder
-npx electron-builder $BUILDER_ARGS
+# The local and workflow dry-run path always uses ad hoc signatures.
+env -u CSC_LINK -u CSC_KEY_PASSWORD -u CSC_NAME \
+    CSC_IDENTITY_AUTO_DISCOVERY=false ../../node_modules/.bin/electron-builder \
+    --mac dmg zip "--${ARCH}" --publish never -c.mac.identity=- -c.mac.hardenedRuntime=false \
+    -c.mac.notarize=false -c.dmg.sign=false -c.dmg.writeUpdateInfo=false
 
 # 8. Verify the DMG was built
 # electron-builder.yml uses artifactName to output: Muskeg-Hub-${arch}.dmg
@@ -259,54 +226,17 @@ if [ ! -f "$DMG_PATH" ]; then
     exit 1
 fi
 
-# 8a. No Sentry DSN may be baked into the packaged app (a local .env overrides the shell).
+# 8a. No Sentry DSN may be baked into the packaged app.
 #     Set MUSKEG_ALLOW_SENTRY=1 to allow one on purpose. See scripts/check-bundle-telemetry.ts.
 echo "Checking the packaged app for a baked-in Sentry DSN..."
-APP_BUNDLE=$(find "$ELECTRON_DIR/release" -maxdepth 2 -type d -name "*.app" | head -1)
-if [ -z "$APP_BUNDLE" ]; then
-    echo "ERROR: packaged .app not found under $ELECTRON_DIR/release"
-    exit 1
-fi
+UNPACKED=mac
+if [ "$ARCH" = arm64 ]; then UNPACKED=mac-arm64; fi
+APP_BUNDLE="$ELECTRON_DIR/release/$UNPACKED/Muskeg Hub.app"
+require_path "$APP_BUNDLE" "macOS app bundle"
+require_path "$ELECTRON_DIR/release/Muskeg-Hub-${ARCH}.zip" "macOS updater ZIP"
 (cd "$ROOT_DIR" && bun run scripts/check-bundle-telemetry.ts "$APP_BUNDLE/Contents/Resources/app/dist")
 
 echo ""
 echo "=== Build Complete ==="
 echo "DMG: $ELECTRON_DIR/release/${DMG_NAME}"
 echo "Size: $(du -h "$ELECTRON_DIR/release/${DMG_NAME}" | cut -f1)"
-
-# 9. Create manifest.json for upload script
-# Read version from package.json
-ELECTRON_VERSION=$(cat "$ELECTRON_DIR/package.json" | grep '"version"' | head -1 | sed 's/.*"version": *"\([^"]*\)".*/\1/')
-echo "Creating manifest.json (version: $ELECTRON_VERSION)..."
-mkdir -p "$ROOT_DIR/.build/upload"
-echo "{\"version\": \"$ELECTRON_VERSION\"}" > "$ROOT_DIR/.build/upload/manifest.json"
-
-# 10. Upload to S3 (if --upload flag is set)
-if [ "$UPLOAD" = true ]; then
-    echo ""
-    echo "=== Uploading to S3 ==="
-
-    # Check for S3 credentials
-    if [ -z "$S3_VERSIONS_BUCKET_ENDPOINT" ] || [ -z "$S3_VERSIONS_BUCKET_ACCESS_KEY_ID" ] || [ -z "$S3_VERSIONS_BUCKET_SECRET_ACCESS_KEY" ]; then
-        cat << EOF
-ERROR: Missing S3 credentials. Set these environment variables:
-  S3_VERSIONS_BUCKET_ENDPOINT
-  S3_VERSIONS_BUCKET_ACCESS_KEY_ID
-  S3_VERSIONS_BUCKET_SECRET_ACCESS_KEY
-
-You can add them to .env or export them directly.
-EOF
-        exit 1
-    fi
-
-    # Build upload flags
-    UPLOAD_FLAGS="--electron"
-    [ "$UPLOAD_LATEST" = true ] && UPLOAD_FLAGS="$UPLOAD_FLAGS --latest"
-    [ "$UPLOAD_SCRIPT" = true ] && UPLOAD_FLAGS="$UPLOAD_FLAGS --script"
-
-    cd "$ROOT_DIR"
-    bun run scripts/upload.ts $UPLOAD_FLAGS
-
-    echo ""
-    echo "=== Upload Complete ==="
-fi

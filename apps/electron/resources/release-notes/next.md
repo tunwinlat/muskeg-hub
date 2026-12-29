@@ -26,3 +26,5 @@ This file accumulates release notes for the next unreleased version. PRs that ad
 - **Chat sync** — Opening a running chat preserves its history alongside live updates. The Web UI also checks for missed prompts and replies when a tab resumes or a visible chat stays busy.
 
 ## Breaking Changes
+
+- **Native Codex on macOS** — Macs can manage the local Codex account and list models. Local Codex sessions cannot run while Private session isolation is being verified. — [#258](https://github.com/tunwinlat/muskeg-hub/pull/258)

@@ -1,5 +1,7 @@
 # CLAUDE.md — `@craft-agent/shared`
 
+Native Codex thread and turn operations fail closed on macOS pending verification of Private session isolation. Keep this guard at the app-server transport boundary, including resumed sessions and utility completions; see `src/agent/backend/codex/README.md`.
+
 ## Purpose
 Core business logic package for Muskeg Hub:
 - Agent backends and session-scoped tools

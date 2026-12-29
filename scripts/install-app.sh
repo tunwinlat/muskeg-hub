@@ -3,8 +3,6 @@
 #
 # Downloads the latest release from this fork's GitHub Releases and verifies it against the
 # electron-builder update manifest (latest-mac.yml / latest-linux.yml) attached to the release.
-# Muskeg Hub does not publish binary releases yet: until it does, this script stops with a
-# pointer to building from source (see README.md).
 #
 # Usage: curl -fsSL https://raw.githubusercontent.com/tunwinlat/muskeg-hub/main/scripts/install-app.sh | bash
 
@@ -143,6 +141,130 @@ get_filename_from_yaml() {
     return 1
 }
 
+# Match an exact ZIP entry in the block-style manifest emitted by macos-manifest.ts.
+get_mac_checksum() {
+    local manifest="$1" filename="$2"
+    printf '%s\n' "$manifest" | awk -v filename="$filename" '
+        function finish() {
+            if (url == filename) {
+                matches++
+                if (digests == 1) result = digest
+                else invalid = 1
+            }
+            url = digest = ""
+            digests = 0
+        }
+        function field(key, value) {
+            sub(/^[[:space:]]+/, "", value)
+            sub(/[[:space:]]+$/, "", value)
+            if (key == "url") url = value
+            if (key == "sha512") { digest = value; digests++ }
+        }
+        /^files:[[:space:]]*$/ { in_files = 1; next }
+        in_files && /^[^[:space:]-]/ { finish(); in_files = 0 }
+        in_files && /^[[:space:]]*-[[:space:]]*url:/ {
+            finish()
+            sub(/^[[:space:]]*-[[:space:]]*url:/, "")
+            field("url", $0)
+            next
+        }
+        in_files && /^[[:space:]]+sha512:/ {
+            sub(/^[[:space:]]+sha512:/, "")
+            field("sha512", $0)
+        }
+        END {
+            finish()
+            if (!invalid && matches == 1) print result
+            else exit 1
+        }
+    '
+}
+
+install_mac() (
+    local filename="Muskeg-Hub-$arch.zip"
+    local dest="$INSTALL_DIR/$APP_NAME"
+    local manifest checksum actual work candidate backup details team old_team
+    local lock="$INSTALL_DIR/.muskeg-install.lock" locked=false
+    local requirement='identifier "ca.pocotech.muskeg-hub" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists'
+    info "Fetching release info for darwin-$arch..."
+    manifest=$(download_file "$VERSIONS_URL/latest-mac.yml") ||
+        error "No macOS release manifest found. Build from source at $BUILD_FROM_SOURCE_URL"
+    checksum=$(get_mac_checksum "$manifest" "$filename") ||
+        error "Expected one $filename entry in latest-mac.yml"
+    [[ "$checksum" =~ ^[A-Za-z0-9+/]{86}==$ ]] ||
+        error "Invalid SHA-512 digest for $filename"
+
+    # Stage on the destination filesystem so replacement and recovery can use renames.
+    work=$(mktemp -d "$INSTALL_DIR/.muskeg-install.XXXXXXXX") ||
+        error "Cannot stage an installation in $INSTALL_DIR"
+    candidate="$work/new/$APP_NAME"
+    backup="$work/previous"
+    cleanup_mac() {
+        local status=$?
+        trap - EXIT
+        if [ -d "$backup/$APP_NAME" ] && [ ! -e "$dest" ] && [ ! -L "$dest" ]; then
+            if ! mv "$backup/$APP_NAME" "$dest"; then
+                warn "Previous installation is available at $backup/$APP_NAME"
+                rmdir "$lock"
+                exit 1
+            fi
+        elif [ "$status" -ne 0 ] && [ -d "$backup/$APP_NAME" ]; then
+            warn "Previous installation is available at $backup/$APP_NAME"
+            rmdir "$lock"
+            exit "$status"
+        fi
+        rm -rf -- "$work"
+        if "$locked"; then rmdir "$lock"; fi
+        exit "$status"
+    }
+    trap cleanup_mac EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+
+    info "Downloading $filename..."
+    download_file "$VERSIONS_URL/$filename" "$work/$filename" true || error "Download failed"
+    actual=$(shasum -a 512 "$work/$filename" | cut -d' ' -f1 | xxd -r -p | base64 | tr -d '\n')
+    [ "$actual" = "$checksum" ] || error "Checksum verification failed for $filename"
+
+    mkdir "$work/new" "$backup"
+    ditto --qtn -x -k "$work/$filename" "$work/new" || error "Could not extract the Mac release"
+    [ -d "$candidate" ] && [ ! -L "$candidate" ] || error "Expected $APP_NAME in $filename"
+    codesign --verify --deep --strict "$candidate" || error "App signature verification failed"
+    [ "$(plutil -extract CFBundleIdentifier raw -o - "$candidate/Contents/Info.plist")" = ca.pocotech.muskeg-hub ] ||
+        error "App Info.plist does not identify Muskeg Hub"
+    codesign --verify --strict --test-requirement="$requirement" "$candidate" ||
+        error "App must use the Muskeg Hub bundle ID and a Developer ID Application signature"
+    details=$(codesign -dv --verbose=4 "$candidate" 2>&1) || error "Could not inspect app signature"
+    team=$(printf '%s\n' "$details" | sed -n 's/^TeamIdentifier=//p')
+    [[ "$team" =~ ^[A-Z0-9]{10}$ ]] || error "App signature is missing its Apple Team ID"
+    local machine=x86_64
+    [ "$arch" != arm64 ] || machine=arm64
+    [ "$(lipo -archs "$candidate/Contents/MacOS/Muskeg Hub")" = "$machine" ] ||
+        error "App executable does not match $arch"
+    xcrun stapler validate "$candidate" || error "App notarization ticket is missing or invalid"
+    spctl --assess --type execute "$candidate" || error "Gatekeeper rejected the app"
+
+    mkdir "$lock" || error "Another Muskeg Hub installation is in progress"
+    locked=true
+    [ ! -L "$dest" ] || error "Existing installation is a symbolic link"
+    if [ -e "$dest" ]; then
+        [ -d "$dest" ] || error "Existing installation is not an app directory"
+        if codesign --verify --strict --test-requirement="$requirement" "$dest" >/dev/null 2>&1; then
+            details=$(codesign -dv --verbose=4 "$dest" 2>&1) || error "Could not inspect installed app signature"
+            old_team=$(printf '%s\n' "$details" | sed -n 's/^TeamIdentifier=//p')
+            [ "$team" = "$old_team" ] || error "Release signing team differs from the installed app"
+        fi
+    fi
+    if pgrep -x "Muskeg Hub" >/dev/null 2>&1; then
+        error "Quit Muskeg Hub before installing"
+    fi
+    if [ -d "$dest" ]; then
+        mv "$dest" "$backup/$APP_NAME" || error "Could not back up existing installation"
+    fi
+    mv "$candidate" "$dest" || error "Could not install the verified app"
+    success "Muskeg Hub installed at $dest"
+)
+
 # Detect architecture
 case "$(uname -m)" in
     x86_64|amd64) arch="x64" ;;
@@ -150,24 +272,26 @@ case "$(uname -m)" in
     *) error "Unsupported architecture: $(uname -m)" ;;
 esac
 
-# Set platform-specific variables
+# A translated shell on Apple Silicon still installs the native build.
 if [ "$OS_TYPE" = "darwin" ]; then
-    platform="darwin-${arch}"
+    if [ "$arch" = x64 ] && [ "$(sysctl -in sysctl.proc_translated 2>/dev/null || true)" = 1 ]; then
+        arch=arm64
+    fi
     APP_NAME="Muskeg Hub.app"
     INSTALL_DIR="/Applications"
-    ext="zip"
-    yml_file="latest-mac.yml"
-else
-    # Linux only supports x64 currently
-    if [ "$arch" != "x64" ]; then
-        error "Linux currently only supports x64 architecture. Your architecture: $arch"
-    fi
-    platform="linux-${arch}"
-    APP_NAME="Muskeg-Hub-x64.AppImage"
-    INSTALL_DIR="$HOME/.local/bin"
-    ext="AppImage"
-    yml_file="latest-linux.yml"
+    install_mac
+    exit
 fi
+
+# Linux only supports x64 currently
+if [ "$arch" != "x64" ]; then
+    error "Linux currently only supports x64 architecture. Your architecture: $arch"
+fi
+platform="linux-${arch}"
+APP_NAME="Muskeg-Hub-x64.AppImage"
+INSTALL_DIR="$HOME/.local/bin"
+ext="AppImage"
+yml_file="latest-linux.yml"
 
 echo ""
 info "Detected platform: $platform"
@@ -241,13 +365,8 @@ echo ""
 
 # Verify checksum (sha512, base64 encoded)
 info "Verifying checksum..."
-if [ "$OS_TYPE" = "darwin" ]; then
-    # macOS: shasum outputs hex, convert to base64
-    actual=$(shasum -a 512 "$installer_path" | cut -d' ' -f1 | xxd -r -p | base64)
-else
-    # Linux: sha512sum outputs hex, convert to base64
-    actual=$(sha512sum "$installer_path" | cut -d' ' -f1 | xxd -r -p | base64 | tr -d '\n')
-fi
+# Linux: sha512sum outputs hex, convert to base64
+actual=$(sha512sum "$installer_path" | cut -d' ' -f1 | xxd -r -p | base64 | tr -d '\n')
 
 if [ "$actual" != "$checksum" ]; then
     rm -f "$installer_path"
@@ -256,82 +375,6 @@ fi
 
 success "Checksum verified!"
 
-# Platform-specific installation
-if [ "$OS_TYPE" = "darwin" ]; then
-    # macOS installation (from ZIP)
-    zip_path="$installer_path"
-
-    # Quit the app if it's running (use bundle ID for reliability)
-    APP_BUNDLE_ID="ca.pocotech.muskeg-hub"
-    if pgrep -x "Muskeg Hub" >/dev/null 2>&1; then
-        info "Quitting Muskeg Hub..."
-        osascript -e "tell application id \"$APP_BUNDLE_ID\" to quit" 2>/dev/null || true
-        # Wait for app to quit (max 5 seconds) - POSIX compatible loop
-        i=0
-        while [ $i -lt 10 ]; do
-            if ! pgrep -x "Muskeg Hub" >/dev/null 2>&1; then
-                break
-            fi
-            sleep 0.5
-            i=$((i + 1))
-        done
-        # Force kill if still running
-        if pgrep -x "Muskeg Hub" >/dev/null 2>&1; then
-            warn "App didn't quit gracefully. Force quitting (unsaved data may be lost)..."
-            pkill -9 -x "Muskeg Hub" 2>/dev/null || true
-            # Wait longer for macOS to release file handles
-            sleep 3
-        fi
-    fi
-
-    # Remove existing installation if present
-    if [ -d "$INSTALL_DIR/$APP_NAME" ]; then
-        info "Removing previous installation..."
-        rm -rf "$INSTALL_DIR/$APP_NAME"
-    fi
-
-    # Extract ZIP to temp directory
-    info "Extracting..."
-    temp_dir=$(mktemp -d)
-    if ! unzip -q "$zip_path" -d "$temp_dir"; then
-        rm -rf "$temp_dir"
-        rm -f "$zip_path"
-        error "Failed to extract ZIP"
-    fi
-
-    # Find the .app in the extracted contents
-    app_source=$(find "$temp_dir" -maxdepth 1 -name "*.app" -type d | head -1)
-
-    if [ -z "$app_source" ]; then
-        rm -rf "$temp_dir"
-        rm -f "$zip_path"
-        error "No .app found in ZIP"
-    fi
-
-    # Copy app to /Applications
-    info "Installing to $INSTALL_DIR..."
-    cp -R "$app_source" "$INSTALL_DIR/$APP_NAME"
-
-    # Clean up
-    info "Cleaning up..."
-    rm -rf "$temp_dir"
-    rm -f "$zip_path"
-
-    # Remove quarantine attribute if present
-    xattr -rd com.apple.quarantine "$INSTALL_DIR/$APP_NAME" 2>/dev/null || true
-
-    echo ""
-    echo "─────────────────────────────────────────────────────────────────────────"
-    echo ""
-    success "Installation complete!"
-    echo ""
-    printf "%b\n" "  Muskeg Hub has been installed to ${BOLD}$INSTALL_DIR/$APP_NAME${NC}"
-    echo ""
-    printf "%b\n" "  You can launch it from ${BOLD}Applications${NC} or by running:"
-    printf "%b\n" "    ${BOLD}open -a 'Muskeg Hub'${NC}"
-    echo ""
-
-else
     # Linux installation
     appimage_path="$installer_path"
 
@@ -422,4 +465,3 @@ WRAPPER_EOF
         printf "%b\n" "  Install: ${BOLD}sudo apt install fuse3${NC} (Debian/Ubuntu)"
         printf "%b\n" "           ${BOLD}sudo dnf install fuse3${NC} (Fedora)"
     fi
-fi
