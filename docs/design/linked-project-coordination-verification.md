@@ -32,7 +32,7 @@ This receipt qualifies socket cleanup for the clean-environment, oversized-strea
 6. From each peer’s **Exchange details**, enter one plain-text reply to the hub (up to 4,000 UTF-8 bytes). Select **Review reply**, check the exact text and named hub, then choose **Submit reply** before the deadline. **Edit** returns to the draft. The accepted reply appears under that peer’s brief with its project and submission time.
 7. After all three replies are accepted under the current grants, review them in the hub exchange. Select **Complete run**, then **Confirm completion**, or **Cancel** to return to the exchange. The activity badge reads **Replies received** after confirmation. The runtime’s completion check uses the replies. Review task status separately before declaring integration ready.
 
-The reply deadline applies to new submissions. If all replies arrived in time, the hub can confirm completion afterward. With a missing reply, the current implementation can still show **Needs review** after the deadline. Only the hub can **Stop** a run in progress or in review. Stop preserves accepted replies and closes new submissions and completion. Run controls govern exchange records. Operators carry out and stop external work separately.
+The reply deadline applies to new submissions. If all replies arrived in time, the hub can confirm completion afterward. After the deadline, **Exchange details** shows a notice under missing replies in incomplete runs that are running, in review, or expired. Use a new reviewed run to collect missing replies. Only the hub can **Stop** a run in progress or in review. Stop preserves accepted replies and closes new submissions and completion. Run controls govern exchange records. Operators carry out and stop external work separately.
 
 Each workspace can retain up to 30 runs. All runs started less than seven days ago count, including those marked **Needs review**, **Replies received**, **Stopped**, or **Expired**. A run still marked **Running** also counts after seven days. When admitting a fresh run, the server can remove records aged at least seven days from their start time if their stored status is other than **Running**. Stopping or completing a recent run does not free a slot early.
 
@@ -46,7 +46,9 @@ A workspace-authorized operator can select any project in that workspace. Run ro
 4. **Given** a manual run at its deadline, **when** a peer tries a new submission, **then** the server refuses it. If every reply arrived on time, the hub can still confirm. The coordination store regression covers both boundaries.
 5. **Given** a keyboard operator in the shared renderer, **when** they open an exchange and review a reply, **then** focus moves to **Edit**, returns to the draft on edit, and returns to the exchange summary after submit. Completion focuses **Cancel** first and returns focus to the summary on cancellation or confirmation. The Chromium fixture asserts these paths at 390 × 844 and 1280 × 900 using mocked RPC.
 
-The restart fixture and shared-renderer fixture exercise different layers. The record here leaves full four-project Desktop and Web keyboard operation, triangle isolation, stale approval focus recovery, and screen-reader checks to follow-up qualification.
+The standalone restart fixture at `dbab8d61` also covers triangle isolation. Adding a direct link and enabling bounded exchanges in both directions between two selected peers leaves their hub briefs and replies isolated, and the server rejects cross-peer approval tokens.
+
+The shared-renderer fixture uses mocked RPC. Full four-project Desktop and Web end-to-end operation against a real server remains a separate qualification step. Screen-reader checks and stale approval focus recovery also remain open.
 
 ## Reproducing manual workflow checks
 

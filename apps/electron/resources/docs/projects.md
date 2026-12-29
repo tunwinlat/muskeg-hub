@@ -68,9 +68,14 @@ Links work in both directions and survive provider changes. A project can have s
 
 An orchestrator can wake one idle peer during a user turn. Other messages, including replies and messages to a busy peer, are recorded for a later user turn. This keeps a conversation between projects from running indefinitely. A delivery receipt does not establish that the other project has finished its work.
 
-Project settings also show **Project coordination**. Set the allowed direction for each link, then choose the direct recipients and review the exact brief for each before starting a run. The run records a deadline and an attempt limit. Each peer sees its own exchange. Use **Cross-project activity** to see replies, stop a run, or find a peer that needs manual work. The draft coordination runtime sends unsupported automatic replies to manual review.
+### Manual coordination runs
 
-When a run needs review, open the peer project's **Exchange details** to review and send one plain-text reply to the hub before the deadline. The reply appears in coordination activity with its project and submission time. After every direct peer replies, review the results in the hub and confirm **Complete run**. You can also stop a run from the hub. Stopping preserves replies that were already accepted.
+1. In the hub project’s **Settings → Project coordination → Link privacy**, enable **Allow bounded exchanges** in both directions for each intended direct peer.
+2. Open **Start a coordination run**, select the direct peers you want in this run, and enter each exact brief. Set the deadline and attempt limit, then choose **Review run** and **Approve and start**. Generated replies are disabled. Look for **Needs review** in **Cross-project activity**.
+3. In each selected peer’s project settings, open **Exchange details** and choose **Review reply** to check the exact text and the named hub. Choose **Submit reply** before the deadline. Each peer sees its own exchange, and the hub sees the replies with their project names and submission times.
+4. After all selected peers have replied, review the replies in the hub’s **Exchange details** and choose **Complete run → Confirm completion**. The hub can confirm after the deadline if all replies arrived in time. Check integration task status separately to determine whether the work is complete.
+
+If the reply deadline passes with replies missing, start a new reviewed run to collect them. If the old run is still open, the hub can use **Stop** in **Cross-project activity** to close it and preserve accepted replies.
 
 Integration tasks have a project owner and can depend on other tasks in the run. For an API contract, save the exact text as a named version, then review and approve the direct recipients. Create a new version when the contract text changes.
 
