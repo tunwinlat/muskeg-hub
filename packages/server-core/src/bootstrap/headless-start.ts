@@ -26,6 +26,8 @@ export interface ServerBootstrapOptions<TSessionManager, THandlerDeps> {
   serverToken?: string
   rpcHost?: string
   rpcPort?: number
+  /** Reserve the port before starting session services. HTTP and RPC still wait for readiness. */
+  bindBeforeInitialization?: boolean
   bundledAssetsRoot?: string
   platformFactory?: () => PlatformServices
   applyPlatformToSubsystems?: (platform: PlatformServices) => void
@@ -366,29 +368,6 @@ export async function bootstrapServer<TSessionManager, THandlerDeps>(
     platform.logger.warn(`[bootstrap] ${entropy.warning}`)
   }
 
-  options.applyPlatformToSubsystems?.(platform)
-
-  bootstrapConfigArtifacts(platform)
-  ensureGlobalConfigExists(platform)
-  acquireServerLock(platform.logger)
-
-  // Native Codex: bundled runtime + Craft-owned profile (before model refresh lists its models).
-  try {
-    const codex = configureNativeCodex(CONFIG_DIR)
-    if (codex.host) {
-      platform.logger.info(`[bootstrap] Native Codex ${codex.version ?? ''} ready (profile ${codex.host.profileDir})${codex.migratedFrom ? `, moved profile from ${codex.migratedFrom}` : ''}`)
-    } else {
-      platform.logger.info(`[bootstrap] Native Codex unavailable: ${codex.reason}`)
-    }
-  } catch (error) {
-    platform.logger.warn(`[bootstrap] Native Codex setup failed: ${error instanceof Error ? error.message : String(error)}`)
-  }
-
-  initializeProtectedIdentityHistory()
-
-  const modelRefreshService = options.initModelRefreshService()
-  const sessionManager = options.createSessionManager()
-
   const rpcHost = options.rpcHost ?? process.env.CRAFT_RPC_HOST ?? '127.0.0.1'
   const rpcPortRaw = options.rpcPort ?? parseInt(process.env.CRAFT_RPC_PORT ?? '9100', 10)
   if (!Number.isFinite(rpcPortRaw) || rpcPortRaw < 0 || rpcPortRaw > 65535) {
@@ -396,17 +375,10 @@ export async function bootstrapServer<TSessionManager, THandlerDeps>(
   }
   const rpcPort = Math.trunc(rpcPortRaw)
 
-  // Private sessions (#14): session events are pushed to the whole workspace, so each recipient
-  // goes through the Private filter. Duck-typed like onClientDisconnected below (TSessionManager is
-  // generic here); without the lookup the server would leak, so refuse to start.
-  const smWithPrivacy = sessionManager as unknown as { getSessionPrivacy?: PrivateSessionLookup }
-  if (typeof smWithPrivacy.getSessionPrivacy !== 'function') {
-    throw new Error('[bootstrap] The session manager has no getSessionPrivacy(): private sessions would be pushed to locked clients')
-  }
-  const privatePushFilter = createPrivatePushFilter(id => smWithPrivacy.getSessionPrivacy!(id), privateUnlocks)
-
+  let ready = false
+  let sessionManager: TSessionManager | undefined
   const wsServer = new WsRpcServer({
-    pushFilter: privatePushFilter,
+    isReady: () => ready,
     host: rpcHost,
     port: rpcPort,
     requireAuth: true,
@@ -422,8 +394,8 @@ export async function bootstrapServer<TSessionManager, THandlerDeps>(
       options.cleanupClientResources?.(clientId)
       // Best-effort: notify SM so it can drop browser-host pins for this client.
       // Duck-typed because TSessionManager is generic at the bootstrap layer.
-      const smWithDisconnect = sessionManager as unknown as { onClientDisconnected?: (id: string) => void }
-      if (typeof smWithDisconnect.onClientDisconnected === 'function') {
+      const smWithDisconnect = sessionManager as { onClientDisconnected?: (id: string) => void } | undefined
+      if (typeof smWithDisconnect?.onClientDisconnected === 'function') {
         try {
           smWithDisconnect.onClientDisconnected(clientId)
         } catch {
@@ -438,44 +410,90 @@ export async function bootstrapServer<TSessionManager, THandlerDeps>(
     },
   })
 
-  options.bindRpcServer?.(sessionManager, wsServer)
+  let modelRefreshService: ModelRefreshServiceLike | undefined
+  let oauthFlowStore: OAuthFlowStore | undefined
+  let serverHandlerContext: ServerHandlerContext
 
-  const oauthFlowStore = new OAuthFlowStore()
+  const dispose = async (): Promise<void> => {
+    ready = false
+    try {
+      modelRefreshService?.stopAll?.()
+    } catch (error) {
+      platform.logger.error('[bootstrap] Failed to stop model refresh service:', error)
+    }
 
-  const deps = options.createHandlerDeps({
-    sessionManager,
-    platform,
-    oauthFlowStore,
-  })
+    try {
+      if (sessionManager !== undefined) await options.cleanupSessionManager?.(sessionManager)
+    } catch (error) {
+      platform.logger.error('[bootstrap] Failed to clean up session manager:', error)
+    }
 
-  const startedAt = Date.now()
-  const serverHandlerContext: ServerHandlerContext = {
-    getConnectedClientCount: () => wsServer.getConnectedClientCount(),
-    serverId: options.serverId ?? 'headless',
-    startedAt,
+    try {
+      wsServer.close()
+    } catch (error) {
+      platform.logger.error('[bootstrap] Failed to close WS server:', error)
+    }
+
+    try {
+      oauthFlowStore?.dispose()
+    } catch (error) {
+      platform.logger.error('[bootstrap] Failed to dispose OAuth flow store:', error)
+    }
+
+    releaseServerLock()
   }
 
-  options.registerAllRpcHandlers(wsServer, deps, serverHandlerContext)
-
-  options.setSessionEventSink(sessionManager, wsServer.push.bind(wsServer))
+  bootstrapConfigArtifacts(platform)
+  acquireServerLock(platform.logger)
 
   try {
-    await options.initializeSessionManager(sessionManager)
-    await wsServer.listen()
-  } catch (error) {
+    // Desktop should discover a failed bind before starting any session services.
+    // Standalone recovery keeps its port unbound until replay has finished.
+    if (options.bindBeforeInitialization) await wsServer.listen()
+    options.applyPlatformToSubsystems?.(platform)
+    ensureGlobalConfigExists(platform)
+
+    // Native Codex: bundled runtime + Craft-owned profile (before model refresh lists its models).
     try {
-      await options.cleanupSessionManager?.(sessionManager)
-    } catch (cleanupError) {
-      platform.logger.warn('[bootstrap] Failed to clean up after startup error:', cleanupError)
-    } finally {
-      oauthFlowStore.dispose()
-      wsServer.close()
-      releaseServerLock()
+      const codex = configureNativeCodex(CONFIG_DIR)
+      if (codex.host) {
+        platform.logger.info(`[bootstrap] Native Codex ${codex.version ?? ''} ready (profile ${codex.host.profileDir})${codex.migratedFrom ? `, moved profile from ${codex.migratedFrom}` : ''}`)
+      } else {
+        platform.logger.info(`[bootstrap] Native Codex unavailable: ${codex.reason}`)
+      }
+    } catch (error) {
+      platform.logger.warn(`[bootstrap] Native Codex setup failed: ${error instanceof Error ? error.message : String(error)}`)
     }
+
+    initializeProtectedIdentityHistory()
+    modelRefreshService = options.initModelRefreshService()
+    sessionManager = options.createSessionManager()
+
+    // Refuse to become ready without the Private filter on workspace events.
+    const smWithPrivacy = sessionManager as { getSessionPrivacy?: PrivateSessionLookup }
+    if (typeof smWithPrivacy.getSessionPrivacy !== 'function') {
+      throw new Error('[bootstrap] The session manager has no getSessionPrivacy(): private sessions would be pushed to locked clients')
+    }
+    wsServer.setPushFilter(createPrivatePushFilter(id => smWithPrivacy.getSessionPrivacy!(id), privateUnlocks))
+
+    options.bindRpcServer?.(sessionManager, wsServer)
+    oauthFlowStore = new OAuthFlowStore()
+    const deps = options.createHandlerDeps({ sessionManager, platform, oauthFlowStore })
+    serverHandlerContext = {
+      getConnectedClientCount: () => wsServer.getConnectedClientCount(),
+      serverId: options.serverId ?? 'headless',
+      startedAt: Date.now(),
+    }
+    options.registerAllRpcHandlers(wsServer, deps, serverHandlerContext)
+    options.setSessionEventSink(sessionManager, wsServer.push.bind(wsServer))
+    await options.initializeSessionManager(sessionManager)
+    if (!options.bindBeforeInitialization) await wsServer.listen()
+    modelRefreshService.startAll()
+    ready = true
+  } catch (error) {
+    await dispose()
     throw error
   }
-
-  modelRefreshService.startAll()
 
   platform.logger.info(`Muskeg Hub server listening on ${wsServer.protocol}://${rpcHost}:${wsServer.port}`)
 
@@ -483,6 +501,7 @@ export async function bootstrapServer<TSessionManager, THandlerDeps>(
   const stop = async (): Promise<void> => {
     if (stopped) return
     stopped = true
+    ready = false
 
     platform.logger.info('Shutting down...')
 
@@ -498,32 +517,7 @@ export async function bootstrapServer<TSessionManager, THandlerDeps>(
     } catch (error) {
       platform.logger.error('[bootstrap] Failed to send shutdown notification:', error)
     }
-
-    try {
-      modelRefreshService.stopAll?.()
-    } catch (error) {
-      platform.logger.error('[bootstrap] Failed to stop model refresh service:', error)
-    }
-
-    try {
-      await options.cleanupSessionManager?.(sessionManager)
-    } catch (error) {
-      platform.logger.error('[bootstrap] Failed to clean up session manager:', error)
-    }
-
-    try {
-      wsServer.close()
-    } catch (error) {
-      platform.logger.error('[bootstrap] Failed to close WS server:', error)
-    }
-
-    try {
-      oauthFlowStore.dispose()
-    } catch (error) {
-      platform.logger.error('[bootstrap] Failed to dispose OAuth flow store:', error)
-    }
-
-    releaseServerLock()
+    await dispose()
   }
 
   return {

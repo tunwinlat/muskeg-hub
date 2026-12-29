@@ -106,6 +106,11 @@ atomically persist the parent-owned child membership snapshot in its protected s
 match held reports against it so unrelated reports cannot claim the wait. The sidecar is excluded
 from file RPCs and exports. A compact-only turn preserves the held reports and wait.
 
+Check the delegation recovery profile fence before Electron loads profile-writing
+modules, including thin-client startup. Embedded Electron reserves its RPC port
+before starting session services and rejects requests until initialization completes.
+Standalone recovery finishes replay before binding its port.
+
 ## Queued prompts
 
 Turn completion updates unread state in memory before replay. Unread metadata writes must not
