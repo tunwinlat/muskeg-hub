@@ -75,6 +75,7 @@ jobs:
             "$RUNNER_TEMP/isolated-fixture/pin/package/vendor/$CODEX_TARGET/bin/codex"
       - name: Route Codex through the native sandbox worker
         if: ${{ !cancelled() && hashFiles('scripts/release/verify/mac-codex-xpc-prototype/routing.mjs') != '' }}
+        timeout-minutes: 4
         run: |
           umask 077
           bun_path=$(command -v bun)

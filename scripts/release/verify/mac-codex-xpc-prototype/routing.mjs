@@ -54,11 +54,18 @@ const cases = {
 let diagnostic
 let activeCase
 let packaged
+function retainProgress(extra = {}) {
+  writeFileSync(receipt, JSON.stringify({ arch: process.arch, platform: process.platform, mode, cases,
+    diagnostic, inProgress: activeCase, ...extra,
+  }, null, 2) + '\n', { mode: 0o600 })
+}
 async function check(name, operation) {
   activeCase = name
+  retainProgress()
   await operation()
   cases[name] = 'pass'
   activeCase = undefined
+  retainProgress()
 }
 
 function spawn(subcommand, args, home, cwd) {
@@ -89,10 +96,14 @@ const scope = randomUUID()
 let nativeWorker
 let workerRevoked = false
 if (useNativeBroker) {
+  activeCase = 'authenticated_native_worker'
+  retainProgress()
   try {
     nativeWorker = await startNativeExecutor(nativeBundle, scope, outside)
     workspace = nativeWorker.workspace
     cases.authenticated_native_worker = 'pass'
+    activeCase = undefined
+    retainProgress()
   } catch (error) {
     cases.authenticated_native_worker = 'fail'
     writeFileSync(receipt, JSON.stringify({
@@ -461,6 +472,7 @@ async function verifyProtocol() {
       await nativeWorker.close()
       const response = await fetch(`http://127.0.0.1:${relay.port}`, {
         headers: { Authorization: 'Bearer ' + bearer },
+        signal: AbortSignal.timeout(2000),
       })
       assert.equal(response.status, 503, 'revoked worker channel remained available')
     })
@@ -508,6 +520,8 @@ try {
   diagnostic = error.diagnostic ?? (error.code === 'ERR_ASSERTION' && !error.generatedMessage ? error.message.split('\n')[0] : error.code ?? error.name)
   process.exitCode = 1
 } finally {
+  activeCase = undefined
+  retainProgress({ cleanupPending: true })
   const cleanup = {}
   workerRevoked = true
   nativeRelaySocket?.close()
@@ -521,7 +535,5 @@ try {
     catch { cleanup.worker = 'fail' }
   }
   if (Object.keys(cleanup).length) process.exitCode = 1
-  writeFileSync(receipt, JSON.stringify({ arch: process.arch, platform: process.platform, mode, cases,
-    diagnostic, ...(Object.keys(cleanup).length && { cleanup }),
-  }, null, 2) + '\n')
+  retainProgress(Object.keys(cleanup).length ? { cleanup } : {})
 }
