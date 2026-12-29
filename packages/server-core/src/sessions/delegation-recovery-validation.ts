@@ -1,0 +1,152 @@
+import { posix } from 'node:path'
+import type { CompositeRecoveryState } from './delegation-recovery-coordinator.ts'
+
+const CHARGE_LIMIT = 3
+const RECORD_LIMIT = 10_000
+
+function requireValid(condition: unknown): asserts condition {
+  if (!condition) throw new Error('Invalid composite recovery state')
+}
+
+function record(value: unknown, required: string[], optional: string[] = []): Record<string, unknown> {
+  requireValid(value !== null && typeof value === 'object' && !Array.isArray(value))
+  const prototype = Object.getPrototypeOf(value)
+  requireValid(prototype === Object.prototype || prototype === null)
+  const keys = Reflect.ownKeys(value)
+  requireValid(required.every(key => Object.hasOwn(value, key)))
+  requireValid(keys.every(key => typeof key === 'string'
+    && (required.includes(key) || optional.includes(key))
+    && Object.getOwnPropertyDescriptor(value, key)?.enumerable
+    && Object.hasOwn(Object.getOwnPropertyDescriptor(value, key)!, 'value')))
+  return value as Record<string, unknown>
+}
+
+function count(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+function bindingId(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{1,256}$/.test(value)
+}
+
+function authorityId(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 512
+}
+
+function directoryPath(value: unknown): string {
+  const directory = record(value, ['path', 'dev', 'ino', 'birth'])
+  const { path, dev, ino, birth } = directory
+  requireValid(typeof path === 'string' && path.startsWith('/') && !path.includes('\0') && posix.resolve(path) === path)
+  requireValid(typeof dev === 'string' && /^(0|[1-9][0-9]*)$/.test(dev))
+  requireValid(typeof ino === 'string' && /^[1-9][0-9]*$/.test(ino))
+  requireValid(typeof birth === 'string' && /^[1-9][0-9]*$/.test(birth))
+  return path
+}
+
+function validateLifetime(value: unknown, cardIds: Set<string>): { scope: Record<string, unknown>; active: number } {
+  const lifetime = record(value, ['scope', 'sequence', 'generation', 'charges', 'outcomes'], ['retiredThrough'])
+  const scope = record(lifetime.scope, ['workspace', 'parent', 'child', 'lifetime'])
+  const { sequence, generation, charges, outcomes } = lifetime
+  const fence = lifetime.retiredThrough === undefined ? 0 : lifetime.retiredThrough
+  requireValid(count(sequence) && count(generation) && count(charges) && charges <= CHARGE_LIMIT)
+  requireValid(count(fence) && fence <= sequence && Array.isArray(outcomes) && outcomes.length === sequence - fence)
+  requireValid(outcomes.length <= RECORD_LIMIT)
+  const outcomeIds = new Set<string>()
+  const generationCharges = new Map<number, number>()
+  const capHolds = new Set<number>()
+  let previousGeneration = 0
+  let firstGeneration = generation
+  for (const [index, value] of outcomes.entries()) {
+    const outcome = record(value, ['id', 'sequence', 'body', 'generation', 'decision', 'charged', 'acknowledged'],
+      ['cardId', 'waitReason', 'dispatchBatch'])
+    const { id, body, decision, charged, acknowledged, cardId, waitReason, dispatchBatch } = outcome
+    const capturedGeneration = outcome.generation
+    requireValid(authorityId(id) && !outcomeIds.has(id) && typeof body === 'string')
+    requireValid(outcome.sequence === fence + index + 1)
+    requireValid(count(capturedGeneration) && capturedGeneration >= previousGeneration && capturedGeneration <= generation)
+    requireValid(typeof acknowledged === 'boolean')
+    outcomeIds.add(id)
+    if (index === 0) firstGeneration = capturedGeneration
+    previousGeneration = capturedGeneration
+
+    if (decision === 'pending') {
+      requireValid(!acknowledged && capturedGeneration === generation && waitReason === undefined)
+    } else if (decision === 'admitted') {
+      requireValid(waitReason === undefined)
+    } else {
+      requireValid(decision === 'held')
+      requireValid(waitReason === undefined || waitReason === 'queue' || waitReason === 'cap'
+        || (waitReason === 'generation' && capturedGeneration < generation))
+      if (waitReason === 'cap') capHolds.add(capturedGeneration)
+    }
+    // The format stores batch membership on each admitted outcome and allows
+    // acknowledgement to precede retirement or occur without a batch.
+    requireValid(dispatchBatch === undefined || (decision === 'admitted' && authorityId(dispatchBatch)))
+    const needsCard = decision === 'admitted' || waitReason === 'queue'
+    requireValid(charged === needsCard)
+    if (needsCard) {
+      requireValid(authorityId(cardId) && !cardIds.has(cardId))
+      cardIds.add(cardId)
+      const used = (generationCharges.get(capturedGeneration) ?? 0) + 1
+      requireValid(used <= CHARGE_LIMIT)
+      generationCharges.set(capturedGeneration, used)
+    } else {
+      requireValid(cardId === undefined)
+    }
+  }
+  const visibleCharges = generationCharges.get(generation) ?? 0
+  requireValid(charges >= visibleCharges)
+  let requiredRetiredCharges = charges - visibleCharges
+  requireValid(firstGeneration === generation || requiredRetiredCharges === 0)
+  for (const heldGeneration of capHolds) {
+    if (heldGeneration === generation) {
+      requireValid(charges === CHARGE_LIMIT)
+    } else {
+      const missingCharges = CHARGE_LIMIT - (generationCharges.get(heldGeneration) ?? 0)
+      requireValid(heldGeneration === firstGeneration || missingCharges === 0)
+      requiredRetiredCharges += missingCharges
+    }
+  }
+  requireValid(requiredRetiredCharges <= fence)
+  return { scope, active: outcomes.length }
+}
+
+/** Parse a version 1 persistence snapshot and return a detached, validated copy. */
+export function parseCompositeRecoveryState(value: unknown): CompositeRecoveryState {
+  const state = record(value, ['version', 'binding', 'authority'])
+  const binding = record(state.binding, ['version', 'bindings'])
+  const authority = record(state.authority, ['version', 'lifetimes'])
+  requireValid(state.version === 1 && binding.version === 1 && authority.version === 1)
+  requireValid(Array.isArray(binding.bindings) && Array.isArray(authority.lifetimes))
+  requireValid(binding.bindings.length === authority.lifetimes.length && binding.bindings.length <= RECORD_LIMIT)
+
+  const scopes = new Map<string, { workspace: string; parent: string; child: string }>()
+  const children = new Set<string>()
+  for (const value of binding.bindings) {
+    const entry = record(value, ['workspace', 'parent', 'child', 'parentId', 'childId', 'lifetime'])
+    const { parentId, childId, lifetime } = entry
+    const workspace = directoryPath(entry.workspace)
+    requireValid(authorityId(workspace) && bindingId(parentId) && bindingId(childId) && bindingId(lifetime))
+    requireValid(parentId !== childId && !scopes.has(lifetime))
+    requireValid(directoryPath(entry.parent) === posix.join(workspace, 'sessions', parentId))
+    requireValid(directoryPath(entry.child) === posix.join(workspace, 'sessions', childId))
+    const childKey = JSON.stringify([workspace, childId])
+    requireValid(!children.has(childKey))
+    children.add(childKey)
+    scopes.set(lifetime, { workspace, parent: parentId, child: childId })
+  }
+
+  const cardIds = new Set<string>()
+  let active = 0
+  for (const value of authority.lifetimes) {
+    const { scope, active: outcomes } = validateLifetime(value, cardIds)
+    requireValid(typeof scope.lifetime === 'string')
+    const bound = scopes.get(scope.lifetime)
+    requireValid(bound && scope.workspace === bound.workspace && scope.parent === bound.parent && scope.child === bound.child)
+    scopes.delete(scope.lifetime)
+    active += outcomes
+    requireValid(active <= RECORD_LIMIT)
+  }
+  requireValid(scopes.size === 0)
+  return structuredClone(value as CompositeRecoveryState)
+}
