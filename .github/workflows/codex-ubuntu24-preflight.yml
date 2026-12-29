@@ -11,6 +11,11 @@ jobs:
       - name: Inspect tools and exercise fixed sandbox controls
         run: |
           set -euo pipefail
+          command -v bwrap || {
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends bubblewrap
+          }
+          /usr/bin/dpkg-query -W -f='${Version}\n' bubblewrap
           /usr/bin/uname -srmo
           /usr/bin/grep -E '^(NAME|VERSION_ID|PRETTY_NAME)=' /etc/os-release
           /usr/bin/bwrap --version
