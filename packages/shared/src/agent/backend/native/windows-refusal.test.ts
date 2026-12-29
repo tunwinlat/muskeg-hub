@@ -13,6 +13,8 @@ test('Windows production setup refuses discovered runtimes and fixture environme
     Object.defineProperty(process, 'platform', { value: 'win32' })
     Object.defineProperty(process, 'arch', { value: 'x64' })
     const { nativeSetup, nativeSetupRuntime, nativeTurn } = await import(${JSON.stringify(join(import.meta.dir, 'service.ts'))})
+    const { probeManagedNative, startConfinedSetup, startManagedProbe, UnsupportedHost } =
+      await import(${JSON.stringify(join(import.meta.dir, 'process.ts'))})
     const assert = await import('node:assert/strict')
     for (const provider of ['antigravity', 'muse']) {
       for (const action of ['status', 'install', 'update']) {
@@ -22,9 +24,18 @@ test('Windows production setup refuses discovered runtimes and fixture environme
         assert.equal(result.canInstall, false)
         assert.equal(result.canUpdate, false)
       }
-      for (const action of ['status', 'login'])
-        assert.equal((await nativeSetup(provider, action, 'owner')).state, 'unsupported')
+      for (const action of ['status', 'login', 'poll', 'cancel', 'submitLoginCode']) {
+        assert.equal((await nativeSetup(provider, action, 'owner', {
+          loginMode: provider === 'muse' ? 'device' : 'interactive',
+          loginId: '10000000-0000-4000-8000-000000000001',
+        })).state, 'unsupported')
+      }
+      assert.throws(() => startConfinedSetup(provider), UnsupportedHost)
+      assert.throws(() => startManagedProbe(provider, 'fixture.exe'), UnsupportedHost)
+      await assert.rejects(probeManagedNative('fixture.exe', { version: '1.0.0' }, new AbortController().signal),
+        UnsupportedHost)
     }
+    assert.throws(() => startConfinedSetup('muse', 'muse-login'), UnsupportedHost)
     const turn = { get permissionMode() { throw new Error('turn admission reached') } }
     await assert.rejects(nativeTurn('antigravity', turn), /Native agent turn unavailable/)
     console.log('windows-refusal-verified')

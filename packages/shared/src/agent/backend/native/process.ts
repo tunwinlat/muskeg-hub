@@ -73,6 +73,61 @@ function contains(a: string, b: string) {
   return !isAbsolute(diff) && diff !== '..' && !diff.startsWith('..' + sep)
 }
 
+const musePersistentProfiles = ['.config/muse', '.local/share/muse'] as const
+const museProfiles = [...musePersistentProfiles, '.cache/muse']
+
+function protectedNativePaths(home: string, privateFolders: readonly string[] = []) {
+  return [...currentProtectedReadPaths(), ...privateFolders.map(folder => existsSync(folder) ? realpathSync(folder) : resolve(folder)),
+    resolve(resolveConfigDir()), join(home, '.craft-agent')]
+}
+
+function rejectProtectedOverlap(path: string, denied: readonly string[]) {
+  if (denied.some(secret => contains(path, secret) || contains(secret, path))) throw new UnsupportedHost()
+}
+
+function museProfileDirectory(home: string, profile: string, create = false): string | undefined {
+  const uid = process.getuid?.()
+  const flags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW
+  let fd = openSync(home, flags)
+  let path = home
+  const check = (forbiddenMode: number) => {
+    const entry = fstatSync(fd)
+    if (entry.uid !== uid || (entry.mode & forbiddenMode) ||
+      realpathSync(`/proc/self/fd/${fd}`) !== path) throw new UnsupportedHost()
+  }
+  try {
+    check(0o022)
+    const components = profile.split('/')
+    for (const [index, component] of components.entries()) {
+      // Create through the validated parent handle and never follow the leaf.
+      const child = `/proc/self/fd/${fd}/${component}`
+      let next: number
+      try { next = openSync(child, flags) }
+      catch (error) {
+        const { code } = error as NodeJS.ErrnoException
+        if (code === 'ENOTDIR' || code === 'ELOOP') throw new UnsupportedHost()
+        if (code !== 'ENOENT') throw error
+        if (!create) return
+        try { mkdirSync(child, { mode: 0o700 }) }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error }
+        next = openSync(child, flags)
+      }
+      const previous = fd
+      fd = next
+      closeSync(previous)
+      path = join(path, component)
+      check(index === components.length - 1 ? 0o077 : 0o022)
+    }
+    return path
+  } finally { closeSync(fd) }
+}
+
+function prepareMuseProfile(home: string) {
+  const denied = protectedNativePaths(home)
+  for (const profile of musePersistentProfiles) rejectProtectedOverlap(join(home, profile), denied)
+  for (const profile of musePersistentProfiles) museProfileDirectory(home, profile, true)
+}
+
 // Expose only the selected checkout, provider profile, and system runtime.
 // Fail closed even in Execute mode when the host cannot isolate built-in tools.
 export function sandboxArgs(provider: NativeProvider, executable: string, workspace: string, home = homedir(), privateFolders: readonly string[] = [],
@@ -80,10 +135,8 @@ export function sandboxArgs(provider: NativeProvider, executable: string, worksp
   if (process.platform !== 'linux' || !isAbsolute(workspace) || !existsSync('/usr/bin/bwrap')) throw new UnsupportedHost()
   if (hasAliasedProtectedFiles()) throw new UnsupportedHost()
   const cwd = realpathSync(workspace)
-  const denied = [...currentProtectedReadPaths(), ...privateFolders.map(folder => existsSync(folder) ? realpathSync(folder) : resolve(folder)), resolve(resolveConfigDir()), join(home, '.craft-agent')]
-  const validate = (path: string) => {
-    if (denied.some(secret => contains(path, secret) || contains(secret, path))) throw new UnsupportedHost()
-  }
+  const denied = protectedNativePaths(home, privateFolders)
+  const validate = (path: string) => rejectProtectedOverlap(path, denied)
   validate(cwd)
   // Only the selected managed executable may cross the profile boundary, as a read-only file.
   if (resolveManagedRuntime(provider)?.path !== executable) validate(executable)
@@ -98,12 +151,12 @@ export function sandboxArgs(provider: NativeProvider, executable: string, worksp
     validate(realpathSync(path))
     args.push('--ro-bind', path, path)
   }
-  const profiles = provider === 'muse' ? ['.config/muse', '.local/share/muse', '.cache/muse'] : ['.gemini']
+  const profiles = provider === 'muse' ? museProfiles : ['.gemini']
   args.push('--dir', home)
   for (const profile of profiles) {
     const path = join(home, profile)
     if (contains(cwd, path) || contains(path, cwd)) throw new UnsupportedHost()
-    if (!existsSync(path)) continue
+    if (provider === 'muse' ? !museProfileDirectory(home, profile) : !existsSync(path)) continue
     validate(path)
     if (realpathSync(path) !== path) throw new UnsupportedHost()
     args.push('--bind', path, path)
@@ -127,8 +180,12 @@ export function startNative(provider: NativeProvider, workspace?: string, privat
 }
 
 /** Account RPCs need the vendor profile and an empty working directory. */
-export function startConfinedSetup(provider: NativeProvider) {
+export function startConfinedSetup(provider: NativeProvider, purpose?: 'muse-login') {
   if (!supportsIsolation()) throw new UnsupportedHost()
+  if (purpose === 'muse-login') {
+    if (provider !== 'muse') throw new UnsupportedHost()
+    prepareMuseProfile(homedir())
+  }
   const directory = mkdtempSync(join(tmpdir(), 'native-account-'))
   try { return startNative(provider, directory) }
   catch (error) {

@@ -20,7 +20,7 @@ import { CLIENT_OPEN_EXTERNAL } from '@craft-agent/server-core/transport'
 import { loadStoredConfig, saveConfig, MediaApiSchema } from '@craft-agent/shared/config'
 import { discoverMediaModels, invalidateMediaToolCaches, mediaApiFor, mediaPathOverrideError, MEDIA_ROLES, type MediaApiConfig, type MediaModelDefinition } from '@craft-agent/shared/media'
 import { NATIVE_CODEX_CONNECTION_SLUG, prepareNativeCodexConnection } from '../../domain/native-codex-connection'
-import { disconnectNative, nativeSetup, nativeSetupRuntime, supportsRemoteAntigravityLogin, type NativeProvider } from '@craft-agent/shared/agent/native'
+import { nativeSetup, nativeSetupRuntime, supportsRemoteAntigravityLogin, type NativeProvider } from '@craft-agent/shared/agent/native'
 import { createNativeSetupHandler } from './native-agent-setup'
 import {
   cancelNativeCodexSignIn, getCachedNativeCodexAccountStatus, getNativeCodexAccountStatus, signInNativeCodex, signOutNativeCodex,
@@ -691,15 +691,18 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
       if (!connection) {
         return { success: false, error: 'Connection not found' }
       }
-      if (isNativeHostProvider(connection.providerType) &&
-        (!ctx.workspaceId || getWorkspaceOrThrow(ctx.workspaceId).id !== ctx.workspaceId)) {
-        return { success: false, error: 'An attached workspace is required.' }
+      if (isNativeHostProvider(connection.providerType)) {
+        if (!ctx.workspaceId || getWorkspaceOrThrow(ctx.workspaceId).id !== ctx.workspaceId) {
+          return { success: false, error: 'An attached workspace is required.' }
+        }
+        if (!authorizedNativeSetupWorkspace(ctx, ctx.workspaceId)) {
+          return { success: false, error: 'This workspace cannot manage native agent connections.' }
+        }
       }
       const wasDefault = getDefaultLlmConnection() === slug
       // deleteLlmConnection handles the "at least one must remain" check
       const success = deleteLlmConnection(slug)
       if (success) {
-        if (isNativeHostProvider(connection.providerType)) disconnectNative(connection.providerType)
         // Stop any periodic model refresh timer for this connection
         getModelRefreshService().stopConnection(slug)
         // Also delete associated credentials

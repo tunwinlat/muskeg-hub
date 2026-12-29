@@ -1,6 +1,8 @@
 import { describe, expect, it, mock, spyOn } from 'bun:test'
 import * as config from '@craft-agent/shared/config'
 import * as native from '@craft-agent/shared/agent/native'
+import * as connectionDomain from '@craft-agent/server-core/domain'
+import * as modelFetchers from '@craft-agent/server-core/model-fetchers'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import type { HandlerFn, RequestContext, RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handler-deps'
@@ -170,6 +172,50 @@ describe('native setup request boundary', () => {
     } finally {
       setup.mockRestore()
       save.mockRestore()
+      for (const spy of spies) spy.mockRestore()
+    }
+  })
+
+  it('requires management authority to remove a native connection and scopes cleanup to its slug', async () => {
+    const handlers = new Map<string, HandlerFn>()
+    const server: RpcServer = {
+      handle(channel, handler) { handlers.set(channel, handler) },
+      push() {},
+      async invokeClient() { return undefined },
+      hasClientCapability() { return false },
+      findClientsWithCapability() { return [] },
+    }
+    const connections = new Map<string, config.LlmConnection>(['one', 'two'].map(slug => [slug, {
+      slug, name: slug, providerType: 'muse', authType: 'none', createdAt: 1,
+    }]))
+    const stop = mock((_slug: string) => {})
+    const cleanup = spyOn(connectionDomain, 'deleteConnectionCredentials').mockResolvedValue(undefined)
+    const spies = [
+      cleanup,
+      spyOn(config, 'getWorkspaceByNameOrId').mockImplementation(id => ({ id } as config.Workspace)),
+      spyOn(config, 'getLlmConnection').mockImplementation(slug => connections.get(slug) ?? null),
+      spyOn(config, 'getDefaultLlmConnection').mockReturnValue('two'),
+      spyOn(config, 'deleteLlmConnection').mockImplementation(slug => connections.delete(slug)),
+      spyOn(modelFetchers, 'getModelRefreshService').mockReturnValue({ stopConnection: stop } as unknown as ReturnType<typeof modelFetchers.getModelRefreshService>),
+    ]
+    try {
+      registerLlmConnectionsHandlers(server, {
+        sessionManager: {},
+        platform: {},
+        ownsLocalNativeSetupConnection: (window: number, client: string, workspace: string) =>
+          window === 11 && client === 'desktop' && workspace === 'managed',
+      } as unknown as HandlerDeps)
+      const remove = handlers.get(RPC_CHANNELS.llmConnections.DELETE)!
+      const local = { clientId: 'desktop', workspaceId: 'managed', webContentsId: 11 }
+      const remote = { clientId: 'remote', workspaceId: 'elsewhere', webContentsId: null }
+      await expect(remove(remote, 'two')).resolves.toMatchObject({ success: false })
+      expect([...connections.keys()]).toEqual(['one', 'two'])
+      await expect(remove(local, 'one')).resolves.toEqual({ success: true })
+      expect([...connections.keys()]).toEqual(['two'])
+      expect(stop.mock.calls).toEqual([['one']])
+      expect(cleanup).toHaveBeenCalledTimes(1)
+      expect(cleanup.mock.calls[0]?.[1].slug).toBe('one')
+    } finally {
       for (const spy of spies) spy.mockRestore()
     }
   })

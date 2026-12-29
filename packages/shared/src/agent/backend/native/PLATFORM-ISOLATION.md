@@ -3,10 +3,11 @@
 Windows and macOS setup and turns are unavailable. `supportsIsolation()` returns false
 on both platforms, and `startNative()` enforces that gate itself. Do not change the
 gate based on binary discovery, process groups, a shell policy, or mock tests.
-The Windows broker is a synthetic fixture, not a vendor launcher. A separate
-build-time Settings QA overlay substitutes host bindings to exercise the real
-Settings service and installer with synthetic providers; neither fixture proves
-production isolation, vendor compatibility, or safe account access.
+The Windows broker is a synthetic fixture. Hosted local-installer QA uses a
+separate unsigned peer to exercise endpoint and operation checks. The earlier
+installed Settings QA used a build-time fixture overlay outside this branch.
+Production helper packaging, installed-app handoff, isolation and vendor account
+access still require acceptance.
 
 ## Windows implementation gate
 
@@ -327,7 +328,11 @@ and launches it in Bubblewrap without the ambient session D-Bus environment.
 
 Linux account and model probes, including the preflight for login, run in Bubblewrap
 with an empty temporary working directory, the selected vendor profile and runtime
-files. Muse device login uses the same boundary. Preserve a failed probe as a failure.
+files. Only authorized Muse device login creates missing owner-only configuration
+and data directories. Existing Muse directory paths must be owned by the host
+user, free of symlink components beneath the home path, and protected against
+group and other access at the bound leaves. A fresh confined process must confirm
+account and models after the login child drains. Preserve a failed probe as a failure.
 An explicitly authorized local Antigravity browser login uses a direct child to access
 desktop credential services. Retirement signals that direct child; descendant cleanup
 requires separate qualification.

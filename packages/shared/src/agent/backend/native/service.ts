@@ -24,7 +24,6 @@ interface Login {
   drains: Promise<void>[]
   submitCode?: (code: string) => boolean
   expiry?: ReturnType<typeof setTimeout>
-  discardResult?: boolean
 }
 // The settings list can render repeatedly. Never cache a device challenge.
 const verified = new Map<NativeProvider, { until: number; status: NativeStatus }>()
@@ -42,18 +41,7 @@ function stopLogin(login: Login, state: 'cancelled' | 'expired') {
   login.controller.abort()
 }
 
-export function disconnectNative(provider: NativeProvider) {
-  verified.delete(provider)
-  loginResults.delete(provider)
-  const login = logins.get(provider)
-  if (login) {
-    login.discardResult = true
-    stopLogin(login, 'cancelled')
-  }
-  for (const op of active.get(provider) ?? []) op.abort()
-}
-
-type NativeRun = 'confined' | 'interactive' | { cwd: string; privateFolders?: readonly string[] }
+type NativeRun = 'confined' | 'interactive' | 'muse-login' | { cwd: string; privateFolders?: readonly string[] }
 
 async function run<T>(provider: NativeProvider, controller: AbortController, target: NativeRun,
   fn: (rpc: NativeRpc) => Promise<T>, login?: Login, gracefulLogin = false): Promise<T> {
@@ -65,7 +53,7 @@ async function run<T>(provider: NativeProvider, controller: AbortController, tar
   const turn = typeof target === 'object'
   try {
     host = turn ? startProductionTurn(provider, target.cwd, target.privateFolders)
-      : target === 'interactive' ? startNative(provider) : startConfinedSetup(provider)
+      : target === 'interactive' ? startNative(provider) : startConfinedSetup(provider, target === 'muse-login' ? target : undefined)
   }
   catch (error) { release(); throw error }
   host.child.once('close', release)
@@ -257,9 +245,9 @@ async function runLogin(provider: NativeProvider, login: Login, mode: NonNullabl
     if (status.state === 'signed-out' || status.state === 'expired') {
       await Promise.all(login.drains)
       status = mode === 'remote-antigravity' ? await remoteAntigravityLogin(login) :
-        await run(provider, controller, mode === 'interactive' ? 'interactive' : 'confined',
+        await run(provider, controller, mode === 'interactive' ? 'interactive' : 'muse-login',
           rpc => adapter.login(rpc, show, controller.signal), login, provider === 'muse')
-      if (mode === 'interactive' && status.state === 'connected') {
+      if (mode !== 'remote-antigravity' && status.state === 'connected') {
         await Promise.all(login.drains)
         status = await run(provider, controller, 'confined', rpc => adapter.status(rpc), login)
       }
@@ -271,17 +259,13 @@ async function runLogin(provider: NativeProvider, login: Login, mode: NonNullabl
   if (!controller.signal.aborted) login.status = status.state === 'pending' ? { state: 'error' } : status
   if (logins.get(provider) === login) {
     logins.delete(provider)
-    if (!login.discardResult) retainLoginResult(provider, login)
+    retainLoginResult(provider, login)
   }
 }
 
-export async function nativeSetup(provider: NativeProvider, action: NativeAccountAction | 'disconnect',
+export async function nativeSetup(provider: NativeProvider, action: NativeAccountAction,
   owner: string, options?: NativeSetupOptions): Promise<NativeStatus> {
   if (!Object.hasOwn(adapters, provider) || !owner) return { state: 'error' }
-  if (action === 'disconnect') {
-    disconnectNative(provider)
-    return { state: 'cancelled' }
-  }
   if (!supportsIsolation()) return { state: 'unsupported' }
   const mode = options?.loginMode
   const remoteLogin = provider === 'antigravity' && mode === 'remote-antigravity' && supportsRemoteAntigravityLogin()
