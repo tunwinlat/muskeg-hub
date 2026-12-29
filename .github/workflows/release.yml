@@ -6,7 +6,8 @@ permissions:
 
 jobs:
   isolation-prototype:
-    if: github.ref == 'refs/heads/test/258-mac-xpc-prototype'
+    name: Integrated executor (${{ matrix.arch }})
+    if: github.ref == 'refs/heads/test/258-codex-xpc-integrated'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 14
     strategy:
@@ -63,13 +64,14 @@ jobs:
           test "$(env -i HOME="$root/version" PATH=/usr/bin:/bin "$binary" --version)" = 'codex-cli 0.180.0'
           printf 'archive.sha512 %s\nbinary.sha256 %s\n' "$CODEX_SHA512" "$(shasum -a 256 "$binary" | cut -d' ' -f1)" \
             > "$RUNNER_TEMP/receipts/vendor.txt"
-      - name: Compile and launch ad hoc standalone XPC fixture
+      - name: Build the ad hoc bundled XPC executor fixture
         if: ${{ !cancelled() && hashFiles('scripts/release/verify/mac-codex-xpc-prototype/fixture.m') != '' }}
         run: |
           mkdir -m 700 "$RUNNER_TEMP/isolated-fixture/mac"
           bash scripts/release/verify/mac-codex-xpc-prototype/launch-fixture.sh "$RUNNER_TEMP/isolated-fixture/mac" \
-            "$RUNNER_TEMP/receipts/xpc.json"
-      - name: Try persistent app-server executor selection
+            "$RUNNER_TEMP/receipts/xpc.json" \
+            "$RUNNER_TEMP/isolated-fixture/pin/package/vendor/$CODEX_TARGET/bin/codex"
+      - name: Route Codex through the native sandbox worker
         if: ${{ !cancelled() && hashFiles('scripts/release/verify/mac-codex-xpc-prototype/routing.mjs') != '' }}
         run: |
           umask 077
@@ -80,14 +82,15 @@ jobs:
           cd "$root"
           probe_status=0
           "$bun_path" run --no-env-file "$GITHUB_WORKSPACE/scripts/release/verify/mac-codex-xpc-prototype/routing.mjs" \
-            "$root/pin/package/vendor/$CODEX_TARGET/bin/codex" "$root/protocol" "$RUNNER_TEMP/receipts/routing.json" configured-only || probe_status=$?
+            "$root/pin/package/vendor/$CODEX_TARGET/bin/codex" "$root/protocol" "$RUNNER_TEMP/receipts/routing.json" native-xpc \
+            "$root/mac/Workspace Isolation Fixture.app" || probe_status=$?
           cat "$RUNNER_TEMP/receipts/routing.json"
           exit "$probe_status"
       - name: Retain sanitized test receipts
         if: ${{ always() && !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: mac-xpc-prototype-${{ matrix.arch }}-${{ github.run_attempt }}
+          name: mac-xpc-integrated-${{ matrix.arch }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/receipts
           retention-days: 14
           if-no-files-found: error

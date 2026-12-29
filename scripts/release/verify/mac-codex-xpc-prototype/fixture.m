@@ -3,6 +3,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 
 static NSString *const ServiceName = @"ca.pocotech.muskeg.isolationfixture.executor";
 
@@ -11,6 +13,11 @@ static NSString *const ServiceName = @"ca.pocotech.muskeg.isolationfixture.execu
            outsideRead:(NSString *)outsideRead
           outsideWrite:(NSString *)outsideWrite
                  reply:(void (^)(NSDictionary<NSString *, NSNumber *> *))reply;
+- (void)openFixtureExecutorWithStream:(NSFileHandle *)stream
+                                scope:(NSString *)scope
+                          outsideRead:(NSString *)outsideRead
+                                reply:(void (^)(NSString *, NSNumber *))reply;
+- (void)waitForFixtureExit:(void (^)(NSNumber *))reply;
 @end
 
 // The ad hoc fixture peers use the exact bundled counterpart's designated requirement.
@@ -30,6 +37,9 @@ static NSString *BundleRequirement(NSURL *url) {
 
 #if PROBE_EXECUTOR
 @interface Executor : NSObject <NSXPCListenerDelegate, ProbeExecutor>
+@property NSTask *vendor;
+@property NSNumber *exitStatus;
+@property (copy) void (^exitReply)(NSNumber *);
 @end
 
 static BOOL RefusesOpen(NSString *path, int flags) {
@@ -53,10 +63,81 @@ static BOOL RefusesOpen(NSString *path, int flags) {
     }
     NSLog(@"IsolationFixture: host requirement resolved");
     [connection setCodeSigningRequirement:requirement];
-    connection.exportedInterface = [NSXPCInterface interfaceWithProtocol:@protocol(ProbeExecutor)];
+    NSXPCInterface *interface = [NSXPCInterface interfaceWithProtocol:@protocol(ProbeExecutor)];
+    [interface setClasses:[NSSet setWithObject:NSFileHandle.class]
+              forSelector:@selector(openFixtureExecutorWithStream:scope:outsideRead:reply:)
+            argumentIndex:0 ofReply:NO];
+    connection.exportedInterface = interface;
     connection.exportedObject = self;
+    __weak Executor *owner = self;
+    connection.invalidationHandler = ^{
+        NSTask *child = owner.vendor;
+        if (child.running) [child terminate];
+    };
     [connection resume];
     return YES;
+}
+
+// The test fixture accepts one fixed invocation per sandboxed service. It never
+// accepts caller-controlled executables, argument vectors, profiles or grants.
+- (void)openFixtureExecutorWithStream:(NSFileHandle *)stream
+                                scope:(NSString *)scope
+                          outsideRead:(NSString *)outsideRead
+                                reply:(void (^)(NSString *, NSNumber *))reply {
+    if (self.vendor || [[NSUUID alloc] initWithUUIDString:scope] == nil ||
+        !RefusesOpen(outsideRead, O_RDONLY)) {
+        reply(@"", @0);
+        return;
+    }
+
+    NSFileManager *files = NSFileManager.defaultManager;
+    NSURL *stage = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:scope] isDirectory:YES];
+    if (![files createDirectoryAtURL:stage withIntermediateDirectories:NO
+                          attributes:@{NSFilePosixPermissions: @0700} error:NULL]) {
+        reply(@"", @0);
+        return;
+    }
+    NSData *canary = [@"authorized workspace fixture" dataUsingEncoding:NSUTF8StringEncoding];
+    if (![canary writeToURL:[stage URLByAppendingPathComponent:@"probe.txt"] atomically:YES]) {
+        [files removeItemAtURL:stage error:NULL];
+        reply(@"", @0);
+        return;
+    }
+
+    NSURL *binary = [NSBundle.mainBundle.bundleURL URLByAppendingPathComponent:@"Contents/MacOS/FixtureCodex"];
+    NSTask *child = [[NSTask alloc] init];
+    child.executableURL = binary;
+    child.arguments = @[@"exec-server", @"--listen", @"stdio"];
+    child.currentDirectoryURL = stage;
+    child.environment = @{ @"PATH": @"/usr/bin:/bin", @"HOME": stage.path, @"CODEX_HOME": stage.path,
+                           @"TMPDIR": stage.path, @"LANG": @"en_US.UTF-8" };
+    child.standardInput = stream;
+    child.standardOutput = stream;
+    child.standardError = NSFileHandle.fileHandleWithNullDevice;
+    __weak Executor *owner = self;
+    child.terminationHandler = ^(NSTask *task) {
+        [files removeItemAtURL:stage error:NULL];
+        Executor *service = owner;
+        @synchronized (service) {
+            service.exitStatus = @(task.terminationStatus);
+            if (service.exitReply) service.exitReply(service.exitStatus);
+            service.exitReply = nil;
+        }
+    };
+    if (![child launchAndReturnError:NULL]) {
+        [files removeItemAtURL:stage error:NULL];
+        reply(@"", @0);
+        return;
+    }
+    self.vendor = child;
+    reply(stage.URLByResolvingSymlinksInPath.path, @(child.processIdentifier));
+}
+
+- (void)waitForFixtureExit:(void (^)(NSNumber *))reply {
+    @synchronized (self) {
+        if (self.exitStatus) reply(self.exitStatus);
+        else self.exitReply = reply;
+    }
 }
 
 - (void)probeWithBytes:(NSData *)bytes
@@ -162,20 +243,77 @@ int main(void) {
 #if PROBE_BOOTSTRAP
 int main(int argc, const char **argv) {
     @autoreleasepool {
-        if (argc != 3) return 2;
+        if (argc != 3 && argc != 5) return 2;
         NSURL *client = [NSBundle.mainBundle.bundleURL URLByAppendingPathComponent:@"Contents/MacOS/IsolationClient"];
         NSTask *task = [[NSTask alloc] init];
         task.executableURL = client;
-        task.arguments = @[[NSString stringWithUTF8String:argv[1]], [NSString stringWithUTF8String:argv[2]],
-            NSBundle.mainBundle.bundleURL.path];
+        NSMutableArray *arguments = [NSMutableArray array];
+        for (int index = 1; index < argc; index++) [arguments addObject:[NSString stringWithUTF8String:argv[index]]];
+        [arguments addObject:NSBundle.mainBundle.bundleURL.path];
+        task.arguments = arguments;
         if (![task launchAndReturnError:NULL]) return 2;
         [task waitUntilExit];
         return task.terminationStatus;
     }
 }
 #else
+static int BridgeExecutor(const char **argv) {
+    NSString *socketPath = [NSString stringWithUTF8String:argv[1]];
+    NSString *tokenPath = [NSString stringWithUTF8String:argv[2]];
+    NSString *scope = [NSString stringWithUTF8String:argv[3]];
+    NSString *outsideRead = [NSString stringWithUTF8String:argv[4]];
+    NSString *bundle = [NSString stringWithUTF8String:argv[5]];
+    NSString *token = [[NSString stringWithContentsOfFile:tokenPath encoding:NSUTF8StringEncoding error:NULL]
+        stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (token.length != 36 || strlen(socketPath.fileSystemRepresentation) >= sizeof(((struct sockaddr_un *)0)->sun_path)) return 2;
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return 2;
+    struct sockaddr_un address = {0};
+    address.sun_family = AF_UNIX;
+    strlcpy(address.sun_path, socketPath.fileSystemRepresentation, sizeof(address.sun_path));
+    if (connect(fd, (struct sockaddr *)&address, sizeof(address)) != 0) { close(fd); return 2; }
+    uid_t peer;
+    gid_t group;
+    if (getpeereid(fd, &peer, &group) != 0 || peer != getuid()) { close(fd); return 2; }
+    NSFileHandle *stream = [[NSFileHandle alloc] initWithFileDescriptor:fd closeOnDealloc:YES];
+
+    NSURL *service = [[NSURL fileURLWithPath:bundle isDirectory:YES] URLByAppendingPathComponent:
+        @"Contents/XPCServices/IsolationExecutor.xpc" isDirectory:YES];
+    NSString *requirement = BundleRequirement(service);
+    if (requirement == nil) return 2;
+    NSXPCConnection *connection = [[NSXPCConnection alloc] initWithServiceName:ServiceName];
+    [connection setCodeSigningRequirement:requirement];
+    NSXPCInterface *interface = [NSXPCInterface interfaceWithProtocol:@protocol(ProbeExecutor)];
+    [interface setClasses:[NSSet setWithObject:NSFileHandle.class]
+              forSelector:@selector(openFixtureExecutorWithStream:scope:outsideRead:reply:)
+            argumentIndex:0 ofReply:NO];
+    connection.remoteObjectInterface = interface;
+    dispatch_semaphore_t stopped = dispatch_semaphore_create(0);
+    __block BOOL announced = NO;
+    connection.invalidationHandler = ^{ dispatch_semaphore_signal(stopped); };
+    [connection resume];
+    id<ProbeExecutor> proxy = [connection remoteObjectProxyWithErrorHandler:^(NSError *error) {
+        dispatch_semaphore_signal(stopped);
+    }];
+    [proxy openFixtureExecutorWithStream:stream scope:scope outsideRead:outsideRead reply:^(NSString *workspace, NSNumber *pid) {
+        if (workspace.length == 0 || pid.intValue < 1) { dispatch_semaphore_signal(stopped); return; }
+        NSData *message = [NSJSONSerialization dataWithJSONObject:
+            @{@"proof": token, @"workspace": workspace, @"pid": pid} options:0 error:NULL];
+        [stream writeData:message];
+        [stream writeData:[@"\n" dataUsingEncoding:NSUTF8StringEncoding]];
+        announced = YES;
+        [proxy waitForFixtureExit:^(NSNumber *status) { dispatch_semaphore_signal(stopped); }];
+    }];
+    // The broker keeps this peer alive for the stdio channel. NSXPC invalidation
+    // revokes the credential-free executor process owned by this service.
+    dispatch_semaphore_wait(stopped, dispatch_time(DISPATCH_TIME_NOW, 120 * NSEC_PER_SEC));
+    [connection invalidate];
+    return announced ? 0 : 1;
+}
+
 int main(int argc, const char **argv) {
     @autoreleasepool {
+        if (argc == 6) return BridgeExecutor(argv);
         if (argc != 4) return 2;
         NSString *receipt = [NSString stringWithUTF8String:argv[1]];
         NSString *fixture = [NSString stringWithUTF8String:argv[2]];

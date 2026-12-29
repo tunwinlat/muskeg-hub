@@ -3,6 +3,7 @@ set -euo pipefail
 test "$(uname -s)" = Darwin
 root=${1:?private empty scratch directory}
 receipt=${2:?receipt path}
+fixture_codex=${3:-}
 umask 077
 mkdir "$root/outside"
 app="$root/Workspace Isolation Fixture.app"
@@ -39,6 +40,16 @@ codesign --force --sign - --identifier ca.pocotech.muskeg.isolationfixture.clien
 client_hash=$(codesign -d --verbose=4 "$client" 2>&1 | sed -n 's/^CDHash=//p')
 [[ "$client_hash" =~ ^[a-f0-9]{40}$ ]]
 printf 'cdhash H"%s"\n' "$client_hash" > "$service/Contents/Resources/fixture-client-requirement.txt"
+if [[ -n "$fixture_codex" ]]; then
+    inherited="$root/inherit.plist"
+    printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' '<plist version="1.0"><dict>' \
+        '<key>com.apple.security.app-sandbox</key><true/>' '<key>com.apple.security.inherit</key><true/>' \
+        '</dict></plist>' > "$inherited"
+    cp "$fixture_codex" "$service/Contents/MacOS/FixtureCodex"
+    cmp -s "$fixture_codex" "$service/Contents/MacOS/FixtureCodex"
+    codesign --force --sign - --entitlements "$inherited" "$service/Contents/MacOS/FixtureCodex"
+    codesign --verify --strict "$service/Contents/MacOS/FixtureCodex"
+fi
 codesign --force --sign - --entitlements "$root/entitlements.plist" "$service"
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
@@ -46,6 +57,11 @@ printf "%s\n" "Nested fixture verification passed"
 test "$(codesign -d --verbose=4 "$client" 2>&1 | sed -n 's/^CDHash=//p')" = "$client_hash"
 codesign -d --entitlements - --xml "$service" > "$root/actual-entitlements.plist"
 python3 -c 'import plistlib,sys; assert plistlib.load(open(sys.argv[1],"rb")) == {"com.apple.security.app-sandbox": True}' "$root/actual-entitlements.plist"
+
+if [[ -n "$fixture_codex" ]]; then
+    printf '%s\n' 'Authenticated XPC test app and inherited Codex helper verified'
+    exit 0
+fi
 
 launch_status=0
 open -n -W "$app" --args "$receipt" "$root/outside" || launch_status=$?

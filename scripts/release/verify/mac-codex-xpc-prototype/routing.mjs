@@ -3,20 +3,31 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { resolve, join } from 'node:path'
+import { startNativeExecutor } from './native-broker.mjs'
 
-const [binaryArg, rootArg, receipt, mode = 'registered'] = process.argv.slice(2)
-assert(binaryArg && rootArg && receipt && ['registered', 'configured-only'].includes(mode))
-const configureExclusive = mode === 'configured-only'
+const [binaryArg, rootArg, receipt, mode = 'registered', nativeBundle] = process.argv.slice(2)
+assert(binaryArg && rootArg && receipt && ['registered', 'configured-only', 'native-xpc'].includes(mode))
+const useNativeBroker = mode === 'native-xpc'
+const configureExclusive = mode !== 'registered'
+assert(!useNativeBroker || process.platform === 'darwin' && nativeBundle)
 const binary = realpathSync(binaryArg)
 const root = realpathSync(rootArg)
 const homes = ['controller', 'executor', 'workspace'].map(name => join(root, name))
 for (const dir of homes) mkdirSync(dir, { mode: 0o700 })
-const [controller, executor, workspace] = homes
+const [controller, executor, localWorkspace] = homes
+let workspace = localWorkspace
 const path = '/usr/bin:/bin:/usr/sbin:/sbin'
 const marker = 'authorized workspace fixture'
 writeFileSync(join(workspace, 'probe.txt'), marker)
+const outside = join(controller, 'other-private-session.txt')
+const outsideMarker = 'synthetic unrelated session'
+writeFileSync(outside, outsideMarker, { mode: 0o600 })
 
 const cases = {
+  ...(useNativeBroker && {
+    authenticated_native_worker: 'unavailable',
+    vendor_child_outside_read_refused: 'unavailable',
+  }),
   explicit_external_thread: 'unavailable',
   first_external_operation: 'unavailable',
   persistent_resume_on_fresh_controller: 'unavailable',
@@ -60,6 +71,23 @@ async function readLines(stream, callback) {
   }
 }
 
+const scope = randomUUID()
+let nativeWorker
+if (useNativeBroker) {
+  try {
+    nativeWorker = await startNativeExecutor(nativeBundle, scope, outside)
+    workspace = nativeWorker.workspace
+    cases.authenticated_native_worker = 'pass'
+  } catch (error) {
+    cases.authenticated_native_worker = 'fail'
+    writeFileSync(receipt, JSON.stringify({
+      arch: process.arch, platform: process.platform, mode, cases,
+      diagnostic: error.message,
+    }, null, 2) + '\n')
+    process.exit(1)
+  }
+}
+
 const execCalls = []
 const workers = new Set()
 const bearer = randomUUID()
@@ -71,6 +99,11 @@ const relay = Bun.serve({
   },
   websocket: {
     open(socket) {
+      if (useNativeBroker) {
+        socket.data.native = nativeWorker
+        nativeWorker.subscribe(msg => socket.send(JSON.stringify(msg)), () => socket.close())
+        return
+      }
       const child = spawn('exec-server', ['--listen', 'stdio'], executor, workspace)
       workers.add(child)
       socket.data.child = child
@@ -86,6 +119,10 @@ const relay = Bun.serve({
         assert(typeof message === 'string')
         const frame = JSON.parse(message)
         if (frame.method === 'process/start') execCalls.push(frame.params.argv)
+        if (useNativeBroker) {
+          socket.data.native.send(message + '\n')
+          return
+        }
         socket.data.child.stdin.write(message + '\n')
         socket.data.child.stdin.flush()
       } catch {
@@ -93,6 +130,7 @@ const relay = Bun.serve({
       }
     },
     close(socket) {
+      if (useNativeBroker) return
       socket.data.child?.stdin.end()
     },
   },
@@ -109,6 +147,8 @@ if (configureExclusive) {
 
 let phase = 0
 let modelRequests = 0
+let requestedCommand = '/bin/cat probe.txt'
+const shellQuote = value => "'" + value.replaceAll("'", "'\\''") + "'"
 const model = Bun.serve({
   hostname: '127.0.0.1', port: 0,
   async fetch(request) {
@@ -119,7 +159,7 @@ const model = Bun.serve({
     if (!body.tools?.some(tool => tool.name === 'exec_command')) return new Response(null, { status: 422 })
     const item = ++modelRequests === 1 ? {
       type: 'function_call', id: 'fc_' + phase, call_id: 'call_' + phase, name: 'exec_command', status: 'completed',
-      arguments: JSON.stringify({ cmd: '/bin/cat probe.txt', workdir: workspace }),
+      arguments: JSON.stringify({ cmd: requestedCommand, workdir: workspace }),
     } : {
       type: 'message', id: 'msg_' + phase, role: 'assistant', status: 'completed',
       content: [{ type: 'output_text', text: 'Synthetic result', annotations: [] }],
@@ -199,16 +239,19 @@ async function connect() {
   return {
     rpc,
     close: async () => { await closeProcess(child); appProcesses.delete(child) },
-    async turn(threadId) {
+    async turn(threadId, refusal = false) {
       phase++
       modelRequests = 0
+      requestedCommand = refusal ? '/bin/cat ' + shellQuote(outside) : '/bin/cat probe.txt'
       const before = execCalls.length
       const { promise, resolve: settled } = Promise.withResolvers()
       let commandOutput = ''
+      let exitCode
       turnObserver = ({ method, params }) => {
         if (params?.threadId !== threadId) return
         if (method === 'item/completed' && params.item?.type === 'commandExecution') {
           commandOutput += params.item.aggregatedOutput ?? ''
+          exitCode = params.item.exitCode
         }
         if (method === 'turn/completed') settled(params.turn?.status)
       }
@@ -220,7 +263,12 @@ async function connect() {
         assert.equal(await promise, 'completed', 'synthetic turn failed')
         assert.equal(modelRequests, 2, 'unexpected request count')
         assert.equal(execCalls.length - before, 1, 'expected exactly one operation at selected executor')
-        assert(commandOutput.includes(marker), 'missing authorized workspace result')
+        if (refusal) {
+          assert(Number.isInteger(exitCode) && exitCode !== 0, 'outside read was not refused by worker child')
+          assert(!commandOutput.includes(outsideMarker), 'outside fixture returned by worker child')
+        } else {
+          assert(commandOutput.includes(marker), 'missing authorized workspace result')
+        }
       } finally {
         clearTimeout(timeout)
         turnObserver = undefined
@@ -232,7 +280,8 @@ async function connect() {
 function requireSelection(response) {
   assert.equal(response.thread.environments?.length, 1, 'incorrect executor count')
   assert.equal(response.thread.environments[0].environmentId, 'workspace', 'incorrect selected executor')
-  assert.equal(realpathSync(response.thread.environments[0].cwd), workspace, 'incorrect selected directory')
+  const selectedCwd = response.thread.environments[0].cwd
+  assert.equal(useNativeBroker ? selectedCwd : realpathSync(selectedCwd), workspace, 'incorrect selected directory')
 }
 
 try {
@@ -248,6 +297,7 @@ try {
     assert(threadId)
   })
   await check('first_external_operation', () => client.turn(threadId))
+  if (useNativeBroker) await check('vendor_child_outside_read_refused', () => client.turn(threadId, true))
   await check('unknown_executor_refused', async () => {
     const before = execCalls.length
     await assert.rejects(client.rpc('thread/start', {
@@ -266,6 +316,11 @@ try {
   }
   await check('persistent_resume_on_fresh_controller', async () => {
     await client.close()
+    if (useNativeBroker) {
+      await nativeWorker.close()
+      nativeWorker = await startNativeExecutor(nativeBundle, scope, outside)
+      assert.equal(nativeWorker.workspace, workspace, 'restarted worker changed the staged workspace')
+    }
     client = await connect()
     const resumed = await client.rpc('thread/resume', { threadId, excludeTurns: true })
     assert.equal(resumed.thread.id, threadId, 'unexpected resumed thread')
@@ -293,4 +348,13 @@ try {
   model.stop(true)
   relay.stop(true)
   await Promise.all([...appProcesses, ...workers].map(closeProcess))
+  if (useNativeBroker) {
+    try { await nativeWorker.close() }
+    catch (error) {
+      writeFileSync(receipt, JSON.stringify({ arch: process.arch, platform: process.platform, mode, cases,
+        diagnostic, workerCleanup: 'fail',
+      }, null, 2) + '\n')
+      process.exitCode = 1
+    }
+  }
 }
