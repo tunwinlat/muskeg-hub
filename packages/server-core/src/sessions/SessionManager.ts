@@ -6794,6 +6794,7 @@ export class SessionManager implements ISessionManager {
       sessionLog.warn(`archiveSession: unknown session ${sessionId} — no-op`)
     }
     if (managed) {
+      this.protectedDelegationRecovery?.holdParentQueue(realpathSync(managed.workspace.rootPath), managed.id)
       managed.isArchived = true
       managed.archivedAt = Date.now()
       // Agent Teams: archived work is put away. Its own assignment and everything it delegated stop;
@@ -9180,9 +9181,11 @@ export class SessionManager implements ISessionManager {
     // Agent Teams: a Stop (not a silent redirect, not our own cascade) stops the work this session
     // delegated, and reports to it wait for the user's next message instead of waking it (#23).
     // An idle lead waiting on its members is stopped too.
+    const heldProtectedOnStop = managed && !silent && origin === 'user' && this.protectedDelegationRecovery
+      ? this.protectedDelegationRecovery.holdParentQueue(realpathSync(managed.workspace.rootPath), managed.id) : 0
     if (managed && !silent && origin === 'user'
         && (managed.isProcessing || managed.delegation?.status === 'running' || this.hasRunningDelegations(managed.id)
-          || managed.messageQueue.some(entry => entry.reportQueuedAt !== undefined) || this.hasProtectedQueuedReports(managed))) {
+          || managed.messageQueue.some(entry => entry.reportQueuedAt !== undefined) || heldProtectedOnStop > 0)) {
       managed.stoppedByUser = true
       this.persistSession(managed)
       // Idle but still on its assignment (waiting on members or background work): stop that too.
@@ -11473,7 +11476,8 @@ export class SessionManager implements ISessionManager {
       const waitToken = wait && wait.state !== 'clear' && wait.members.includes(this.childWaitDigest(wait.token, child.id))
         ? wait.token : undefined
       this.protectedDelegationRecovery.captureRun(scope, opts.protectedRun ?? current.activeRun.id, JSON.stringify({
-        outcome, text, privateAtCapture: child.isPrivate === true, holdAtCapture: opts.deferReason !== undefined,
+        outcome, text, privateAtCapture: child.isPrivate === true,
+        holdAtCapture: opts.deferReason !== undefined || !!(parent && this.reportDeferral(parent)),
       }), waitToken)
     }
     if (child.delegation.kind === 'worker') {
@@ -12293,16 +12297,6 @@ export class SessionManager implements ISessionManager {
     return reports.slice(-SessionManager.MAX_DEFERRED_TEAM_REPORTS)
   }
 
-  private hasProtectedQueuedReports(parent: ManagedSession): boolean {
-    try {
-      return this.protectedDelegationRecovery?.orderedOutcomes().some(({ scope, outcome }) =>
-        scope.parent === parent.id && outcome.decision === 'admitted' && !outcome.dispatchBatch
-        && this.protectedReportSessions(scope)?.parent === parent) ?? false
-    } catch {
-      return false
-    }
-  }
-
   private resendProtectedReports(parentFilter?: string): Promise<void> {
     const replay = this.protectedReportReplay.then(async () => {
       const recovery = this.protectedDelegationRecovery
@@ -12541,7 +12535,8 @@ export class SessionManager implements ISessionManager {
         const text = await this.recoverReportText(child)
         if (child.delegation !== snapshot || this.protectedReportSessions(scope)?.child !== child) continue
         recovery.migrateLegacyHeld(scope, randomUUID(), JSON.stringify({
-          outcome: candidate.outcome, text, privateAtCapture: child.isPrivate === true, holdAtCapture: true, legacyAmbiguous: true,
+          // Legacy headers cannot establish capture-time privacy.
+          outcome: candidate.outcome, text, privateAtCapture: true, holdAtCapture: true, legacyAmbiguous: true,
         }))
       } catch {
         sessionLog.warn('[teams] Legacy pending report remains held for review')

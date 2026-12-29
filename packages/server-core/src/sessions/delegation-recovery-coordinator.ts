@@ -78,6 +78,7 @@ export class DelegationRecoveryCoordinator {
       authority.beginRun(checked, 0, id)
       authority.captureRun(checked, id, body, order)
       authority.decide(checked, id, lifetime.generation, 'held')
+      authority.markLegacyUnreviewed(checked, id)
       state.lastCaptureOrder = order
       return true
     })
@@ -129,10 +130,10 @@ export class DelegationRecoveryCoordinator {
           visible.push(outcome)
         }
       }
-      visible.sort ( (a, b) => a.captureOrder! - b.captureOrder! )
+      visible.sort((a, b) => a.captureOrder! - b.captureOrder!)
       let retired = 0
       for (const outcome of visible.slice(0, Math.max(0, visible.length - limit))) {
-        if (!outcome.acknowledged || outcome.manualRecovery) continue
+        if (!outcome.acknowledged || outcome.manualRecovery || outcome.legacyUnreviewed) continue
         const summary = summarizeBody(outcome.body)
         if (typeof summary !== 'string' || Buffer.byteLength(summary) > Buffer.byteLength(outcome.body)) throw new Error('Invalid compact recovery body')
         outcome.body = summary
@@ -164,6 +165,32 @@ export class DelegationRecoveryCoordinator {
       if (outcome.acknowledged || outcome.decision !== 'admitted') throw new Error('Protected queued card cannot be held')
       authority.holdQueued(checked, id, sequence)
       return this.exactOutcome(authority, checked, id, sequence, generation)
+    })
+  }
+
+  /** Stop and archive fence current work before returning to the caller. */
+  holdParentQueue(workspace: string, parent: string): number {
+    return this.transact((bindings, authority, state) => {
+      const work = state.authority.lifetimes.flatMap(lifetime => {
+        const { scope, outcomes } = lifetime
+        if (scope.workspace !== workspace || scope.parent !== parent) return []
+        return outcomes.filter(outcome => !outcome.acknowledged && !outcome.dispatchBatch
+          && (outcome.decision === 'pending' || outcome.decision === 'admitted')).map(outcome => ({ scope, outcome }))
+      })
+      let held = 0
+      for (const { scope, outcome } of work) {
+        let bound
+        try {
+          bound = bindings.lookup(scope.workspace, scope.parent, scope.child)
+        } catch {
+          continue
+        }
+        if (bound.lifetime !== scope.lifetime) continue
+        if (outcome.decision === 'admitted') authority.holdQueued(scope, outcome.id, outcome.sequence)
+        else authority.decide(scope, outcome.id, outcome.generation, 'held')
+        held++
+      }
+      return held
     })
   }
   admitWake(scope: Scope, id: string, sequence: number, generation: number, cardId: string): Outcome {

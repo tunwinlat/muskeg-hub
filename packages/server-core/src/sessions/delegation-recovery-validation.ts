@@ -70,7 +70,7 @@ function validateLifetime(value: unknown, cardIds: Set<string>, captureOrders: S
   let firstGeneration = generation
   for (const [index, value] of outcomes.entries()) {
     const outcome = record(value, ['id', 'sequence', 'body', 'generation', 'decision', 'charged', 'acknowledged'],
-      ['cardId', 'waitReason', 'dispatchBatch', 'captureOrder', 'manualRecovery', 'parentWaitToken', 'bodyRetired'])
+      ['cardId', 'waitReason', 'dispatchBatch', 'captureOrder', 'manualRecovery', 'parentWaitToken', 'bodyRetired', 'legacyUnreviewed'])
     const { id, body, decision, charged, acknowledged, cardId, waitReason, dispatchBatch } = outcome
     const capturedGeneration = outcome.generation
     requireValid(authorityId(id) && !outcomeIds.has(id) && typeof body === 'string')
@@ -103,7 +103,10 @@ function validateLifetime(value: unknown, cardIds: Set<string>, captureOrders: S
     requireValid(dispatchBatch === undefined || (decision === 'admitted' && authorityId(dispatchBatch)))
     requireValid(outcome.manualRecovery === undefined || (outcome.manualRecovery === true && acknowledged === true
       && decision === 'admitted' && authorityId(dispatchBatch)))
-    requireValid(outcome.bodyRetired === undefined || (outcome.bodyRetired === true && decision === 'held' && acknowledged === true && outcome.manualRecovery === undefined && outcome.captureOrder !== undefined))
+    requireValid(outcome.legacyUnreviewed === undefined || (outcome.legacyUnreviewed === true && lifetime.legacyEligible === true
+      && outcome.sequence === 1 && decision === 'held' && charged === false))
+    requireValid(outcome.bodyRetired === undefined || (outcome.bodyRetired === true && decision === 'held' && acknowledged === true
+      && outcome.manualRecovery === undefined && outcome.legacyUnreviewed === undefined && outcome.captureOrder !== undefined))
     const needsCard = decision === 'admitted' || waitReason === 'queue'
     requireValid(charged === needsCard)
     if (needsCard) {

@@ -1,6 +1,6 @@
 // Isolated prototype: bindings and identities must be supplied by server lifecycle code.
 export type Scope = { workspace: string; parent: string; child: string; lifetime: string }
-export type Outcome = { id: string; sequence: number; body: string; generation: number; decision: 'pending' | 'held' | 'admitted'; cardId?: string; charged: boolean; acknowledged: boolean; waitReason?: 'cap' | 'generation' | 'queue'; dispatchBatch?: string; captureOrder?: number; manualRecovery?: true; bodyRetired?: true; parentWaitToken?: string }
+export type Outcome = { id: string; sequence: number; body: string; generation: number; decision: 'pending' | 'held' | 'admitted'; cardId?: string; charged: boolean; acknowledged: boolean; waitReason?: 'cap' | 'generation' | 'queue'; dispatchBatch?: string; captureOrder?: number; manualRecovery?: true; bodyRetired?: true; legacyUnreviewed?: true; parentWaitToken?: string }
 export type Lifetime = { kind?: 'member' | 'worker'; scope: Scope; sequence: number; generation: number; charges: number; outcomes: Outcome[]; retiredThrough?: number; activeRun?: { id: string; sequence: number }; legacyEligible?: true }
 export type RecoveryState = { version: 1; lifetimes: Lifetime[] }
 export interface RecoveryStore { read(): RecoveryState; replace(update: (state: RecoveryState) => RecoveryState): void }
@@ -138,6 +138,16 @@ export class DelegationRecoveryAuthority {
       const o = this.lifetime(s, scope).outcomes.find(x => x.id === id && x.sequence === sequence)
       if (!o || o.decision !== 'admitted' || o.acknowledged || o.dispatchBatch) throw new Error('Invalid queued outcome')
       o.decision = 'held'; o.waitReason = 'queue'
+    })
+  }
+  markLegacyUnreviewed(scope: Scope, id: string): void {
+    this.mutate(state => {
+      const lifetime = this.lifetime(state, scope)
+      const outcome = lifetime.outcomes.find(value => value.id === id && value.sequence === 1)
+      if (!lifetime.legacyEligible || !outcome || outcome.decision !== 'held' || outcome.charged || outcome.acknowledged) {
+        throw new Error('Invalid protected legacy hold')
+      }
+      outcome.legacyUnreviewed = true
     })
   }
   dispatch(scope: Scope, batch: string, entries: { id: string; sequence: number }[]): void {

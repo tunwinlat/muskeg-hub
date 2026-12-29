@@ -24,10 +24,41 @@ describe.skipIf(process.platform !== 'linux')('composite recovery coordinator', 
     const reopened = new DelegationRecoveryCoordinator(second)
     expect(reopened.migrateLegacyHeld(legacy, 'different-id', 'other text')).toBe(false)
     expect(reopened.get(legacy).outcomes).toEqual([expect.objectContaining({
-      id: 'protected-new-id', sequence: 1, decision: 'held', acknowledged: false, charged: false,
+      id: 'protected-new-id', sequence: 1, decision: 'held', acknowledged: false, charged: false, legacyUnreviewed: true,
     })])
+    reopened.acknowledgeHeld(legacy, 'protected-new-id', 1, 0)
+    expect(reopened.trimHeldBodies(workspace, 'parent', 0, () => '')).toBe(0)
+    expect(reopened.get(legacy).outcomes[0]?.body).toBe('legacy hint')
     expect(reopened.get(ordinary).outcomes).toHaveLength(0)
     second.close()
+  })
+
+  test('fences both pending and admitted parent reports without disturbing intent', () => {
+    const profile = mkdtempSync(join(realpathSync(tmpdir()), 'recovery-profile-'))
+    const workspace = mkdtempSync(join(realpathSync(tmpdir()), 'recovery-workspace-'))
+    for (const id of ['parent', 'child']) mkdirSync(join(workspace, 'sessions', id), { recursive: true })
+    const scope = { workspace, parent: 'parent', child: 'child', lifetime: 'lifetime' }
+    const store = new DelegationRecoveryStore(profile, emptyCompositeRecoveryState(), parseCompositeRecoveryState)
+    const recovery = new DelegationRecoveryCoordinator(store)
+    recovery.register(scope)
+    for (const id of ['intent', 'admission', 'pending']) {
+      recovery.reserveNewTurn(scope, id)
+      recovery.captureRun(scope, id, 'same')
+    }
+    recovery.admitWake(scope, 'intent', 1, 0, 'first-card')
+    recovery.recordParentDispatchIntent({
+      parent: { workspace, parent: 'parent' }, batchId: 'committed-intent',
+      entries: [{ scope, outcomeId: 'intent', sequence: 1, generation: 0, cardId: 'first-card' }],
+    })
+    recovery.admitWake(scope, 'admission', 2, 0, 'second-card')
+    expect(recovery.holdParentQueue(workspace, 'parent')).toBe(2)
+    expect(recovery.holdParentQueue(workspace, 'parent')).toBe(0)
+    expect(recovery.get(scope).outcomes).toEqual([
+      expect.objectContaining({ id: 'intent', decision: 'admitted', dispatchBatch: 'committed-intent', charged: true }),
+      expect.objectContaining({ id: 'admission', decision: 'held', waitReason: 'queue', cardId: 'second-card', charged: true }),
+      expect.objectContaining({ id: 'pending', decision: 'held', charged: false }),
+    ])
+    store.close()
   })
 
   test('retains the newest held bodies and persists compact markers atomically', () => {
