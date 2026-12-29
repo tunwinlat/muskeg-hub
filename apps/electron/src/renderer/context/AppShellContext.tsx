@@ -32,6 +32,7 @@ import { defaultSessionOptions } from '../hooks/useSessionOptions'
 import { sessionAtomFamily } from '../atoms/sessions'
 
 export interface AppShellContextType {
+  refreshProjectMapMetadata: (projectId: string, isCurrent: () => boolean) => Promise<void>
   // Data
   // NOTE: sessions is NOT included here - use sessionMetaMapAtom for listing
   // and useSession(id) hook for individual sessions. This prevents closures

@@ -155,6 +155,9 @@ App-owned read-only Git probes disable optional locks; mutating Git operations r
   The compact composer should keep attach, permission mode, and send or stop available as a draft grows.
 - The project Map follows the orchestrator through layout changes until the user navigates the
   canvas. Fit uses the measured scrollport and can zoom below the manual minimum.
+- Opening the project Map refreshes session metadata for the project without fetching transcripts.
+  Preserve live updates received while the list is in flight, and honor fresh Private redaction
+  before applying the snapshot.
 - In an orchestration project, Team Activity follows the normal Map cards, including visible
   workers and the per-project idle-worker expansion. Keep earlier sessions available in Sessions.
 
