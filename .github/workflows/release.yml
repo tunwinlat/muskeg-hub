@@ -32,11 +32,14 @@ jobs:
         run: |
           umask 077
           mkdir "$RUNNER_TEMP/control" "$RUNNER_TEMP/receipt"
+          receipt="$RUNNER_TEMP/receipt/setup.txt"
+          printf 'setup_started=true\n' > "$receipt"
           exec > "$RUNNER_TEMP/setup.log" 2>&1
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(uname -s)" = Darwin
           grep -Fq "\"electron\": [\"electron@$ELECTRON_VERSION\"" bun.lock
+          printf 'host_and_lock_verified=true\n' >> "$receipt"
           case "$ARCH:$(uname -m)" in
             x64:x86_64) digest=1c1610dd4f2176690ad8b89a4db62f1beef155c05db372bd5c5c4493f5bc3091 ;;
             arm64:arm64) digest=6ccded869a1211225ae94258a0988429fe02aedbdafd979e09fb91c9445a01b3 ;;
@@ -46,13 +49,17 @@ jobs:
           curl -fsSL --proto '=https' --proto-redir '=https' --max-time 180 \
             "https://github.com/electron/electron/releases/download/v$ELECTRON_VERSION/$asset" \
             -o "$RUNNER_TEMP/control/electron.zip"
+          printf 'archive_downloaded=true\n' >> "$receipt"
           test "$(shasum -a 256 "$RUNNER_TEMP/control/electron.zip" | cut -d' ' -f1)" = "$digest"
+          printf 'archive_verified=true\n' >> "$receipt"
           ditto -x -k "$RUNNER_TEMP/control/electron.zip" "$RUNNER_TEMP/control"
           app="$RUNNER_TEMP/control/Electron.app"
+          printf 'archive_extracted=true\n' >> "$receipt"
           codesign --verify --deep --strict "$app"
+          printf 'bundle_signature_verified=true\n' >> "$receipt"
           test "$(lipo -archs "$app/Contents/MacOS/Electron")" = "$(uname -m)"
           test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "$ELECTRON_VERSION"
-          printf 'archive_verified=true\nnative_arch_verified=true\n' > "$RUNNER_TEMP/receipt/setup.txt"
+          printf 'native_arch_and_version_verified=true\n' >> "$receipt"
       - name: Compare native launcher controls
         timeout-minutes: 6
         run: |
