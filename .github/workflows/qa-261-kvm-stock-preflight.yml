@@ -1,0 +1,64 @@
+name: Stock Ubuntu KVM preflight (#261)
+on:
+  push:
+    branches: [test/261-kvm-stock-preflight]
+
+permissions: {}
+
+jobs:
+  kvm:
+    name: Empty KVM VM on stock Ubuntu 24.04 x64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Check KVM device and empty VM creation
+        shell: bash
+        run: |
+          python3 -I - <<'PY'
+          import errno
+          import fcntl
+          import os
+          import stat
+          import sys
+
+          KVM_GET_API_VERSION = 0xAE00
+          KVM_CREATE_VM = 0xAE01
+          KVM_API_VERSION = 12
+
+          if sys.platform != "linux" or os.uname().machine != "x86_64":
+              sys.exit("result=unsupported_architecture")
+          print("architecture=x86_64")
+
+          phase = "stat_device"
+          try:
+              device = os.stat("/dev/kvm", follow_symlinks=False)
+              if not stat.S_ISCHR(device.st_mode):
+                  sys.exit("result=not_a_character_device")
+              print("device=present")
+
+              phase = "open_device"
+              kvm_fd = os.open("/dev/kvm", os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW)
+              try:
+                  phase = "get_api_version"
+                  version = fcntl.ioctl(kvm_fd, KVM_GET_API_VERSION, 0)
+                  print(f"kvm_api_version={version}")
+                  if version != KVM_API_VERSION:
+                      sys.exit("result=unsupported_api_version")
+
+                  phase = "create_empty_vm"
+                  vm_fd = fcntl.ioctl(kvm_fd, KVM_CREATE_VM, 0)
+                  phase = "close_empty_vm"
+                  os.close(vm_fd)
+              finally:
+                  os.close(kvm_fd)
+          except OSError as error:
+              if error.errno == errno.ENOENT and phase in {"stat_device", "open_device"}:
+                  category = "device_missing"
+              elif error.errno in {errno.EACCES, errno.EPERM}:
+                  category = "permission_denied"
+              else:
+                  category = "os_error"
+              sys.exit(f"result={category} phase={phase} errno={errno.errorcode.get(error.errno, 'UNKNOWN')}")
+
+          print("result=empty_vm_created_and_closed")
+          PY
