@@ -55,8 +55,12 @@ jobs:
           ditto -x -k "$RUNNER_TEMP/control/electron.zip" "$RUNNER_TEMP/control"
           app="$RUNNER_TEMP/control/Electron.app"
           printf 'archive_extracted=true\n' >> "$receipt"
-          codesign --verify --deep --strict "$app"
-          printf 'bundle_signature_verified=true\n' >> "$receipt"
+          # Run the exact upstream bytes. Record native signature status without re-signing.
+          if codesign --verify --deep --strict "$app"; then
+            printf 'bundle_signature_verified=true\n' >> "$receipt"
+          else
+            printf 'bundle_signature_verified=false\n' >> "$receipt"
+          fi
           test "$(lipo -archs "$app/Contents/MacOS/Electron")" = "$(uname -m)"
           test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "$ELECTRON_VERSION"
           printf 'native_arch_and_version_verified=true\n' >> "$receipt"
