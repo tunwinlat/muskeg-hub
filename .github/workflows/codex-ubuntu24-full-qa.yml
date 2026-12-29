@@ -1,11 +1,11 @@
-name: Codex pinned offline Ubuntu 24.04 QA
+name: Codex pinned offline Ubuntu 22.04 comparison
 on:
   push:
-    branches: [test/codex-261-ubuntu24-verified]
+    branches: [test/codex-261-ubuntu22-comparison]
 permissions: {}
 jobs:
   qualification:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     timeout-minutes: 25
     permissions:
       contents: read
@@ -50,7 +50,13 @@ jobs:
           if ! wait "$job"; then /usr/bin/cat "$receipt"; exit 1; fi
           /usr/bin/cat "$receipt"
           test "$found" = 1
-          if /usr/bin/grep -Eq '\(skip\)|[1-9][0-9]* skip|\[credential-sandbox\.test\] skipped:' "$receipt"; then
-            echo 'Full compatibility QA must execute without skips' >&2
+          expected='(skip) Windows keeps drive letters, spaces and the inherited Path'
+          skip_count=$(/usr/bin/grep -c '^[(]skip[)]' "$receipt" || true)
+          expected_count=$(/usr/bin/grep -Fxc "$expected" "$receipt" || true)
+          summary_count=$(/usr/bin/grep -Ec '^ *[1-9][0-9]* skip$' "$receipt" || true)
+          one_skip_count=$(/usr/bin/grep -Ec '^ *1 skip$' "$receipt" || true)
+          if [[ "$skip_count" != 1 || "$expected_count" != 1 || "$summary_count" != 1 || "$one_skip_count" != 1 ]] || \
+             /usr/bin/grep -Fq '[credential-sandbox.test] skipped:' "$receipt"; then
+            echo 'Unexpected skip; live Codex controls must all execute' >&2
             exit 1
           fi
