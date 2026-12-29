@@ -34,6 +34,8 @@ This receipt qualifies socket cleanup for the clean-environment, oversized-strea
 
 The reply deadline applies to new submissions. If all replies arrived in time, the hub can confirm completion afterward. With a missing reply, the current implementation can still show **Needs review** after the deadline. Only the hub can **Stop** a run in progress or in review. Stop preserves accepted replies and closes new submissions and completion. Run controls govern exchange records. Operators carry out and stop external work separately.
 
+Each workspace can retain up to 30 runs. All runs started less than seven days ago count, including those marked **Needs review**, **Replies received**, **Stopped**, or **Expired**. A run still marked **Running** also counts after seven days. When admitting a fresh run, the server can remove records aged at least seven days from their start time if their stored status is other than **Running**. Stopping or completing a recent run does not free a slot early.
+
 A workspace-authorized operator can select any project in that workspace. Run roles and direct-link grants govern available actions in each project view. A peer sees its own exchange, even if it is separately linked to another peer. Exact retries of an accepted reply keep one record while the original authorization is valid. Unlinking, relinking or changing the reviewed grants invalidates the original approval.
 
 ### Acceptance cases and evidence
