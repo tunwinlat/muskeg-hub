@@ -463,6 +463,8 @@ async function verifyProtocol() {
         ? error.message.split('\n')[0] : 'fixture cancellation did not complete'
       activeCase = undefined
       process.exitCode = 1
+      await client.close()
+      client = await connect()
     }
     await check('synthetic_sign_out_refuses_old_worker', async () => {
       await client.rpc('account/logout')
@@ -480,7 +482,11 @@ async function verifyProtocol() {
   if (configureExclusive) {
     await check('unavailable_selected_executor_refused', async () => {
       const before = execCalls.length
-      await relay.stop(true)
+      const stopped = await Promise.race([
+        Promise.resolve(relay.stop(true)).then(() => true),
+        Bun.sleep(3000).then(() => false),
+      ])
+      assert(stopped, 'executor relay did not stop after revocation')
       await client.close()
       client = await connect()
       await assert.rejects(client.rpc('environment/info', { environmentId: 'workspace' }),
