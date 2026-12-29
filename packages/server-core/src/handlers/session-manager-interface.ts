@@ -71,6 +71,10 @@ export interface ISessionManager {
   getPendingBranchFolders(): string[]
   recoverPendingBranchFiles(workspaceRoot: string): void
   getSession(sessionId: string): Promise<Session | null>
+  getProjectLinks(workspaceId: string, projectId: string): Promise<import('@craft-agent/shared/projects').ProjectLinkState>
+  setProjectLink(workspaceId: string, projectId: string, otherProjectId: string, linked: boolean): Promise<import('@craft-agent/shared/projects').ProjectLinkState>
+  beginProjectLinkLifecycle(workspaceId: string): () => void
+  removeProjectLinks(workspaceId: string, projectId: string): void
   /** Creates a session and (unless `internal.emitCreatedEvent === false`) announces it to the
    *  renderer so it hydrates full metadata instead of fabricating a "New Chat" placeholder. */
   createSession(

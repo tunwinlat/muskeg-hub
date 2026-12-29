@@ -70,11 +70,13 @@ describe('getDefaultModelForConnection', () => {
     expect(modelIds).toContain(defaultModel)
   })
 
-  it('Pi anthropic defaults to Opus 5.5 with Opus 5 and Opus 4.8 ranked directly below it', () => {
+  it('Pi anthropic defaults to Opus 5.5 and ranks Opus 5 ahead of Opus 4.8', () => {
     const ids = getDefaultModelsForConnection('pi', 'anthropic').map(m => typeof m === 'string' ? m : m.id)
     expect(ids[0]).toBe('pi/claude-opus-5-5')
-    expect(ids[1]).toBe('pi/claude-opus-5')
-    expect(ids[2]).toBe('pi/claude-opus-4-8')
+    const opus5Index = ids.indexOf('pi/claude-opus-5')
+    expect(opus5Index).toBeGreaterThan(0)
+    // The bundled catalog can add variants (such as Opus 5.6) that share the Opus 5 rank.
+    expect(ids.indexOf('pi/claude-opus-4-8')).toBeGreaterThan(opus5Index)
     expect(getDefaultModelForConnection('pi', 'anthropic')).toBe('pi/claude-opus-5-5')
   })
 

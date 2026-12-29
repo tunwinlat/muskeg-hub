@@ -1,0 +1,14 @@
+diff --git a/dist/models.js b/dist/models.js
+index 43d6838..dcc09ee 100644
+--- a/dist/models.js
++++ b/dist/models.js
+@@ -276,6 +276,9 @@ class ModelsImpl {
+         }
+     }
+     async checkProviderAuth(provider, credential, signal) {
++        // Match resolveProviderAuth: an unsupported stored credential blocks ambient auth.
++        if (credential && credential.type !== "api_key" && credential.type !== "oauth")
++            return undefined;
+         if (credential?.type === "oauth") {
+             return provider.auth.oauth ? { source: "OAuth", type: "oauth" } : undefined;
+         }

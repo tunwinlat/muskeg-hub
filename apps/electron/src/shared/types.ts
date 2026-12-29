@@ -243,6 +243,7 @@ import type {
   ImportRemoteSessionTransferResult,
   BackgroundTaskOutput,
   StopBackgroundTaskResult,
+  LlmModelRefreshResult,
 } from '@craft-agent/shared/protocol'
 
 /** Native window material the renderer may paint translucently over (see ThemeContext data-vibrancy). */
@@ -542,7 +543,7 @@ export interface ElectronAPI {
   // Pi provider discovery (main process only — Pi SDK can't run in renderer)
   getPiApiKeyProviders(): Promise<Array<{ key: string; label: string; placeholder: string }>>
   getPiProviderBaseUrl(provider: string): Promise<string | undefined>
-  getPiProviderModels(provider: string): Promise<{ models: Array<{ id: string; name: string; costInput: number; costOutput: number; contextWindow: number; reasoning: boolean }>; totalCount: number }>
+  getPiProviderModels(provider: string, connectionSlug?: string): Promise<{ models: Array<{ id: string; name: string; costInput: number; costOutput: number; contextWindow: number; reasoning: boolean }>; totalCount: number }>
 
   // Session-specific model (overrides global)
   getSessionModel(sessionId: string, workspaceId: string): Promise<string | null>
@@ -821,6 +822,7 @@ export interface ElectronAPI {
   saveLlmConnection(connection: LlmConnection): Promise<{ success: boolean; error?: string }>
   deleteLlmConnection(slug: string): Promise<{ success: boolean; error?: string }>
   testLlmConnection(slug: string): Promise<{ success: boolean; error?: string }>
+  refreshLlmConnectionModels(slug: string): Promise<LlmModelRefreshResult>
   setDefaultLlmConnection(slug: string): Promise<{ success: boolean; error?: string }>
   // Image/video models on a connection
   setConnectionMedia(slug: string, media: { mediaModels?: import('@craft-agent/shared/media').MediaModelDefinition[]; mediaApi?: import('@craft-agent/shared/media').MediaApiConfig }): Promise<{ success: boolean; error?: string }>
@@ -852,6 +854,8 @@ export interface ElectronAPI {
   adoptRecoveredProjectOrchestrator(projectSlug: string, expectedOriginalId: string, targetId: string): Promise<import('@craft-agent/shared/projects/types').ProjectConfig>
   /** The project's STATE.md ledger (read-only). `markdown` is null when the project has none yet or it can't be read safely. Refetch on mount and after the orchestrator's turn; there is no change event. */
   getProjectState(workspaceId: string, projectIdOrSlug: string): Promise<{ markdown: string | null }>
+  getProjectLinks(workspaceId: string, projectId: string): Promise<import('@craft-agent/shared/projects/types').ProjectLinkState>
+  setProjectLink(workspaceId: string, projectId: string, otherProjectId: string, linked: boolean): Promise<import('@craft-agent/shared/projects/types').ProjectLinkState>
   onProjectsChanged(callback: (workspaceId: string, projects: unknown) => void): () => void
 
   // Pages (workspace-scoped mini dashboards)

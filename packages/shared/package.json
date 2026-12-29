@@ -100,9 +100,9 @@
   "dependencies": {
     "@craft-agent/core": "workspace:*",
     "@craft-agent/session-tools-core": "workspace:*",
-    "@earendil-works/pi-agent-core": "1.9.0",
-    "@earendil-works/pi-ai": "1.9.0",
-    "@earendil-works/pi-coding-agent": "1.9.0",
+    "@earendil-works/pi-agent-core": "1.11.0",
+    "@earendil-works/pi-ai": "1.11.0",
+    "@earendil-works/pi-coding-agent": "1.11.0",
     "@isaacs/ttlcache": "^2.1.4",
     "@leeoniya/ufuzzy": "^1.0.19",
     "@openai/codex": "0.177.1",

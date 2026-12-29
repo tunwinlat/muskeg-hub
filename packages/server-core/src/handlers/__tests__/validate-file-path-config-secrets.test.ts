@@ -135,7 +135,7 @@ describe('validateFilePath refuses the app config secrets', () => {
   })
 
   it('refuses credentials.enc and its siblings', async () => {
-    for (const name of ['credentials.enc', 'credentials.enc.legacy-craft-v2.bak', 'credentials.enc.corrupt-123']) {
+    for (const name of ['credentials.enc', 'credentials.enc.legacy-craft-v2.bak', 'credentials.enc.corrupt-123', 'credentials.enc.model-cache-123']) {
       await expect(validateFilePath(join(configDir, name))).rejects.toThrow(DENIED)
     }
     await expect(validateFilePath(join(links, 'to-creds'))).rejects.toThrow(DENIED)

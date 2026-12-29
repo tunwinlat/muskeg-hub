@@ -65,6 +65,7 @@ registerBunOAuthFlows();
 
 // Model resolution (extracted for testability + custom-endpoint isolation)
 import { resolvePiModel, isDeniedMiniModelId, isModelUsableWithAuth } from './model-resolution.ts';
+import { registerDiscoveredAnthropicModels } from './discovered-models.ts';
 import {
   connectionPiProvider,
   hasCustomEndpoint,
@@ -148,7 +149,7 @@ interface InitMessage {
   branchFromSessionPath?: string;
   branchFromSdkTurnId?: string;
   customEndpoint?: CustomEndpointConfig;
-  customModels?: Array<string | { id: string; contextWindow?: number; supportsImages?: boolean }>;
+  customModels?: Array<string | { id: string; contextWindow?: number; supportsImages?: boolean; piRuntime?: { api: 'anthropic-messages'; maxTokens: number; supportsImages: boolean } }>;
   /** Compact once context reaches this many tokens (config.json `autoCompactWindow`). */
   autoCompactWindow?: number;
   /**
@@ -167,7 +168,7 @@ interface RuntimeConfigUpdateMessage {
   authType?: string;
   baseUrl?: string;
   customEndpoint?: CustomEndpointConfig;
-  customModels?: Array<string | { id: string; contextWindow?: number; supportsImages?: boolean }>;
+  customModels?: Array<string | { id: string; contextWindow?: number; supportsImages?: boolean; piRuntime?: { api: 'anthropic-messages'; maxTokens: number; supportsImages: boolean } }>;
 }
 
 /** Messages from main process (stdin) */
@@ -520,6 +521,7 @@ let customEndpointModelIds: Set<string> = new Set();
  * region's API, set at init (pi-provider-ids.ts `regionalProviderBaseUrl`).
  */
 let pinnedProviderEndpoint: { provider: string; baseUrl: string } | null = null;
+let unknownPriceModelIds = new Set<string>();
 
 /**
  * Register (or re-register) the custom-endpoint provider with the given models.
@@ -617,6 +619,11 @@ async function createAuthenticatedRuntime(): Promise<{
         modelsStore: new InMemoryModelsStore(),
       });
       const modelRegistry = new PiModelRegistry(modelRuntime);
+
+      unknownPriceModelIds = new Set();
+      if (initConfig?.piAuthProvider === 'anthropic' && initConfig.authType === 'api_key' && !initConfig.baseUrl && !initConfig.customEndpoint) {
+        unknownPriceModelIds = registerDiscoveredAnthropicModels(modelRegistry, initConfig.customModels ?? []);
+      }
 
       // A regional preset: the provider's built-in models, all at the region's API (a
       // registration without models only replaces their base URL).
@@ -1439,6 +1446,11 @@ function handleSessionEvent(event: AgentSessionEvent): void {
     }
   }
 
+  if (event.type === 'message_end' && event.message.role === 'assistant' &&
+      unknownPriceModelIds.has(event.message.model)) {
+    forwardedEvent = { ...forwardedEvent, pricingUnknown: true } as typeof forwardedEvent;
+  }
+
   // These boundaries already have committed SDK history; keep metadata inline
   // so agent_end cannot close the host queue before occupancy reaches it.
   if (piSession && (event.type === 'turn_end' || event.type === 'agent_end' || event.type === 'compaction_end')) {
@@ -1797,6 +1809,14 @@ async function handleUpdateRuntimeConfig(msg: RuntimeConfigUpdateMessage): Promi
     // the Pi store can too.
     if (moduleCredentialStore) {
       await syncPiCredentialStore(moduleCredentialStore, initConfig, debugLog);
+    }
+
+    if (piModelRegistry) {
+      if (unknownPriceModelIds.size) piModelRegistry.unregisterProvider('anthropic');
+      unknownPriceModelIds = new Set();
+      if (initConfig.piAuthProvider === 'anthropic' && initConfig.authType === 'api_key' && !initConfig.baseUrl && !initConfig.customEndpoint) {
+        unknownPriceModelIds = registerDiscoveredAnthropicModels(piModelRegistry, initConfig.customModels ?? []);
+      }
     }
 
     if (piModelRegistry && initConfig.baseUrl?.trim() && initConfig.customEndpoint) {

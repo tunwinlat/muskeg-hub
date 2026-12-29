@@ -443,6 +443,7 @@ export const CHANNEL_MAP = {
   saveLlmConnection: invoke(RPC_CHANNELS.llmConnections.SAVE),
   deleteLlmConnection: invoke(RPC_CHANNELS.llmConnections.DELETE),
   testLlmConnection: invoke(RPC_CHANNELS.llmConnections.TEST),
+  refreshLlmConnectionModels: invoke(RPC_CHANNELS.llmConnections.REFRESH_MODELS),
   setDefaultLlmConnection: invoke(RPC_CHANNELS.llmConnections.SET_DEFAULT),
   setConnectionMedia: invoke(RPC_CHANNELS.llmConnections.SET_MEDIA),
   discoverConnectionMedia: invoke(RPC_CHANNELS.llmConnections.DISCOVER_MEDIA),
@@ -463,6 +464,8 @@ export const CHANNEL_MAP = {
   replaceProjectOrchestrator: invoke(RPC_CHANNELS.projects.REPLACE_ORCHESTRATOR),
   adoptRecoveredProjectOrchestrator: invoke(RPC_CHANNELS.projects.ADOPT_RECOVERED_ORCHESTRATOR),
   getProjectState: invoke(RPC_CHANNELS.projects.GET_STATE),
+  getProjectLinks: invoke(RPC_CHANNELS.projects.GET_LINKS),
+  setProjectLink: invoke(RPC_CHANNELS.projects.SET_LINK),
   onProjectsChanged: listener(RPC_CHANNELS.projects.CHANGED),
 
   // Pages

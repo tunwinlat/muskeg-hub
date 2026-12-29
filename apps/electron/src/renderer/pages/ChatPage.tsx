@@ -1,3 +1,4 @@
+import { composerDelivery } from '@/lib/message-delivery'
 /**
  * ChatPage
  *
@@ -7,7 +8,7 @@
 
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
-import { useAtomValue, useSetAtom } from 'jotai'
+import { useAtomValue } from 'jotai'
 import { AlertCircle } from 'lucide-react'
 import type { FileLinkClick } from '@craft-agent/ui'
 import { ChatDisplay, type ChatDisplayHandle } from '@/components/app-shell/ChatDisplay'
@@ -19,8 +20,8 @@ import { useAppShellContext, usePendingPermission, usePendingCredential, useSess
 import { rendererPerf } from '@/lib/perf'
 import { isAbsolutePath } from '@/lib/drafts'
 import { coerceInputText } from '@/lib/input-text'
-import { deriveSessionMessagesLoadState, formatSessionLoadFailure } from '@/lib/session-load'
-import { ensureSessionMessagesLoadedAtom, forceSessionMessagesReloadAtom, loadedSessionsAtom, sessionMetaMapAtom } from '@/atoms/sessions'
+import { sessionMetaMapAtom } from '@/atoms/sessions'
+import { useChatTranscript } from '@/hooks/useChatTranscript'
 import { getSessionTitle } from '@/utils/session'
 import { projectsAtom } from '@/atoms/projects'
 import { orchestratorTitleFor } from '@/utils/project-space'
@@ -88,88 +89,11 @@ const ChatPage = React.memo(function ChatPage({ sessionId, variant = 'session', 
   // Use per-session atom for isolated updates
   const session = useSessionData(sessionId)
 
-  // Track if messages are loaded for this session (for lazy loading)
-  const loadedSessions = useAtomValue(loadedSessionsAtom)
-  const messagesLoaded = loadedSessions.has(sessionId)
-
-  // Check if session exists in metadata (for loading state detection)
-  const sessionMetaMap = useAtomValue(sessionMetaMapAtom)
-  const sessionMeta = sessionMetaMap.get(sessionId)
-
-  // Fallback: ensure messages are loaded when session is viewed
-  const ensureMessagesLoaded = useSetAtom(ensureSessionMessagesLoadedAtom)
-  const forceMessagesReload = useSetAtom(forceSessionMessagesReloadAtom)
-  const [messagesLoadError, setMessagesLoadError] = React.useState<string | null>(null)
-  const [messagesRetrying, setMessagesRetrying] = React.useState(false)
-  const autoForcedReloadSessionRef = React.useRef<string | null>(null)
-  const shouldForceInitialMessagesReload = React.useMemo(() => {
-    const expectedMessageCount = session?.messageCount ?? sessionMeta?.messageCount ?? 0
-    return messagesLoaded
-      && !!session
-      && (session.messages?.length ?? 0) === 0
-      && (expectedMessageCount > 0 || !!session.lastFinalMessageId || !!sessionMeta?.lastFinalMessageId)
-  }, [messagesLoaded, session, sessionMeta])
-
-  React.useEffect(() => {
-    let cancelled = false
-    setMessagesLoadError(null)
-    setMessagesRetrying(false)
-
-    if (shouldForceInitialMessagesReload && autoForcedReloadSessionRef.current === sessionId) {
-      setMessagesLoadError('Session messages are not available')
-      return () => {
-        cancelled = true
-      }
-    }
-
-    const useForceReload = shouldForceInitialMessagesReload
-    if (useForceReload) {
-      autoForcedReloadSessionRef.current = sessionId
-    }
-
-    const loadPromise = useForceReload
-      ? forceMessagesReload(sessionId)
-      : ensureMessagesLoaded(sessionId)
-
-    loadPromise
-      .then((loadedSession) => {
-        if (!cancelled && !loadedSession) {
-          setMessagesLoadError('Session messages are not available')
-        }
-      })
-      .catch((error: unknown) => {
-        if (!cancelled) {
-          setMessagesLoadError(formatSessionLoadFailure(error))
-        }
-      })
-
-    return () => {
-      cancelled = true
-    }
-  }, [sessionId, ensureMessagesLoaded, forceMessagesReload, shouldForceInitialMessagesReload, messagesLoaded])
-
-  const handleRetryMessagesLoad = React.useCallback(async () => {
-    setMessagesLoadError(null)
-    setMessagesRetrying(true)
-
-    try {
-      const loadedSession = await forceMessagesReload(sessionId)
-      if (!loadedSession) {
-        setMessagesLoadError('Session messages are not available')
-      }
-    } catch (error) {
-      setMessagesLoadError(formatSessionLoadFailure(error))
-    } finally {
-      setMessagesRetrying(false)
-    }
-  }, [forceMessagesReload, sessionId])
-
-  const messageLoadState = React.useMemo(() => deriveSessionMessagesLoadState({
-    session,
-    sessionMeta,
-    messagesLoaded,
-    loadError: messagesLoadError,
-  }), [session, sessionMeta, messagesLoaded, messagesLoadError])
+  const sessionMeta = useAtomValue(sessionMetaMapAtom).get(sessionId)
+  const remoteWorkspaceId = workspaces.find(workspace => workspace.id === activeWorkspaceId)?.remoteServer?.remoteWorkspaceId
+  const { messageLoadState, messagesRetrying, handleRetryMessagesLoad } = useChatTranscript({
+    sessionId, session, sessionMeta, activeWorkspaceId, remoteWorkspaceId,
+  })
 
   // Perf: Mark when session data is available
   const sessionLoadedMarkedRef = React.useRef<string | null>(null)
@@ -553,9 +477,11 @@ const ChatPage = React.memo(function ChatPage({ sessionId, variant = 'session', 
         <ChatDisplay
           ref={chatDisplayRef}
           session={session}
-          onSendMessage={(message, attachments, skillSlugs) => {
+          isProjectOrchestrator={titleLocked}
+          onSendMessage={(message, attachments, skillSlugs, delivery) => {
             if (session) {
-              onSendMessage(session.id, message, attachments, skillSlugs)
+              onSendMessage(session.id, message, attachments, skillSlugs, undefined,
+                composerDelivery(delivery, titleLocked, !!session.isProcessing, session.supportsMessageDeliveryQueue === true))
             }
           }}
           onOpenFile={handleOpenFile}

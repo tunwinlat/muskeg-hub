@@ -4,13 +4,22 @@ This file accumulates release notes for the next unreleased version. PRs that ad
 
 ## Features
 
-- Choose **Refresh Models** in AI settings to update a Pi connection’s model choices on desktop or in the Web UI. Your saved tiers and default model stay in place.
+- **Refresh Pi models** — In AI settings on desktop or in the Web UI, open a Pi connection’s menu and choose **Refresh Models**. For direct Anthropic and OpenAI API-key connections, refreshing keeps your saved tier selections and default model. — [#248](https://github.com/tunwinlat/muskeg-hub/pull/248) — `1b1de7518`
+
+- **Linked projects** — Connect projects in the same workspace so their orchestrators can coordinate work across repositories. Link or unlink from either project while both orchestrators are idle. Switching providers keeps the links intact.
 
 ## Improvements
 
-- Direct Anthropic and OpenAI API key connections now refresh model availability automatically. Pi can use new Anthropic models when the provider supplies compatible capabilities. OpenAI choices are limited to models supported by the bundled SDK. If discovery fails, Pi can use cached or bundled choices.
-- Updated the bundled Pi SDK from 1.9.0 to 1.11.0.
+- **Automatic Pi model discovery** — Direct Anthropic and OpenAI API-key connections refresh model availability automatically. Pi can use new Anthropic models when Anthropic reports the capabilities Pi needs. OpenAI discovery shows account models that the bundled SDK supports. If discovery fails, Pi can use cached or bundled choices. — [#250](https://github.com/tunwinlat/muskeg-hub/pull/250) — `2f8572f41`
+
+- **Pi SDK update** — Updated the bundled Pi SDK from 1.9.0 to 1.11.0. — [#249](https://github.com/tunwinlat/muskeg-hub/pull/249) — `aa08f8a71`
+
+- **Queued prompt delivery** — Queued prompts run in order after the active turn finishes. Pressing Stop returns pending prompts to the composer and keeps them out of the queue after a restart. — `f70cf6ff3`
 
 ## Bug Fixes
+
+- **Live chat progress** — Chat now shows current activity, finished tool counts and elapsed time in place of rotating loading text. When a turn has no confirmed activity, the status line shows that it is waiting.
+
+- **Chat sync** — Opening a running chat preserves its history alongside live updates. The Web UI also checks for missed prompts and replies when a tab resumes or a visible chat stays busy.
 
 ## Breaking Changes

@@ -10,7 +10,7 @@
  * Used in: Onboarding CredentialsStep, Settings API dialog
  */
 
-import { useState, useEffect, useCallback, useRef } from "react"
+import { useState, useEffect, useRef } from "react"
 import { useTranslation } from "react-i18next"
 import { Command as CommandPrimitive } from "cmdk"
 import { Input } from "@/components/ui/input"
@@ -76,6 +76,7 @@ export interface ApiKeyInputProps {
   providerType?: 'anthropic' | 'openai' | 'pi' | 'google' | 'pi_api_key'
   /** Pre-fill values when editing an existing connection */
   initialValues?: {
+    connectionSlug?: string
     apiKey?: string
     baseUrl?: string
     connectionDefaultModel?: string
@@ -248,36 +249,48 @@ export function ApiKeyInput({
     : providerType === 'openai' ? 'sk-...'
     : 'Paste your key here...')
 
-  // Fetch Pi SDK models when a provider is selected in pi_api_key flow.
-  // Returns all models sorted by cost (expensive-first) for the searchable tier dropdowns.
-  const loadPiModels = useCallback(async (provider: string) => {
-    if (!isPiApiKeyFlow || !provider || provider === 'custom' || DEFAULT_ENDPOINT_PROVIDERS.has(provider) || OPENAI_COMPAT_CUSTOM_URL_PRESETS.has(provider)) {
+  // The tier editor reloads refreshed choices for the saved connection without
+  // rehydrating selections the user has already changed in this form.
+  const connectionSlug = activePreset === initialPreset ? initialValues?.connectionSlug : undefined
+  const savedModels = initialValues?.models
+  useEffect(() => {
+    if (!isPiApiKeyFlow || activePreset === 'custom' || isDefaultProviderPreset || OPENAI_COMPAT_CUSTOM_URL_PRESETS.has(activePreset)) {
       setPiModels([])
+      setPiModelsLoading(false)
       return
     }
-    setPiModelsLoading(true)
-    try {
-      const result = await window.electronAPI.getPiProviderModels(provider)
-      setPiModels(result.models)
+    let latestRequest = 0
+    const loadPiModels = async (showLoading = false) => {
+      const request = ++latestRequest
+      if (showLoading) setPiModelsLoading(true)
+      try {
+        const { models } = await window.electronAPI.getPiProviderModels(activePreset, connectionSlug)
+        if (request !== latestRequest) return
+        setPiModels(models)
 
-      if (hydratedTierProviderRef.current !== provider) {
-        const tiers = resolveTierModels(result.models, provider === initialPreset ? initialValues?.models : undefined)
-        setBestModel(tiers.best)
-        setDefaultModel(tiers.default_)
-        setCheapModel(tiers.cheap)
-        hydratedTierProviderRef.current = provider
+        if (models.length > 0 && hydratedTierProviderRef.current !== activePreset) {
+          const tiers = resolveTierModels(models, activePreset === initialPreset ? savedModels : undefined)
+          setBestModel(tiers.best)
+          setDefaultModel(tiers.default_)
+          setCheapModel(tiers.cheap)
+          hydratedTierProviderRef.current = activePreset
+        }
+      } catch (err) {
+        if (request === latestRequest) {
+          console.error('[ApiKeyInput] Failed to load models for', activePreset, err)
+        }
+      } finally {
+        if (request === latestRequest) setPiModelsLoading(false)
       }
-    } catch (err) {
-      console.error('[ApiKeyInput] Failed to load models for', provider, err)
-      setPiModels([])
-    } finally {
-      setPiModelsLoading(false)
     }
-  }, [isPiApiKeyFlow])
-
-  useEffect(() => {
-    loadPiModels(activePreset)
-  }, [activePreset, loadPiModels])
+    setPiModels([])
+    void loadPiModels(true)
+    const unsubscribe = connectionSlug && window.electronAPI.onLlmConnectionsChanged(() => { void loadPiModels() })
+    return () => {
+      latestRequest++
+      if (unsubscribe) unsubscribe()
+    }
+  }, [activePreset, connectionSlug, initialPreset, isDefaultProviderPreset, isPiApiKeyFlow, savedModels])
 
   // Whether to show 3 tier dropdowns instead of text input
   const hasPiModels = isPiApiKeyFlow && piModels.length > 0 && !isDefaultProviderPreset && activePreset !== 'custom' && !isBedrock

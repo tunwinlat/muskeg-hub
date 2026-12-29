@@ -37,6 +37,7 @@ interface CredentialsStepProps {
   copilotDeviceCode?: { userCode: string; verificationUri: string }
   // Edit mode (pre-fill existing connection values)
   editInitialValues?: {
+    connectionSlug?: string
     apiKey?: string
     baseUrl?: string
     connectionDefaultModel?: string
@@ -353,6 +354,7 @@ export function CredentialsStep({
 
   const apiKeyInputKey = [
     apiSetupMethod,
+    editInitialValues?.connectionSlug ?? '',
     editInitialValues?.activePreset ?? '',
     editInitialValues?.baseUrl ?? '',
     editInitialValues?.connectionDefaultModel ?? '',

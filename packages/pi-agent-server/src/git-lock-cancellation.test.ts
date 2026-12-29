@@ -44,7 +44,14 @@ test.skipIf(process.platform === "win32")("abort and timeout allow a real Git lo
     writeFileSync(join(dir, ".gitattributes"), "file filter=wait\n");
     writeFileSync(join(dir, "file"), "changed");
     const run = createLocalBashOperations().exec("git add file; wait", dir, {
-      onData: (chunk: Buffer) => { output += chunk.toString(); if (output.includes("ready")) { sawGitLock = existsSync(join(dir, ".git/index.lock")); if (mode === "abort") controller.abort(); } },
+      onData: (chunk: Buffer) => {
+        output += chunk.toString();
+        if (output.includes("ready")) {
+          // Output can still arrive after Git has cleaned up the lock.
+          sawGitLock ||= existsSync(join(dir, ".git/index.lock"));
+          if (mode === "abort") controller.abort();
+        }
+      },
       signal: controller.signal, timeout: mode === "timeout" ? 1 : 10,
     });
     try {

@@ -68,6 +68,7 @@ interface OnboardingWizardProps {
 
   // Edit mode (pre-fill existing connection values)
   editInitialValues?: {
+    connectionSlug?: string
     apiKey?: string
     baseUrl?: string
     connectionDefaultModel?: string

@@ -2,6 +2,8 @@ import type { LargeResultExcerpt } from '../../../utils/large-response.ts';
 
 /** Raw Pi SDK context metadata on JSONL events/responses. No runtime imports. */
 export interface PiContextUsagePayload {
+  /** The model has no authoritative pricing; do not report the SDK's zero sentinel. */
+  pricingUnknown?: boolean;
   contextUsage?: { tokens: number | null; contextWindow: number; percent?: number | null };
   compactionSettings?: { enabled: boolean; reserveTokens: number };
 }

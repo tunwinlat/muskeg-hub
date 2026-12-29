@@ -81,6 +81,14 @@ describe('verified file reads', () => {
     symlinkSync(retained, alias, 'file')
     await expect(withValidatedFile(retained, [project], contents)).rejects.toThrow('File not found')
     await expect(withValidatedFile(alias, null, contents)).rejects.toThrow('File not found')
+    for (const name of ['session.jsonl.team-wait', 'session.jsonl.team-wait.123.abcdef.tmp']) {
+      const wait = join(session, name)
+      writeFileSync(wait, 'internal wait membership')
+      await expect(withValidatedFile(wait, [project], contents)).rejects.toThrow('File not found')
+    }
+    const waitAlias = join(project, 'wait-alias.txt')
+    symlinkSync(join(session, 'session.jsonl.team-wait'), waitAlias, 'file')
+    await expect(withValidatedFile(waitAlias, null, contents)).rejects.toThrow('File not found')
   })
 
   test('denies artifacts next to an unreadable session header with recovery evidence', async () => {

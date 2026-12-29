@@ -486,6 +486,8 @@ export const REMOTE_ELIGIBLE_CHANNELS = new Set<string>([
   RPC_CHANNELS.projects.REPLACE_ORCHESTRATOR,
   RPC_CHANNELS.projects.ADOPT_RECOVERED_ORCHESTRATOR,
   RPC_CHANNELS.projects.GET_STATE,
+  RPC_CHANNELS.projects.GET_LINKS,
+  RPC_CHANNELS.projects.SET_LINK,
   RPC_CHANNELS.projects.CHANGED,
 
   // pages — workspace pages (mini dashboards)

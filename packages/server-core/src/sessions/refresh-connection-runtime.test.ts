@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { resolveBackendContext } from '@craft-agent/shared/agent/backend'
+import { registerPiDiscoveredModelResolver } from '@craft-agent/shared/config'
 import * as storage from '@craft-agent/shared/config/storage'
 import { loadWorkspaceConfig } from '@craft-agent/shared/workspaces'
 import { SessionManager, createManagedSession } from './SessionManager.ts'
@@ -96,6 +97,22 @@ function injectSession(
 describe('refreshConnectionRuntime', () => {
   let tmpRoot: string
   let sm: SessionManager
+
+  it('pushes verified discovered metadata into an active Pi runtime', async () => {
+    const connection = { slug: 'slug-A', name: 'Direct', providerType: 'pi', authType: 'api_key', piAuthProvider: 'anthropic', models: ['pi/future'], createdAt: 1 }
+    spyOn(storage, 'getLlmConnection').mockImplementation(((slug: string) => slug === 'slug-A' ? connection : null) as never)
+    registerPiDiscoveredModelResolver(() => [{ id: 'pi/future', name: 'Future', shortName: 'Future', description: '', provider: 'pi', contextWindow: 200000,
+      piRuntime: { api: 'anthropic-messages', maxTokens: 8192, supportsImages: false } }])
+    try {
+      const agent = createAgentStub()
+      injectSession(sm, 'discovered', tmpRoot, 'slug-A', agent)
+      await sm.refreshConnectionRuntime('slug-A')
+      expect(agent.updateRuntimeConfig.mock.calls[0]?.[0].runtime.customModels).toEqual([
+        { id: 'pi/future', contextWindow: 200000, supportsImages: undefined,
+          piRuntime: { api: 'anthropic-messages', maxTokens: 8192, supportsImages: false } },
+      ])
+    } finally { registerPiDiscoveredModelResolver(undefined) }
+  })
 
   beforeEach(() => {
     tmpRoot = mkdtempSync(join(tmpdir(), 'sm-refresh-'))

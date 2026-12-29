@@ -63,6 +63,13 @@ export interface ProjectConfig {
   orchestration?: ProjectOrchestrationSettings;
 }
 
+/** Workspace-scoped link choices returned by the project links RPCs. */
+export interface ProjectLinkState {
+  projectId: string;
+  canManage: boolean;
+  projects: Array<{ projectId: string; name: string; linked: boolean; canManage: boolean }>;
+}
+
 /**
  * - 'standard': the project space lists all of its sessions.
  * - 'orchestration': the project space shows one orchestrator chat; team and member

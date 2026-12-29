@@ -1,4 +1,4 @@
-import { RPC_CHANNELS, type LlmConnectionSetup } from '@craft-agent/shared/protocol'
+import { RPC_CHANNELS, type LlmConnectionSetup, type LlmModelRefreshResult } from '@craft-agent/shared/protocol'
 import { getLlmConnections, getLlmConnection, addLlmConnection, updateLlmConnection, deleteLlmConnection, getDefaultLlmConnection, setDefaultLlmConnection, touchLlmConnection, isCompatProvider, isAnthropicProvider, getDefaultModelsForConnection, getDefaultModelForConnection, type LlmConnection, type LlmConnectionWithStatus, toBedrockNativeId, deriveBedrockRegionPrefix } from '@craft-agent/shared/config'
 import { getCredentialManager } from '@craft-agent/shared/credentials'
 import { usesLegacyClaudeOAuthSlot } from '@craft-agent/shared/auth'
@@ -10,6 +10,7 @@ import {
   validateNativeCodexConnection,
 } from '@craft-agent/shared/agent/backend'
 import { getModelRefreshService } from '@craft-agent/server-core/model-fetchers'
+import type { ModelDefinition } from '@craft-agent/shared/config/models'
 import { parseTestConnectionError, createBuiltInConnection, validateModelList, piAuthProviderDisplayName, validateSetupTestInput, setupTestRequiresApiKey, resolveCustomEndpointSetup, resolveSetupTestApiKey, maskApiKey, isMaskedApiKey, storeSetupOAuthToken, deleteConnectionCredentials, releaseLegacyClaudeSlot } from '@craft-agent/server-core/domain'
 import { getWorkspaceOrThrow, buildBackendHostRuntimeContext } from '@craft-agent/server-core/handlers'
 import { pushTyped, type RpcServer } from '@craft-agent/server-core/transport'
@@ -110,6 +111,13 @@ export function parseMediaApi(value: unknown, baseUrl: string | undefined): { me
 
 export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerDeps): void {
   const { sessionManager } = deps
+
+  // The RPC can ship separately from the discovery service. Older service
+  // implementations refresh stored models but cannot confirm a source or list choices.
+  const modelRefreshService = (): {
+    refreshNow(slug: string): Promise<void | { source: NonNullable<LlmModelRefreshResult['source']> }>
+    getPiModelChoices?(slug: string): ModelDefinition[] | undefined
+  } => getModelRefreshService()
 
   // Fire-and-forget model-list refresh after a credential change (setup, re-auth,
   // validation). Re-auth can switch to an account with different model
@@ -484,22 +492,37 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
     return getPiProviderBaseUrl(provider)
   })
 
-  server.handle(RPC_CHANNELS.pi.GET_PROVIDER_MODELS, async (_ctx, provider: string) => {
+  server.handle(RPC_CHANNELS.pi.GET_PROVIDER_MODELS, async (_ctx, provider: string, connectionSlug?: string) => {
     const { getModels } = await import('@earendil-works/pi-ai/compat')
     try {
-      const models = getModels(provider as Parameters<typeof getModels>[0])
-      const sorted = [...models].sort((a, b) => b.cost.output - a.cost.output || b.cost.input - a.cost.input)
-      return {
-        models: sorted.map(m => ({
-          id: m.id.startsWith('pi/') ? m.id : `pi/${m.id}`,
-          name: m.name,
-          costInput: m.cost.input,
-          costOutput: m.cost.output,
-          contextWindow: m.contextWindow,
-          reasoning: m.reasoning,
-        })),
-        totalCount: models.length,
-      }
+      const normalizeId = (id: string) => id.startsWith('pi/') ? id : `pi/${id}`
+      const bundled = getModels(provider as Parameters<typeof getModels>[0]).map(m => ({
+        id: normalizeId(m.id),
+        name: m.name,
+        costInput: m.cost.input,
+        costOutput: m.cost.output,
+        contextWindow: m.contextWindow,
+        reasoning: m.reasoning,
+      }))
+      const connection = typeof connectionSlug === 'string' ? getLlmConnection(connectionSlug) : undefined
+      const choices = connection?.providerType === 'pi' && connection.piAuthProvider === provider
+        ? modelRefreshService().getPiModelChoices?.(connection.slug)
+        : undefined
+      const bundledById = new Map(bundled.map(model => [model.id, model]))
+      const models = choices?.length ? choices.map(model => {
+        const id = normalizeId(model.id)
+        const sdkModel = bundledById.get(id)
+        return {
+          id,
+          name: model.name,
+          costInput: sdkModel?.costInput ?? 0,
+          costOutput: sdkModel?.costOutput ?? 0,
+          contextWindow: model.contextWindow,
+          reasoning: model.supportsThinking ?? sdkModel?.reasoning ?? false,
+        }
+      }) : bundled
+      models.sort((a, b) => b.costOutput - a.costOutput || b.costInput - a.costInput)
+      return { models, totalCount: models.length }
     } catch {
       return { models: [], totalCount: 0 }
     }
@@ -716,7 +739,6 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
     }
   })
 
-  // Refresh available models for a connection (dynamic model discovery)
   // Image/video models: the connection's media models + API style, and provider discovery.
   server.handle(RPC_CHANNELS.llmConnections.SET_MEDIA, async (_ctx, slug: string, media: { mediaModels?: MediaModelDefinition[]; mediaApi?: MediaApiConfig }): Promise<{ success: boolean; error?: string }> => {
     const connection = getLlmConnection(slug)
@@ -770,19 +792,24 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
     return { success: true }
   })
 
-  server.handle(RPC_CHANNELS.llmConnections.REFRESH_MODELS, async (_ctx, slug: string): Promise<{ success: boolean; error?: string }> => {
+  server.handle(RPC_CHANNELS.llmConnections.REFRESH_MODELS, async (_ctx, slug: string): Promise<LlmModelRefreshResult> => {
     try {
-      const connection = getLlmConnection(slug)
+      const connection = typeof slug === 'string' ? getLlmConnection(slug) : undefined
       if (!connection) {
         return { success: false, error: 'Connection not found' }
       }
 
-      await getModelRefreshService().refreshNow(slug)
-      return { success: true }
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : 'Unknown error'
-      deps.platform.logger?.error(`Failed to refresh models for ${slug}: ${msg}`)
-      return { success: false, error: msg }
+      const result = await modelRefreshService().refreshNow(slug)
+      if (connection.providerType !== 'pi' || !result) return { success: true }
+      if (result.source === 'unavailable') {
+        return { success: false, source: result.source, error: 'No models available' }
+      }
+      // A refresh can change tier choices without writing connection settings.
+      pushTyped(server, RPC_CHANNELS.llmConnections.CHANGED, { to: 'all' })
+      return { success: true, source: result.source }
+    } catch {
+      deps.platform.logger?.error(`Failed to refresh models for ${slug}`)
+      return { success: false, error: 'Model refresh failed' }
     }
   })
 

@@ -36,7 +36,11 @@ export function isCanonicalSessionQuarantine(name: string): boolean {
 }
 
 export function isSessionPersistenceFile(name: string): boolean {
-  return name === SESSION_FILE_NAME || isSessionRecoverySidecar(name);
+  return name === SESSION_FILE_NAME || isSessionRecoverySidecar(name) || isSessionTeamWaitSidecar(name);
+}
+
+export function isSessionTeamWaitSidecar(name: string): boolean {
+  return /^(?:\.)?session\.jsonl\.team-wait(?:\.|$)/.test(name);
 }
 
 export function isSessionRecoverySidecar(name: string): boolean {

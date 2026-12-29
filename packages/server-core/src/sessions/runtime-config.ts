@@ -1,5 +1,5 @@
 import type { AgentProvider, LlmAuthType } from '@craft-agent/shared/agent/backend'
-import { isCompatProvider, modelSupportsImages, type LlmConnection } from '@craft-agent/shared/config'
+import { getPiRuntimeModels, isCompatProvider, modelSupportsImages, type LlmConnection } from '@craft-agent/shared/config'
 import type { FileAttachment } from '@craft-agent/shared/protocol'
 
 export interface BackendRuntimeSignatureInput {
@@ -71,6 +71,8 @@ export function buildBackendRuntimeSignature(input: BackendRuntimeSignatureInput
         providerType: connection.providerType,
         authType: connection.authType,
         defaultModel: connection.defaultModel,
+        ...(connection.providerType === 'pi' && connection.piAuthProvider === 'anthropic' && !connection.baseUrl && !connection.customEndpoint
+          ? { discoveredModels: getPiRuntimeModels(connection) } : {}),
         ...(isCompatProvider(connection.providerType)
           ? {
               baseUrl: connection.baseUrl,
@@ -103,7 +105,7 @@ export function isImageAttachment(attachment: Pick<FileAttachment, 'type' | 'mim
 }
 
 /**
- * Enforce saved custom-endpoint image capability at send time. The session can
+ * Enforce saved custom-endpoint and discovered Pi image capability at send time. The session can
  * still persist/display image attachments, but they are not passed to text-only
  * models even if an older subprocess has stale vision-capable registry state.
  */
@@ -113,7 +115,16 @@ export function filterAttachmentsForModelInput(
   modelId: string,
 ): ModelAttachmentFilterResult {
   if (!attachments?.length) return { attachments, omittedImages: [] }
-  if (!connection || !isCompatProvider(connection.providerType)) return { attachments, omittedImages: [] }
+  if (!connection) return { attachments, omittedImages: [] }
+  if (connection.providerType === 'pi') {
+    const discovered = getPiRuntimeModels(connection).find(model => typeof model !== 'string' &&
+      model.id.replace(/^pi\//, '') === modelId.replace(/^pi\//, '') && model.piRuntime)
+    if (!discovered || typeof discovered === 'string' || discovered.piRuntime?.supportsImages !== false) return { attachments, omittedImages: [] }
+    const omittedImages = attachments.filter(isImageAttachment)
+    const allowed = attachments.filter(attachment => !isImageAttachment(attachment))
+    return { attachments: allowed.length ? allowed : undefined, omittedImages }
+  }
+  if (!isCompatProvider(connection.providerType)) return { attachments, omittedImages: [] }
   if (modelSupportsImages(connection, modelId)) return { attachments, omittedImages: [] }
 
   const modelAttachments: FileAttachment[] = []

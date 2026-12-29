@@ -296,6 +296,9 @@ export interface SessionDelegation {
    * leaves the session alone while that work runs.
    */
   backgroundWorkPending?: boolean;
+  /** A delegated turn ended while its own children were working, or awaits manual continuation
+   * after one of their reports was held by the automatic wake limit. */
+  childReportWait?: 'children' | 'manual';
   /**
    * The outcome (status/summary) is recorded but the report to the parent is not handed over yet.
    * Persisted before the parent's message is admitted and cleared after, so a report a crash

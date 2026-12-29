@@ -518,6 +518,8 @@ export const RPC_CHANNELS = {
     ADOPT_RECOVERED_ORCHESTRATOR: 'projects:adoptRecoveredOrchestrator',
     /** (workspaceId, projectIdOrSlug) → { markdown: string | null }. Read-only STATE.md ledger of the project; null when there is none (or it can't be read safely). The path comes from the project config only. */
     GET_STATE: 'projects:getState',
+    GET_LINKS: 'projects:getLinks',
+    SET_LINK: 'projects:setLink',
     CHANGED: 'projects:changed',
   },
   pages: {

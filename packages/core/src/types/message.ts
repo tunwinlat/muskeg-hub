@@ -266,6 +266,8 @@ export interface TeamReportMeta {
  */
 export interface Message {
   id: string;
+  /** Renderer-only canonical ID when a confirmed prompt keeps its optimistic bubble key. */
+  serverMessageId?: string;
   role: MessageRole;
   content: string;
   timestamp: number;
@@ -642,7 +644,7 @@ export type AgentEvent =
   | { type: 'usage_update'; usage: Pick<AgentEventUsage, 'inputTokens' | 'contextWindow'> }
   | { type: 'context_usage'; contextUsage: ContextUsageSnapshot }
   | { type: 'compaction_failed' }
-  | { type: 'steer_undelivered'; message: string; messageId?: string };
+  | { type: 'steer_undelivered'; message: string; messageId?: string; deliveryUncertain?: true };
 
 /**
  * Generate a unique message ID

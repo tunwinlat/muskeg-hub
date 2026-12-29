@@ -4,6 +4,16 @@ import '../../../../../tests/setup/register-pi-model-resolver.ts';
 import { PI_PREFERRED_DEFAULTS, getDefaultModelForConnection, getDefaultModelsForConnection } from '../../../../config/llm-connections.ts';
 
 describe('piDriver.buildRuntime custom endpoint models', () => {
+  it('does not trust discovery metadata supplied only by connection config', () => {
+    const runtime = piDriver.buildRuntime({
+      context: { provider: 'pi', resolvedModel: 'pi/unverified', capabilities: { needsHttpPoolServer: false },
+        connection: { slug: 'demo', name: 'Demo', providerType: 'pi', authType: 'api_key', piAuthProvider: 'anthropic', createdAt: 1,
+          models: [{ id: 'pi/unverified', contextWindow: 200000, supportsImages: false,
+            piRuntime: { api: 'anthropic-messages', maxTokens: 8192, supportsImages: false } }] } as any },
+      coreConfig: {} as any, hostRuntime: {} as any, resolvedPaths: {} as any,
+    });
+    expect(runtime.customModels).toEqual([{ id: 'pi/unverified', contextWindow: 200000, supportsImages: false }]);
+  });
   it('preserves explicit per-model supportsImages values', () => {
     const runtime = piDriver.buildRuntime({
       context: {

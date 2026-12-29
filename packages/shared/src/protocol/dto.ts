@@ -137,6 +137,10 @@ export interface Session {
   isArchived?: boolean
   archivedAt?: number
   supportsBranching?: boolean
+  /** Server understands explicit delivery: 'queue'; absence means unknown or unsupported. */
+  supportsMessageDeliveryQueue?: true
+  /** Server understands explicit Native Codex steering with queue fallback. */
+  supportsMessageDeliverySteer?: true
   /** Workspace-scoped project id this session is bound to (undefined = unbound) */
   projectId?: string
   /** Parent session id — when set, this session is a subtask of the parent (undefined = top-level task) */
@@ -531,6 +535,8 @@ export type SessionEvent =
   | { type: 'working_directory_error'; sessionId: string; error: string }
 
 export interface SendMessageOptions {
+  /** Delivery preference during an active turn. Explicit steer currently falls back to queue. */
+  delivery?: 'queue' | 'steer'
   /** Limit this send to public sessions, even if the connection has unlocked Private. */
   publicSessionOnly?: boolean
   skillSlugs?: string[]
@@ -764,6 +770,12 @@ export interface FileSearchResult {
 export interface ClaudeOAuthIdentityDto {
   account?: { uuid?: string; emailAddress?: string }
   organization?: { uuid?: string; name?: string }
+}
+
+export interface LlmModelRefreshResult {
+  success: boolean
+  error?: string
+  source?: 'live' | 'cached' | 'bundled' | 'preserved' | 'unavailable'
 }
 
 export interface LlmConnectionSetup {

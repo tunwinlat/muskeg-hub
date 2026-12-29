@@ -47,6 +47,7 @@ addLlmConnection(connection('provider-free'))
 type Managed = ReturnType<typeof import('./SessionManager').createManagedSession>
 type Runtime = {
   sessions: Map<string, Managed>
+  takeProjectLinkMessages(session: Managed): string | null
   readDeferredTeamReports(session: Managed): string[]
 }
 
@@ -77,6 +78,111 @@ function harness(name: string) {
   const configOf = (slug: string) => loadProject(workspace.rootPath, slug)!.config
   return { workspace, manager, call, runtime, events, pushed, orchestrating, replace, configOf, projects }
 }
+
+it('keeps direct project links through provider changes and checks both current orchestrators on every edit', async () => {
+  const h = harness('linked-providers')
+  const a = await h.orchestrating('Client')
+  const b = await h.orchestrating('Service')
+  const c = await h.orchestrating('Library')
+  const set = (from: string, to: string, linked: boolean) =>
+    h.call(h.projects.SET_LINK, h.workspace.id, from, to, linked)
+  const links = async (id: string) => {
+    const state = await h.call(h.projects.GET_LINKS, h.workspace.id, id)
+    return state.projects.filter((p: { linked: boolean }) => p.linked)
+      .map((p: { projectId: string }) => p.projectId).sort()
+  }
+  const { id: client } = a.project
+  const { id: service } = b.project
+  const { id: library } = c.project
+  for (const owner of [a, b]) {
+    const session = h.runtime.sessions.get(owner.orchestratorId)!
+    session.isProcessing = true
+    await expect(set(client, service, true)).rejects.toThrow()
+    session.isProcessing = false
+    expect(await links(client)).toEqual([])
+  }
+  await set(client, service, true)
+  await set(service, library, true)
+  const first = await h.replace(b.project.slug, { llmConnection: 'provider-a', model: 'a-1' })
+  const second = await h.replace(b.project.slug, { llmConnection: 'provider-b', model: 'b-1' })
+  expect(second.orchestratorSessionId).not.toBe(first.orchestratorSessionId)
+  expect(await links(client)).toEqual([service])
+  expect(await links(service)).toEqual([client, library].sort())
+  expect(await links(library)).toEqual([service])
+  const caller = h.runtime.sessions.get(a.orchestratorId)!
+  const peer = h.runtime.sessions.get(second.orchestratorSessionId)!
+  const previous = h.runtime.sessions.get(first.orchestratorSessionId)!
+  previous.isProcessing = true
+  await expect(h.manager.listLinkedProjects(previous)).rejects.toThrow()
+  previous.isProcessing = false
+  caller.isProcessing = true
+  expect(await h.manager.listLinkedProjects(caller)).toEqual([{ projectId: service, name: 'Service' }])
+  await expect(h.manager.sendProjectMessage(caller, library, 'indirect')).rejects.toThrow()
+  expect(await h.manager.sendProjectMessage(caller, service, 'schema-v2')).toEqual({ delivery: 'recorded' })
+  caller.isProcessing = false
+  expect(h.runtime.takeProjectLinkMessages(peer)).toContain('schema-v2')
+  expect(h.runtime.takeProjectLinkMessages(peer)).toBeNull()
+  for (const id of [a.orchestratorId, second.orchestratorSessionId]) {
+    const session = h.runtime.sessions.get(id)!
+    session.isProcessing = true
+    await expect(set(service, client, false)).rejects.toThrow()
+    session.isProcessing = false
+    expect(await links(client)).toEqual([service])
+  }
+  peer.isProcessing = true
+  await h.manager.sendProjectMessage(peer, client, 'revoke-before-read')
+  peer.isProcessing = false
+  await set(service, client, false)
+  expect(await links(client)).toEqual([])
+  expect(await links(service)).toEqual([library])
+  caller.isProcessing = true
+  await expect(h.manager.sendProjectMessage(caller, service, 'unlinked')).rejects.toThrow()
+  caller.isProcessing = false
+  await set(client, service, true)
+  expect(h.runtime.takeProjectLinkMessages(caller)).toBeNull()
+  await h.manager.flushAllSessions()
+})
+
+it('delivers an admitted message even when the sender finishes during peer startup', async () => {
+  const h = harness('linked-admission')
+  const a = await h.orchestrating('Client')
+  const b = await h.orchestrating('Service')
+  await h.call(h.projects.SET_LINK, h.workspace.id, a.project.id, b.project.id, true)
+  const sender = h.runtime.sessions.get(a.orchestratorId)!
+  const peer = h.runtime.sessions.get(b.orchestratorId)!
+  const received: string[] = []
+  let release!: () => void
+  const pause = new Promise<void>(resolve => { release = resolve })
+  // Let the normal admission and dispatch paths run. Only provider startup and chat are fake.
+  Object.assign(h.manager, {
+    async setUpTurnAgent(session: Managed) {
+      if (session === peer) await pause
+      return {
+        getModel: () => 'fixture',
+        async *chat(text: string) {
+          if (session === sender) {
+            await h.manager.sendProjectMessage(sender, b.project.id, 'confirm-schema-v2')
+          } else {
+            received.push(text)
+          }
+          yield { type: 'complete' }
+        },
+      }
+    },
+  })
+  try {
+    await h.manager.sendMessage(sender.id, 'Coordinate with Service', undefined, undefined,
+      undefined, undefined, undefined, undefined, { callerClientId: 'fixture-client' })
+    expect(sender.isProcessing).toBe(false)
+    expect(peer.isProcessing).toBe(true)
+  } finally {
+    release()
+  }
+  for (let i = 0; i < 200 && peer.isProcessing; i++) await Bun.sleep(10)
+  expect(received).toHaveLength(1)
+  expect(received[0]).toContain('confirm-schema-v2')
+  await h.manager.flushAllSessions()
+})
 
 it('switch provider: new orchestrator on the chosen connection/model/thinking level, old one archived and readable', async () => {
   const h = harness('switch')

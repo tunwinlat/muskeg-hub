@@ -45,7 +45,17 @@ it('puts an automation in a project, runs it there, and takes it out when the pr
       const log = { info() {}, warn() {}, error() {}, debug() {} }
       registerAutomationsHandlers(server, { platform: { logger: log }, sessionManager: {} })
       let adoptionArgs
+      const linkEvents = []
       registerProjectsHandlers(server, { platform: { logger: log }, sessionManager: {
+        beginProjectLinkLifecycle(id) {
+          assert.equal(id, workspace.id)
+          linkEvents.push('start')
+          return () => linkEvents.push('finish')
+        },
+        removeProjectLinks(id, projectId) {
+          assert.equal(id, workspace.id)
+          linkEvents.push(projectId)
+        },
         async adoptRecoveredProjectOrchestrator(...args) { adoptionArgs = args; return { slug: 'adopted' } },
       } })
       const call = (channel, ...args) => handlers.get(channel)({ clientId: 'c', workspaceId: workspace.id, webContentsId: null }, ...args)
@@ -84,6 +94,7 @@ it('puts an automation in a project, runs it there, and takes it out when the pr
 
       // Deleting the project takes it out of the automations that named it
       await call(RPC_CHANNELS.projects.DELETE, workspace.id, alpha.slug)
+      assert.deepEqual(linkEvents, ['start', alpha.id, 'finish'])
       assert.equal('projectId' in matchers()[0], false)
       assert.deepEqual(matchers()[0].labels, ['triage'])
     `], {

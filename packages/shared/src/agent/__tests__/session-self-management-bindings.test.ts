@@ -40,6 +40,27 @@ function createBaseContext(sessionId: string): SessionToolContext {
   });
 }
 
+it('resolves project messaging against current callbacks after provider changes', async () => {
+  const id = 'project-links-binding';
+  const ctx = createBaseContext(id);
+  attachSessionSelfManagementBindings(ctx, id);
+  expect(ctx.projectLinks).toBeUndefined();
+  try {
+    const send = mock(async () => ({ delivery: 'started' }));
+    const list = async () => [{ projectId: 'b', name: 'Service' }];
+    mergeSessionScopedToolCallbacks(id, { projectLinks: { list, send } });
+    expect(await ctx.projectLinks?.list()).toEqual(await list());
+    const replacement = mock(async () => ({ delivery: 'queued' }));
+    mergeSessionScopedToolCallbacks(id, { projectLinks: { list, send: replacement } });
+    await ctx.projectLinks?.send('b', 'Confirm schema');
+    expect(replacement).toHaveBeenCalledWith('b', 'Confirm schema');
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    unregisterSessionScopedToolCallbacks(id);
+  }
+  expect(ctx.projectLinks).toBeUndefined();
+});
+
 it('verifies SubmitPlan before reporting it to the session', async () => {
   const root = mkdtempSync(join(tmpdir(), 'session-plan-'));
   const originalConfig = process.env.CRAFT_CONFIG_DIR;

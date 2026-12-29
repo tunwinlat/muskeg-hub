@@ -3,7 +3,7 @@
  *
  * Some models emit their native tool-call syntax as literal text (DeepSeek's DSML) and finish with
  * stopReason "stop" and zero native tool calls. Without help the turn ends on the raw markup and the
- * call never runs. The patched `@earendil-works/pi-agent-core` (patches/…pi-agent-core@1.9.0.patch)
+ * call never runs. The patched `@earendil-works/pi-agent-core` (patches/…pi-agent-core@1.11.0.patch)
  * calls `recoverTextToolCalls(message, context)` on such a finalized message; this module is the
  * policy behind that hook. The patch contains no parsing; everything is here so it is unit-testable.
  *
@@ -50,7 +50,7 @@
  */
 import type { AgentContext, AgentToolCall } from '@earendil-works/pi-agent-core';
 // Importing the marker makes an unpatched pi-agent-core fail typecheck/bundling instead of silently
-// running without the hook (see patches/@earendil-works%2Fpi-agent-core@1.9.0.patch).
+// running without the hook (see patches/@earendil-works%2Fpi-agent-core@1.11.0.patch).
 import { TEXT_TOOL_CALL_RECOVERY_HOOK } from '@earendil-works/pi-agent-core';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
 

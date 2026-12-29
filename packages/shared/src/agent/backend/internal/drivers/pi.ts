@@ -5,6 +5,9 @@ import { getPiProviderBaseUrl } from '../../../../config/models-pi.ts';
 import { PI_PREFERRED_DEFAULTS, preferredModelRank, sortPiModelsByPreference } from '../../../../config/llm-connections.ts';
 import { toPiProviderId } from '../../../../config/pi-provider-ids.ts';
 import { testGoogleAiStudioKey } from './google-ai-studio-test.ts';
+import { listOpenAiChatModels } from './openai-model-list.ts';
+import { listAnthropicPiModels } from './anthropic-pi-model-list.ts';
+import { getPiRuntimeModels } from '../../../../config/pi-discovered-resolver.ts';
 
 // ── Copilot model types ────────────────────────────────────────────────
 type RawCopilotModel = {
@@ -50,7 +53,6 @@ async function listModelsViaHttp(
     throw new Error('Could not extract API base URL from Copilot token (missing proxy-ep)');
   }
 
-  console.warn(`[listModelsViaHttp] token exchange OK, baseUrl=${baseUrl}`);
 
   // Step 3: GET /models
   const controller = new AbortController();
@@ -67,8 +69,7 @@ async function listModelsViaHttp(
     });
 
     if (!res.ok) {
-      const text = await res.text().catch(() => '');
-      throw new Error(`Copilot API ${res.status}: ${text.slice(0, 300)}`);
+      throw new Error(`Copilot API ${res.status}`);
     }
 
     const data = await res.json() as Record<string, unknown>;
@@ -145,7 +146,7 @@ function logModelBreakdown(tag: string, models: RawCopilotModel[]): void {
 async function fetchCopilotModels(
   piSdkGitHubToken: string,
   timeoutMs: number,
-): Promise<ModelDefinition[]> {
+): Promise<{ models: ModelDefinition[]; source: 'live' | 'bundled' }> {
 
   // ── Tier 1: Direct HTTP API ──────────────────────────────────────
   try {
@@ -154,21 +155,21 @@ async function fetchCopilotModels(
       logModelBreakdown('tier1-httpApi', raw);
       const enabled = filterEnabledModels(raw);
       if (enabled.length > 0) {
-        return toModelDefinitions(enabled);
+        return { models: toModelDefinitions(enabled), source: 'live' };
       }
       // All models disabled by policy — unusual but possible.
       // Log it clearly and fall through to static catalog.
       console.warn(`[fetchCopilotModels] tier1-httpApi: ${raw.length} models returned but 0 enabled by policy`);
     }
-  } catch (err) {
-    console.warn(`[fetchCopilotModels] tier1-httpApi failed: ${(err as Error).message}`);
+  } catch {
+    console.warn('[fetchCopilotModels] tier1-httpApi failed');
   }
 
   // ── Tier 2: Pi SDK static catalog (last resort) ──────────────────
   const staticModels = getPiModelsForAuthProvider('github-copilot');
   if (staticModels.length > 0) {
     console.warn(`[fetchCopilotModels] tier2-staticCatalog: falling back to ${staticModels.length} Pi SDK models`);
-    return staticModels;
+    return { models: staticModels, source: 'bundled' };
   }
 
   throw new Error('No Copilot models available from any source.');
@@ -255,31 +256,32 @@ export const piDriver: ProviderDriver = {
     piAuthProvider: providerOptions?.piAuthProvider || context.connection?.piAuthProvider,
     baseUrl: context.connection?.baseUrl,
     customEndpoint: context.connection?.customEndpoint,
-    customModels: context.connection?.models?.map(m => {
-      if (typeof m === 'string') return m;
-      const supportsImages = typeof m.supportsImages === 'boolean'
-        ? m.supportsImages
-        : undefined;
-      if (m.contextWindow || supportsImages !== undefined) {
-        return {
-          id: m.id,
-          ...(m.contextWindow ? { contextWindow: m.contextWindow } : {}),
-          ...(supportsImages !== undefined ? { supportsImages } : {}),
-        };
-      }
-      return m.id;
-    }),
+    customModels: context.connection ? getPiRuntimeModels(context.connection) : undefined,
   }),
   fetchModels: async ({ connection, credentials, timeoutMs }) => {
     // Copilot OAuth: fetch models directly from the Copilot API via HTTP.
     // Uses the GitHub OAuth token (our refreshToken) to exchange for a
     // Copilot API token, then queries GET /models for the live model list.
-    // Both lists come back in Craft's preference order: a refresh that drops the
-    // connection's default model falls back to the first one.
+    // Both lists come back in the app's preference order. Existing defaults are preserved.
     const copilotGitHubToken = credentials.oauthRefreshToken || credentials.oauthAccessToken;
     if (connection.piAuthProvider === 'github-copilot' && copilotGitHubToken) {
-      const models = await fetchCopilotModels(copilotGitHubToken, timeoutMs);
-      return { models: sortPiModelsByPreference(models, connection.piAuthProvider) };
+      const result = await fetchCopilotModels(copilotGitHubToken, timeoutMs);
+      return { models: sortPiModelsByPreference(result.models, connection.piAuthProvider), source: result.source };
+    }
+
+    if (connection.piAuthProvider === 'openai' && connection.authType === 'api_key' &&
+        !connection.baseUrl && !connection.customEndpoint) {
+      if (!credentials.apiKey) throw new Error('OpenAI model list credential unavailable');
+      const catalog = getPiModelsForAuthProvider('openai');
+      const models = await listOpenAiChatModels(credentials.apiKey, catalog, timeoutMs);
+      return { models: sortPiModelsByPreference(models, 'openai'), source: 'live' };
+    }
+
+    if (connection.piAuthProvider === 'anthropic' && connection.authType === 'api_key' &&
+        !connection.baseUrl && !connection.customEndpoint) {
+      if (!credentials.apiKey) throw new Error('Anthropic model list credential unavailable');
+      const listed = await listAnthropicPiModels(credentials.apiKey, timeoutMs, getPiModelsForAuthProvider('anthropic'));
+      return { models: sortPiModelsByPreference(listed, 'anthropic'), source: 'live' };
     }
 
     // All other Pi providers: use static Pi SDK model registry
@@ -293,7 +295,7 @@ export const piDriver: ProviderDriver = {
       );
     }
 
-    return { models };
+    return { models, source: 'bundled' };
   },
   testConnection: async (args: DriverTestConnectionArgs): Promise<ConnectionTestResult | null> => {
     const piAuthProvider = args.connection?.piAuthProvider;

@@ -18,7 +18,7 @@ import { canHostMediaModels } from '@/components/settings/media-dialog-logic'
 import { routes } from '@/lib/navigate'
 import { isWebUI } from '@/lib/platform'
 import { X, MoreHorizontal, Pencil, Trash2, Star, ChevronDown, ChevronRight, CheckCircle2, AlertTriangle, RefreshCcw, Settings2, MessageSquareMore, Zap, Clock, Check, Plus, LogOut, Image as ImageIcon } from 'lucide-react'
-import type { CredentialHealthStatus, CredentialHealthIssue } from '../../../shared/types'
+import { RPC_CHANNELS, type CredentialHealthStatus, type CredentialHealthIssue } from '../../../shared/types'
 import { Spinner, FullscreenOverlayBase, Tooltip, TooltipTrigger, TooltipContent, AnimatedCollapsibleContent } from '@craft-agent/ui'
 import { useSetAtom } from 'jotai'
 import { fullscreenOverlayOpenAtom } from '@/atoms/overlay'
@@ -221,6 +221,15 @@ const PI_AUTH_PROVIDER_LABELS: Record<string, string> = {
 // ============================================
 
 type ValidationState = 'idle' | 'validating' | 'success' | 'error'
+const modelRefreshStatusLabels = {
+  pending: 'settings.ai.refreshModelsStatus.pending',
+  live: 'settings.ai.refreshModelsStatus.live',
+  cached: 'settings.ai.refreshModelsStatus.cached',
+  bundled: 'settings.ai.refreshModelsStatus.bundled',
+  preserved: 'settings.ai.refreshModelsStatus.preserved',
+  unconfirmed: 'settings.ai.refreshModelsStatus.unconfirmed',
+  failed: 'settings.ai.refreshModelsStatus.failed',
+} as const
 
 interface ConnectionRowProps {
   connection: LlmConnectionWithStatus
@@ -248,6 +257,20 @@ function ConnectionRow({ connection, isLastConnection, onRenameClick, onDelete, 
   const { t } = useTranslation()
   const [menuOpen, setMenuOpen] = useState(false)
   const [piBaseUrl, setPiBaseUrl] = useState<string | undefined>(undefined)
+  const [modelRefreshStatus, setModelRefreshStatus] = useState<keyof typeof modelRefreshStatusLabels>()
+  const canRefreshModels = (connection.providerType || connection.type) === 'pi'
+    && typeof window.electronAPI.refreshLlmConnectionModels === 'function'
+    && window.electronAPI.isChannelAvailable(RPC_CHANNELS.llmConnections.REFRESH_MODELS)
+
+  const refreshModels = async () => {
+    setModelRefreshStatus('pending')
+    try {
+      const result = await window.electronAPI.refreshLlmConnectionModels(connection.slug)
+      setModelRefreshStatus(!result.success || result.source === 'unavailable' ? 'failed' : result.source ?? 'unconfirmed')
+    } catch {
+      setModelRefreshStatus('failed')
+    }
+  }
 
   // Opening dialog/overlay flows directly from a dropdown item can race with
   // menu teardown and leave a transient interaction lock behind on some systems.
@@ -363,6 +386,11 @@ function ConnectionRow({ connection, isLastConnection, onRenameClick, onDelete, 
           {oauthIdentityLine && (
             <span className="truncate text-label-sm font-normal text-tertiary">{oauthIdentityLine}</span>
           )}
+          {canRefreshModels && (
+            <span role="status" className="text-label-sm font-normal text-tertiary">
+              {modelRefreshStatus && t(modelRefreshStatusLabels[modelRefreshStatus])}
+            </span>
+          )}
         </div>
       )}
       description={getDescription()}
@@ -401,6 +429,15 @@ function ConnectionRow({ connection, isLastConnection, onRenameClick, onDelete, 
             <StyledDropdownMenuItem onClick={() => runAfterMenuClose(onEditMedia)}>
               <ImageIcon className="h-3.5 w-3.5" />
               <span>{t('media.settings.menuItem')}</span>
+            </StyledDropdownMenuItem>
+          )}
+          {canRefreshModels && (
+            <StyledDropdownMenuItem
+              onClick={() => { void refreshModels() }}
+              disabled={modelRefreshStatus === 'pending'}
+            >
+              <RefreshCcw className="h-3.5 w-3.5" />
+              <span>{t('settings.ai.refreshModels')}</span>
             </StyledDropdownMenuItem>
           )}
           <StyledDropdownMenuItem
@@ -907,6 +944,7 @@ export default function AiSettingsPage() {
   const [editingConnectionSlug, setEditingConnectionSlug] = useState<string | null>(null)
   const [isDirectEdit, setIsDirectEdit] = useState(false)
   const [editInitialValues, setEditInitialValues] = useState<{
+    connectionSlug?: string
     apiKey?: string
     baseUrl?: string
     connectionDefaultModel?: string
@@ -1141,6 +1179,7 @@ export default function AiSettingsPage() {
     const isCustomEndpointConnection = !!connection.customEndpoint && !!connection.baseUrl?.trim()
 
     setEditInitialValues({
+      connectionSlug: connection.slug,
       apiKey,
       baseUrl: connection.baseUrl,
       connectionDefaultModel: modelStr,

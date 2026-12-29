@@ -6,6 +6,7 @@
 
 export type {
   ProjectConfig,
+  ProjectLinkState,
   ProjectAsset,
   CreateProjectInput,
   LoadedProject,
@@ -83,6 +84,11 @@ export type { SafeTextRead } from './safe-file.ts';
 
 export { isProjectScoped } from './visibility.ts';
 export type { ProjectScopedSessionLike } from './visibility.ts';
+
+export { readProjectLinkGraph, setProjectLinkGraph, removeProjectFromLinkGraph } from './link-graph.ts';
+export type { ProjectLink } from './link-graph.ts';
+export { readProjectLinkInbox, writeProjectLinkInbox } from './link-inbox.ts';
+export type { ProjectLinkMessage } from './link-inbox.ts';
 
 export {
   // Path utilities

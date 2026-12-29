@@ -37,6 +37,8 @@ export type FetchableProvider = Exclude<LlmProviderType,
  */
 export interface ModelFetchResult {
   models: ModelDefinition[];
+  /** Whether the list came from a live provider or a bundled catalog. */
+  source?: 'live' | 'bundled';
   /** Which model the provider considers the default (optional) */
   serverDefault?: string;
 }
