@@ -2,28 +2,28 @@ name: Release
 on:
   workflow_dispatch:
     inputs:
-      arm_image:
-        description: Native Apple Silicon image
-        type: choice
-        required: true
-        default: macos-26
-        options: [macos-15, macos-26]
       architecture:
-        description: Architecture to qualify
+        description: Native architecture to qualify
         type: choice
         required: true
         default: both
         options: [both, arm64, x64]
+      arm_image:
+        description: Native Apple Silicon runner image
+        type: choice
+        required: true
+        default: macos-26
+        options: [macos-26, macos-15]
 
 permissions:
   contents: read
 
 jobs:
   qualify:
-    if: github.ref == 'refs/heads/test/258-mac-overlay-rpc'
-    name: Installed renderer qualification (${{ matrix.arch }})
+    if: github.ref == 'refs/heads/test/258-mac-recovery-startup-diagnostic' && inputs.architecture == 'x64'
+    name: Stock recovery startup (${{ matrix.arch }})
     runs-on: ${{ matrix.arch == 'arm64' && inputs.arm_image || 'macos-15-intel' }}
-    timeout-minutes: 75
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -31,11 +31,7 @@ jobs:
     env:
       ARCH: ${{ matrix.arch }}
       MACHINE: ${{ matrix.arch == 'arm64' && 'arm64' || 'x86_64' }}
-      UNPACKED: ${{ matrix.arch == 'arm64' && 'mac-arm64' || 'mac' }}
-      BASE: b18b1aaf6e417e92e7ed72e6d04bfb7105426847
-      STOCK_BUILDER: 3b7539d351768e7be08fe1e17393d6370c5afbe7
-      APP_ID: ca.pocotech.muskeg.codexqualification
-      CODEX_VERSION: '0.180.0'
+      BASE: 234a84617eaa98e455200a3a4eb1db9039419352
     defaults:
       run:
         shell: bash
@@ -44,33 +40,22 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-          fetch-depth: 0
-      - name: Verify test checkout and native host
+          fetch-depth: 2
+      - name: Verify exact candidate and native host
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          git merge-base --is-ancestor "$BASE" HEAD
-          expected=$(printf '%s\n' .github/workflows/release.yml \
-            scripts/release/verify/cdp.mjs \
-            scripts/release/verify/mac-codex-xpc-prototype/packaged-app.mjs)
-          test "$(git diff --name-only "$BASE" HEAD)" = "$expected"
+          test "$(git show -s --format=%P HEAD)" = "$BASE"
+          test "$(git diff --name-only "$BASE" HEAD)" = "$(printf '%s\n' .github/workflows/release.yml scripts/release/verify/mac-recovery-startup.py)"
           test -z "$(git status --porcelain)"
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test "$(uname -s)" = Darwin
           test "$(uname -m)" = "$MACHINE"
-          mkdir -m 700 "$RUNNER_TEMP/private-receipt"
-          printf 'base=%s\nharness=%s\narch=%s\nmacOS=%s\n' \
+          test "$(sysctl -in sysctl.proc_translated)" != 1
+          umask 077
+          mkdir "$RUNNER_TEMP/recovery-qa"
+          printf 'candidate=%s\nharness=%s\narch=%s\nmacOS=%s\n' \
             "$BASE" "$GITHUB_SHA" "$ARCH" "$(sw_vers -productVersion)" \
-            > "$RUNNER_TEMP/private-receipt/host.txt"
-          builder="$RUNNER_TEMP/stock-builder"
-          mkdir -m 700 "$builder"
-          git fetch --quiet --no-tags origin "$STOCK_BUILDER"
-          for file in codex-0180-package.patch mac-codex-0180-after-pack.cjs mac-codex-0180-vendor.sh; do
-            git show "$STOCK_BUILDER:scripts/release/verify/$file" > "$builder/$file"
-          done
-          printf 'stock_builder=%s\n' "$STOCK_BUILDER" >> "$RUNNER_TEMP/private-receipt/host.txt"
-          git apply --check --unidiff-zero "$builder/codex-0180-package.patch"
-          git apply --unidiff-zero "$builder/codex-0180-package.patch"
-          test "$(git diff --name-only)" = "$(printf 'bun.lock\npackages/shared/package.json')"
+            > "$RUNNER_TEMP/recovery-qa/receipt.txt"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version: "1.3.10"
@@ -79,158 +64,67 @@ jobs:
         with:
           node-version: "22"
           package-manager-cache: false
-      - name: Install locked packaging dependencies
+      - name: Install locked dependencies
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: bun install --frozen-lockfile > "$RUNNER_TEMP/install.log" 2>&1
-      - name: Verify vendor archive and locked runtime
+        run: bun install --frozen-lockfile > "$RUNNER_TEMP/recovery-qa/install.log" 2>&1
+      - name: Check source preflight and stock Darwin transport guard
         run: |
-          bash "$RUNNER_TEMP/stock-builder/mac-codex-0180-vendor.sh" fetch > "$RUNNER_TEMP/vendor.log" 2>&1
-      - name: Verify stock Darwin refusal before overlay
-        run: |
-          bun run --no-env-file scripts/release/verify/mac-codex-app-fixture/stock-control.ts \
-            > "$RUNNER_TEMP/stock-control.log" 2>&1
-          grep -qx stock_darwin_transport_refusal=pass "$RUNNER_TEMP/stock-control.log"
-          printf 'stock_darwin_transport_refusal=pass\n' > "$RUNNER_TEMP/private-receipt/stock-control.txt"
-      - name: Apply reviewed checkout-only overlay
-        run: |
-          MUSKEG_MAC_FIXTURE_BUILD=1 node scripts/release/verify/mac-codex-app-fixture/install.mjs \
-            > "$RUNNER_TEMP/overlay.log" 2>&1
-          grep -qx 'Validated isolated macOS fixture overlay' "$RUNNER_TEMP/overlay.log"
-      - name: Build disposable DMG and ZIP
-        run: |
-          umask 077
-          exec > "$RUNNER_TEMP/build.log" 2>&1
-          bun run --silent release:check-env --forbid-github-token
-          bash apps/electron/scripts/build-dmg.sh "$ARCH" --prepare-only
-          (
-            cd apps/electron
-            env -u CSC_LINK -u CSC_KEY_PASSWORD -u CSC_NAME \
-              CSC_IDENTITY_AUTO_DISCOVERY=false ../../node_modules/.bin/electron-builder \
-              --mac dmg zip "--$ARCH" --publish never -c.mac.identity=- -c.mac.hardenedRuntime=false \
-              -c.mac.notarize=false -c.dmg.sign=false -c.dmg.writeUpdateInfo=false \
-              "-c.appId=$APP_ID" "-c.afterPack=$RUNNER_TEMP/stock-builder/mac-codex-0180-after-pack.cjs"
-          )
-          bun run scripts/check-bundle-telemetry.ts \
-            "apps/electron/release/$UNPACKED/Muskeg Hub.app/Contents/Resources/app/dist"
-      - name: Verify and install disposable package
-        run: |
-          umask 077
-          exec > "$RUNNER_TEMP/package.log" 2>&1
-          release=apps/electron/release
-          dmg="$release/Muskeg-Hub-$ARCH.dmg"
-          zip="$release/Muskeg-Hub-$ARCH.zip"
-          app="$release/$UNPACKED/Muskeg Hub.app"
-          receipt="$RUNNER_TEMP/private-receipt"
-          installation="$RUNNER_TEMP/private-installed"
-          mkdir -m 700 "$installation" "$installation/mount" "$installation/install"
-          installed="$installation/install/Muskeg Hub.app"
-          bash apps/electron/scripts/check-macos-bundle.sh "$ARCH" "$app"
-          python3 apps/electron/scripts/check-macos-zip.py "$zip"
-          bun run --silent release:check-env --scan "$app/Contents/Resources"
-          version=$(node -p 'require("./package.json").version')
-          bun run --silent release:check "v$version" --app-update-yml "$app/Contents/Resources/app-update.yml"
-          (cd "$release" && shasum -a 256 "Muskeg-Hub-$ARCH.dmg" "Muskeg-Hub-$ARCH.zip") > "$receipt/packages.sha256"
-          hdiutil verify "$dmg"
-          hdiutil attach -readonly -nobrowse -mountpoint "$installation/mount" "$dmg"
-          trap 'hdiutil detach "$installation/mount" >/dev/null 2>&1 || true' EXIT
-          ditto "$installation/mount/Muskeg Hub.app" "$installed"
-          hdiutil detach "$installation/mount"
-          trap - EXIT
-          (cd "$release" && shasum -a 256 -c "$receipt/packages.sha256")
-          bash apps/electron/scripts/check-macos-bundle.sh "$ARCH" "$installed"
-          ditto -x -k "$zip" "$RUNNER_TEMP/private-zip"
-          get_hash() {
-            codesign -d --verbose=4 "$1" 2>&1 | sed -n 's/^CDHash=//p'
-          }
-          hash=$(get_hash "$app")
-          [[ "$hash" =~ ^[0-9a-f]{40}$ ]]
-          zip_app="$RUNNER_TEMP/private-zip/Muskeg Hub.app"
-          for copy in "$app" "$installed" "$zip_app"; do
-            codesign --verify --deep --strict "$copy"
-            test "$(plutil -extract CFBundleIdentifier raw "$copy/Contents/Info.plist")" = "$APP_ID"
-            test "$(plutil -extract CFBundleShortVersionString raw "$copy/Contents/Info.plist")" = "$version"
-            test "$(lipo -archs "$copy/Contents/MacOS/Muskeg Hub")" = "$MACHINE"
-            test "$(get_hash "$copy")" = "$hash"
+          root="$RUNNER_TEMP/recovery-qa"
+          for test in recovery-profile-startup shell-env-command; do
+            bun test "apps/electron/src/main/__tests__/$test.test.ts" > "$root/$test.log" 2>&1
+            printf '%s=pass\n' "$test" >> "$root/receipt.txt"
           done
-          printf 'bundle_id=%s\ncdhash=%s\n' "$APP_ID" "$hash" >> "$receipt/host.txt"
-          bash "$RUNNER_TEMP/stock-builder/mac-codex-0180-vendor.sh" installed "$app" "$installed" "$zip_app"
-      - name: Qualify the single renderer turn in the DMG-installed app
-        timeout-minutes: 6
+          bun run --no-env-file scripts/release/verify/mac-codex-app-fixture/stock-control.ts > "$root/stock.log" 2>&1
+          grep -qx stock_darwin_transport_refusal=pass "$root/stock.log"
+          printf '%s\n' stock_darwin_transport_refusal=pass >> "$root/receipt.txt"
+      - name: Build stock ad hoc DMG from the locked source
         run: |
-          umask 077
-          receipt="$RUNNER_TEMP/private-receipt"
-          root=$(mktemp -d "$RUNNER_TEMP/installed-overlay.XXXXXXXX")
-          exec > "$root/qualification.log" 2>&1
-          mkdir -m 700 "$root/home" "$root/tmp" "$root/mac" "$root/protocol"
-          test "$(stat -f '%Lp' "$root/protocol")" = 700
-          binary=$(cat "$RUNNER_TEMP/codex-vendor/installed-binary")
-          grep -qx vendor_payload=pass "$receipt/vendor.txt"
-          installed="$RUNNER_TEMP/private-installed/install/Muskeg Hub.app"
-          fixture="$GITHUB_WORKSPACE/scripts/release/verify/mac-codex-xpc-prototype"
-          bun_path=$(command -v bun)
-          node_dir=$(dirname "$(command -v node)")
-          clean=(env -i HOME="$root/home" TMPDIR="$root/tmp" PATH="$node_dir:/usr/bin:/bin:/usr/sbin:/sbin"
-            LANG=en_US.UTF-8)
-          digest=$(shasum -a 256 "$binary" | cut -d' ' -f1)
-          grep -qx "dmg $digest bin/codex" "$receipt/vendor.txt"
-          bundle="$root/mac/Workspace Isolation Fixture.app"
-          "${clean[@]}" /bin/bash "$fixture/launch-fixture.sh" "$root/mac" "$root/xpc.json" "$binary"
-          worker="$bundle/Contents/XPCServices/IsolationExecutor.xpc/Contents/MacOS/FixtureCodex"
-          codesign --verify --deep --strict "$bundle"
-          test "$(lipo -archs "$worker")" = "$MACHINE"
-          codesign -d --entitlements - --xml "$worker" > "$root/worker-entitlements.plist"
-          python3 -c 'import plistlib,sys; assert plistlib.load(open(sys.argv[1],"rb")) == {"com.apple.security.app-sandbox": True, "com.apple.security.inherit": True}' "$root/worker-entitlements.plist"
-          worker_digest=$(shasum -a 256 "$worker" | cut -d' ' -f1)
-          printf 'installed_binary_sha256=%s\nworker_source_sha256=%s\nworker_signed_sha256=%s\n' \
-            "$digest" "$digest" "$worker_digest" > "$receipt/xpc-input.txt"
-          cd "$root"
-          result=0
-          "${clean[@]}" "$bun_path" run --no-env-file "$fixture/routing.mjs" \
-            "$binary" "$root/protocol" "$root/routing.json" installed-app "$bundle" "$installed" || result=$?
-          python3 - "$root/routing.json" "$receipt/renderer-cases.json" "$ARCH" <<'PYTHON'
-          import json
-          import pathlib
-          import sys
-
-          source, output = map(pathlib.Path, sys.argv[1:3])
-          required = (
-              "authenticated_native_worker",
-              "installed_worker_lease_authenticated",
-              "installed_renderer_codex_operation",
-          )
-          try:
-              data = json.loads(source.read_text())
-          except (OSError, ValueError):
-              data = {}
-          cases = data.get("cases", {})
-          sanitized = {
-              name: cases[name] if cases.get(name) in ("pass", "fail") else "unavailable"
-              for name in required
-          }
-          output.write_text(json.dumps(sanitized, indent=2) + "\n")
-          phases = {
-              "unauthenticated_lease_control", "unconfined_network_control", "sandboxed_allowed_endpoint",
-              "sandboxed_denied_endpoint", "packaged_app_launch", "packaged_renderer_ready",
-              "packaged_child_early_exit", "owned_loopback_listeners", "renderer_readonly_rpc",
-              "synthetic_session_create", "synthetic_session_register", "authenticated_lease_control",
-              "installed_renderer_turn",
-          }
-          phase = data.get("rendererPhase")
-          output.with_name("renderer-phase.txt").write_text((phase if isinstance(phase, str) and phase in phases else "unavailable") + "\n")
-          assert data["arch"] == sys.argv[3] and data["platform"] == "darwin" and data["mode"] == "installed-app"
-          assert all(status == "pass" for status in sanitized.values())
-          assert all(value == "unavailable" for name, value in cases.items() if name not in required)
-          assert "cleanup" not in data and "diagnostic" not in data
-          PYTHON
-          test "$result" = 0
-          test "$(shasum -a 256 "$binary" | cut -d' ' -f1)" = "$digest"
-          test "$(shasum -a 256 "$worker" | cut -d' ' -f1)" = "$worker_digest"
-      - name: Retain sanitized qualification evidence
+          root="$RUNNER_TEMP/recovery-qa"
+          exec > "$root/build.log" 2>&1
+          git diff --exit-code HEAD
+          bun run --silent release:check-env --forbid-github-token
+          bash apps/electron/scripts/build-dmg.sh "$ARCH"
+          git diff --exit-code HEAD
+          printf '%s\n' stock_build=pass >> "$root/receipt.txt"
+      - name: Verify mounted package and start the stock Electron app
+        run: |
+          root="$RUNNER_TEMP/recovery-qa"
+          exec > "$root/package.log" 2>&1
+          receipt="$root/receipt.txt"
+          dmg="$GITHUB_WORKSPACE/apps/electron/release/Muskeg-Hub-$ARCH.dmg"
+          mkdir "$root/mount"
+          shasum -a 256 "$dmg" | awk '{print "dmg_sha256=" $1}' >> "$receipt"
+          hdiutil verify "$dmg"
+          hdiutil attach -readonly -nobrowse -mountpoint "$root/mount" "$dmg"
+          trap 'hdiutil detach "$root/mount" >/dev/null 2>&1' EXIT
+          app="$root/mount/Muskeg Hub.app"
+          exe="$app/Contents/MacOS/Muskeg Hub"
+          version=$(node -p 'require("./package.json").version')
+          codesign --verify --deep --strict "$app"
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = ca.pocotech.muskeg-hub
+          test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "$version"
+          test "$(lipo -archs "$exe")" = "$MACHINE"
+          bash apps/electron/scripts/check-macos-bundle.sh "$ARCH" "$app"
+          bun run --silent release:check-env --scan "$app/Contents/Resources"
+          framework="Contents/Frameworks/Electron Framework.framework/Versions/A/Resources/Info.plist"
+          electron_version=$(plutil -extract CFBundleShortVersionString raw "$app/$framework")
+          electron_app="$GITHUB_WORKSPACE/node_modules/electron/dist/Electron.app"
+          test "$(plutil -extract CFBundleShortVersionString raw "$electron_app/$framework")" = "$electron_version"
+          electron="$electron_app/Contents/MacOS/Electron"
+          test "$(lipo -archs "$electron")" = "$MACHINE"
+          printf 'electron=%s\n' "$electron_version" >> "$receipt"
+          printf '%s\n' mounted_package=pass >> "$receipt"
+          python3 scripts/release/verify/mac-recovery-startup.py \
+            "$exe" "$root/cases" "$GITHUB_WORKSPACE/scripts/release/verify/cdp.mjs" "$version" "$receipt" \
+            "$electron" "$electron_version"
+          hdiutil detach "$root/mount"
+          trap - EXIT
+      - name: Retain the sanitized startup receipt
         if: ${{ always() && !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: codex-installed-overlay-${{ matrix.arch }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/private-receipt
-          retention-days: 14
+          name: mac-recovery-startup-${{ matrix.arch }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/recovery-qa/receipt.txt
+          retention-days: 1
           if-no-files-found: error
