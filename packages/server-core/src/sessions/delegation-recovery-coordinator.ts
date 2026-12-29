@@ -124,7 +124,8 @@ export class DelegationRecoveryCoordinator {
       if (!recorded) return false
       const groups = new Map<string, { scope: Scope; entries: Array<{ id: string; sequence: number }> }>()
       for (const entry of request.entries) {
-        const group = groups.get(entry.scope.lifetime) ?? { scope: entry.scope, entries: [] }
+        const group: { scope: Scope; entries: Array<{ id: string; sequence: number }> } =
+          groups.get(entry.scope.lifetime) ?? { scope: entry.scope, entries: [] }
         group.entries.push({ id: entry.outcomeId, sequence: entry.sequence })
         groups.set(entry.scope.lifetime, group)
       }
@@ -153,16 +154,16 @@ export class DelegationRecoveryCoordinator {
       return true
     })
   }
-  hasCurrentCap(workspace: string, parent: string): boolean {
+  hasCurrentManualWait(workspace: string, parent: string): boolean {
     const state = parseCompositeRecoveryState(this.store.read())
     return state.authority.lifetimes.some(({ scope, generation, outcomes }) => {
       if (scope.workspace !== workspace || scope.parent !== parent
-        || !outcomes.some(outcome => outcome.waitReason === 'cap' && outcome.generation === generation)) return false
+        || !outcomes.some(outcome => outcome.generation === generation && (outcome.waitReason === 'cap' || outcome.manualRecovery))) return false
       const checked = this.lookupFromState(state, scope.workspace, scope.parent, scope.child)
       return checked.lifetime === scope.lifetime
     })
   }
-  acknowledgeAdmission(scope: Scope, id: string, sequence: number, generation: number): void {
+  acknowledgeAdmission(scope: Scope, id: string, sequence: number, generation: number, manualRecovery = false): void {
     this.withScope(scope, (authority, checked, state) => {
       const outcome = this.exactOutcome(authority, checked, id, sequence, generation)
       if (outcome.decision !== 'held' && outcome.decision !== 'admitted') throw new Error('Protected completion has no durable decision')
@@ -171,7 +172,7 @@ export class DelegationRecoveryCoordinator {
           && entry.sequence === sequence && entry.outcomeId === id && entry.generation === generation)))) {
         throw new Error('Protected admission has no dispatch intent')
       }
-      if (!outcome.acknowledged) authority.acknowledge(checked, id, sequence, generation)
+      if (!outcome.acknowledged) authority.acknowledge(checked, id, sequence, generation, manualRecovery)
       if (authority.get(checked).activeRun?.sequence === sequence) authority.endRun(checked, id)
     })
   }

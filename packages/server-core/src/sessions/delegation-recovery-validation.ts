@@ -69,7 +69,7 @@ function validateLifetime(value: unknown, cardIds: Set<string>, captureOrders: S
   let firstGeneration = generation
   for (const [index, value] of outcomes.entries()) {
     const outcome = record(value, ['id', 'sequence', 'body', 'generation', 'decision', 'charged', 'acknowledged'],
-      ['cardId', 'waitReason', 'dispatchBatch', 'captureOrder'])
+      ['cardId', 'waitReason', 'dispatchBatch', 'captureOrder', 'manualRecovery'])
     const { id, body, decision, charged, acknowledged, cardId, waitReason, dispatchBatch } = outcome
     const capturedGeneration = outcome.generation
     requireValid(authorityId(id) && !outcomeIds.has(id) && typeof body === 'string')
@@ -99,6 +99,8 @@ function validateLifetime(value: unknown, cardIds: Set<string>, captureOrders: S
     // The format stores batch membership on each admitted outcome and allows
     // acknowledgement to precede retirement or occur without a batch.
     requireValid(dispatchBatch === undefined || (decision === 'admitted' && authorityId(dispatchBatch)))
+    requireValid(outcome.manualRecovery === undefined || (outcome.manualRecovery === true && acknowledged === true
+      && decision === 'admitted' && authorityId(dispatchBatch)))
     const needsCard = decision === 'admitted' || waitReason === 'queue'
     requireValid(charged === needsCard)
     if (needsCard) {

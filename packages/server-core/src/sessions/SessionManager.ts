@@ -8462,16 +8462,16 @@ export class SessionManager implements ISessionManager {
     }
     // A person typing (a client over the RPC; agent messages come through admitMessage, which carries
     // no client) ends the automatic report loop: the delegations around this session may wake it again
+    const isCompactCommand = /^\/compact(\s|$)/i.test(message.trim())
     let protectedContinuationId: string | undefined
     if (rpcContext?.callerClientId !== undefined && !activationResend && !_isAuthRetry && !existingMessageId && !options?.hidden && !teamReport) {
-      if (this.protectedDelegationRecovery) protectedContinuationId = generateMessageId()
-      this.resetReportRounds(managed, protectedContinuationId)
+      if (!this.protectedDelegationRecovery) this.resetReportRounds(managed)
+      else if (!isCompactCommand) protectedContinuationId = generateMessageId()
     }
     // Clear any pending plan execution state when a new user message is sent.
     // The explicit /compact turn immediately after "Accept & Compact" is the
     // one exception: that command is what transitions the pending record from
     // awaiting → ready. Any other message remains a safety valve that cancels it.
-    const isCompactCommand = /^\/compact(\s|$)/i.test(message.trim())
     if (!isCompactCommand && (!teamReport || reportMessageIds)) {
       delete managed.pendingPlanExecution
       await clearStoredPendingPlanExecution(managed.workspace.rootPath, sessionId)
@@ -8566,8 +8566,9 @@ export class SessionManager implements ISessionManager {
         : options?.delivery !== undefined || decideDelivery ? 'queue' : configured
 
       // Create user message for UI
+      if (protectedContinuationId) throw new Error('Queued user continuation is unavailable in protected recovery')
       const userMessage: Message = {
-        id: protectedContinuationId ?? generateMessageId(),
+        id: generateMessageId(),
         role: 'user',
         content: message,
         timestamp: this.monotonic(),
@@ -8674,6 +8675,17 @@ export class SessionManager implements ISessionManager {
       // `persistSession` is debounced (500ms). #616. The ack itself waits for the claim below.
       this.persistSession(managed)
       await this.flushSession(managed.id)
+
+      if (protectedContinuationId) {
+        rpcContext?.authorizeAdmission?.()
+        rpcContext?.authorizeProtectedContext?.()
+        const freshMessage = loadStoredSession(managed.workspace.rootPath, sessionId)?.messages
+          .find(stored => stored.id === protectedContinuationId && stored.type === 'user')
+        if (this.isDeletedOrDeleting(managed) || !freshMessage || freshMessage.content !== message) {
+          throw new Error('Protected user continuation was not persisted')
+        }
+        this.resetReportRounds(managed, protectedContinuationId)
+      }
 
       // Emit user_message event so UI can confirm the optimistic message
       this.sendEvent({
@@ -12219,13 +12231,13 @@ export class SessionManager implements ISessionManager {
     }
     const reports: string[] = []
     for (const { scope, outcome } of ordered) {
-      if (scope.parent !== parent.id || outcome.decision !== 'held') continue
+      if (scope.parent !== parent.id || (outcome.decision !== 'held' && !outcome.manualRecovery)) continue
       try {
         const sessions = this.protectedReportSessions(scope)
         if (!sessions || sessions.parent !== parent) continue
         // Revalidate the directory binding before using the body.
         const current = recovery.get(scope).outcomes.find(record => record.id === outcome.id && record.sequence === outcome.sequence)
-        if (current?.decision !== 'held') continue
+        if (!current || (current.decision !== 'held' && !current.manualRecovery)) continue
         const report = this.protectedReportBody(current.body)
         const { child } = sessions
         if (!parent.isPrivate && (report.privateAtCapture || this.getSessionPrivacy(child.id)?.isPrivate !== false)) {
@@ -12277,9 +12289,14 @@ export class SessionManager implements ISessionManager {
           const batch = pending.slice(offset, offset + SessionManager.MAX_REPORT_BATCH)
           const entries = batch.map(item => item.entry)
           const first = entries[0]
-          if (!first || this.isDeletedOrDeleting(parent) || this.reportDeferral(parent)) break
+          if (!first || this.isDeletedOrDeleting(parent) || this.reportDeferral(parent) || parent.isProcessing
+            || parent.messageQueue.length || parent.pendingQueueReplays) break
           const batchId = randomUUID()
           try {
+            const persisted = loadStoredSession(parent.workspace.rootPath, parent.id)
+            if (!persisted || entries.some(entry => this.protectedReportSessions(entry.scope)?.parent !== parent
+              || !this.matchesProtectedWakeCard(persisted.messages, entry.cardId)
+              || !this.matchesProtectedWakeCard(parent.messages, entry.cardId))) break
             const recorded = recovery.recordParentDispatchIntent({ parent: { workspace: first.scope.workspace, parent: parentId }, batchId, entries })
             // An existing intent is always ambiguous on reopen. The test-only
             // observer is called only for the transaction that created it.
@@ -12301,30 +12318,33 @@ export class SessionManager implements ISessionManager {
     if (this.isDeletedOrDeleting(parent)) throw new Error('Protected report recipient unavailable')
     // The real report body stays in authority. This draft only projects a
     // stable receipt card, and never enqueues a provider-facing report.
-    const content = '[Team update] A protected report was recorded.'
-    const isExpected = (messages: readonly { id: string; role?: string; type?: string; content?: string }[]) => {
-      const matches = messages.filter(message => message.id === cardId)
-      const match = matches[0]
-      return matches.length === 1 && (match?.role ?? match?.type) === 'info' && match?.content === content
-    }
     if (!parent.messages.some(message => message.id === cardId)) {
-      parent.messages.push({ id: cardId, role: 'info', content, timestamp: this.monotonic() })
+      parent.messages.push({ id: cardId, role: 'info', content: SessionManager.PROTECTED_REPORT_CARD_CONTENT, timestamp: this.monotonic() })
     }
-    if (!isExpected(parent.messages)) throw new Error('Protected report card collision')
+    if (!this.matchesProtectedWakeCard(parent.messages, cardId)) throw new Error('Protected report card collision')
     this.persistSession(parent)
     await this.flushSession(parent.id)
     const persisted = loadStoredSession(parent.workspace.rootPath, parent.id)
-    if (this.isDeletedOrDeleting(parent) || !persisted || !isExpected(persisted.messages)) {
+    if (this.isDeletedOrDeleting(parent) || !persisted || !this.matchesProtectedWakeCard(persisted.messages, cardId)) {
       throw new Error('Protected report projection was not persisted')
     }
   }
 
+  private static readonly PROTECTED_REPORT_CARD_CONTENT = '[Team update] A protected report was recorded.'
+
+  private matchesProtectedWakeCard(messages: readonly { id: string; role?: string; type?: string; content?: string }[], cardId: string): boolean {
+    const matches = messages.filter(message => message.id === cardId)
+    const match = matches[0]
+    return matches.length === 1 && (match?.role ?? match?.type) === 'info'
+      && match?.content === SessionManager.PROTECTED_REPORT_CARD_CONTENT
+  }
+
   private reconcileProtectedReportWait(parent: ManagedSession, childId: string): void {
     if (parent.delegation?.status !== 'running' || this.reportDeferral(parent) || parent.isProcessing || parent.messageQueue.length) return
-    this.markCappedReportWait(parent, childId)
+    const wait = this.readChildReportWait(parent)
+    if (!wait || wait.state === 'clear' || !wait.members.includes(this.childWaitDigest(wait.token, childId))) return
     if (parent.delegation.childReportWait !== 'manual') {
-      // The protected capped outcome is the evidence for a missing or stale
-      // legacy wait projection during recovery.
+      if (wait.state !== 'manual') this.writeChildReportWait(parent, { ...wait, state: 'manual' })
       parent.delegation = { ...parent.delegation, childReportWait: 'manual' }
       this.persistSession(parent)
     }
@@ -12355,9 +12375,9 @@ export class SessionManager implements ISessionManager {
     const needsProjection = (charges: number) => !!child.delegation
       && (child.delegation.status !== body.outcome || child.delegation.reportPending || child.delegation.reportId !== undefined
         || (child.delegation.rounds ?? 0) !== charges)
-    if (report.waitReason === 'cap') {
+    if (report.waitReason === 'cap' || report.manualRecovery) {
       if (lifetime.generation === report.generation) this.reconcileProtectedReportWait(parent, child.id)
-      else if (!recovery.hasCurrentCap(scope.workspace, parent.id)) this.clearProtectedReportWait(parent)
+      else if (!recovery.hasCurrentManualWait(scope.workspace, parent.id)) this.clearProtectedReportWait(parent)
     }
     if (report.acknowledged && (!isLatest(lifetime) || !needsProjection(lifetime.charges))) return
     if (isLatest(lifetime) && !report.acknowledged && child.delegation && !child.delegation.reportPending) {
@@ -12381,10 +12401,11 @@ export class SessionManager implements ISessionManager {
       const afterWrite = recovery.get(scope).outcomes.find(record => record.id === decided.id && record.sequence === decided.sequence)
       if (!afterWrite || afterWrite.decision !== 'admitted' || afterWrite.cardId !== decided.cardId) return
       if (!afterWrite.dispatchBatch) return { scope, outcomeId: decided.id, sequence: decided.sequence, generation: decided.generation, cardId: decided.cardId }
-      if (!afterWrite.acknowledged && afterWrite.dispatchBatch !== observedBatch && recovery.get(scope).generation === afterWrite.generation) {
+      const manualRecovery = afterWrite.dispatchBatch !== observedBatch
+      if (!afterWrite.acknowledged && manualRecovery && recovery.get(scope).generation === afterWrite.generation) {
         this.reconcileProtectedReportWait(parent, child.id)
       }
-      recovery.acknowledgeAdmission(scope, report.id, report.sequence, report.generation)
+      recovery.acknowledgeAdmission(scope, report.id, report.sequence, report.generation, manualRecovery)
     } else {
       if (decided.waitReason === 'cap' && current.generation === decided.generation) this.reconcileProtectedReportWait(parent, child.id)
       recovery.acknowledgeHeld(scope, report.id, report.sequence, report.generation)

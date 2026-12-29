@@ -1,6 +1,6 @@
 // Isolated prototype: bindings and identities must be supplied by server lifecycle code.
 export type Scope = { workspace: string; parent: string; child: string; lifetime: string }
-export type Outcome = { id: string; sequence: number; body: string; generation: number; decision: 'pending' | 'held' | 'admitted'; cardId?: string; charged: boolean; acknowledged: boolean; waitReason?: 'cap' | 'generation' | 'queue'; dispatchBatch?: string; captureOrder?: number }
+export type Outcome = { id: string; sequence: number; body: string; generation: number; decision: 'pending' | 'held' | 'admitted'; cardId?: string; charged: boolean; acknowledged: boolean; waitReason?: 'cap' | 'generation' | 'queue'; dispatchBatch?: string; captureOrder?: number; manualRecovery?: true }
 export type Lifetime = { kind?: 'member' | 'worker'; scope: Scope; sequence: number; generation: number; charges: number; outcomes: Outcome[]; retiredThrough?: number; activeRun?: { id: string; sequence: number } }
 export type RecoveryState = { version: 1; lifetimes: Lifetime[] }
 export interface RecoveryStore { read(): RecoveryState; replace(update: (state: RecoveryState) => RecoveryState): void }
@@ -117,10 +117,14 @@ export class DelegationRecoveryAuthority {
       o.decision = decision
     })
   }
-  acknowledge(scope: Scope, id: string, sequence: number, generation: number): void {
+  acknowledge(scope: Scope, id: string, sequence: number, generation: number, manualRecovery = false): void {
     this.mutate(s => {
       const l = this.lifetime(s, scope); const o = l.outcomes.find(x => x.id === id && x.sequence === sequence)
       if (!o || o.decision === 'pending' || o.generation !== generation) throw new Error('Invalid acknowledgement')
+      if (manualRecovery) {
+        if (o.decision !== 'admitted' || !o.dispatchBatch) throw new Error('Protected report has no ambiguous dispatch intent')
+        o.manualRecovery = true
+      }
       o.acknowledged = true
     })
   }
