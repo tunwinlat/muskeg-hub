@@ -47,7 +47,7 @@ test.skipIf(!chromium)('manual reply and completion are operable with a keyboard
           throw new Error(`Timed out: ${expression}`)
         }
         async function key(key: string, code: string, keyCode: number) {
-          for (const type of ['keyDown', 'keyUp']) await command('Input.dispatchKeyEvent', { type, key, code, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode })
+          for (const type of ['keyDown', 'keyUp']) await command('Input.dispatchKeyEvent', { type, key, code, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode, ...(type === 'keyDown' && key === 'Enter' ? { text: '\r' } : {}) })
         }
         async function tabTo(expression: string) {
           for (let i = 0; i < 40; i++) {
