@@ -2,6 +2,17 @@ import { describe, expect, test } from 'bun:test'
 import { DelegationRecoveryAuthority, emptyRecoveryState, type RecoveryState } from './delegation-recovery-authority'
 
 describe('isolated recovery authority', () => {
+  test('worker policy cannot be reset or changed', () => {
+    let state = emptyRecoveryState()
+    const store = { read: () => structuredClone(state), replace: (update: (s: RecoveryState) => RecoveryState) => { state = update(structuredClone(state)) } }
+    const authority = new DelegationRecoveryAuthority(store)
+    const scope = { workspace: 'w', parent: 'p', child: 'c', lifetime: 'l' }
+    expect(() => authority.register(scope, 'unknown' as 'worker')).toThrow()
+    authority.register(scope, 'worker')
+    expect(() => authority.register(scope, 'member')).toThrow()
+    expect(() => authority.resetGeneration(scope)).toThrow()
+    expect(authority.get(scope).generation).toBe(0)
+  })
   test('serializes capture, decision and exact acknowledgement', () => {
     let state = emptyRecoveryState()
     const store = { read: () => structuredClone(state), replace: (update: (s: RecoveryState) => RecoveryState) => { state = update(structuredClone(state)) } }

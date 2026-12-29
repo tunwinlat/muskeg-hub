@@ -6,6 +6,39 @@ import { DelegationRecoveryStore } from './delegation-recovery-store.bun.ts'
 import { DelegationRecoveryCoordinator, emptyCompositeRecoveryState, parseCompositeRecoveryState } from './delegation-recovery-coordinator.ts'
 
 describe.skipIf(process.platform !== 'linux')('composite recovery coordinator', () => {
+  for (const [kind, cap] of [['member', 5], ['worker', 1]] as const) {
+    test(`${kind} admission is durable, idempotent and capped`, () => {
+      const profile = mkdtempSync(join(realpathSync(tmpdir()), 'recovery-profile-'))
+      const workspace = mkdtempSync(join(realpathSync(tmpdir()), 'recovery-workspace-'))
+      mkdirSync(join(workspace, 'sessions', 'parent'), { recursive: true })
+      mkdirSync(join(workspace, 'sessions', 'child'))
+      const scope = { workspace, parent: 'parent', child: 'child', lifetime: 'life' }
+      const open = () => new DelegationRecoveryStore(profile, emptyCompositeRecoveryState(), parseCompositeRecoveryState)
+      let store = open()
+      let coordinator = new DelegationRecoveryCoordinator(store)
+      coordinator.register(scope, kind)
+      expect(() => coordinator.register(scope, kind === 'member' ? 'worker' : 'member')).toThrow()
+      for (let n = 1; n <= cap + 1; n++) {
+        const id = `run-${n}`
+        coordinator.beginRun(scope, n - 1, id)
+        coordinator.captureRun(scope, id, 'body')
+        expect(() => coordinator.acknowledgeAdmission(scope, id, n, 0)).toThrow()
+        expect(() => coordinator.admitWake(scope, id, n, 1, 'wrong')).toThrow()
+        const decision = coordinator.admitWake(scope, id, n, 0, `card-${n}`)
+        expect(decision.decision).toBe(n <= cap ? 'admitted' : 'held')
+        if (n > cap) expect(decision.waitReason).toBe('cap')
+        store.close()
+        store = open()
+        coordinator = new DelegationRecoveryCoordinator(store)
+        expect(coordinator.admitWake(scope, id, n, 0, 'different-card')).toEqual(decision)
+        expect(() => coordinator.acknowledgeAdmission(scope, id, n + 1, 0)).toThrow()
+        coordinator.acknowledgeAdmission(scope, id, n, 0)
+        coordinator.acknowledgeAdmission(scope, id, n, 0)
+      }
+      expect(coordinator.get(scope).charges).toBe(cap)
+      store.close()
+    })
+  }
   test('persists run reservation and retries the exact capture after reopen', () => {
     const profile = mkdtempSync(join(realpathSync(tmpdir()), 'recovery-profile-'))
     const workspace = mkdtempSync(join(realpathSync(tmpdir()), 'recovery-workspace-'))

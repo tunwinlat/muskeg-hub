@@ -26,10 +26,10 @@ export class DelegationRecoveryCoordinator {
     })
     return result
   }
-  register(scope: Scope): void {
+  register(scope: Scope, kind: 'member' | 'worker' = 'member'): void {
     this.transact((bindings, authority) => {
       bindings.register(scope.workspace, scope.parent, scope.child, scope.lifetime)
-      authority.register(scope)
+      authority.register(scope, kind)
     })
   }
   lookup(workspace: string, parent: string, child: string): Scope {
@@ -92,6 +92,25 @@ export class DelegationRecoveryCoordinator {
         throw new Error('Earlier protected completion is pending')
       }
       authority.decide(checked, id, generation, 'held')
+    })
+  }
+  admitWake(scope: Scope, id: string, sequence: number, generation: number, cardId: string): Outcome {
+    return this.withScope(scope, (authority, checked) => {
+      const outcome = this.exactOutcome(authority, checked, id, sequence, generation)
+      if (outcome.decision !== 'pending') return outcome
+      if (authority.get(checked).outcomes.some(record => record.sequence < sequence && record.decision === 'pending')) {
+        throw new Error('Earlier protected completion is pending')
+      }
+      authority.decide(checked, id, generation, 'admitted', cardId)
+      return this.exactOutcome(authority, checked, id, sequence, generation)
+    })
+  }
+  acknowledgeAdmission(scope: Scope, id: string, sequence: number, generation: number): void {
+    this.withScope(scope, (authority, checked) => {
+      const outcome = this.exactOutcome(authority, checked, id, sequence, generation)
+      if (outcome.decision !== 'held' && outcome.decision !== 'admitted') throw new Error('Protected completion has no durable decision')
+      if (!outcome.acknowledged) authority.acknowledge(checked, id, sequence, generation)
+      if (authority.get(checked).activeRun?.sequence === sequence) authority.endRun(checked, id)
     })
   }
   acknowledgeHeld(scope: Scope, id: string, sequence: number, generation: number): void {

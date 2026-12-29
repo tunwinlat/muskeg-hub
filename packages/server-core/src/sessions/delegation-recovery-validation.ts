@@ -1,7 +1,7 @@
 import { posix } from 'node:path'
 import type { CompositeRecoveryState } from './delegation-recovery-coordinator.ts'
 
-const CHARGE_LIMIT = 3
+const CHARGE_LIMIT = 5
 const RECORD_LIMIT = 10_000
 
 function requireValid(condition: unknown): asserts condition {
@@ -44,11 +44,14 @@ function directoryPath(value: unknown): string {
 }
 
 function validateLifetime(value: unknown, cardIds: Set<string>, captureOrders: Set<number>, lastCaptureOrder: number): { scope: Record<string, unknown>; active: number } {
-  const lifetime = record(value, ['scope', 'sequence', 'generation', 'charges', 'outcomes'], ['retiredThrough', 'activeRun'])
+  const lifetime = record(value, ['scope', 'sequence', 'generation', 'charges', 'outcomes'], ['retiredThrough', 'activeRun', 'kind'])
   const scope = record(lifetime.scope, ['workspace', 'parent', 'child', 'lifetime'])
   const { sequence, generation, charges, outcomes } = lifetime
+  requireValid(lifetime.kind === undefined || lifetime.kind === 'member' || lifetime.kind === 'worker')
+  const chargeLimit = lifetime.kind === 'worker' ? 1 : CHARGE_LIMIT
+  if (lifetime.kind === 'worker') requireValid(generation === 0)
   const fence = lifetime.retiredThrough === undefined ? 0 : lifetime.retiredThrough
-  requireValid(count(sequence) && count(generation) && count(charges) && charges <= CHARGE_LIMIT)
+  requireValid(count(sequence) && count(generation) && count(charges) && charges <= chargeLimit)
   requireValid(count(fence) && fence <= sequence && Array.isArray(outcomes) && outcomes.length === sequence - fence)
   requireValid(outcomes.length <= RECORD_LIMIT)
   if (lifetime.activeRun !== undefined) {
@@ -101,7 +104,7 @@ function validateLifetime(value: unknown, cardIds: Set<string>, captureOrders: S
       requireValid(authorityId(cardId) && !cardIds.has(cardId))
       cardIds.add(cardId)
       const used = (generationCharges.get(capturedGeneration) ?? 0) + 1
-      requireValid(used <= CHARGE_LIMIT)
+      requireValid(used <= chargeLimit)
       generationCharges.set(capturedGeneration, used)
     } else {
       requireValid(cardId === undefined)
@@ -112,10 +115,13 @@ function validateLifetime(value: unknown, cardIds: Set<string>, captureOrders: S
   let requiredRetiredCharges = charges - visibleCharges
   requireValid(firstGeneration === generation || requiredRetiredCharges === 0)
   for (const heldGeneration of capHolds) {
+    // Unversioned prototype lifetimes used a cap of three. Preserve those
+    // decisions while allowing subsequent admissions under the member policy.
+    const historicalCap = lifetime.kind === undefined ? 3 : chargeLimit
     if (heldGeneration === generation) {
-      requireValid(charges === CHARGE_LIMIT)
+      requireValid(charges >= historicalCap)
     } else {
-      const missingCharges = CHARGE_LIMIT - (generationCharges.get(heldGeneration) ?? 0)
+      const missingCharges = Math.max(0, historicalCap - (generationCharges.get(heldGeneration) ?? 0))
       requireValid(heldGeneration === firstGeneration || missingCharges === 0)
       requiredRetiredCharges += missingCharges
     }

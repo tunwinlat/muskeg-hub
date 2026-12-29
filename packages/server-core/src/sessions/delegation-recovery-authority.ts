@@ -1,7 +1,7 @@
 // Isolated prototype: bindings and identities must be supplied by server lifecycle code.
 export type Scope = { workspace: string; parent: string; child: string; lifetime: string }
 export type Outcome = { id: string; sequence: number; body: string; generation: number; decision: 'pending' | 'held' | 'admitted'; cardId?: string; charged: boolean; acknowledged: boolean; waitReason?: 'cap' | 'generation' | 'queue'; dispatchBatch?: string; captureOrder?: number }
-export type Lifetime = { scope: Scope; sequence: number; generation: number; charges: number; outcomes: Outcome[]; retiredThrough?: number; activeRun?: { id: string; sequence: number } }
+export type Lifetime = { kind?: 'member' | 'worker'; scope: Scope; sequence: number; generation: number; charges: number; outcomes: Outcome[]; retiredThrough?: number; activeRun?: { id: string; sequence: number } }
 export type RecoveryState = { version: 1; lifetimes: Lifetime[] }
 export interface RecoveryStore { read(): RecoveryState; replace(update: (state: RecoveryState) => RecoveryState): void }
 export const emptyRecoveryState = (): RecoveryState => ({ version: 1, lifetimes: [] })
@@ -9,7 +9,7 @@ const same = (a: Scope, b: Scope) => a.workspace === b.workspace && a.parent ===
 const valid = (s: string) => typeof s === 'string' && s.length > 0 && s.length <= 512
 
 export class DelegationRecoveryAuthority {
-  constructor(private store: RecoveryStore, private limits = { lifetimes: 10000, active: 10000, bytes: 8 * 1024 * 1024, charges: 3 }) {}
+  constructor(private store: RecoveryStore, private limits = { lifetimes: 10000, active: 10000, bytes: 8 * 1024 * 1024, charges: 5 }) {}
   private mutate(fn: (state: RecoveryState) => void): void {
     this.store.replace(current => {
       const state = structuredClone(current)
@@ -24,12 +24,14 @@ export class DelegationRecoveryAuthority {
     if (!found) throw new Error('Unknown recovery scope')
     return found
   }
-  register(scope: Scope): void {
+  register(scope: Scope, kind: 'member' | 'worker' = 'member'): void {
+    if (kind !== 'member' && kind !== 'worker') throw new Error('Invalid lifetime kind')
     if (![scope.workspace, scope.parent, scope.child, scope.lifetime].every(valid)) throw new Error('Invalid recovery scope')
     this.mutate(s => {
-      if (s.lifetimes.some(l => same(l.scope, scope))) return
+      const existing = s.lifetimes.find(l => same(l.scope, scope))
+      if (existing) { if ((existing.kind ?? 'member') !== kind) throw new Error('Lifetime kind mismatch'); return }
       if (s.lifetimes.some(l => l.scope.lifetime === scope.lifetime)) throw new Error('Lifetime already bound')
-      s.lifetimes.push({ scope: { ...scope }, sequence: 0, generation: 0, charges: 0, outcomes: [] })
+      s.lifetimes.push({ kind, scope: { ...scope }, sequence: 0, generation: 0, charges: 0, outcomes: [] })
     })
   }
   get(scope: Scope): Lifetime { return structuredClone(this.lifetime(this.store.read(), scope)) }
@@ -88,6 +90,7 @@ export class DelegationRecoveryAuthority {
   resetGeneration(scope: Scope): void {
     this.mutate(s => {
       const l = this.lifetime(s, scope)
+      if (l.kind === 'worker') throw new Error('Worker generation cannot reset')
       if (!Number.isSafeInteger(l.generation + 1)) throw new Error('Generation exhausted')
       for (const o of l.outcomes) if (o.decision === 'pending') { o.decision = 'held'; o.waitReason = 'generation' }
       l.generation++; l.charges = 0
@@ -98,7 +101,7 @@ export class DelegationRecoveryAuthority {
       const l = this.lifetime(s, scope); const o = l.outcomes.find(x => x.id === id)
       if (!o || o.acknowledged || l.generation !== generation || o.generation !== generation || o.decision !== 'pending') throw new Error('Stale recovery decision')
       if (decision !== 'held' && decision !== 'admitted') throw new Error('Invalid decision')
-      if (decision === 'admitted' && l.charges >= (this.limits.charges ?? 3)) { o.decision = 'held'; o.waitReason = 'cap'; return }
+      if (decision === 'admitted' && l.charges >= (l.kind === 'worker' ? 1 : (this.limits.charges ?? 5))) { o.decision = 'held'; o.waitReason = 'cap'; return }
       if (decision === 'admitted') {
         if (!cardId || !valid(cardId) || s.lifetimes.some(x => x.outcomes.some(y => y.cardId === cardId))) throw new Error('Invalid or duplicate card')
         o.cardId = cardId; o.charged = true; l.charges++
