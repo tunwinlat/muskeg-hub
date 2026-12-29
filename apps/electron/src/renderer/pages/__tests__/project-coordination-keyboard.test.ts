@@ -33,12 +33,30 @@ test.skipIf(!chromium)('manual reply and completion are operable with a keyboard
         const ws = new WebSocket(target.webSocketDebuggerUrl)
         await new Promise<void>((resolve, reject) => { ws.onopen = () => resolve(); ws.onerror = () => reject(new Error('CDP connection failed')) })
         let sequence = 0
-        const waiting = new Map<number, (value: any) => void>()
-        ws.onmessage = event => { const message = JSON.parse(String(event.data)); if (message.id) { waiting.get(message.id)?.(message); waiting.delete(message.id) } }
         async function command(method: string, params: object = {}) {
           const id = ++sequence
-          const response: any = await new Promise(resolve => { waiting.set(id, resolve); ws.send(JSON.stringify({ id, method, params })) })
+          const response: any = await new Promise((resolve, reject) => {
+            const cleanup = () => {
+              ws.removeEventListener('message', onMessage)
+              ws.removeEventListener('close', onClose)
+              ws.removeEventListener('error', onError)
+            }
+            const onClose = () => { cleanup(); reject(new Error('CDP connection closed')) }
+            const onError = () => { cleanup(); reject(new Error('CDP connection error')) }
+            const onMessage = (event: MessageEvent) => {
+              let message: any
+              try { message = JSON.parse(String(event.data)) } catch { cleanup(); reject(new Error('Invalid CDP response')); return }
+              if (!message || typeof message !== 'object' || !Number.isSafeInteger(message.id) || message.id !== id) return
+              cleanup()
+              resolve(message)
+            }
+            ws.addEventListener('message', onMessage)
+            ws.addEventListener('close', onClose)
+            ws.addEventListener('error', onError)
+            try { ws.send(JSON.stringify({ id, method, params })) } catch (error) { cleanup(); reject(error) }
+          })
           if (response.error) throw new Error(JSON.stringify(response.error))
+          if (!Object.hasOwn(response, 'result')) throw new Error(`CDP response missing result for ${method}`)
           return response.result
         }
         async function evaluate(expression: string) { return (await command('Runtime.evaluate', { expression, returnByValue: true })).result.value }
