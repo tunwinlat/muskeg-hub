@@ -181,6 +181,10 @@ Observers fetch finalized metadata after that event; the creating RPC client rec
 response. Only an explicit zero message count can mark a new transcript loaded; an absent count
 means unknown and is fetched on selection, including for ordinary new sessions. Do not emit connection updates for an unpublished branch during preflight.
 
+Coordination approvals bind the resolved backend connection and model as well as the session's
+selection and permission mode. Resolve the same effective backend after session metadata reloads;
+changing inherited connection defaults must invalidate prior approvals.
+
 ## Pointers
 
 - [`packages/core/CLAUDE.md`](packages/core/CLAUDE.md): type-layer rules.

@@ -1672,10 +1672,16 @@ export class SessionManager implements ISessionManager {
     }
     const transport = this.coordinationTransport()
     const endpointBinding = (session: ManagedSession) => {
-      const connection = session.llmConnection ? getLlmConnection(session.llmConnection) : undefined
+      const context = resolveBackendContext({
+        sessionConnectionSlug: session.llmConnection,
+        workspaceDefaultConnectionSlug: loadWorkspaceConfig(session.workspace.rootPath)?.defaults?.defaultLlmConnection,
+        managedModel: session.model,
+      })
+      const connection = context.connection
       return [
-        session.id, session.llmConnection, session.model, session.permissionMode,
+        session.id, session.llmConnection, context.resolvedModel, session.permissionMode,
         connection?.providerType, connection?.authType, connection?.piAuthProvider, connection?.createdAt,
+        connection?.slug,
         ...(transport ? [
           'direct-responses-v1', this.coordinationInstanceNonce,
           connection?.baseUrl !== undefined, connection?.customEndpoint !== undefined,
