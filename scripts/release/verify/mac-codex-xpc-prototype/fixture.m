@@ -43,10 +43,11 @@ static BOOL RefusesOpen(NSString *path, int flags) {
 
 @implementation Executor
 - (BOOL)listener:(NSXPCListener *)listener shouldAcceptNewConnection:(NSXPCConnection *)connection {
-    NSURL *host = NSBundle.mainBundle.bundleURL;
-    for (NSUInteger index = 0; index < 3; index++) host = host.URLByDeletingLastPathComponent;
-    NSString *requirement = BundleRequirement(host);
-    if (requirement == nil) {
+    NSURL *requirementURL = [NSBundle.mainBundle URLForResource:@"fixture-client-requirement" withExtension:@"txt"];
+    NSString *requirement = requirementURL ?
+        [NSString stringWithContentsOfURL:requirementURL encoding:NSUTF8StringEncoding error:NULL] : nil;
+    requirement = [requirement stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (requirement.length == 0) {
         NSLog(@"IsolationFixture: host requirement unavailable");
         return NO;
     }
@@ -158,9 +159,24 @@ int main(void) {
 }
 #endif
 #else
+#if PROBE_BOOTSTRAP
 int main(int argc, const char **argv) {
     @autoreleasepool {
         if (argc != 3) return 2;
+        NSURL *client = [NSBundle.mainBundle.bundleURL URLByAppendingPathComponent:@"Contents/MacOS/IsolationClient"];
+        NSTask *task = [[NSTask alloc] init];
+        task.executableURL = client;
+        task.arguments = @[[NSString stringWithUTF8String:argv[1]], [NSString stringWithUTF8String:argv[2]],
+            NSBundle.mainBundle.bundleURL.path];
+        if (![task launchAndReturnError:NULL]) return 2;
+        [task waitUntilExit];
+        return task.terminationStatus;
+    }
+}
+#else
+int main(int argc, const char **argv) {
+    @autoreleasepool {
+        if (argc != 4) return 2;
         NSString *receipt = [NSString stringWithUTF8String:argv[1]];
         NSString *fixture = [NSString stringWithUTF8String:argv[2]];
         NSString *outsideRead = [fixture stringByAppendingPathComponent:@"outside-read"];
@@ -170,7 +186,8 @@ int main(int argc, const char **argv) {
         if (![[NSData dataWithContentsOfFile:outsideRead] isEqualToData:bytes]) return 2;
         if ([NSFileManager.defaultManager fileExistsAtPath:outsideWrite]) return 2;
 
-        NSURL *service = [NSBundle.mainBundle.bundleURL URLByAppendingPathComponent:
+        NSURL *hostBundle = [NSURL fileURLWithPath:[NSString stringWithUTF8String:argv[3]] isDirectory:YES];
+        NSURL *service = [hostBundle URLByAppendingPathComponent:
             @"Contents/XPCServices/IsolationExecutor.xpc" isDirectory:YES];
         NSString *requirement = BundleRequirement(service);
         __block NSDictionary *observed = nil;
@@ -212,4 +229,5 @@ int main(int argc, const char **argv) {
         return [json writeToFile:receipt atomically:YES] ? 0 : 1;
     }
 }
+#endif
 #endif

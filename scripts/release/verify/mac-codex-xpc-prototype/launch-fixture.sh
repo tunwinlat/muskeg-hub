@@ -7,7 +7,7 @@ umask 077
 mkdir "$root/outside"
 app="$root/Workspace Isolation Fixture.app"
 service="$app/Contents/XPCServices/IsolationExecutor.xpc"
-mkdir -p "$app/Contents/MacOS" "$service/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$service/Contents/MacOS" "$service/Contents/Resources"
 script=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 
 plist() {
@@ -30,11 +30,19 @@ printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' '<plist version="1.0"><di
 xcrun clang -fobjc-arc -mmacosx-version-min=15.0 -framework Foundation -framework Security \
     -DPROBE_EXECUTOR=1 "$script/fixture.m" -o "$service/Contents/MacOS/IsolationExecutor"
 xcrun clang -fobjc-arc -mmacosx-version-min=15.0 -framework Foundation -framework Security \
-    -DPROBE_EXECUTOR=0 "$script/fixture.m" -o "$app/Contents/MacOS/IsolationHost"
+    -DPROBE_EXECUTOR=0 -DPROBE_BOOTSTRAP=1 "$script/fixture.m" -o "$app/Contents/MacOS/IsolationHost"
+xcrun clang -fobjc-arc -mmacosx-version-min=15.0 -framework Foundation -framework Security \
+    -DPROBE_EXECUTOR=0 "$script/fixture.m" -o "$app/Contents/MacOS/IsolationClient"
 # Local ad hoc test signatures only. No identity discovery or development credentials.
+client="$app/Contents/MacOS/IsolationClient"
+codesign --force --sign - --identifier ca.pocotech.muskeg.isolationfixture.client "$client"
+client_hash=$(codesign -dv4 "$client" 2>&1 | sed -n 's/^CDHash=//p')
+[[ "$client_hash" =~ ^[a-f0-9]{40}$ ]]
+printf 'cdhash H"%s"\n' "$client_hash" > "$service/Contents/Resources/fixture-client-requirement.txt"
 codesign --force --sign - --entitlements "$root/entitlements.plist" "$service"
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
+test "$(codesign -dv4 "$client" 2>&1 | sed -n 's/^CDHash=//p')" = "$client_hash"
 codesign -d --entitlements - --xml "$service" > "$root/actual-entitlements.plist"
 python3 -c 'import plistlib,sys; assert plistlib.load(open(sys.argv[1],"rb")) == {"com.apple.security.app-sandbox": True}' "$root/actual-entitlements.plist"
 
@@ -48,11 +56,14 @@ direct_status=0
 mkdir "$root/direct-outside"
 printf '%s' workspace-fixture > "$root/direct-outside/read"
 test "$(cat "$root/direct-outside/read")" = workspace-fixture
+direct="$root/Isolation Worker Fixture.app"
+mkdir -p "$direct/Contents/MacOS"
+plist "$direct/Contents/Info.plist" ca.pocotech.muskeg.isolationfixture.direct IsolationDirect APPL
 xcrun clang -fobjc-arc -mmacosx-version-min=15.0 -framework Foundation -framework Security \
-    -DPROBE_EXECUTOR=1 -DPROBE_DIRECT=1 "$script/fixture.m" -o "$root/IsolationDirect"
-codesign --force --sign - --entitlements "$root/entitlements.plist" "$root/IsolationDirect"
-codesign --verify --strict "$root/IsolationDirect"
-"$root/IsolationDirect" "$root/direct-outside/read" "$root/direct-outside/write" > "$(dirname "$receipt")/native-worker.json" || direct_status=$?
+    -DPROBE_EXECUTOR=1 -DPROBE_DIRECT=1 "$script/fixture.m" -o "$direct/Contents/MacOS/IsolationDirect"
+codesign --force --sign - --entitlements "$root/entitlements.plist" "$direct"
+codesign --verify --strict "$direct"
+"$direct/Contents/MacOS/IsolationDirect" "$root/direct-outside/read" "$root/direct-outside/write" > "$(dirname "$receipt")/native-worker.json" || direct_status=$?
 test ! -e "$root/direct-outside/write"
 if [[ "$launch_status" != 0 || "$direct_status" != 0 ]]; then exit 1; fi
 python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(json.dumps(d["cases"],sort_keys=True)); sys.exit(any(v!="pass" for v in d["cases"].values()))' "$receipt"
