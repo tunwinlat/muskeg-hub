@@ -1,5 +1,16 @@
 name: Release
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      arm_image:
+        description: Native Apple Silicon image
+        type: choice
+        options: [macos-15, macos-26]
+        default: macos-15
+      arm_only:
+        description: Run only the Apple Silicon qualification
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -8,27 +19,17 @@ jobs:
   isolation-prototype:
     name: Integrated executor (${{ matrix.arch }})
     if: github.ref == 'refs/heads/test/258-codex-xpc-integrated'
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.arch == 'arm64' && inputs.arm_image || 'macos-15-intel' }}
     timeout-minutes: 14
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - arch: arm64
-            runner: macos-15
-            machine: arm64
-            target: aarch64-apple-darwin
-            sha512: d7d206f1f3469b034fa9d90ff44bac7c324a08fd627b1afe5aaa6050c4810f97d2b2d2b6e69e06fa0e30e371b5325bb6f3a3c8fa71440d6c80d5b8d5493c4024
-          - arch: x64
-            runner: macos-15-intel
-            machine: x86_64
-            target: x86_64-apple-darwin
-            sha512: 01cb5ac96899d6c395402664644305cd1079784622f016a27ac6aff902d94a4c231fc6533cc45554cffd991907457bf42d876c8d8ac4afca242923cd8aa98708
+        arch: ${{ fromJSON(inputs.arm_only && '["arm64"]' || '["arm64","x64"]') }}
     env:
       ARCH: ${{ matrix.arch }}
-      MACHINE: ${{ matrix.machine }}
-      CODEX_TARGET: ${{ matrix.target }}
-      CODEX_SHA512: ${{ matrix.sha512 }}
+      MACHINE: ${{ matrix.arch == 'arm64' && 'arm64' || 'x86_64' }}
+      CODEX_TARGET: ${{ matrix.arch == 'arm64' && 'aarch64-apple-darwin' || 'x86_64-apple-darwin' }}
+      CODEX_SHA512: ${{ matrix.arch == 'arm64' && 'd7d206f1f3469b034fa9d90ff44bac7c324a08fd627b1afe5aaa6050c4810f97d2b2d2b6e69e06fa0e30e371b5325bb6f3a3c8fa71440d6c80d5b8d5493c4024' || '01cb5ac96899d6c395402664644305cd1079784622f016a27ac6aff902d94a4c231fc6533cc45554cffd991907457bf42d876c8d8ac4afca242923cd8aa98708' }}
     defaults:
       run:
         shell: bash
