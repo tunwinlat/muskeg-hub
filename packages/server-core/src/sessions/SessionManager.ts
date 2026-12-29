@@ -1,5 +1,5 @@
 import { bindRecoveryCandidate } from './sdk-recovery-binding'
-import type { DelegationRecoveryCoordinator, OrderedOutcome } from './delegation-recovery-coordinator'
+import type { DelegationRecoveryCoordinator, OrderedOutcome, PendingContinuation } from './delegation-recovery-coordinator'
 import type { DispatchEntry } from './delegation-recovery-dispatch'
 import { legacyDeferredDisplayBodies, legacyPendingMigrationCandidate } from './delegation-recovery-legacy'
 import type { EventSink, RpcServer } from '@craft-agent/server-core/transport'
@@ -45,6 +45,7 @@ import {
   migrateLegacyCredentials,
   migrateLegacyLlmConnectionsConfig,
   migrateOrphanedDefaultConnections,
+  readWorkspaceRecoveryRegistrations,
   MODEL_REGISTRY,
   type Workspace,
   type WorkspaceInfo,
@@ -1520,6 +1521,7 @@ export function canSteerTextPayload(
 export class SessionManager implements ISessionManager {
   // Test-only injection: no production bootstrap installs this coordinator yet.
   private protectedDelegationRecovery?: DelegationRecoveryCoordinator
+  private protectedBootRegistrations?: ReturnType<SessionManager['readProtectedRegistrations']>
   private protectedReportReplay = Promise.resolve()
   // A synthetic test observer, never a provider or a production dispatch route.
   private protectedWakeObserver?: (intent: { parentId: string; batchId: string; cardIds: readonly string[] }) => void
@@ -3310,6 +3312,15 @@ export class SessionManager implements ISessionManager {
       // Auth variables at their startup values (agents resolve their own credentials in postInit)
       await this.reinitializeAuth()
 
+      const protectedRecovery = this.protectedDelegationRecovery
+      if (protectedRecovery) {
+        this.protectedBootRegistrations = this.reconcileProtectedRegistrations()
+        await this.loadSessionsFromDiskAsync()
+        await this.waitForSessionsLoaded()
+        await this.recoverProtectedContinuations(protectedRecovery)
+        await this.resendPendingReports()
+      }
+
       // Eagerly activate ConfigWatcher + AutomationSystem for every workspace so
       // the scheduler and event handlers start at boot — not lazily on first
       // client connect. This is critical for headless servers where no UI may
@@ -3326,10 +3337,10 @@ export class SessionManager implements ISessionManager {
 
       // Load existing sessions from disk off the critical path. Fire-and-forget:
       // it settles sessionsGate (ready) on its own; list handlers await that.
-      void this.loadSessionsFromDiskAsync()
+      if (!protectedRecovery) void this.loadSessionsFromDiskAsync()
 
       // Agent Teams: report delegated work back to its parent; fail delegations that never report
-      this.startTeamsRuntime()
+      this.startTeamsRuntime(!protectedRecovery)
     } catch (error) {
       this.initGate.markFailed(error)
       // The background load never starts on a fast-path failure, so settle its
@@ -6794,7 +6805,10 @@ export class SessionManager implements ISessionManager {
       sessionLog.warn(`archiveSession: unknown session ${sessionId} — no-op`)
     }
     if (managed) {
-      this.protectedDelegationRecovery?.holdParentQueue(realpathSync(managed.workspace.rootPath), managed.id)
+      if (this.protectedDelegationRecovery) {
+        this.reconcileProtectedRegistrations()
+        this.protectedDelegationRecovery.holdParentQueue(realpathSync(managed.workspace.rootPath), managed.id)
+      }
       managed.isArchived = true
       managed.archivedAt = Date.now()
       // Agent Teams: archived work is put away. Its own assignment and everything it delegated stop;
@@ -8117,10 +8131,11 @@ export class SessionManager implements ISessionManager {
 
     // Get workspace slug before deleting
     const workspaceRootPath = managed.workspace.rootPath
+    this.protectedDelegationRecovery?.revokeSession(realpathSync(workspaceRootPath), sessionId)
     managed.deleting = true
 
     // Delegated work deleted before it delivered: its parent would otherwise wait for it forever
-    if (managed.delegation?.status === 'running') {
+    if (!this.protectedDelegationRecovery && managed.delegation?.status === 'running') {
       this.finishDelegation(managed, 'failed', 'its session was deleted')
     }
     // Whatever it delegated stops too: nobody is left to report to (#23)
@@ -8467,6 +8482,7 @@ export class SessionManager implements ISessionManager {
     // no client) ends the automatic report loop: the delegations around this session may wake it again
     const isCompactCommand = /^\/compact(\s|$)/i.test(message.trim())
     let protectedContinuationId: string | undefined
+    let continuationRegistration: { root: string; epoch: string } | undefined
     if (rpcContext?.callerClientId !== undefined && !activationResend && !_isAuthRetry && !existingMessageId && !options?.hidden && !teamReport) {
       if (!this.protectedDelegationRecovery) this.resetReportRounds(managed)
       else if (!isCompactCommand) {
@@ -8475,7 +8491,8 @@ export class SessionManager implements ISessionManager {
           throw new Error('Queued user continuation is unavailable in protected recovery')
         }
         rpcContext.authorizeProtectedContext()
-        this.protectedDelegationRecovery.preflightContinuation(realpathSync(managed.workspace.rootPath), managed.id, managed.workspace.id)
+        continuationRegistration = this.requireProtectedRegistration(managed.workspace)
+        this.protectedDelegationRecovery.preflightContinuation(continuationRegistration.root, managed.id, continuationRegistration.epoch)
         protectedContinuationId = generateMessageId()
       }
     }
@@ -8483,7 +8500,7 @@ export class SessionManager implements ISessionManager {
     // The explicit /compact turn immediately after "Accept & Compact" is the
     // one exception: that command is what transitions the pending record from
     // awaiting → ready. Any other message remains a safety valve that cancels it.
-    if (!isCompactCommand && (!teamReport || reportMessageIds)) {
+    if (!protectedContinuationId && !isCompactCommand && (!teamReport || reportMessageIds)) {
       delete managed.pendingPlanExecution
       await clearStoredPendingPlanExecution(managed.workspace.rootPath, sessionId)
     }
@@ -8493,7 +8510,7 @@ export class SessionManager implements ISessionManager {
     rpcContext?.authorizeAdmission?.()
 
     // A message someone sent (not a hidden system nudge) resumes a session the user stopped (#23)
-    if (!options?.hidden && !teamReport && !_isAuthRetry && !existingMessageId && managed.stoppedByUser) {
+    if (!protectedContinuationId && !options?.hidden && !teamReport && !_isAuthRetry && !existingMessageId && managed.stoppedByUser) {
       this.holdPendingReportQueue(managed)
       managed.stoppedByUser = undefined
       this.persistSession(managed)
@@ -8673,6 +8690,15 @@ export class SessionManager implements ISessionManager {
         ...(options?.hidden ? { hidden: true } : {}),
         ...(options?.teamReport ? { teamReport: options.teamReport } : {}),
       }
+      const recovery = this.protectedDelegationRecovery
+      let pending: PendingContinuation | undefined
+      if (recovery && continuationRegistration && protectedContinuationId) {
+        rpcContext?.authorizeProtectedContext?.()
+        const current = this.requireProtectedRegistration(managed.workspace)
+        if (current.epoch !== continuationRegistration.epoch) throw new Error('Workspace registration changed')
+        recovery.preflightContinuation(current.root, managed.id, current.epoch)
+        pending = recovery.stageContinuation(current.root, sessionId, protectedContinuationId, current.epoch)
+      }
       managed.messages.push(userMessage)
 
       // Update lastMessageRole for badge display. Skip for hidden messages so the
@@ -8684,18 +8710,46 @@ export class SessionManager implements ISessionManager {
       // Persist + flush before announcing — the user message must be
       // genuinely on disk before we tell the renderer "accepted", and
       // `persistSession` is debounced (500ms). #616. The ack itself waits for the claim below.
-      this.persistSession(managed)
-      await this.flushSession(managed.id)
+      try {
+        this.persistSession(managed)
+        await this.flushSession(managed.id)
 
-      if (protectedContinuationId) {
-        rpcContext?.authorizeAdmission?.()
-        rpcContext?.authorizeProtectedContext?.()
-        const freshMessage = loadStoredSession(managed.workspace.rootPath, sessionId)?.messages
-          .find(stored => stored.id === protectedContinuationId && stored.type === 'user')
-        if (this.isDeletedOrDeleting(managed) || !freshMessage || freshMessage.content !== message) {
-          throw new Error('Protected user continuation was not persisted')
+        if (pending) {
+          const { continuationId, registrationId } = pending
+          rpcContext?.authorizeAdmission?.()
+          rpcContext?.authorizeProtectedContext?.()
+          const freshMessage = loadStoredSession(managed.workspace.rootPath, sessionId)?.messages
+            .find(stored => stored.id === continuationId && stored.type === 'user')
+          if (this.isDeletedOrDeleting(managed) || !freshMessage || freshMessage.content !== message) {
+            throw new Error('Protected user continuation was not persisted')
+          }
+          this.resetReportRounds(managed, continuationId, registrationId)
         }
-        this.resetReportRounds(managed, protectedContinuationId)
+      } catch (error) {
+        if (recovery && pending) {
+          try {
+            await this.discardProtectedContinuation(recovery, pending, managed)
+          } catch {
+            sessionLog.warn('[teams] Unaccepted continuation requires protected recovery')
+          }
+        }
+        throw error
+      }
+
+      if (pending) {
+        // A refused or interrupted tentative Send must leave Stop and any
+        // pending plan intact. These are projections of an accepted Send.
+        try {
+          delete managed.pendingPlanExecution
+          if (managed.stoppedByUser) {
+            this.holdPendingReportQueue(managed)
+            managed.stoppedByUser = undefined
+            this.persistSession(managed)
+          }
+          await clearStoredPendingPlanExecution(managed.workspace.rootPath, sessionId)
+        } catch {
+          sessionLog.warn('[teams] Accepted continuation cleanup was deferred')
+        }
       }
 
       // Emit user_message event so UI can confirm the optimistic message
@@ -8917,8 +8971,13 @@ export class SessionManager implements ISessionManager {
       ].filter(Boolean).join('\n\n') || null
       // Team reports recorded while this session wasn't woken by them go with this turn
       const includeProtectedReports = !!this.protectedDelegationRecovery && !!rpcContext?.authorizeProtectedContext
+        && !!continuationRegistration
         && !isCompactCommand && !_isAuthRetry && !teamReport && !options?.hidden && !activationResend
-      if (includeProtectedReports) rpcContext?.authorizeProtectedContext?.()
+      if (includeProtectedReports) {
+        rpcContext?.authorizeProtectedContext?.()
+        const registration = this.requireProtectedRegistration(managed.workspace)
+        if (registration.epoch !== continuationRegistration?.epoch) throw new Error('Workspace registration changed')
+      }
       const deferredReports = isCompactCommand ? null : this.takeDeferredTeamReports(managed, _isAuthRetry, includeProtectedReports)
       if (deferredReports) turnContext.push(deferredReports)
       if (!isCompactCommand && !_isAuthRetry && this.projectWakeBudget.get(sessionId) === managed.processingGeneration) {
@@ -9182,8 +9241,11 @@ export class SessionManager implements ISessionManager {
     // Agent Teams: a Stop (not a silent redirect, not our own cascade) stops the work this session
     // delegated, and reports to it wait for the user's next message instead of waking it (#23).
     // An idle lead waiting on its members is stopped too.
-    const heldProtectedOnStop = managed && !silent && origin === 'user' && this.protectedDelegationRecovery
-      ? this.protectedDelegationRecovery.holdParentQueue(realpathSync(managed.workspace.rootPath), managed.id) : 0
+    let heldProtectedOnStop = 0
+    if (managed && !silent && origin === 'user' && this.protectedDelegationRecovery) {
+      this.reconcileProtectedRegistrations()
+      heldProtectedOnStop = this.protectedDelegationRecovery.holdParentQueue(realpathSync(managed.workspace.rootPath), managed.id)
+    }
     if (managed && !silent && origin === 'user'
         && (managed.isProcessing || managed.delegation?.status === 'running' || this.hasRunningDelegations(managed.id)
           || managed.messageQueue.some(entry => entry.reportQueuedAt !== undefined) || heldProtectedOnStop > 0)) {
@@ -11267,13 +11329,14 @@ export class SessionManager implements ISessionManager {
       ...handoverPrivacy,
       preparePublication: (isPrivate, childId) => {
         handoverPrivacy?.preparePublication(isPrivate)
-        this.protectedDelegationRecovery!.register({ workspace: realpathSync(parent.workspace.rootPath), parent: parent.id, child: childId, lifetime: randomUUID() }, 'member', parent.workspace.id)
+        const { root, epoch } = this.requireProtectedRegistration(parent.workspace)
+        this.protectedDelegationRecovery!.register({ workspace: root, parent: parent.id, child: childId, lifetime: randomUUID() }, 'member', epoch)
       },
     } : handoverPrivacy)
     const child = this.sessions.get(created.id)
     if (!child) throw new Error('The team session could not be created.')
     if (this.protectedDelegationRecovery) {
-      const scope = this.protectedDelegationRecovery.lookup(realpathSync(child.workspace.rootPath), parent.id, child.id)
+      const scope = this.protectedDelegationRecovery.lookup(this.requireProtectedRegistration(child.workspace).root, parent.id, child.id)
       this.protectedDelegationRecovery.beginRun(scope, 0, randomUUID())
     }
     child.team = { teamSlug: team.slug, profileId: profile.id }
@@ -11466,10 +11529,14 @@ export class SessionManager implements ISessionManager {
     opts: { cascade?: boolean; deferReason?: string; protectedRun?: string } = {},
   ): boolean {
     if (child.delegation?.status !== 'running') return false
-    const parent = child.parentSessionId ? this.sessions.get(child.parentSessionId) : undefined
-    if (this.protectedDelegationRecovery) {
-      if (child.delegation.kind === 'worker' || !child.parentSessionId) throw new Error('Protected delegation recovery does not support workers or unbound children')
-      const scope = this.protectedDelegationRecovery.lookup(realpathSync(child.workspace.rootPath), child.parentSessionId, child.id)
+    const recipient = child.parentSessionId ? this.sessions.get(child.parentSessionId) : undefined
+    const parent = this.protectedDelegationRecovery && recipient && this.isDeletedOrDeleting(recipient) ? undefined : recipient
+    if (this.protectedDelegationRecovery && child.delegation.kind === 'worker') {
+      throw new Error('Protected delegation recovery does not support workers')
+    }
+    if (this.protectedDelegationRecovery && parent) {
+      if (!child.parentSessionId) throw new Error('Protected delegation recovery requires a bound child')
+      const scope = this.protectedDelegationRecovery.lookup(this.requireProtectedRegistration(child.workspace).root, child.parentSessionId, child.id)
       const current = this.protectedDelegationRecovery.get(scope)
       if (!current.activeRun) throw new Error('Protected delegation run is not reserved')
       if (opts.protectedRun && opts.protectedRun !== current.activeRun.id) return false
@@ -11653,19 +11720,28 @@ export class SessionManager implements ISessionManager {
    * The cap exists to stop an agent-only loop (send_agent_message → turn → report → …), and a person
    * joining it ends that loop; agent messages never reset it. A worker task keeps its single round.
    */
-  private resetReportRounds(session: ManagedSession, continuationId?: string): void {
+  private resetReportRounds(session: ManagedSession, continuationId?: string, expectedRegistration?: string): void {
     if (this.protectedDelegationRecovery) {
       if (!continuationId) throw new Error('Protected user continuation has no identity')
-      const reset = this.protectedDelegationRecovery.resetForUser(realpathSync(session.workspace.rootPath), session.id, continuationId)
+      const { root, epoch } = this.requireProtectedRegistration(session.workspace)
+      if (expectedRegistration && epoch !== expectedRegistration) throw new Error('Workspace registration changed')
+      this.protectedDelegationRecovery.preflightContinuation(root, session.id, epoch)
+      const reset = this.protectedDelegationRecovery.resetForUser(root, session.id, continuationId, expectedRegistration)
       if (reset) {
-        for (const target of this.sessions.values()) {
-          if (target.workspace.id !== session.workspace.id || (target !== session && target.parentSessionId !== session.id)) continue
-          if (target.delegation && target.delegation.kind !== 'worker' && target.delegation.rounds) {
-            target.delegation = { ...target.delegation, rounds: 0 }
-            this.persistSession(target)
+        try {
+          for (const target of this.sessions.values()) {
+            if (target.workspace.id !== session.workspace.id || (target !== session && target.parentSessionId !== session.id)) continue
+            if (target.delegation && target.delegation.kind !== 'worker' && target.delegation.rounds) {
+              target.delegation = { ...target.delegation, rounds: 0 }
+              this.persistSession(target)
+            }
           }
+          this.clearProtectedReportWait(session)
+        } catch {
+          // The receipt already committed. A lagging report projection must
+          // not roll back an admitted user prompt.
+          sessionLog.warn('[teams] Protected continuation projection requires reconciliation')
         }
-        this.clearProtectedReportWait(session)
       }
       return
     }
@@ -12224,12 +12300,76 @@ export class SessionManager implements ISessionManager {
     }
   }
 
+  private readProtectedRegistrations() {
+    const registrations = new Map<string, { id: string; epoch: string } | null>()
+    for (const { id, rootPath, epoch } of readWorkspaceRecoveryRegistrations()) {
+      let root: string
+      try { root = realpathSync(rootPath) } catch { continue }
+      registrations.set(root, registrations.has(root) || !epoch ? null : { id, epoch })
+    }
+    return registrations
+  }
+
+  private async recoverProtectedContinuations(recovery: DelegationRecoveryCoordinator): Promise<void> {
+    for (const pending of recovery.pendingContinuations()) {
+      const managed = this.sessions.get(pending.session)
+      if (!managed || realpathSync(managed.workspace.rootPath) !== pending.workspace) continue
+      await this.discardProtectedContinuation(recovery, pending, managed)
+    }
+  }
+
+  private async discardProtectedContinuation(
+    recovery: DelegationRecoveryCoordinator,
+    pending: PendingContinuation,
+    managed: ManagedSession,
+  ): Promise<void> {
+    if (this.isDeletedOrDeleting(managed) || !recovery.continuationDirectoryMatches(pending)) return
+    await this.ensureMessagesLoaded(managed)
+    if (this.isDeletedOrDeleting(managed) || !recovery.continuationDirectoryMatches(pending)) return
+    const stored = loadStoredSession(pending.workspace, managed.id)
+    if (!stored) throw new Error('Pending user continuation could not be reconciled')
+    const hasPrompt = (message: { id: string }) => message.id === pending.continuationId
+    if (managed.messages.some(hasPrompt) || stored.messages.some(hasPrompt)) {
+      managed.messages = managed.messages.filter(message => !hasPrompt(message))
+      const role = managed.messages.findLast(message => !message.hidden)?.role
+      managed.lastMessageRole = role === 'user' || role === 'assistant' || role === 'plan' || role === 'tool' || role === 'error'
+        ? role : undefined
+      this.persistSession(managed)
+      await this.flushSession(managed.id)
+    }
+    if (!recovery.continuationDirectoryMatches(pending)) return
+    const verified = loadStoredSession(pending.workspace, managed.id)
+    if (!verified || verified.messages.some(hasPrompt)) throw new Error('Pending user continuation could not be reconciled')
+    recovery.discardContinuation(pending)
+  }
+
+  private reconcileProtectedRegistrations() {
+    const registered = this.readProtectedRegistrations()
+    this.protectedDelegationRecovery!.reconcileRegistrations(new Map(
+      [...registered].map(([root, value]) => [root, value?.epoch ?? null]),
+    ))
+    return registered
+  }
+
+  private requireProtectedRegistration(workspace: Workspace) {
+    // Directory identity alone cannot prove that the registration is still
+    // active. Refresh synchronously at each protected authority boundary.
+    const registrations = this.reconcileProtectedRegistrations()
+    const root = realpathSync(workspace.rootPath)
+    const registration = registrations.get(root)
+    const boot = this.protectedBootRegistrations?.get(root)
+    if (registration?.id !== workspace.id || boot?.epoch !== registration.epoch) {
+      throw new Error('Workspace registration unavailable')
+    }
+    return { root, epoch: registration.epoch }
+  }
+
   private protectedReportSessions(scope: OrderedOutcome['scope']) {
     const parent = this.sessions.get(scope.parent)
     const child = this.sessions.get(scope.child)
     if (!parent || !child?.delegation || child.parentSessionId !== parent.id || child.workspace.id !== parent.workspace.id
       || this.isDeletedOrDeleting(parent) || this.isDeletedOrDeleting(child)) return
-    if (realpathSync(parent.workspace.rootPath) !== scope.workspace || realpathSync(child.workspace.rootPath) !== scope.workspace) return
+    if (this.requireProtectedRegistration(parent.workspace).root !== scope.workspace || realpathSync(child.workspace.rootPath) !== scope.workspace) return
     return { parent, child }
   }
 
@@ -12481,7 +12621,10 @@ export class SessionManager implements ISessionManager {
         recovery.acknowledgeAdmission(scope, report.id, report.sequence, report.generation, manualRecovery)
       }
     } else {
-      if (decided.cardId) await this.projectProtectedWakeCard(parent, decided.cardId)
+      if (decided.cardId) {
+        await this.projectProtectedWakeCard(parent, decided.cardId)
+        if (this.protectedReportSessions(scope)?.child !== child) return
+      }
       if (decided.waitReason === 'cap' && current.generation === decided.generation) this.reconcileProtectedReportWait(parent, child.id, decided.parentWaitToken)
       recovery.acknowledgeHeld(scope, report.id, report.sequence, report.generation)
     }
@@ -12497,13 +12640,7 @@ export class SessionManager implements ISessionManager {
   /** At startup: re-send the reports a crash or restart interrupted (`reportPending`). */
   private async resendPendingReports(): Promise<void> {
     if (this.protectedDelegationRecovery) {
-      const registrations = new Map<string, string | null>()
-      for (const workspace of this.getWorkspaces()) {
-        let root: string
-        try { root = realpathSync(workspace.rootPath) } catch { continue }
-        registrations.set(root, registrations.has(root) ? null : workspace.id)
-      }
-      this.protectedDelegationRecovery.reconcileRegistrations(registrations)
+      this.reconcileProtectedRegistrations()
       await this.migrateProtectedLegacyReports(this.protectedDelegationRecovery)
       return this.resendProtectedReports()
     }
@@ -12533,7 +12670,7 @@ export class SessionManager implements ISessionManager {
       if (!snapshot?.reportPending || snapshot.status === 'running' || !child.parentSessionId || snapshot.kind === 'worker') continue
       try {
         // Never create authority from the mutable session header or a legacy receipt.
-        const scope = recovery.lookup(realpathSync(child.workspace.rootPath), child.parentSessionId, child.id)
+        const scope = recovery.lookup(this.requireProtectedRegistration(child.workspace).root, child.parentSessionId, child.id)
         const sessions = this.protectedReportSessions(scope)
         if (!sessions || sessions.child !== child) continue
         const { sequence, activeRun, legacyEligible } = recovery.get(scope)
@@ -12586,7 +12723,7 @@ export class SessionManager implements ISessionManager {
   private teamsCompletionUnsubscribe: (() => void) | null = null
 
   /** Report-back on delegated turns, the watchdog for delegations that never report, and reports a restart interrupted. */
-  private startTeamsRuntime(): void {
+  private startTeamsRuntime(replayOnLoad = true): void {
     if (this.teamsCompletionUnsubscribe) return
     // The gate and the backend adapters ask which role a session plays (worker / delegated / user)
     setWorkerLookup((sessionId, workerId) => {
@@ -12605,9 +12742,11 @@ export class SessionManager implements ISessionManager {
       try { this.checkStalledDelegations() } catch (e) { sessionLog.error('[teams] watchdog failed:', e) }
     }, 60_000)
     ;(this.teamsWatchdog as { unref?: () => void }).unref?.()
-    this.waitForSessionsLoaded()
-      .then(() => this.resendPendingReports())
-      .catch(e => sessionLog.error('[teams] could not re-send pending reports:', e))
+    if (replayOnLoad) {
+      this.waitForSessionsLoaded()
+        .then(() => this.resendPendingReports())
+        .catch(e => sessionLog.error('[teams] could not re-send pending reports:', e))
+    }
   }
 
   /**
@@ -12621,7 +12760,7 @@ export class SessionManager implements ISessionManager {
     if ((status === 'stopped' || status === 'failed') && managed.turnFromUser === false) return
     const wasRunning = status === 'running'
     if (this.protectedDelegationRecovery && !preserveReportWait && managed.parentSessionId) {
-      const scope = this.protectedDelegationRecovery.lookup(realpathSync(managed.workspace.rootPath), managed.parentSessionId, managed.id)
+      const scope = this.protectedDelegationRecovery.lookup(this.requireProtectedRegistration(managed.workspace).root, managed.parentSessionId, managed.id)
       this.protectedTurnRuns.set(managed, this.protectedDelegationRecovery.reserveNewTurn(scope, randomUUID()))
     } else if (preserveReportWait) {
       this.protectedTurnRuns.delete(managed)

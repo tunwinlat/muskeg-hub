@@ -141,7 +141,7 @@ function validateLifetime(value: unknown, cardIds: Set<string>, captureOrders: S
 
 /** Parse a version 1 persistence snapshot and return a detached, validated copy. */
 export function parseCompositeRecoveryState(value: unknown): CompositeRecoveryState {
-  const state = record(value, ['version', 'binding', 'authority'], ['lastCaptureOrder', 'dispatchLedger', 'resets'])
+  const state = record(value, ['version', 'binding', 'authority'], ['lastCaptureOrder', 'dispatchLedger', 'resets', 'pendingContinuations'])
   const binding = record(state.binding, ['version', 'bindings'])
   const authority = record(state.authority, ['version', 'lifetimes'])
   requireValid(state.version === 1 && binding.version === 1 && authority.version === 1)
@@ -207,15 +207,30 @@ export function parseCompositeRecoveryState(value: unknown): CompositeRecoverySt
       }
     }
   }
+  const continuationIds = new Set<string>()
   if (state.resets !== undefined) {
     requireValid(Array.isArray(state.resets) && state.resets.length <= RECORD_LIMIT)
-    const keys = new Set<string>()
     for (const value of state.resets) {
       const receipt = record(value, ['workspace', 'session', 'continuationId'])
       requireValid(authorityId(receipt.workspace) && posix.isAbsolute(receipt.workspace)
         && posix.resolve(receipt.workspace) === receipt.workspace
-        && bindingId(receipt.session) && authorityId(receipt.continuationId) && !keys.has(receipt.continuationId))
-      keys.add(receipt.continuationId)
+        && bindingId(receipt.session) && authorityId(receipt.continuationId) && !continuationIds.has(receipt.continuationId))
+      continuationIds.add(receipt.continuationId)
+    }
+  }
+  if (state.pendingContinuations !== undefined) {
+    requireValid(Array.isArray(state.pendingContinuations) && state.pendingContinuations.length <= RECORD_LIMIT)
+    const sessions = new Set<string>()
+    for (const value of state.pendingContinuations) {
+      const pending = record(value, ['workspace', 'session', 'continuationId', 'registrationId', 'directory'])
+      requireValid(authorityId(pending.workspace) && posix.isAbsolute(pending.workspace) && posix.resolve(pending.workspace) === pending.workspace
+        && bindingId(pending.session) && authorityId(pending.registrationId)
+        && authorityId(pending.continuationId) && !continuationIds.has(pending.continuationId))
+      requireValid(directoryPath(pending.directory) === posix.join(pending.workspace, 'sessions', pending.session))
+      const sessionKey = JSON.stringify([pending.workspace, pending.session])
+      requireValid(!sessions.has(sessionKey))
+      sessions.add(sessionKey)
+      continuationIds.add(pending.continuationId)
     }
   }
   return structuredClone(value as CompositeRecoveryState)

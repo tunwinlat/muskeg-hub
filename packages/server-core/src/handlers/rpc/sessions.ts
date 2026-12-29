@@ -465,6 +465,10 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
           callerClientId,
           ...(authorizeAdmission && { authorizeAdmission }),
           authorizeProtectedContext: () => {
+            const session = sessionManager.getSessionSnapshot(sessionId)
+            if (!ctx.workspaceId || session?.workspaceId !== ctx.workspaceId) {
+              throw new Error('Session unavailable in this workspace')
+            }
             authorizeAdmission?.()
             guardSession(ctx, sessionId)
           },

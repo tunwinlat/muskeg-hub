@@ -38,7 +38,7 @@ export interface ServerBootstrapOptions<TSessionManager, THandlerDeps> {
   initializeSessionManager: (sessionManager: TSessionManager) => Promise<void>
   setSessionEventSink: (sessionManager: TSessionManager, sink: EventSink) => void
   /**
-   * Optional hook called right after the WS RPC server starts listening. Use
+   * Optional hook called before initialization and before accepting clients. Use
    * this to plumb the server into the SessionManager (e.g. `sm.setRpcServer(server)`)
    * so the remote-bridge code path for `client:browser:invoke` activates.
    */
@@ -436,8 +436,6 @@ export async function bootstrapServer<TSessionManager, THandlerDeps>(
     },
   })
 
-  await wsServer.listen()
-
   options.bindRpcServer?.(sessionManager, wsServer)
 
   const oauthFlowStore = new OAuthFlowStore()
@@ -459,7 +457,21 @@ export async function bootstrapServer<TSessionManager, THandlerDeps>(
 
   options.setSessionEventSink(sessionManager, wsServer.push.bind(wsServer))
 
-  await options.initializeSessionManager(sessionManager)
+  try {
+    await options.initializeSessionManager(sessionManager)
+    await wsServer.listen()
+  } catch (error) {
+    try {
+      await options.cleanupSessionManager?.(sessionManager)
+    } catch (cleanupError) {
+      platform.logger.warn('[bootstrap] Failed to clean up after startup error:', cleanupError)
+    } finally {
+      oauthFlowStore.dispose()
+      wsServer.close()
+      releaseServerLock()
+    }
+    throw error
+  }
 
   modelRefreshService.startAll()
 

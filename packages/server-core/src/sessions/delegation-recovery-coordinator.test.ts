@@ -6,6 +6,37 @@ import { DelegationRecoveryStore } from './delegation-recovery-store.bun.ts'
 import { DelegationRecoveryCoordinator, emptyCompositeRecoveryState, parseCompositeRecoveryState } from './delegation-recovery-coordinator.ts'
 
 describe.skipIf(process.platform !== 'linux')('composite recovery coordinator', () => {
+  test('an interrupted continuation survives restart and cannot reset the wrong registration', () => {
+    const profile = mkdtempSync(join(realpathSync(tmpdir()), 'recovery-profile-'))
+    const workspace = mkdtempSync(join(realpathSync(tmpdir()), 'recovery-workspace-'))
+    for (const id of ['parent', 'child']) mkdirSync(join(workspace, 'sessions', id), { recursive: true })
+    const scope = { workspace, parent: 'parent', child: 'child', lifetime: 'interrupted-life' }
+    const open = () => new DelegationRecoveryStore(profile, emptyCompositeRecoveryState(), parseCompositeRecoveryState)
+    const first = open()
+    const recovery = new DelegationRecoveryCoordinator(first)
+    recovery.register(scope, 'member', 'original')
+    recovery.stageContinuation(workspace, 'parent', 'interrupted', 'original')
+    first.close()
+
+    const second = open()
+    const reopened = new DelegationRecoveryCoordinator(second)
+    const [pending] = reopened.pendingContinuations()
+    expect(pending?.continuationId).toBe('interrupted')
+    expect(() => reopened.stageContinuation(workspace, 'parent', 'retry', 'original')).toThrow('interrupted')
+    expect(() => reopened.resetForUser(workspace, 'parent', 'interrupted', 'new')).toThrow('identity mismatch')
+    expect(reopened.get(scope).generation).toBe(0)
+    expect(reopened.continuationDirectoryMatches(pending!)).toBe(true)
+    reopened.discardContinuation(pending!)
+    reopened.stageContinuation(workspace, 'parent', 'accepted', 'original')
+    expect(reopened.resetForUser(workspace, 'parent', 'accepted', 'original')).toBe(true)
+    expect(reopened.pendingContinuations()).toEqual([])
+    expect(reopened.get(scope).generation).toBe(1)
+    expect(reopened.resetForUser(workspace, 'parent', 'accepted', 'original')).toBe(false)
+    reopened.revokeSession(workspace, 'child')
+    expect(() => reopened.get(scope)).toThrow('revoked')
+    second.close()
+  })
+
   test('registration loss permanently fences recovered authority, including a reused ID', () => {
     const profile = mkdtempSync(join(realpathSync(tmpdir()), 'recovery-profile-'))
     const workspace = mkdtempSync(join(realpathSync(tmpdir()), 'recovery-workspace-'))

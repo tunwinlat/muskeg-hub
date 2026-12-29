@@ -1,5 +1,7 @@
 // The composite store must serialize replace callbacks atomically.
-import { DelegationRecoveryBindings, emptyBindingState, type BindingState } from './delegation-recovery-bindings.ts'
+import { getSessionPath } from '@craft-agent/shared/sessions/storage'
+import { DelegationRecoveryBindings, emptyBindingState, identifyRecoveryDirectory, sameRecoveryDirectory,
+  type BindingState, type DirectoryIdentity } from './delegation-recovery-bindings.ts'
 import { DelegationRecoveryAuthority, emptyRecoveryState, type Outcome, type RecoveryState, type Scope } from './delegation-recovery-authority.ts'
 import { parseCompositeRecoveryState } from './delegation-recovery-validation.ts'
 import { recordDispatchIntent, type DispatchIntent, type DispatchLedger } from './delegation-recovery-dispatch.ts'
@@ -7,6 +9,7 @@ import { recordDispatchIntent, type DispatchIntent, type DispatchLedger } from '
 export { parseCompositeRecoveryState } from './delegation-recovery-validation.ts'
 
 export type ResetReceipt = { workspace: string; session: string; continuationId: string }
+export type PendingContinuation = ResetReceipt & { registrationId: string; directory: DirectoryIdentity }
 export type CompositeRecoveryState = {
   version: 1
   binding: BindingState
@@ -14,6 +17,7 @@ export type CompositeRecoveryState = {
   lastCaptureOrder?: number
   dispatchLedger?: DispatchLedger
   resets?: ResetReceipt[]
+  pendingContinuations?: PendingContinuation[]
 }
 export type OrderedOutcome = { scope: Scope; outcome: Outcome & { captureOrder: number } }
 export interface CompositeRecoveryStore {
@@ -226,9 +230,20 @@ export class DelegationRecoveryCoordinator {
   }
   // A disappeared or ambiguous registration cannot be revived by reusing its path.
   reconcileRegistrations(roots: ReadonlyMap<string, string | null>): void {
+    const stale = (binding: BindingState['bindings'][number]) =>
+      !binding.revoked && (!binding.registrationId || roots.get(binding.workspace.path) !== binding.registrationId)
+    if (!this.store.read().binding.bindings.some(stale)) return
     this.transact((_bindings, _authority, state) => {
       for (const binding of state.binding.bindings) {
-        if (!binding.registrationId || roots.get(binding.workspace.path) !== binding.registrationId) {
+        if (stale(binding)) binding.revoked = true
+      }
+    })
+  }
+
+  revokeSession(workspace: string, session: string): void {
+    this.transact((_bindings, _authority, state) => {
+      for (const binding of state.binding.bindings) {
+        if (binding.workspace.path === workspace && (binding.parentId === session || binding.childId === session)) {
           binding.revoked = true
         }
       }
@@ -247,7 +262,34 @@ export class DelegationRecoveryCoordinator {
     }
   }
 
-  resetForUser(workspace: string, session: string, continuationId: string): boolean {
+  stageContinuation(workspace: string, session: string, continuationId: string, registrationId: string): PendingContinuation {
+    const directory = identifyRecoveryDirectory(getSessionPath(workspace, session))
+    return this.transact((_bindings, _authority, state) => {
+      const staged = state.pendingContinuations ?? []
+      if (staged.some(entry => entry.workspace === workspace && entry.session === session)) {
+        throw new Error('An interrupted user continuation still requires recovery')
+      }
+      const pending = { workspace, session, continuationId, registrationId, directory }
+      state.pendingContinuations = [...staged, pending]
+      return pending
+    })
+  }
+
+  pendingContinuations(): PendingContinuation[] {
+    return this.store.read().pendingContinuations ?? []
+  }
+
+  continuationDirectoryMatches(pending: PendingContinuation): boolean {
+    return sameRecoveryDirectory(pending.directory, identifyRecoveryDirectory(pending.directory.path))
+  }
+
+  discardContinuation(pending: PendingContinuation): void {
+    this.transact((_bindings, _authority, state) => {
+      state.pendingContinuations = (state.pendingContinuations ?? []).filter(entry => entry.continuationId !== pending.continuationId)
+    })
+  }
+
+  resetForUser(workspace: string, session: string, continuationId: string, registrationId?: string): boolean {
     return this.transact((bindings, authority, state) => {
       const receipts = state.resets ?? []
       const previous = receipts.find(receipt => receipt.continuationId === continuationId)
@@ -255,12 +297,23 @@ export class DelegationRecoveryCoordinator {
         if (previous.workspace !== workspace || previous.session !== session) throw new Error('Continuation identity mismatch')
         return false
       }
+      if (registrationId !== undefined) {
+        const staged = state.pendingContinuations ?? []
+        const pending = staged.find(entry => entry.continuationId === continuationId)
+        if (!pending || pending.workspace !== workspace || pending.session !== session
+          || pending.registrationId !== registrationId || !this.continuationDirectoryMatches(pending)) {
+          throw new Error('Pending user continuation identity mismatch')
+        }
+        state.pendingContinuations = staged.filter(entry => entry !== pending)
+      }
       const targets = state.authority.lifetimes.filter(({ scope, kind }) => kind !== 'worker'
         && scope.workspace === workspace && (scope.parent === session || scope.child === session))
       if (!targets.length) return false
       for (const { scope } of targets) {
         const checked = bindings.lookup(scope.workspace, scope.parent, scope.child)
-        if (checked.lifetime !== scope.lifetime) throw new Error('Binding lifetime mismatch')
+        if (checked.lifetime !== scope.lifetime || (registrationId !== undefined && checked.registrationId !== registrationId)) {
+          throw new Error('Binding lifetime mismatch')
+        }
         authority.resetGeneration(scope)
       }
       state.resets = [...receipts, { workspace, session, continuationId }]

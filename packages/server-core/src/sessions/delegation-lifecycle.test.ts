@@ -125,8 +125,10 @@ describe('delegation lifecycle (#23)', () => {
     const store = open()
     const coordinator = new DelegationRecoveryCoordinator(store)
     const scope = { workspace: tmpRoot, parent: parent.id, child: child.id, lifetime: 'lifetime' }
-    ;(sm as any).getWorkspaces = () => [workspace()]
-    coordinator.register(scope, 'member', workspace().id)
+    const registrations = new Map([[tmpRoot, { id: workspace().id, epoch: 'test-registration' }]])
+    ;(sm as any).readProtectedRegistrations = () => registrations
+    ;(sm as any).protectedBootRegistrations = registrations
+    coordinator.register(scope, 'member', 'test-registration')
     coordinator.beginRun(scope, 0, 'reserved-run')
     ;(sm as any).protectedDelegationRecovery = coordinator
     expect((sm as any).finishDelegation(child, 'delivered', 'result')).toBe(true)
