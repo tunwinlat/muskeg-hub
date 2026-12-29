@@ -101,9 +101,10 @@ import sys
 destination, package = sys.argv[1:]
 source = Path("apps/electron/electron-builder.yml").read_text()
 head, mac = source.split("\nmac:\n", 1)
+assert mac.count("  hardenedRuntime: true\n") == 1
+mac = mac.replace("  hardenedRuntime: true\n", "  hardenedRuntime: false\n", 1)
 mac = (
     "  identity: null\n"
-    "  hardenedRuntime: false\n"
     "  notarize: false\n"
     + mac.replace("  extraResources:\n", (
         "  extraResources:\n"
