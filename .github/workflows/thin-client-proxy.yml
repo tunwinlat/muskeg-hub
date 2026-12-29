@@ -31,7 +31,24 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
-      - run: bun install --frozen-lockfile
+      - name: Install dependencies (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          export TMPDIR="$(mktemp -d "$RUNNER_TEMP/proxy-ripgrep.XXXXXXXX")"
+          asset=ripgrep-v15.0.1-aarch64-apple-darwin.tar.gz
+          cache="$TMPDIR/vscode-ripgrep-cache-1.17.1"
+          mkdir -p "$cache"
+          curl --silent --show-error --fail --location --proto '=https' --proto-redir '=https' --max-time 120 \
+            "https://github.com/microsoft/ripgrep-prebuilt/releases/download/v15.0.1/$asset" -o "$cache/$asset"
+          echo "2fa16464fd8638588a67c7fc172d3c4b57fbdc65dff366e10b0b0e90734628a6  $cache/$asset" | shasum -a 256 -c -
+          bun install --frozen-lockfile
+          test "$(lipo -archs node_modules/@vscode/ripgrep/bin/rg)" = arm64
+      - name: Install dependencies (Windows)
+        if: runner.os == 'Windows'
+        run: bun install --frozen-lockfile
       - run: >-
           python -m pip install --require-hashes --only-binary=:all: --no-deps
           -r scripts/ci/thin-client-proxy/requirements.txt
