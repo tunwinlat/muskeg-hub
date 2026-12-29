@@ -35,16 +35,16 @@ export class DelegationRecoveryCoordinator {
     })
     return result
   }
-  register(scope: Scope, kind: 'member' | 'worker' = 'member'): void {
+  register(scope: Scope, kind: 'member' | 'worker' = 'member', registrationId?: string): void {
     this.transact((bindings, authority) => {
-      bindings.register(scope.workspace, scope.parent, scope.child, scope.lifetime)
+      bindings.register(scope.workspace, scope.parent, scope.child, scope.lifetime, registrationId)
       authority.register(scope, kind)
     })
   }
   /** Only a trusted migration bootstrap can opt a canonical legacy lifetime in. */
-  registerLegacyBinding(scope: Scope): void {
+  registerLegacyBinding(scope: Scope, registrationId?: string): void {
     this.transact((bindings, authority) => {
-      bindings.register(scope.workspace, scope.parent, scope.child, scope.lifetime)
+      bindings.register(scope.workspace, scope.parent, scope.child, scope.lifetime, registrationId)
       authority.register(scope, 'member', true)
     })
   }
@@ -224,6 +224,29 @@ export class DelegationRecoveryCoordinator {
       return true
     })
   }
+  // A disappeared or ambiguous registration cannot be revived by reusing its path.
+  reconcileRegistrations(roots: ReadonlyMap<string, string | null>): void {
+    this.transact((_bindings, _authority, state) => {
+      for (const binding of state.binding.bindings) {
+        if (!binding.registrationId || roots.get(binding.workspace.path) !== binding.registrationId) {
+          binding.revoked = true
+        }
+      }
+    })
+  }
+
+  // Check the same directory identities as resetForUser before persisting a prompt.
+  // The transaction still validates them again after the asynchronous flush.
+  preflightContinuation(workspace: string, session: string, registrationId: string): void {
+    const state = parseCompositeRecoveryState(this.store.read())
+    const bindings = new DelegationRecoveryBindings({ read: () => state.binding, replace: () => { throw new Error('Read only') } })
+    for (const { scope, kind } of state.authority.lifetimes) {
+      if (kind === 'worker' || scope.workspace !== workspace || (scope.parent !== session && scope.child !== session)) continue
+      const binding = bindings.lookup(workspace, scope.parent, scope.child)
+      if (binding.lifetime !== scope.lifetime || binding.registrationId !== registrationId) throw new Error('Stale delegation binding')
+    }
+  }
+
   resetForUser(workspace: string, session: string, continuationId: string): boolean {
     return this.transact((bindings, authority, state) => {
       const receipts = state.resets ?? []

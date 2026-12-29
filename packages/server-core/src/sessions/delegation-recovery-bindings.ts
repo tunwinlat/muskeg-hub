@@ -4,7 +4,7 @@ import { isAbsolute, join, resolve } from 'node:path'
 import { getSessionPath } from '@craft-agent/shared/sessions/storage'
 
 export type DirectoryIdentity = { path: string; dev: string; ino: string; birth: string }
-export type Binding = { workspace: DirectoryIdentity; parent: DirectoryIdentity; child: DirectoryIdentity; parentId: string; childId: string; lifetime: string }
+export type Binding = { registrationId?: string; revoked?: true; workspace: DirectoryIdentity; parent: DirectoryIdentity; child: DirectoryIdentity; parentId: string; childId: string; lifetime: string }
 export type BindingState = { version: 1; bindings: Binding[] }
 export interface BindingStore { read(): BindingState; replace(update: (state: BindingState) => BindingState): void }
 export const emptyBindingState = (): BindingState => ({ version: 1, bindings: [] })
@@ -30,8 +30,9 @@ function checked(workspace: string, parentId: string, childId: string, lifetime:
 export class DelegationRecoveryBindings {
   constructor(private readonly store: BindingStore) {}
   // Only call at server-owned creation after both directories exist. No adoption/rebinding.
-  register(workspace: string, parentId: string, childId: string, lifetime: string): void {
+  register(workspace: string, parentId: string, childId: string, lifetime: string, registrationId?: string): void {
     const candidate = checked(workspace, parentId, childId, lifetime)
+    if (registrationId !== undefined) candidate.registrationId = registrationId
     this.store.replace(state => {
       if (state.version !== 1 || !Array.isArray(state.bindings)) throw new Error('Invalid binding state')
       if (state.bindings.some(b => b.lifetime === lifetime || (b.workspace.path === workspace && b.childId === childId))) throw new Error('Binding already exists')
@@ -47,6 +48,7 @@ export class DelegationRecoveryBindings {
     const matches = state.bindings.filter(b => b.workspace.path === workspace && b.parentId === parentId && b.childId === childId)
     if (matches.length !== 1) throw new Error('Unknown or ambiguous binding')
     const binding = matches[0]!
+    if (binding.revoked) throw new Error('Workspace registration revoked')
     const current = checked(workspace, parentId, childId, binding.lifetime)
     if (!same(binding.workspace, current.workspace) || !same(binding.parent, current.parent) || !same(binding.child, current.child)) throw new Error('Directory identity changed')
     return structuredClone(binding)

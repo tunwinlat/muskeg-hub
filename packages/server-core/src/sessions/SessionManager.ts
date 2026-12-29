@@ -8475,6 +8475,7 @@ export class SessionManager implements ISessionManager {
           throw new Error('Queued user continuation is unavailable in protected recovery')
         }
         rpcContext.authorizeProtectedContext()
+        this.protectedDelegationRecovery.preflightContinuation(realpathSync(managed.workspace.rootPath), managed.id, managed.workspace.id)
         protectedContinuationId = generateMessageId()
       }
     }
@@ -11266,7 +11267,7 @@ export class SessionManager implements ISessionManager {
       ...handoverPrivacy,
       preparePublication: (isPrivate, childId) => {
         handoverPrivacy?.preparePublication(isPrivate)
-        this.protectedDelegationRecovery!.register({ workspace: realpathSync(parent.workspace.rootPath), parent: parent.id, child: childId, lifetime: randomUUID() })
+        this.protectedDelegationRecovery!.register({ workspace: realpathSync(parent.workspace.rootPath), parent: parent.id, child: childId, lifetime: randomUUID() }, 'member', parent.workspace.id)
       },
     } : handoverPrivacy)
     const child = this.sessions.get(created.id)
@@ -12496,6 +12497,13 @@ export class SessionManager implements ISessionManager {
   /** At startup: re-send the reports a crash or restart interrupted (`reportPending`). */
   private async resendPendingReports(): Promise<void> {
     if (this.protectedDelegationRecovery) {
+      const registrations = new Map<string, string | null>()
+      for (const workspace of this.getWorkspaces()) {
+        let root: string
+        try { root = realpathSync(workspace.rootPath) } catch { continue }
+        registrations.set(root, registrations.has(root) ? null : workspace.id)
+      }
+      this.protectedDelegationRecovery.reconcileRegistrations(registrations)
       await this.migrateProtectedLegacyReports(this.protectedDelegationRecovery)
       return this.resendProtectedReports()
     }

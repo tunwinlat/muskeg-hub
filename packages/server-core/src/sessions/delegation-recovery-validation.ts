@@ -153,7 +153,9 @@ export function parseCompositeRecoveryState(value: unknown): CompositeRecoverySt
   const scopes = new Map<string, { workspace: string; parent: string; child: string }>()
   const children = new Set<string>()
   for (const value of binding.bindings) {
-    const entry = record(value, ['workspace', 'parent', 'child', 'parentId', 'childId', 'lifetime'])
+    const entry = record(value, ['workspace', 'parent', 'child', 'parentId', 'childId', 'lifetime'], ['registrationId', 'revoked'])
+    requireValid(entry.registrationId === undefined || authorityId(entry.registrationId))
+    requireValid(entry.revoked === undefined || entry.revoked === true)
     const { parentId, childId, lifetime } = entry
     const workspace = directoryPath(entry.workspace)
     requireValid(authorityId(workspace) && bindingId(parentId) && bindingId(childId) && bindingId(lifetime))

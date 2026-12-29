@@ -6,6 +6,29 @@ import { DelegationRecoveryStore } from './delegation-recovery-store.bun.ts'
 import { DelegationRecoveryCoordinator, emptyCompositeRecoveryState, parseCompositeRecoveryState } from './delegation-recovery-coordinator.ts'
 
 describe.skipIf(process.platform !== 'linux')('composite recovery coordinator', () => {
+  test('registration loss permanently fences recovered authority, including a reused ID', () => {
+    const profile = mkdtempSync(join(realpathSync(tmpdir()), 'recovery-profile-'))
+    const workspace = mkdtempSync(join(realpathSync(tmpdir()), 'recovery-workspace-'))
+    for (const id of ['parent', 'child']) mkdirSync(join(workspace, 'sessions', id), { recursive: true })
+    const scope = { workspace, parent: 'parent', child: 'child', lifetime: 'lifetime' }
+    const open = () => new DelegationRecoveryStore(profile, emptyCompositeRecoveryState(), parseCompositeRecoveryState)
+    const store = open()
+    const recovery = new DelegationRecoveryCoordinator(store)
+    recovery.register(scope, 'member', 'original')
+    recovery.reconcileRegistrations(new Map([[workspace, 'original']]))
+    recovery.preflightContinuation(workspace, 'parent', 'original')
+    expect(() => recovery.preflightContinuation(workspace, 'parent', 'other')).toThrow()
+    recovery.reconcileRegistrations(new Map())
+    store.close()
+    const next = open()
+    const reopened = new DelegationRecoveryCoordinator(next)
+    reopened.reconcileRegistrations(new Map([[workspace, 'original']]))
+    expect(() => reopened.get(scope)).toThrow('revoked')
+    expect(() => reopened.preflightContinuation(workspace, 'parent', 'original')).toThrow('revoked')
+    expect(() => reopened.resetForUser(workspace, 'parent', 'continuation')).toThrow('revoked')
+    next.close()
+  })
+
   test('migrates only a preauthorized legacy lifetime and reserves one held identity', () => {
     const profile = mkdtempSync(join(realpathSync(tmpdir()), 'recovery-profile-'))
     const workspace = mkdtempSync(join(realpathSync(tmpdir()), 'recovery-workspace-'))
