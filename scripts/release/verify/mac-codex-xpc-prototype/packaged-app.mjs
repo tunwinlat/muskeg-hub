@@ -13,25 +13,32 @@ export async function startPackagedFixture(app, root, endpointPorts, observe) {
     mkdirSync(path, { mode: 0o700 })
     return [name, path]
   }))
-  const allocated = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response(null, { status: 404 }) })
-  const port = allocated.port
-  await allocated.stop(true)
+  const reservePort = () => Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response(null, { status: 404 }) })
+  const cdp = reservePort()
+  const desktopRpc = reservePort()
+  const excluded = reservePort()
+  const port = cdp.port
+  const rpcPort = desktopRpc.port
+  const listeners = [port, rpcPort]
+  await Promise.all([cdp.stop(true), desktopRpc.stop(true)])
   const env = {
     HOME: scratch.home, TMPDIR: scratch.temp, PATH: '/usr/bin:/bin:/usr/sbin:/sbin',
     CRAFT_CONFIG_DIR: scratch.config, MUSKEG_TEST_CODEX_ROOT: root,
+    CRAFT_RPC_HOST: '127.0.0.1', CRAFT_RPC_PORT: String(rpcPort),
     HTTPS_PROXY: 'http://127.0.0.1:1', HTTP_PROXY: 'http://127.0.0.1:1',
     ALL_PROXY: 'http://127.0.0.1:1', NO_PROXY: '127.0.0.1,localhost',
   }
   const profile = join(root, 'app-test-egress.sb')
-  const ports = [...endpointPorts, port]
+  const ports = [...endpointPorts, ...listeners]
   assert(ports.every(value => Number.isInteger(value) && value > 1023 && value <= 65535))
   writeFileSync(profile, [
     '(version 1)', '(allow default)', '(deny network*)',
     ...ports.map(value => `(allow network-outbound (remote ip "localhost:${value}"))`),
-    `(allow network-bind (local ip "localhost:${port}"))`,
-    `(allow network-inbound (local ip "localhost:${port}"))`,
+    ...listeners.flatMap(value => [
+      `(allow network-bind (local ip "localhost:${value}"))`,
+      `(allow network-inbound (local ip "localhost:${value}"))`,
+    ]),
   ].join('\n'), { flag: 'wx', mode: 0o600 })
-  const excluded = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response('synthetic network control') })
   const curl = ['-sS', '--max-time', '3', '-o', '/dev/null']
   const run = args => Bun.spawn(args, { env, stdout: 'ignore', stderr: 'ignore' }).exited
   try {

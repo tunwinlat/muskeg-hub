@@ -20,7 +20,7 @@ permissions:
 
 jobs:
   qualify:
-    if: github.ref == 'refs/heads/test/258-mac-overlay-diagnostic'
+    if: github.ref == 'refs/heads/test/258-mac-overlay-rpc'
     name: Installed renderer qualification (${{ matrix.arch }})
     runs-on: ${{ matrix.arch == 'arm64' && inputs.arm_image || 'macos-15-intel' }}
     timeout-minutes: 75
@@ -32,7 +32,7 @@ jobs:
       ARCH: ${{ matrix.arch }}
       MACHINE: ${{ matrix.arch == 'arm64' && 'arm64' || 'x86_64' }}
       UNPACKED: ${{ matrix.arch == 'arm64' && 'mac-arm64' || 'mac' }}
-      BASE: a0f8fd38f3daf1c604e876506784586c592beae7
+      BASE: b18b1aaf6e417e92e7ed72e6d04bfb7105426847
       STOCK_BUILDER: 3b7539d351768e7be08fe1e17393d6370c5afbe7
       APP_ID: ca.pocotech.muskeg.codexqualification
       CODEX_VERSION: '0.180.0'
@@ -50,8 +50,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git rev-parse HEAD^)" = "$BASE"
           expected=$(printf '%s\n' .github/workflows/release.yml \
-            scripts/release/verify/mac-codex-xpc-prototype/packaged-app.mjs \
-            scripts/release/verify/mac-codex-xpc-prototype/routing.mjs)
+            scripts/release/verify/mac-codex-xpc-prototype/packaged-app.mjs)
           test "$(git diff --name-only "$BASE" HEAD)" = "$expected"
           test -z "$(git status --porcelain)"
           test "$RUNNER_ENVIRONMENT" = github-hosted
