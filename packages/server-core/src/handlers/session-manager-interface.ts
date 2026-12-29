@@ -45,6 +45,9 @@ export interface AdmittedMessage {
 }
 
 export interface ISessionManager {
+  /** Trusted runtime enforces endpoint identity, policies and live authorization on every operation. */
+  coordinationApi?: import('@craft-agent/shared/projects').CoordinationApi
+
   // ---------------------------------------------------------------------------
   // Lifecycle
   // ---------------------------------------------------------------------------

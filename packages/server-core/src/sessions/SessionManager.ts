@@ -1,3 +1,4 @@
+import { completeOpenAICoordination, OPENAI_COORDINATION_MODEL, type CoordinationFetch } from '../projects/coordination/openai-completion'
 import { bindRecoveryCandidate } from './sdk-recovery-binding'
 import type { DelegationRecoveryCoordinator, OrderedOutcome, PendingContinuation } from './delegation-recovery-coordinator'
 import { assertUnconfiguredDelegationRecovery } from './delegation-recovery-profile'
@@ -17,6 +18,7 @@ import { createScopedLogger, CONSOLE_LOGGER, type PlatformServices, type Logger 
 import { basename, dirname, join, resolve } from 'path'
 import { CONFIG_DIR } from '@craft-agent/shared/config/paths'
 import { readProjectLinkGraph, setProjectLinkGraph, removeProjectFromLinkGraph, readProjectLinkInbox, writeProjectLinkInbox, type ProjectLinkState } from '@craft-agent/shared/projects'
+import { CoordinationRunStore, CoordinationRecords, type CoordinationHost, type CoordinationApi, type CoordinationSnapshot, type IsolatedReplyAdapter } from '@craft-agent/shared/projects'
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } from 'fs'
 import { readFile, writeFile, mkdir, readdir } from 'fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
@@ -117,7 +119,7 @@ import {
 } from '@craft-agent/shared/agent/provider-usage'
 import { redactBrowserPasswordFills } from '@craft-agent/shared/agent'
 import { restoreFiles } from '@craft-agent/shared/utils/bundle-files'
-import { getCredentialManager } from '@craft-agent/shared/credentials'
+import { getCredentialManager, getLlmCredentialRevision } from '@craft-agent/shared/credentials'
 import { CraftMcpClient, McpClientPool, McpPoolServer } from '@craft-agent/shared/mcp'
 import { type Session, type SessionEvent, type FileAttachment, type SendMessageOptions, type UnreadSummary, type RemoteSessionTransferPayload, type ImportRemoteSessionTransferResult, type BackgroundTaskOutput, type StopBackgroundTaskResult, type BoundPr, type PrMonitorState, type ProjectMoveEntry, type ProjectMoveResult, type SessionProjectState, type PermissionRequest, RPC_CHANNELS, generateMessageId } from '@craft-agent/shared/protocol'
 import { browserPaneSessionIds, isRemoteBrowserOwner } from '@craft-agent/shared/protocol'
@@ -1627,6 +1629,190 @@ export class SessionManager implements ISessionManager {
   private projectLinkDirectory(workspaceRoot: string): string {
     const key = createHash('sha256').update(resolve(workspaceRoot)).digest('hex')
     return join(CONFIG_DIR, 'project-links', key)
+  }
+
+  private readonly coordinationWorkspaces = new Map<string, {
+    rootPath: string
+    runs: CoordinationRunStore
+    records: CoordinationRecords
+    timer?: ReturnType<typeof setTimeout>
+  }>()
+
+  private readonly coordinationInstanceNonce = randomUUID()
+
+  /** Only a separately qualified direct transport may enable provider dispatch. */
+  protected coordinationTransport(): CoordinationFetch | undefined {
+    return undefined
+  }
+
+  protected coordinationReplyAdapter(workspaceId: string, transport?: CoordinationFetch): IsolatedReplyAdapter | undefined {
+    if (!transport) return undefined
+    return { reply: async ({ projectId, brief, signal, deadline, beforeDispatch }) => {
+      if (!beforeDispatch || deadline === undefined) throw new Error('COORDINATION_MANUAL_REQUIRED')
+      const workspace = getWorkspaceByNameOrId(workspaceId)
+      const config = workspace && loadProjectById(workspace.rootPath, projectId)?.config
+      const session = config?.orchestratorSessionId ? this.sessions.get(config.orchestratorSessionId) : undefined
+      if (!workspace || workspace.id !== workspaceId || !session || session.workspace.id !== workspaceId ||
+          this.linkedOrchestrator(session)?.config.id !== projectId || !session.llmConnection) {
+        throw new Error('COORDINATION_MANUAL_REQUIRED')
+      }
+      const slug = session.llmConnection
+      const connection = getLlmConnection(slug)
+      const revision = getLlmCredentialRevision(slug)
+      if (!connection || revision < 0 || connection.providerType !== 'pi' || connection.piAuthProvider !== 'openai' ||
+          connection.authType !== 'api_key' || connection.baseUrl !== undefined || connection.customEndpoint !== undefined ||
+          session.model !== OPENAI_COORDINATION_MODEL) throw new Error('COORDINATION_MANUAL_REQUIRED')
+      const check = () => {
+        beforeDispatch()
+        if (getLlmCredentialRevision(slug) !== revision) throw new Error('COORDINATION_MANUAL_REQUIRED')
+        return true as const
+      }
+      check()
+      const apiKey = await getCredentialManager().getLlmApiKey(slug)
+      check()
+      if (!apiKey) throw new Error('COORDINATION_MANUAL_REQUIRED')
+      const reply = await completeOpenAICoordination(transport, {
+        configuredModel: session.model, apiKey, brief, signal, deadline, beforeDispatch: check,
+      })
+      check()
+      return reply
+    } }
+  }
+
+  private coordinationWorkspace(workspaceId: string): NonNullable<ReturnType<typeof this.coordinationWorkspaces.get>> {
+    const workspace = getWorkspaceByNameOrId(workspaceId)
+    if (!workspace || workspace.id !== workspaceId) throw new Error('COORDINATION_UNAVAILABLE')
+    const current = this.coordinationWorkspaces.get(workspaceId)
+    if (current?.rootPath === workspace.rootPath) return current
+    if (current) {
+      clearTimeout(current.timer)
+      current.runs.dispose()
+    }
+    const currentWorkspace = () => getWorkspaceByNameOrId(workspaceId)?.rootPath === workspace.rootPath
+    const orchestrator = (projectId: string) => {
+      if (!currentWorkspace()) return null
+      const config = loadProjectById(workspace.rootPath, projectId)?.config
+      const session = config?.orchestratorSessionId ? this.sessions.get(config.orchestratorSessionId) : undefined
+      return session?.workspace.id === workspaceId && this.linkedOrchestrator(session)?.config.id === projectId ? session : null
+    }
+    const transport = this.coordinationTransport()
+    const endpointBinding = (session: ManagedSession) => {
+      const context = resolveBackendContext({
+        sessionConnectionSlug: session.llmConnection,
+        workspaceDefaultConnectionSlug: loadWorkspaceConfig(session.workspace.rootPath)?.defaults?.defaultLlmConnection,
+        managedModel: session.model,
+      })
+      const connection = context.connection
+      return [
+        session.id, session.llmConnection, context.resolvedModel, session.permissionMode,
+        connection?.providerType, connection?.authType, connection?.piAuthProvider, connection?.createdAt,
+        connection?.slug,
+        ...(transport ? [
+          'direct-responses-v1', this.coordinationInstanceNonce,
+          connection?.baseUrl !== undefined, connection?.customEndpoint !== undefined,
+          session.llmConnection ? getLlmCredentialRevision(session.llmConnection) : -1,
+        ] : []),
+      ]
+    }
+    const host: CoordinationHost = {
+      projectAvailable: projectId => !!orchestrator(projectId),
+      edge: (from, to) => {
+        const sender = orchestrator(from)
+        if (!sender) return null
+        try {
+          const peer = this.projectMessagePeer(sender, to)
+          return {
+            id: peer.linkId,
+            binding: JSON.stringify([endpointBinding(sender), endpointBinding(peer.session)]),
+            idle: !this.admissionTails.has(peer.session.id) && !this.orchestratorBusyReason(peer.session.id),
+          }
+        } catch {
+          return null
+        }
+      },
+    }
+    const directory = this.projectLinkDirectory(workspace.rootPath)
+    const runs = new CoordinationRunStore(directory, host, this.coordinationReplyAdapter(workspace.id, transport))
+    const runtime = { rootPath: workspace.rootPath, runs, records: new CoordinationRecords(directory, runs, host) }
+    this.coordinationWorkspaces.set(workspaceId, runtime)
+    return runtime
+  }
+
+  private tickCoordination(workspaceId: string): void {
+    try {
+      const runtime = this.coordinationWorkspace(workspaceId)
+      clearTimeout(runtime.timer)
+      runtime.timer = undefined
+      if (runtime.runs.tick()) {
+        runtime.timer = setTimeout(() => this.tickCoordination(workspaceId), 1000)
+        runtime.timer.unref()
+      }
+    } catch {
+      sessionLog.warn('A project coordination queue could not be processed')
+    }
+  }
+
+  private coordinationSnapshot(workspaceId: string, projectId: string): CoordinationSnapshot {
+    const { runs, records } = this.coordinationWorkspace(workspaceId)
+    return {
+      projectId,
+      policies: runs.policies(projectId),
+      runApprovals: runs.runApprovals(projectId),
+      runs: runs.runs(projectId),
+      tasks: records.tasks(projectId),
+      contracts: records.contracts(projectId),
+    }
+  }
+
+  readonly coordinationApi: CoordinationApi = {
+    get: async (workspaceId, projectId) => {
+      await this.waitForSessionsLoaded()
+      return this.coordinationSnapshot(workspaceId, projectId)
+    },
+    setPolicy: async (workspaceId, policy) => {
+      await this.waitForSessionsLoaded()
+      this.coordinationWorkspace(workspaceId).runs.setPolicy(policy)
+      this.tickCoordination(workspaceId)
+      return this.coordinationSnapshot(workspaceId, policy.fromProjectId)
+    },
+    start: async (workspaceId, input) => {
+      await this.waitForSessionsLoaded()
+      const { runs } = this.coordinationWorkspace(workspaceId)
+      const started = runs.start(input)
+      this.tickCoordination(workspaceId)
+      return runs.runs(input.hubProjectId).find(run => run.id === started.id) ?? started
+    },
+    stop: async (workspaceId, projectId, runId) => {
+      await this.waitForSessionsLoaded()
+      this.coordinationWorkspace(workspaceId).runs.stop(projectId, runId)
+      this.tickCoordination(workspaceId)
+      return this.coordinationSnapshot(workspaceId, projectId)
+    },
+    submitReply: async (workspaceId, projectId, runId, input) => {
+      await this.waitForSessionsLoaded()
+      this.coordinationWorkspace(workspaceId).runs.submitReply(projectId, runId, input)
+      return this.coordinationSnapshot(workspaceId, projectId)
+    },
+    complete: async (workspaceId, projectId, runId) => {
+      await this.waitForSessionsLoaded()
+      this.coordinationWorkspace(workspaceId).runs.complete(projectId, runId)
+      return this.coordinationSnapshot(workspaceId, projectId)
+    },
+    setTask: async (workspaceId, projectId, task) => {
+      await this.waitForSessionsLoaded()
+      this.coordinationWorkspace(workspaceId).records.setTask(projectId, task)
+      return this.coordinationSnapshot(workspaceId, projectId)
+    },
+    draftContract: async (workspaceId, draft) => {
+      await this.waitForSessionsLoaded()
+      this.coordinationWorkspace(workspaceId).records.draftContract(draft)
+      return this.coordinationSnapshot(workspaceId, draft.fromProjectId)
+    },
+    approveContract: async (workspaceId, projectId, id, version, exactText, recipients) => {
+      await this.waitForSessionsLoaded()
+      this.coordinationWorkspace(workspaceId).records.approveContract(projectId, id, version, exactText, recipients)
+      return this.coordinationSnapshot(workspaceId, projectId)
+    },
   }
 
   private projectLinkReady(workspaceId: string, project: LoadedProject): boolean {
@@ -3348,6 +3534,13 @@ export class SessionManager implements ISessionManager {
       // Load existing sessions from disk off the critical path. Fire-and-forget:
       // it settles sessionsGate (ready) on its own; list handlers await that.
       if (!protectedRecovery) void this.loadSessionsFromDiskAsync()
+      void this.waitForSessionsLoaded().then(() => {
+        for (const workspace of workspaces) {
+          if (existsSync(join(this.projectLinkDirectory(workspace.rootPath), 'project-coordination.json'))) {
+            this.tickCoordination(workspace.id)
+          }
+        }
+      }).catch(() => { /* A failed session discovery cannot authorize coordination. */ })
 
       // Agent Teams: report delegated work back to its parent; fail delegations that never report
       this.startTeamsRuntime(!protectedRecovery)
@@ -15120,6 +15313,11 @@ export class SessionManager implements ISessionManager {
    * Should be called on app shutdown to prevent resource leaks.
    */
   cleanup(): void {
+    for (const runtime of this.coordinationWorkspaces.values()) {
+      clearTimeout(runtime.timer)
+      runtime.runs.dispose()
+    }
+    this.coordinationWorkspaces.clear()
     sessionLog.info('Cleaning up resources...')
 
     // Stop all ConfigWatchers (file system watchers)

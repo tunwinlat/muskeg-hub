@@ -72,6 +72,7 @@ describe('getProtectedReadPaths', () => {
     expect(isProtectedReadPath(join(missing, '.delegation-recovery-required'), paths)).toBe(true);
     expect(isProtectedReadPath(join(missing, '.delegation-recovery', 'authority.db-wal'), paths)).toBe(true);
     expect(isProtectedReadPath(join(missing, 'sdk-recovery-receipts', 'receipt.json'), paths)).toBe(true);
+    expect(isProtectedReadPath(join(missing, 'project-links', 'workspace', 'project-coordination-records.json'), paths)).toBe(true);
   });
 
   it('ignores relative inputs', () => {

@@ -68,6 +68,17 @@ Links work in both directions and survive provider changes. A project can have s
 
 An orchestrator can wake one idle peer during a user turn. Other messages, including replies and messages to a busy peer, are recorded for a later user turn. This keeps a conversation between projects from running indefinitely. A delivery receipt does not establish that the other project has finished its work.
 
+### Manual coordination runs
+
+1. In the hub project’s **Settings → Project coordination → Link privacy**, enable **Allow bounded exchanges** in both directions for each intended direct peer.
+2. Open **Start a coordination run**, select the direct peers you want in this run, and enter each exact brief. Set the deadline and attempt limit, then choose **Review run** and **Approve and start**. Generated replies are disabled. Look for **Needs review** in **Cross-project activity**.
+3. In each selected peer’s project settings, open **Exchange details** and choose **Review reply** to check the exact text and the named hub. Choose **Submit reply** before the deadline. Each peer sees its own exchange, and the hub sees the replies with their project names and submission times.
+4. After all selected peers have replied, review the replies in the hub’s **Exchange details** and choose **Complete run → Confirm completion**. The hub can confirm after the deadline if all replies arrived in time. Check integration task status separately to determine whether the work is complete.
+
+If the reply deadline passes with replies missing, start a new reviewed run to collect them. If the old run is still open, the hub can use **Stop** in **Cross-project activity** to close it and preserve accepted replies.
+
+Integration tasks have a project owner and can depend on other tasks in the run. For an API contract, save the exact text as a named version, then review and approve the direct recipients. Create a new version when the contract text changes.
+
 **Privacy.** A link does not synchronize files, chat history, memory or credentials. Messages become part of the receiving conversation and may be processed by its provider. Existing workspace visibility and filesystem permissions still apply. Keep private implementation details out of messages to public-facing projects. Use public interface descriptions and synthetic examples. Linking never authorizes publishing information or changing repository visibility.
 
 ## Creating a Project From Chat: `create_project`
