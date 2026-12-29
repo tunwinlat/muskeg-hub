@@ -57,6 +57,9 @@ function CoordinationContent({ workspaceId, projectId, api }: { workspaceId: str
   const generation = React.useRef(0)
   const busy = React.useRef(false)
   const approvals = React.useRef(new Map<string, string>())
+  const exchangeSummaries = React.useRef(new Map<string, HTMLElement>())
+  const focusExchange = (id: string) => exchangeSummaries.current.get(id)?.focus()
+  const focusOnMount = React.useCallback((element: HTMLButtonElement | null) => element?.focus(), [])
 
   const load = React.useCallback(async () => {
     const request = ++generation.current
@@ -219,7 +222,7 @@ function CoordinationContent({ workspaceId, projectId, api }: { workspaceId: str
           canStop: run.hubProjectId === projectId && (run.status === 'running' || run.status === 'needs_review'),
         }))} stoppingId={pending} onStop={id => void mutate(id, () => api.stopProjectCoordination(workspaceId, projectId, id))} />
         {runs.map(run => <details key={run.id} className="rounded-lg border border-separator p-3">
-          <summary className="cursor-pointer text-label-sm">{t('projectCoordination.exchange', { time: formatDate(run.startedAt) })}</summary>
+          <summary ref={element => { if (element) exchangeSummaries.current.set(run.id, element); else exchangeSummaries.current.delete(run.id) }} className="cursor-pointer text-label-sm">{t('projectCoordination.exchange', { time: formatDate(run.startedAt) })}</summary>
           {run.briefs.map(brief => <div key={brief.projectId} className="mt-2 break-words text-label-sm">
             <p className="font-medium">{label(brief.projectId)}</p>
             <p className="whitespace-pre-wrap">{brief.text}</p>
@@ -234,18 +237,18 @@ function CoordinationContent({ workspaceId, projectId, api }: { workspaceId: str
             {replyReview?.runId === run.id ? <div className="space-y-2 rounded-lg border border-separator p-3">
               <p className="text-label-sm">{t('projectCoordination.replyTo', { name: label(run.hubProjectId) })}</p>
               <pre className="max-h-60 overflow-auto whitespace-pre-wrap break-words text-label-sm">{replyReview.text}</pre>
-              <Button variant="secondary" disabled={pending !== null} onClick={() => setReplyReview(null)}>{t('common.edit')}</Button>
+              <Button ref={focusOnMount} variant="secondary" disabled={pending !== null} onClick={() => { setReplyReview(null); requestAnimationFrame(() => exchangeSummaries.current.get(run.id)?.parentElement?.querySelector('textarea')?.focus()) }}>{t('common.edit')}</Button>
               <Button className="ml-2" variant="primary" disabled={pending !== null || run.manualReplyApproval !== replyReview.approval}
                 onClick={() => void mutate('reply', () => api.submitProjectCoordinationReply(workspaceId, projectId, run.id, {
                   requestId: replyReview.requestId, approval: replyReview.approval, text: replyReview.text,
-                }), () => { setReplyReview(null); setReplyDrafts(previous => ({ ...previous, [run.id]: '' })) })}>{t('projectCoordination.submitReply')}</Button>
+                }), () => { setReplyReview(null); setReplyDrafts(previous => ({ ...previous, [run.id]: '' })); focusExchange(run.id) })}>{t('projectCoordination.submitReply')}</Button>
             </div> : <Button variant="secondary" disabled={pending !== null || !replyDrafts[run.id]?.trim() || new TextEncoder().encode(replyDrafts[run.id] ?? '').length > 4000 || replyReview !== null}
               onClick={() => setReplyReview({ runId: run.id, text: replyDrafts[run.id]!, approval: run.manualReplyApproval!, requestId: crypto.randomUUID() })}>{t('projectCoordination.reviewReply')}</Button>}
           </div>}
           {run.hubProjectId === projectId && run.canComplete && <div className="mt-3 space-y-2">
             {completion === run.id ? <><p className="text-label-sm">{t('projectCoordination.completeRunDescription')}</p>
-              <Button variant="secondary" disabled={pending !== null} onClick={() => setCompletion(null)}>{t('common.cancel')}</Button>
-              <Button className="ml-2" variant="primary" disabled={pending !== null} onClick={() => void mutate('complete', () => api.completeProjectCoordination(workspaceId, projectId, run.id), () => setCompletion(null))}>{t('projectCoordination.confirmCompletion')}</Button>
+              <Button ref={focusOnMount} variant="secondary" disabled={pending !== null} onClick={() => { setCompletion(null); focusExchange(run.id) }}>{t('common.cancel')}</Button>
+              <Button className="ml-2" variant="primary" disabled={pending !== null} onClick={() => void mutate('complete', () => api.completeProjectCoordination(workspaceId, projectId, run.id), () => { setCompletion(null); focusExchange(run.id) })}>{t('projectCoordination.confirmCompletion')}</Button>
             </> : <Button variant="secondary" disabled={pending !== null} onClick={() => setCompletion(run.id)}>{t('projectCoordination.completeRun')}</Button>}
           </div>}
           <h3 className="mt-3 text-label-sm font-medium">{t('projectCoordination.tasks')}</h3>
