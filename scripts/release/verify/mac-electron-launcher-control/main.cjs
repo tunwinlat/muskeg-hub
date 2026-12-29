@@ -29,6 +29,11 @@ function bindLoopback(port) {
 }
 
 mark('main_entered')
+app.once('render-process-gone', (_event, _contents, details) => {
+  const reasons = ['clean-exit', 'abnormal-exit', 'killed', 'crashed',
+    'oom', 'launch-failed', 'integrity-failure', 'memory-eviction']
+  mark('render_gone_' + (reasons.includes(details.reason) ? details.reason : 'other'))
+})
 const wsPort = Number(process.env.ELECTRON_CONTROL_WS_PORT)
 const unrelatedPort = Number(process.env.ELECTRON_CONTROL_UNRELATED_PORT)
 const listener = bindLoopback(wsPort)
@@ -39,15 +44,33 @@ app.whenReady().then(async () => {
     show: false,
     webPreferences: { preload: join(__dirname, 'preload.cjs') },
   })
+  mark('window_created')
   const preferences = window.webContents.getLastWebPreferences()
   assert(!preferences.nodeIntegration && preferences.sandbox !== false && preferences.contextIsolation)
+  mark('renderer_preferences_verified')
   const wsBound = await listener
   mark(wsBound ? 'ws_listener_bound' : 'ws_listener_refused')
   mark(await unrelatedListener ? 'unrelated_listener_bound' : 'unrelated_listener_refused')
   const endpoint = 'ws://127.0.0.1:' + wsPort
-  await window.loadURL('data:text/html,' + encodeURIComponent(
-    `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src ${endpoint}"><p id="probe">synthetic renderer</p>`,
-  ))
+  try {
+    await window.loadURL('data:text/html,' + encodeURIComponent(
+      `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src ${endpoint}"><p id="probe">synthetic renderer</p>`,
+    ))
+    mark('load_url_completed')
+  } catch (error) {
+    mark('load_url_failed')
+    throw error
+  }
+  const expression = "window.fixtureSandbox === true && typeof require === 'undefined' && document.querySelector('#probe').textContent === 'synthetic renderer'"
+  try {
+    const healthy = await window.webContents.executeJavaScript(expression)
+    mark(healthy === true ? 'renderer_preload_verified' : 'renderer_preload_check_false')
+    assert.equal(healthy, true)
+  } catch (error) {
+    mark('renderer_health_check_failed')
+    throw error
+  }
+  mark('renderer_healthy')
   if (wsBound) {
     const opened = await window.webContents.executeJavaScript(`new Promise(resolve => {
       const ws = new WebSocket('${endpoint}/control');
@@ -57,9 +80,6 @@ app.whenReady().then(async () => {
     })`)
     if (opened) mark('renderer_ws_connected')
   }
-  const expression = "window.fixtureSandbox === true && typeof require === 'undefined' && document.querySelector('#probe').textContent === 'synthetic renderer'"
-  assert.equal(await window.webContents.executeJavaScript(expression), true)
-  mark('renderer_healthy')
   if (process.env.ELECTRON_CONTROL_DEBUGGER === '1') {
     const debuggerClient = window.webContents.debugger
     debuggerClient.attach('1.3')

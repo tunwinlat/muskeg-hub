@@ -44,6 +44,11 @@ def probe(executable, directory, confined, use_debugger, permit_ws=False):
         "main_entered", "app_ready", "renderer_healthy", "in_process_debugger", "completed",
         "ws_listener_bound", "ws_listener_refused", "renderer_ws_connected",
         "unrelated_listener_bound", "unrelated_listener_refused",
+        "window_created", "renderer_preferences_verified", "load_url_completed", "load_url_failed",
+        "renderer_preload_verified", "renderer_preload_check_false", "renderer_health_check_failed",
+        "render_gone_clean-exit", "render_gone_abnormal-exit", "render_gone_killed", "render_gone_crashed",
+        "render_gone_oom", "render_gone_launch-failed", "render_gone_integrity-failure",
+        "render_gone_memory-eviction", "render_gone_other",
     )
     result = dict.fromkeys((*markers,
         "unconfined_network_control", "sandboxed_allowed_endpoint", "sandboxed_denied_endpoint",
