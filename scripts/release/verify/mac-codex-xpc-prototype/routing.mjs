@@ -4,8 +4,9 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { resolve, join } from 'node:path'
 
-const [binaryArg, rootArg, receipt] = process.argv.slice(2)
-assert(binaryArg && rootArg && receipt)
+const [binaryArg, rootArg, receipt, mode = 'registered'] = process.argv.slice(2)
+assert(binaryArg && rootArg && receipt && ['registered', 'configured-only'].includes(mode))
+const configureExclusive = mode === 'configured-only'
 const binary = realpathSync(binaryArg)
 const root = realpathSync(rootArg)
 const homes = ['controller', 'executor', 'workspace'].map(name => join(root, name))
@@ -21,6 +22,10 @@ const cases = {
   persistent_resume_on_fresh_controller: 'unavailable',
   resumed_external_operation: 'unavailable',
   unknown_executor_refused: 'unavailable',
+  ...(configureExclusive && {
+    built_in_executor_refused: 'unavailable',
+    unavailable_selected_executor_refused: 'unavailable',
+  }),
 }
 let diagnostic
 let activeCase
@@ -92,6 +97,15 @@ const relay = Bun.serve({
     },
   },
 })
+
+if (configureExclusive) {
+  // This profile admits only the application-managed local socket endpoint.
+  writeFileSync(join(controller, 'environments.toml'), [
+    'include_local = false', 'default = "workspace"', '[[environments]]', 'id = "workspace"',
+    'url = "ws://127.0.0.1:' + relay.port + '"', 'auth_bearer_token = "' + bearer + '"',
+    'connect_timeout_sec = 3.0', 'initialize_timeout_sec = 3.0', '',
+  ].join('\n'), { mode: 0o600 })
+}
 
 let phase = 0
 let modelRequests = 0
@@ -176,10 +190,12 @@ async function connect() {
   }
   await rpc('initialize', { clientInfo: { name: 'mac_isolation_fixture', version: '0.1.0' }, capabilities: { experimentalApi: true } })
   write({ method: 'initialized' })
-  await rpc('environment/add', {
-    environmentId: 'workspace', execServerUrl: 'ws://127.0.0.1:' + String(relay.port),
-    authBearerToken: bearer, connectTimeoutMs: 3000,
-  })
+  if (!configureExclusive) {
+    await rpc('environment/add', {
+      environmentId: 'workspace', execServerUrl: 'ws://127.0.0.1:' + String(relay.port),
+      authBearerToken: bearer, connectTimeoutMs: 3000,
+    })
+  }
   return {
     rpc,
     close: async () => { await closeProcess(child); appProcesses.delete(child) },
@@ -199,7 +215,7 @@ async function connect() {
       const timeout = setTimeout(() => settled('timeout'), 25_000)
       try {
         await rpc('turn/start', {
-          threadId, environments, input: [{ type: 'text', text: 'Read the synthetic workspace file.', text_elements: [] }],
+          threadId, ...(!configureExclusive && { environments }), input: [{ type: 'text', text: 'Read the synthetic workspace file.', text_elements: [] }],
         })
         assert.equal(await promise, 'completed', 'synthetic turn failed')
         assert.equal(modelRequests, 2, 'unexpected request count')
@@ -239,21 +255,41 @@ try {
     }), error => Number.isInteger(error.diagnostic?.[1]))
     assert.equal(execCalls.length, before, 'a rejected selection dispatched work')
   })
+  if (configureExclusive) {
+    await check('built_in_executor_refused', async () => {
+      const before = execCalls.length
+      await assert.rejects(client.rpc('thread/start', {
+        ...thread, environments: [{ environmentId: 'local', cwd: workspace }],
+      }), error => Number.isInteger(error.diagnostic?.[1]))
+      assert.equal(execCalls.length, before, 'local executor selection dispatched work')
+    })
+  }
   await check('persistent_resume_on_fresh_controller', async () => {
     await client.close()
     client = await connect()
-    const resumed = await client.rpc('thread/resume', { threadId, environments, excludeTurns: true })
+    const resumed = await client.rpc('thread/resume', { threadId, excludeTurns: true })
     assert.equal(resumed.thread.id, threadId, 'unexpected resumed thread')
     requireSelection(resumed)
   })
   await check('resumed_external_operation', () => client.turn(threadId))
+  if (configureExclusive) {
+    await check('unavailable_selected_executor_refused', async () => {
+      const before = execCalls.length
+      await relay.stop(true)
+      await client.close()
+      client = await connect()
+      await assert.rejects(client.rpc('environment/info', { environmentId: 'workspace' }),
+        error => Number.isInteger(error.diagnostic?.[1]))
+      assert.equal(execCalls.length, before, 'unavailable executor dispatched work')
+    })
+  }
 
 } catch (error) {
   if (activeCase) cases[activeCase] = 'fail'
   diagnostic = error.diagnostic ?? (error.code === 'ERR_ASSERTION' && !error.generatedMessage ? error.message.split('\n')[0] : error.code ?? error.name)
   process.exitCode = 1
 } finally {
-  writeFileSync(receipt, JSON.stringify({ arch: process.arch, platform: process.platform, cases, diagnostic }, null, 2) + '\n')
+  writeFileSync(receipt, JSON.stringify({ arch: process.arch, platform: process.platform, mode, cases, diagnostic }, null, 2) + '\n')
   model.stop(true)
   relay.stop(true)
   await Promise.all([...appProcesses, ...workers].map(closeProcess))
