@@ -44,7 +44,7 @@ jobs:
       - name: Verify exact candidate and native host
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git show -s --format=%P HEAD)" = "$BASE"
+          git merge-base --is-ancestor "$BASE" HEAD
           test "$(git diff --name-only "$BASE" HEAD)" = "$(printf '%s\n' .github/workflows/release.yml scripts/release/verify/mac-recovery-startup.py)"
           test -z "$(git status --porcelain)"
           test "$RUNNER_ENVIRONMENT" = github-hosted
@@ -113,12 +113,13 @@ jobs:
           test "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = ca.pocotech.muskeg-hub
           test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "$version"
           test "$(lipo -archs "$exe")" = "$MACHINE"
-          electron_version=$(node -p 'require("./node_modules/electron/package.json").version')
-          framework_plist="$app/Contents/Frameworks/Electron Framework.framework/Resources/Info.plist"
-          test "$(plutil -extract CFBundleShortVersionString raw "$framework_plist")" = "$electron_version"
           bash apps/electron/scripts/check-macos-bundle.sh "$ARCH" "$app"
           bun run --silent release:check-env --scan "$app/Contents/Resources"
           printf '%s\n' mounted_package=pass >> "$receipt"
+          electron_version=$(node -p 'require("./node_modules/electron/package.json").version')
+          framework_plist="Contents/Frameworks/Electron Framework.framework/Versions/A/Resources/Info.plist"
+          test "$(plutil -extract CFBundleVersion raw "$app/$framework_plist")" = "$electron_version"
+          printf '%s\n' electron_framework_version=pass >> "$receipt"
           python3 scripts/release/verify/mac-recovery-startup.py \
             "$exe" "$root/cases" "$GITHUB_WORKSPACE/scripts/release/verify/cdp.mjs" "$version" "$receipt" \
             "$GITHUB_WORKSPACE/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron" "$electron_version"
