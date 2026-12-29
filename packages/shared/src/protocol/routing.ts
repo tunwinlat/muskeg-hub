@@ -344,6 +344,7 @@ export const REMOTE_ELIGIBLE_CHANNELS = new Set<string>([
   RPC_CHANNELS.codex.CANCEL_OAUTH,
   RPC_CHANNELS.codex.LOGOUT,
   RPC_CHANNELS.codex.DEVICE_CODE,
+  RPC_CHANNELS.nativeAgent.SETUP,
 
   // Claude OAuth — runs on workspace server so credentials and connection config
   // end up on the same server that will use them. Browser opening is client-side.

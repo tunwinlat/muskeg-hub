@@ -87,6 +87,16 @@ describe('RoutedClient', () => {
       expect(local.invoke).not.toHaveBeenCalled()
     })
 
+    it('sends native login to the workspace host instead of the desktop host', async () => {
+      const local = stubClient()
+      const workspace = stubClient({ invoke: mock(async () => ({ state: 'pending' })) })
+      const routed = new RoutedClient(local, workspace)
+
+      expect(await routed.invoke(RPC_CHANNELS.nativeAgent.SETUP, 'muse', 'login')).toEqual({ state: 'pending' })
+      expect(workspace.invoke).toHaveBeenCalledWith(RPC_CHANNELS.nativeAgent.SETUP, 'muse', 'login')
+      expect(local.invoke).not.toHaveBeenCalled()
+    })
+
     it('relocks the local workspace on the local connection after switching to a mirror', async () => {
       const local = stubClient()
       const mirror = stubClient()

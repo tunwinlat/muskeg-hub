@@ -87,6 +87,7 @@ export function initRendererTransport(options: RendererTransportOptions): Render
       env: process.env,
       getLocalServer: options.getLocalServer,
       getWorkspaceId: (id) => workspaceOf(id) ?? '',
+      getInstallerWorkspace: (id) => options.getWindowManager()?.getWorkspaceForWindow(id) ?? null,
       getRemoteServer: (id) => {
         const workspaceId = workspaceOf(id)
         if (!workspaceId) return null

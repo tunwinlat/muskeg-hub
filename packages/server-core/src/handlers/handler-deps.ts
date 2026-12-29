@@ -35,4 +35,6 @@ export interface HandlerDeps<
   messagingRegistry?: IMessagingGatewayRegistry
   /** Per-connection Private unlock state; defaults to the process-wide store (tests inject their own). */
   privateUnlocks?: PrivateUnlockStore
+  /** Match the authenticated connection of a main window through the host's trusted IPC transport. */
+  ownsLocalNativeSetupConnection?(webContentsId: number, clientId: string, workspaceId: string): boolean
 }

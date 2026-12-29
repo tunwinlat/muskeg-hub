@@ -36,6 +36,8 @@ export interface CreateTransportDeps {
   getLocalServer(): { port: number; token: string } | null
   /** The workspace this window shows; '' when none. */
   getWorkspaceId(webContentsId: number): string
+  /** Only main windows tracked by WindowManager may own installer operations. */
+  getInstallerWorkspace?(webContentsId: number): string | null
   /** The remote server behind this window's workspace, if it is a remote workspace. */
   getRemoteServer(webContentsId: number): RemoteServerConfig | null
   capabilities: CapabilityDeps
@@ -220,6 +222,11 @@ export function createTransport(webContentsId: number, deps: CreateTransportDeps
   return {
     client: routedClient,
     isClientOnly: false,
+    ownsLocalConnection: clientId => localClient.ownsConnection(clientId),
+    localInstallerWorkspace: attachment => {
+      const workspace = routedClient.localInstallerWorkspace(attachment)
+      return workspace && deps.getInstallerWorkspace?.(webContentsId) === workspace ? workspace : undefined
+    },
     onAvailabilityMayChange: (callback) => {
       // The workspace client's state comes through the routed client; LOCAL_ONLY channels
       // depend on the local client, which a remote workspace's state does not cover.

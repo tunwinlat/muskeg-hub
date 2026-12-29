@@ -1,0 +1,46 @@
+#pragma once
+
+#include <windows.h>
+#include <memory>
+#include <string>
+
+namespace muskeg::windows {
+
+// Active means the verified lease is busy, not that a vendor process exists.
+// Quarantined is a point-in-time observation after acquiring the verified lease;
+// it permits no action and proves no process-tree exit. Missing or invalid
+// receipts, owners or leases are Unknown; an occupied name is never reusable.
+enum class ReservationStatus { Active, Quarantined, Unknown };
+
+class PreparedScope {
+ public:
+  ~PreparedScope();
+  const std::wstring& workspace() const;
+  const std::wstring& providerProfile() const;
+  const std::wstring& callerLocalAppData() const;
+  PSID packageSid() const;
+  PSID userSid() const;
+
+  // Call once launch is abandoned or the job and its processes have drained.
+  // Reports profile cleanup failure. The scope directories remain quarantined.
+  bool deleteProfileAfterDrain();
+
+ private:
+  struct State;
+  explicit PreparedScope(std::unique_ptr<State> state);
+  std::unique_ptr<State> state_;
+  friend std::unique_ptr<PreparedScope> AdmitPreparedScope(
+      const std::wstring&, const std::wstring&);
+};
+
+// The host supplies its previously authorized workspace and launch ID.
+// Reads the broker's on-disk receipt. This never authorizes mutation or reuse.
+ReservationStatus InspectPreparedScope(const std::wstring& workspaceId,
+                                       const std::wstring& launchId);
+
+// The trusted host assigns the workspace and a fresh random launch ID
+// (32 lowercase hex digits). Admission commits a receipt before launch.
+std::unique_ptr<PreparedScope> AdmitPreparedScope(const std::wstring& workspaceId,
+                                                  const std::wstring& launchId);
+
+}  // namespace muskeg::windows

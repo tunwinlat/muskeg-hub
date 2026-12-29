@@ -86,7 +86,7 @@ describe('Private delegation reports', () => {
     const [, report, , , options] = capture.mock.calls[0]!
     expectStub(report, 'FAILED')
     expect(options?.teamReport).toEqual({
-      fromSessionId: member.id, outcome: 'failed', profileName: 'Private delegation', role: '', teamName: '',
+      fromSessionId: member.id, reportId: expect.any(String), outcome: 'failed', profileName: 'Private delegation', role: '', teamName: '',
     })
     expect(member.delegation?.rounds).toBe(1)
   })

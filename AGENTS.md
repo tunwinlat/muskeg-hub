@@ -106,6 +106,11 @@ atomically persist the parent-owned child membership snapshot in its protected s
 match held reports against it so unrelated reports cannot claim the wait. The sidecar is excluded
 from file RPCs and exports. A compact-only turn preserves the held reports and wait.
 
+Check the delegation recovery profile fence before Electron loads profile-writing
+modules, including thin-client startup. Embedded Electron reserves its RPC port
+before starting session services and rejects requests until initialization completes.
+Standalone recovery finishes replay before binding its port.
+
 ## Queued prompts
 
 Turn completion updates unread state in memory before replay. Unread metadata writes must not
@@ -173,6 +178,12 @@ App-owned read-only Git probes disable optional locks; mutating Git operations r
 - In an orchestration project, Team Activity follows the normal Map cards, including visible
   workers and the per-project idle-worker expansion. Keep earlier sessions available in Sessions.
 
+- Native provider Settings captures the active workspace attachment for every setup action and connection save. Validate the witness against the selected physical socket before sending. Rotate it before workspace switches and on each handshake, including same-URL reconnections. Keep these requests out of reconnect queues and discard replies for retired attachments.
+
+- Native provider setup uses the attached workspace host's advertised runtime capabilities;
+  absent capabilities do not enable managed installation, and external installations remain untouched.
+  Never display raw host operation failure reasons or assume host support from the client platform.
+
 - Reconnect recovery refreshes transcripts for visible split chats and loaded running chats.
   Changed idle transcripts outside the visible panels are evicted and fetched when opened.
   Redacted watchdog metadata revokes Private access locally only, after checking the request's
@@ -206,6 +217,7 @@ means unknown and is fetched on selection, including for ordinary new sessions. 
   in-app agent at runtime, not repo conventions. Edit them only when changing that product content.
 - [`CONTRIBUTING.md`](CONTRIBUTING.md): setup, branch naming, PR template.
 - [`docs/pi-sdk-updater.md`](docs/pi-sdk-updater.md): weekly Pi SDK checks, candidate handoff and draft PR publication.
+- [`docs/codex-updater.md`](docs/codex-updater.md) covers weekly Codex verification, candidate handoff and draft PR publication.
 
 ## Branding
 

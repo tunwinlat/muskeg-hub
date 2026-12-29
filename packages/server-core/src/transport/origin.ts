@@ -29,6 +29,7 @@ export interface UpgradeRequestInfo {
   forwarded: string | null
   /** Whether the upgrade arrived over TLS on this server's own socket. */
   encrypted: boolean
+  loopbackPeer?: boolean
 }
 
 function firstHeaderValue(value: string | string[] | undefined): string | null {
@@ -47,6 +48,7 @@ export function extractUpgradeRequestInfo(req: IncomingMessage): UpgradeRequestI
     forwardedProto: firstHeaderValue(req.headers['x-forwarded-proto']),
     forwarded: Array.isArray(forwarded) ? forwarded.join(',') : forwarded ?? null,
     encrypted: !!(req.socket as { encrypted?: boolean } | undefined)?.encrypted,
+    loopbackPeer: ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket?.remoteAddress ?? ''),
   }
 }
 
