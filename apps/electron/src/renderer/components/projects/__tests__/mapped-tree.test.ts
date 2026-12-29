@@ -78,6 +78,22 @@ test('a team used again is one node per assignment: nothing folds, each keeps it
   }
 })
 
+test('four concurrent assignments survive a large project and late metadata arrival', () => {
+  const unrelated = Array.from({ length: 750 }, (_, i) => mk(`other-${i}`))
+  const assignments = ['a', 'b', 'c', 'd'].map((id, i) =>
+    lead(id, 'backend', i === 3 ? 'delivered' : 'running', NOW - i * 1000))
+  const members = ['a', 'a', 'b', 'c', 'd'].map((parent, i) =>
+    member(`member-${i}`, parent, 'backend', `profile-${i}`, 'running', NOW - i * 1000))
+  const initial = build([...unrelated, assignments[0]!])
+  expect(initial.teams).toHaveLength(1)
+  const tree = build([...unrelated, ...assignments, ...members])
+  const visible = filterInactiveTeams(tree, NOW).visible
+  expect(visible.map(t => t.key).sort()).toEqual(['backend#a', 'backend#b', 'backend#c', 'backend#d'])
+  expect(visible.flatMap(t => t.members)).toHaveLength(5)
+  expect(visible.flatMap(t => t.members).every(m => m.workers.length === 0)).toBe(true)
+  expect(visible.map(t => t.assignment?.total)).toEqual([4, 4, 4, 4])
+})
+
 test('states: failed shows the reason, needs-review and needs-input are distinct, stopped is not idle', () => {
   const tree = build([
     lead('f', 'backend', 'failed', NOW - 2 * H, { delegation: del('team', 'failed', NOW - 2 * H, { summary: 'build broke' }) }),
