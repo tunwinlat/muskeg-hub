@@ -7,10 +7,11 @@ on:
         type: choice
         options: [macos-15, macos-26]
         default: macos-15
-      arm_only:
-        description: Run only the Apple Silicon qualification
-        type: boolean
-        default: false
+      architecture:
+        description: Architecture to qualify
+        type: choice
+        options: [both, arm64, x64]
+        default: both
 
 permissions:
   contents: read
@@ -24,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch: ${{ fromJSON(inputs.arm_only && '["arm64"]' || '["arm64","x64"]') }}
+        arch: ${{ fromJSON(inputs.architecture == 'both' && '["arm64","x64"]' || format('["{0}"]', inputs.architecture)) }}
     env:
       ARCH: ${{ matrix.arch }}
       MACHINE: ${{ matrix.arch == 'arm64' && 'arm64' || 'x86_64' }}

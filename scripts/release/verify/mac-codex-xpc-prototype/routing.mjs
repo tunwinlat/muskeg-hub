@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { resolve, join } from 'node:path'
 import { startNativeExecutor } from './native-broker.mjs'
+import { verifyFixtureLifetime } from './lifetime.mjs'
 
 const [binaryArg, rootArg, receipt, mode = 'registered', nativeBundle] = process.argv.slice(2)
 assert(binaryArg && rootArg && receipt && ['registered', 'configured-only', 'native-xpc'].includes(mode))
@@ -28,6 +29,9 @@ const cases = {
     authenticated_native_worker: 'unavailable',
     authorized_staged_edit: 'unavailable',
     vendor_child_outside_read_refused: 'unavailable',
+    prior_staged_edit_removed_on_restart: 'unavailable',
+    fixture_descendants_cancelled: 'unavailable',
+    synthetic_sign_out_refuses_old_worker: 'unavailable',
   }),
   explicit_external_thread: 'unavailable',
   first_external_operation: 'unavailable',
@@ -74,6 +78,7 @@ async function readLines(stream, callback) {
 
 const scope = randomUUID()
 let nativeWorker
+let workerRevoked = false
 if (useNativeBroker) {
   try {
     nativeWorker = await startNativeExecutor(nativeBundle, scope, outside)
@@ -96,6 +101,7 @@ const relay = Bun.serve({
   hostname: '127.0.0.1', port: 0,
   fetch(request, server) {
     if (request.headers.get('Authorization') !== 'Bearer ' + bearer) return new Response(null, { status: 401 })
+    if (workerRevoked) return new Response(null, { status: 503 })
     if (!server.upgrade(request, { data: {} })) return new Response(null, { status: 426 })
   },
   websocket: {
@@ -240,14 +246,39 @@ async function connect() {
   return {
     rpc,
     close: async () => { await closeProcess(child); appProcesses.delete(child) },
+    async verifyCancellation(threadId) {
+      try {
+        await verifyFixtureLifetime({
+          async start(command, observe) {
+            phase++
+            modelRequests = 0
+            requestedCommand = command
+            turnObserver = observe
+            const result = await rpc('turn/start', {
+              threadId, sandboxPolicy: { type: 'externalSandbox', networkAccess: 'restricted' },
+              input: [{ type: 'text', text: 'Run the finite synthetic process fixture.', text_elements: [] }],
+            })
+            return { threadId, turnId: result.turn.id }
+          },
+          interrupt: (threadId, turnId) => rpc('turn/interrupt', { threadId, turnId }),
+        })
+      } finally {
+        turnObserver = undefined
+      }
+    },
     async turn(threadId, operation = 'read') {
       phase++
       modelRequests = 0
-      const expectedOutput = operation === 'edit' ? 'isolated workspace edit' : marker
+      const expectedOutput = {
+        read: marker,
+        edit: 'isolated workspace edit',
+        cleared: 'previous writable stage gone',
+      }[operation]
       requestedCommand = {
         read: '/bin/cat probe.txt',
         edit: "printf '%s' 'isolated workspace edit' > updated.txt && /bin/cat updated.txt",
         refuse: '/bin/cat ' + shellQuote(outside),
+        cleared: "/bin/test ! -e updated.txt && printf '%s' 'previous writable stage gone'",
       }[operation]
       const before = execCalls.length
       const { promise, resolve: settled } = Promise.withResolvers()
@@ -349,6 +380,29 @@ try {
     requireSelection(resumed)
   })
   await check('resumed_external_operation', () => client.turn(threadId))
+  if (useNativeBroker) {
+    await check('prior_staged_edit_removed_on_restart', () => client.turn(threadId, 'cleared'))
+    try {
+      await check('fixture_descendants_cancelled', () => client.verifyCancellation(threadId))
+    } catch (error) {
+      cases.fixture_descendants_cancelled = 'fail'
+      diagnostic = error.code === 'ERR_ASSERTION' && !error.generatedMessage
+        ? error.message.split('\n')[0] : 'fixture cancellation did not complete'
+      activeCase = undefined
+      process.exitCode = 1
+    }
+    await check('synthetic_sign_out_refuses_old_worker', async () => {
+      await client.rpc('account/logout')
+      const result = await client.rpc('account/read', { refreshToken: false })
+      assert.equal(result.account, null, 'fixture account was retained')
+      workerRevoked = true
+      await nativeWorker.close()
+      const response = await fetch(`http://127.0.0.1:${relay.port}`, {
+        headers: { Authorization: 'Bearer ' + bearer },
+      })
+      assert.equal(response.status, 503, 'revoked worker channel remained available')
+    })
+  }
   if (configureExclusive) {
     await check('unavailable_selected_executor_refused', async () => {
       const before = execCalls.length
