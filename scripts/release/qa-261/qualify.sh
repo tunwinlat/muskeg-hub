@@ -67,8 +67,33 @@ awk '
 ' "$original" > "$stager"
 pass
 
+phase=ripgrep_input
+target=x86_64-apple-darwin
+ripgrep_sha=591c693e80bb444ef1907b2a906feb9c77bcafe1cdf509107cc75dcf0e875bd2
+if [[ "$ARCH" = arm64 ]]; then
+    target=aarch64-apple-darwin
+    ripgrep_sha=2fa16464fd8638588a67c7fc172d3c4b57fbdc65dff366e10b0b0e90734628a6
+fi
+# Seed the locked @vscode/ripgrep postinstall cache with a verified official release asset.
+asset="ripgrep-v15.0.1-$target.tar.gz"
+job_cache="$RUNNER_TEMP/qa-261-ripgrep"
+mkdir -p "$job_cache" "$scratch/temp/vscode-ripgrep-cache-1.17.1"
+if [[ ! -f "$job_cache/$asset" ]]; then
+    curl --silent --show-error --fail --location --proto '=https' --max-time 120 \
+        "https://github.com/microsoft/ripgrep-prebuilt/releases/download/v15.0.1/$asset" \
+        -o "$scratch/$asset"
+    test "$(shasum -a 256 "$scratch/$asset" | cut -d' ' -f1)" = "$ripgrep_sha"
+    mv "$scratch/$asset" "$job_cache/$asset"
+fi
+test "$(shasum -a 256 "$job_cache/$asset" | cut -d' ' -f1)" = "$ripgrep_sha"
+cp "$job_cache/$asset" "$scratch/temp/vscode-ripgrep-cache-1.17.1/$asset"
+printf '%s  %s\n' "$ripgrep_sha" "$asset" >> "$receipt/inputs.sha256"
+pass
+
 phase=prepare
 HOME="$scratch/home" TMPDIR="$scratch/temp" bash "$stager" "$ARCH"
+test "$(lipo -archs node_modules/@vscode/ripgrep/bin/rg)" = "$MACHINE"
+shasum -a 256 node_modules/@vscode/ripgrep/bin/rg >> "$receipt/inputs.sha256"
 pass
 
 phase=registry_identity
@@ -141,8 +166,6 @@ test "$(shasum -a 256 "$dmg" | cut -d' ' -f1)" = "$(cut -d' ' -f1 "$receipt/pack
 bun run scripts/check-bundle-telemetry.ts "$app/Contents/Resources/app/dist"
 installed="$app/Contents/Resources/app/node_modules/$package"
 diff -qr "$registry" "$installed"
-target=x86_64-apple-darwin
-if [[ "$ARCH" = arm64 ]]; then target=aarch64-apple-darwin; fi
 relative="vendor/$target/bin/codex"
 binary="$installed/$relative"
 test "$(lipo -archs "$binary")" = "$MACHINE"
@@ -170,26 +193,44 @@ pass
 
 phase=unsigned_app_readiness
 port=9223
-if lsof -nP -iTCP:"$port" -sTCP:LISTEN | grep -q .; then exit 1; fi
-"${clean[@]}" CRAFT_CONFIG_DIR="$scratch/config" "$executable" \
-    "--user-data-dir=$scratch/profile" "--remote-debugging-port=$port" > "$scratch/app.log" 2>&1 &
-pid=$!
-if ! node "$harness/ready.mjs" "$port" ready > "$scratch/cdp.log" 2>&1; then
+app_ready=false
+account_ready=false
+if lsof -nP -iTCP:"$port" -sTCP:LISTEN | grep -q .; then
+    echo 'cdp_port=occupied' >> "$status"
+else
+    "${clean[@]}" CRAFT_CONFIG_DIR="$scratch/config" "$executable" \
+        "--user-data-dir=$scratch/profile" "--remote-debugging-port=$port" > "$scratch/app.log" 2>&1 &
+    pid=$!
+    if node "$harness/ready.mjs" "$port" ready > "$scratch/cdp.log" 2>&1; then
+        app_ready=true
+    fi
+fi
+if "$app_ready"; then
+    pass
+    if node "$harness/ready.mjs" "$port" account > "$scratch/account.log" 2>&1; then
+        account_ready=true
+        echo 'installed_signed_out_account=pass' >> "$status"
+    else
+        echo 'installed_signed_out_account=fail' >> "$status"
+    fi
+else
+    echo 'unsigned_app_readiness=fail' >> "$status"
+    echo 'installed_signed_out_account=unavailable' >> "$status"
+fi
+if [[ -n "$pid" ]]; then
     if kill -0 "$pid" 2>/dev/null; then
-        echo 'app_process=running_without_renderer' >> "$status"
+        if ! "$app_ready"; then
+            echo 'app_process=running_without_ready_renderer' >> "$status"
+        fi
+        kill "$pid" 2>/dev/null || true
+        wait "$pid" || true
     else
         app_exit=0
         wait "$pid" || app_exit=$?
-        pid=
         printf 'app_exit=%s\n' "$app_exit" >> "$status"
     fi
-    exit 1
+    pid=
 fi
-pass
-
-phase=installed_signed_out_account
-node "$harness/ready.mjs" "$port" account > "$scratch/account.log" 2>&1
-pass
 
 phase=direct_bundled_sandbox_probe
 git apply --unidiff-zero "$harness/installed-fixture.patch"
@@ -201,4 +242,8 @@ probe_exit=0
 printf 'probe_exit=%s\n' "$probe_exit" >> "$status"
 python3 "$harness/cases.py" "$scratch/tests.log" "$receipt/cases.json"
 test "$probe_exit" = 0
+pass
+
+phase=complete_qualification
+test "$app_ready:$account_ready" = true:true
 pass

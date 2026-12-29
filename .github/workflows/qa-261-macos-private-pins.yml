@@ -6,6 +6,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: qa-261-private-pins-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   compare:
     name: Native comparison (${{ matrix.arch }})

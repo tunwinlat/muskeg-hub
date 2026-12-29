@@ -22,7 +22,7 @@ async function evaluate(expression) {
   const response = await fetch(`${origin}/json/list`, { signal: AbortSignal.timeout(3000) })
   const targets = await response.json()
   const page = targets.find(target => target.type === 'page' && target.url?.startsWith('file:') &&
-    target.url.endsWith('/renderer/index.html'))
+    new URL(target.url).pathname.endsWith('/renderer/index.html'))
   if (!page) return false
   const socketUrl = new URL(page.webSocketDebuggerUrl)
   if (socketUrl.origin !== `ws://127.0.0.1:${port}`) return false
