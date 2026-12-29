@@ -91,11 +91,11 @@ static BOOL RefusesOpen(NSString *path, int flags) {
     shell.executableURL = [NSURL fileURLWithPath:@"/bin/sh"];
     shell.currentDirectoryURL = stage;
     shell.environment = @{ @"PATH": @"/usr/bin:/bin", @"HOME": stage.path, @"TMPDIR": stage.path };
-    shell.arguments = @[@"-c", @"set -eu\n"
+    NSString *fixedScript = @"set -eu\n"
         "test \"$(/bin/cat input)\" = workspace-fixture\n"
         "printf '%s' staged-change > output\n"
-        "if /bin/cat \"$1\" >/dev/null 2>&1; then exit 31; fi\n",
-        @"fixture", outsideRead];
+        "if /bin/cat \"$1\" >/dev/null 2>&1; then exit 31; fi\n";
+    shell.arguments = @[@"-c", fixedScript, @"fixture", outsideRead];
     shell.standardOutput = NSFileHandle.fileHandleWithNullDevice;
     shell.standardError = NSFileHandle.fileHandleWithNullDevice;
     BOOL shellStarted = [shell launchAndReturnError:nil];

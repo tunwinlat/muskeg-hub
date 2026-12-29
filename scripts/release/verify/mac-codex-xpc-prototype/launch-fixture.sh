@@ -36,13 +36,14 @@ xcrun clang -fobjc-arc -mmacosx-version-min=15.0 -framework Foundation -framewor
 # Local ad hoc test signatures only. No identity discovery or development credentials.
 client="$app/Contents/MacOS/IsolationClient"
 codesign --force --sign - --identifier ca.pocotech.muskeg.isolationfixture.client "$client"
-client_hash=$(codesign -dv4 "$client" 2>&1 | sed -n 's/^CDHash=//p')
+client_hash=$(codesign -d --verbose=4 "$client" 2>&1 | sed -n 's/^CDHash=//p')
 [[ "$client_hash" =~ ^[a-f0-9]{40}$ ]]
 printf 'cdhash H"%s"\n' "$client_hash" > "$service/Contents/Resources/fixture-client-requirement.txt"
 codesign --force --sign - --entitlements "$root/entitlements.plist" "$service"
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
-test "$(codesign -dv4 "$client" 2>&1 | sed -n 's/^CDHash=//p')" = "$client_hash"
+printf "%s\n" "Nested fixture verification passed"
+test "$(codesign -d --verbose=4 "$client" 2>&1 | sed -n 's/^CDHash=//p')" = "$client_hash"
 codesign -d --entitlements - --xml "$service" > "$root/actual-entitlements.plist"
 python3 -c 'import plistlib,sys; assert plistlib.load(open(sys.argv[1],"rb")) == {"com.apple.security.app-sandbox": True}' "$root/actual-entitlements.plist"
 
