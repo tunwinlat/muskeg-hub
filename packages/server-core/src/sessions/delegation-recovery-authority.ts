@@ -1,7 +1,7 @@
 // Isolated prototype: bindings and identities must be supplied by server lifecycle code.
 export type Scope = { workspace: string; parent: string; child: string; lifetime: string }
-export type Outcome = { id: string; sequence: number; body: string; generation: number; decision: 'pending' | 'held' | 'admitted'; cardId?: string; charged: boolean; acknowledged: boolean }
-export type Lifetime = { scope: Scope; sequence: number; generation: number; charges: number; outcomes: Outcome[] }
+export type Outcome = { id: string; sequence: number; body: string; generation: number; decision: 'pending' | 'held' | 'admitted'; cardId?: string; charged: boolean; acknowledged: boolean; waitReason?: 'cap' | 'generation' | 'queue'; dispatchBatch?: string }
+export type Lifetime = { scope: Scope; sequence: number; generation: number; charges: number; outcomes: Outcome[]; retiredThrough?: number }
 export type RecoveryState = { version: 1; lifetimes: Lifetime[] }
 export interface RecoveryStore { read(): RecoveryState; replace(update: (state: RecoveryState) => RecoveryState): void }
 export const emptyRecoveryState = (): RecoveryState => ({ version: 1, lifetimes: [] })
@@ -9,7 +9,7 @@ const same = (a: Scope, b: Scope) => a.workspace === b.workspace && a.parent ===
 const valid = (s: string) => typeof s === 'string' && s.length > 0 && s.length <= 512
 
 export class DelegationRecoveryAuthority {
-  constructor(private store: RecoveryStore, private limits = { lifetimes: 10000, active: 10000, bytes: 8 * 1024 * 1024 }) {}
+  constructor(private store: RecoveryStore, private limits = { lifetimes: 10000, active: 10000, bytes: 8 * 1024 * 1024, charges: 3 }) {}
   private mutate(fn: (state: RecoveryState) => void): void {
     this.store.replace(current => {
       const state = structuredClone(current)
@@ -43,11 +43,20 @@ export class DelegationRecoveryAuthority {
       l.outcomes.push({ id, sequence: l.sequence, body, generation: l.generation, decision: 'pending', charged: false, acknowledged: false })
     })
   }
+  resetGeneration(scope: Scope): void {
+    this.mutate(s => {
+      const l = this.lifetime(s, scope)
+      if (!Number.isSafeInteger(l.generation + 1)) throw new Error('Generation exhausted')
+      for (const o of l.outcomes) if (o.decision === 'pending') { o.decision = 'held'; o.waitReason = 'generation' }
+      l.generation++; l.charges = 0
+    })
+  }
   decide(scope: Scope, id: string, generation: number, decision: 'held' | 'admitted', cardId?: string): void {
     this.mutate(s => {
       const l = this.lifetime(s, scope); const o = l.outcomes.find(x => x.id === id)
       if (!o || o.acknowledged || l.generation !== generation || o.generation !== generation || o.decision !== 'pending') throw new Error('Stale recovery decision')
       if (decision !== 'held' && decision !== 'admitted') throw new Error('Invalid decision')
+      if (decision === 'admitted' && l.charges >= (this.limits.charges ?? 3)) { o.decision = 'held'; o.waitReason = 'cap'; return }
       if (decision === 'admitted') {
         if (!cardId || !valid(cardId) || s.lifetimes.some(x => x.outcomes.some(y => y.cardId === cardId))) throw new Error('Invalid or duplicate card')
         o.cardId = cardId; o.charged = true; l.charges++
@@ -58,8 +67,39 @@ export class DelegationRecoveryAuthority {
   acknowledge(scope: Scope, id: string, sequence: number, generation: number): void {
     this.mutate(s => {
       const l = this.lifetime(s, scope); const o = l.outcomes.find(x => x.id === id && x.sequence === sequence)
-      if (!o || o.decision === 'pending' || o.generation !== generation || l.generation !== generation) throw new Error('Invalid acknowledgement')
+      if (!o || o.decision === 'pending' || o.generation !== generation) throw new Error('Invalid acknowledgement')
       o.acknowledged = true
     })
   }
+  holdQueued(scope: Scope, id: string, sequence: number): void {
+    this.mutate(s => {
+      const o = this.lifetime(s, scope).outcomes.find(x => x.id === id && x.sequence === sequence)
+      if (!o || o.decision !== 'admitted' || o.acknowledged || o.dispatchBatch) throw new Error('Invalid queued outcome')
+      o.decision = 'held'; o.waitReason = 'queue'
+    })
+  }
+  dispatch(scope: Scope, batch: string, entries: { id: string; sequence: number }[]): void {
+    if (!valid(batch) || !entries.length || new Set(entries.map(e => e.sequence)).size !== entries.length) throw new Error('Invalid batch')
+    this.mutate(s => {
+      const l = this.lifetime(s, scope)
+      const existing = l.outcomes.filter(o => o.dispatchBatch === batch)
+      if (existing.length) {
+        if (existing.length !== entries.length || !entries.every(e => existing.some(o => o.id === e.id && o.sequence === e.sequence))) throw new Error('Batch mismatch')
+        return
+      }
+      const outcomes = entries.map(e => l.outcomes.find(o => o.id === e.id && o.sequence === e.sequence))
+      if (outcomes.some(o => !o || o.decision !== 'admitted' || o.acknowledged || o.dispatchBatch)) throw new Error('Invalid dispatch')
+      for (const o of outcomes) o!.dispatchBatch = batch
+    })
+  }
+  retire(scope: Scope): void {
+    this.mutate(s => {
+      const l = this.lifetime(s, scope)
+      let fence = l.retiredThrough ?? 0
+      while (l.outcomes.some(o => o.sequence === fence + 1 && o.acknowledged)) fence++
+      l.retiredThrough = fence
+      l.outcomes = l.outcomes.filter(o => o.sequence > fence)
+    })
+  }
+
 }
