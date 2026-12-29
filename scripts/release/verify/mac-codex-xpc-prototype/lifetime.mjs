@@ -44,7 +44,8 @@ export async function verifyFixtureLifetime({ start, interrupt, isAlive = alive,
   const deadline = startedAt + 12_000
   let pids
   while (now() < deadline) {
-    assert(!overflow && !completed, 'lifetime stream ended or exceeded limit')
+    assert(!overflow, 'lifetime stream exceeded limit')
+    assert(!completed, 'turn ended before the live lifetime control')
     const match = output.match(new RegExp(tag + ' ([1-9][0-9]{0,9}) ([1-9][0-9]{0,9})\\n'))
     if (match) {
       pids = match.slice(1).map(Number)

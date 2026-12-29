@@ -27,3 +27,16 @@ test('rejects a missing positive control without interrupting', async () => {
     isAlive: pid => pid === 101,
   }), /positive control/)
 })
+
+test('requires a live turn even after the worker receipt was observed', async () => {
+  await assert.rejects(verifyFixtureLifetime({
+    start: async (command, observe) => {
+      const tag = command.match(/MUSKEG_LIFETIME_[a-f0-9]+/)[0]
+      observe({ method: 'item/commandExecution/outputDelta', params: { threadId: 't', turnId: 'u', delta: tag + ' 101 102\n' } })
+      observe({ method: 'turn/completed', params: { threadId: 't', turn: { id: 'u' } } })
+      return { threadId: 't', turnId: 'u' }
+    },
+    interrupt: async () => { throw Error('unexpected interrupt') },
+    isAlive: () => true,
+  }), /turn ended before the live lifetime control/)
+})

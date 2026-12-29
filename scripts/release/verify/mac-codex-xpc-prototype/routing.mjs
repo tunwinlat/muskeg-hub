@@ -122,6 +122,7 @@ const leaseGeneration = randomUUID()
 let leasedSession
 let leaseRecord
 let nativeRelaySocket
+let lifetimeTrace
 const permitInstalledFrame = testInstalledApp ? createFixedReadAdmission(workspace) : undefined
 function isCurrentInstalledLease() {
   if (workerRevoked || !nativeWorker?.isConnected() || !leasedSession || !leaseRecord) return false
@@ -159,7 +160,13 @@ const relay = Bun.serve({
         nativeRelaySocket = socket
         socket.data.native = nativeWorker
         socket.data.generation = leaseGeneration
-        nativeWorker.subscribe(msg => socket.send(JSON.stringify(msg)), () => socket.close())
+        nativeWorker.subscribe(msg => {
+          const active = lifetimeTrace
+          if (active?.processId && msg.method === 'process/output' && msg.params?.processId === active.processId
+            && ['stdout', 'pty'].includes(msg.params.stream) && typeof msg.params.chunk === 'string'
+            && msg.params.chunk.length <= 8192) active.stdout(Buffer.from(msg.params.chunk, 'base64').toString('utf8'))
+          socket.send(JSON.stringify(msg))
+        }, () => socket.close())
         return
       }
       const child = spawn('exec-server', ['--listen', 'stdio'], executor, workspace)
@@ -196,7 +203,10 @@ const relay = Bun.serve({
           socket.data.child.stdin.write(message + '\n')
           socket.data.child.stdin.flush()
         }
-        if (frame.method === 'process/start') execCalls.push(frame.params.argv[0])
+        if (frame.method === 'process/start') {
+          execCalls.push(frame.params.argv[0])
+          if (lifetimeTrace && !lifetimeTrace.processId) lifetimeTrace.processId = frame.params.processId
+        }
       } catch {
         socket.close(1011, 'invalid executor frame')
       }
@@ -223,6 +233,7 @@ if (configureExclusive) {
 let phase = 0
 let modelRequests = 0
 let observedAuthorizedResult = false
+let releaseLifetimeInference
 let requestedCommand = '/bin/cat probe.txt'
 const shellQuote = value => "'" + value.replaceAll("'", "'\\''") + "'"
 const model = Bun.serve({
@@ -237,7 +248,23 @@ const model = Bun.serve({
       observedAuthorizedResult ||= body.input.some(item => item.type === 'function_call_output'
         && item.call_id === 'call_' + phase && JSON.stringify(item.output)?.includes(marker))
     }
-    const item = ++modelRequests === 1 ? {
+    const requestNumber = ++modelRequests
+    if (requestNumber > 1 && lifetimeTrace) {
+      const released = await new Promise(resolve => {
+        const finish = allowed => {
+          clearTimeout(timer)
+          request.signal.removeEventListener('abort', abort)
+          resolve(allowed)
+        }
+        const abort = () => finish(true)
+        const timer = setTimeout(() => finish(false), 18_000)
+        releaseLifetimeInference = abort
+        if (request.signal.aborted) abort()
+        else request.signal.addEventListener('abort', abort, { once: true })
+      })
+      if (!released) return new Response(null, { status: 504 })
+    }
+    const item = requestNumber === 1 ? {
       type: 'function_call', id: 'fc_' + phase, call_id: 'call_' + phase, name: 'exec_command', status: 'completed',
       arguments: JSON.stringify({ cmd: requestedCommand, workdir: workspace, ...(useNativeBroker && { login: false }) }),
     } : {
@@ -326,17 +353,31 @@ async function connect() {
             phase++
             modelRequests = 0
             requestedCommand = command
-            turnObserver = observe
+            turnObserver = event => {
+              if (event.method === 'turn/completed') observe(event)
+            }
+            let turnId
+            let buffered = ''
+            const emit = delta => observe({ method: 'item/commandExecution/outputDelta', params: { threadId, turnId, delta } })
+            lifetimeTrace = { stdout(delta) {
+              if (turnId) emit(delta)
+              else if (buffered.length < 8192) buffered += delta
+            } }
             const result = await rpc('turn/start', {
               threadId, sandboxPolicy: { type: 'externalSandbox', networkAccess: 'restricted' },
               input: [{ type: 'text', text: 'Run the finite synthetic process fixture.', text_elements: [] }],
             })
-            return { threadId, turnId: result.turn.id }
+            turnId = result.turn.id
+            if (buffered) emit(buffered)
+            return { threadId, turnId }
           },
           interrupt: (threadId, turnId) => rpc('turn/interrupt', { threadId, turnId }),
         })
       } finally {
         turnObserver = undefined
+        lifetimeTrace = undefined
+        releaseLifetimeInference?.()
+        releaseLifetimeInference = undefined
       }
     },
     async turn(threadId, operation = 'read') {
