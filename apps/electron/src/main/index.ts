@@ -714,6 +714,9 @@ app.whenReady().then(async () => {
             oauthFlowStore: ofs,
             messagingRegistry: messagingHandle.registry,
             remoteBrowserAuthorization,
+            ownsLocalNativeSetupConnection: (windowId: number, clientId: string, workspaceId: string) =>
+              windowManager?.getWorkspaceForWindow(windowId) === workspaceId &&
+              rendererTransport?.getHost(windowId)?.ownsLocalConnection(clientId) === true,
           }
         },
         // Headless: register only core handlers (no GUI handlers for browser, settings, etc.)

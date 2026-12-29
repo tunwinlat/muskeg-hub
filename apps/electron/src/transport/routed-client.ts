@@ -11,7 +11,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import type { WsRpcClient, TransportConnectionState } from './client'
+import { staleWorkspaceAttachment, type WsRpcClient, type TransportConnectionState } from './client'
 import type { RpcClient } from '@craft-agent/server-core/transport'
 import type { RemoteServerConfig } from '@craft-agent/core/types'
 import { isLocalOnly, RPC_CHANNELS } from '@craft-agent/shared/protocol'
@@ -69,6 +69,9 @@ export class RoutedClient implements RpcClient {
    * When set, REMOTE_ELIGIBLE invoke() calls replace the local ID in
    * arguments with the remote ID so the server can resolve the workspace.
    */
+  private workspaceSwitches = 0
+  private nativeRouteKnown = true
+  private nativeRouteGeneration = 0
   private workspaceIdMapping: { localId: string; remoteId: string } | null = null
   private privateUnlockConnections = new Map<string, PrivateUnlockGrant>()
   private privateUnlockGrants = new Map<string, PrivateUnlockGrant>()
@@ -94,11 +97,13 @@ export class RoutedClient implements RpcClient {
    * This mapping translates local → remote in invoke() arguments.
    */
   setWorkspaceMapping(localId: string, remoteId: string): void {
+    this.nativeRouteGeneration++
     this.workspaceIdMapping = { localId, remoteId }
   }
 
   /** Clear workspace ID mapping (when switching to a local workspace). */
   clearWorkspaceMapping(): void {
+    this.nativeRouteGeneration++
     this.workspaceIdMapping = null
   }
 
@@ -112,6 +117,7 @@ export class RoutedClient implements RpcClient {
   // -------------------------------------------------------------------------
 
   async invoke(channel: string, ...args: any[]): Promise<any> {
+    if (channel === RPC_CHANNELS.window.SWITCH_WORKSPACE) return this.switchWorkspace(args)
     // A workspace switch can finish before AppShell relocks the workspace it
     // just left. A remote connection that was replaced is already destroyed.
     // Keep that lock off the new remote connection and clear any local grant.
@@ -166,11 +172,6 @@ export class RoutedClient implements RpcClient {
       this.privateUnlockConnections.set(args[0], grant)
       this.privateUnlockGrants.set(grant.id, grant)
       return { ...result, lockGrantId: grant.id }
-    }
-
-    // Intercept SWITCH_WORKSPACE response to swap workspace client
-    if (channel === RPC_CHANNELS.window.SWITCH_WORKSPACE) {
-      this.handleWorkspaceSwitch(result as WorkspaceSwitchResult)
     }
 
     return result
@@ -249,7 +250,36 @@ export class RoutedClient implements RpcClient {
   }
 
   getConnectionState(): TransportConnectionState {
-    return this.workspaceClient.getConnectionState()
+    const state = this.workspaceClient.getConnectionState()
+    const mapping = this.workspaceIdMapping
+    const workspaceId = mapping
+      ? mapping.remoteId === state.nativeSetupWorkspaceId ? mapping.localId : undefined
+      : this.workspaceClient === this.localClient ? state.nativeSetupWorkspaceId : undefined
+    const attachment = this.nativeRouteKnown && !this.workspaceSwitches && workspaceId && state.nativeSetupAttachment
+      ? `${this.nativeRouteGeneration}:${state.nativeSetupAttachment}` : undefined
+    return { ...state, nativeSetupAttachment: attachment, nativeSetupWorkspaceId: attachment ? workspaceId : undefined }
+  }
+
+  async invokeInNativeSetupAttachment(attachment: string, channel: string, ...args: unknown[]): Promise<any> {
+    if (!attachment || this.getConnectionState().nativeSetupAttachment !== attachment) {
+      throw staleWorkspaceAttachment()
+    }
+    const client = this.workspaceClient
+    const socketAttachment = client.getConnectionState().nativeSetupAttachment
+    if (!socketAttachment) throw staleWorkspaceAttachment()
+    try {
+      return await client.invokeInNativeSetupAttachment(socketAttachment, channel, ...args)
+    } finally {
+      if (this.getConnectionState().nativeSetupAttachment !== attachment) throw staleWorkspaceAttachment()
+    }
+  }
+
+  localInstallerWorkspace(attachment: string): string | undefined {
+    if (!attachment || this.workspaceClient !== this.localClient || this.workspaceIdMapping) return
+    const state = this.getConnectionState()
+    if (state.status === 'connected' && attachment === state.nativeSetupAttachment) {
+      return state.nativeSetupWorkspaceId
+    }
   }
 
   onConnectionStateChanged(callback: (state: TransportConnectionState) => void): () => void {
@@ -287,6 +317,25 @@ export class RoutedClient implements RpcClient {
   // -------------------------------------------------------------------------
   // Workspace switch
   // -------------------------------------------------------------------------
+
+  private async switchWorkspace(args: unknown[]): Promise<unknown> {
+    this.workspaceSwitches++
+    this.nativeRouteGeneration++
+    this.nativeRouteKnown = false
+    this.emitConnectionState()
+    try {
+      const result: WorkspaceSwitchResult | undefined = await this.localClient.invoke(RPC_CHANNELS.window.SWITCH_WORKSPACE, ...args)
+      if (result) this.handleWorkspaceSwitch(result)
+      this.nativeRouteKnown = !!result && result.workspaceId === args[0]
+      return result
+    } catch (error) {
+      this.nativeRouteKnown = false
+      throw error
+    } finally {
+      this.workspaceSwitches--
+      this.emitConnectionState()
+    }
+  }
 
   private handleWorkspaceSwitch(result: WorkspaceSwitchResult): void {
     if (!result) return
@@ -356,11 +405,13 @@ export class RoutedClient implements RpcClient {
 
   private bindConnectionState(): void {
     this.connectionStateUnsub?.()
-    this.connectionStateUnsub = this.workspaceClient.onConnectionStateChanged((state) => {
-      const snapshot = { ...state }
-      for (const cb of this.connectionStateListeners) {
-        try { cb(snapshot) } catch { /* listener errors must not break transport */ }
-      }
-    })
+    this.connectionStateUnsub = this.workspaceClient.onConnectionStateChanged(() => this.emitConnectionState())
+  }
+
+  private emitConnectionState(): void {
+    const snapshot = this.getConnectionState()
+    for (const cb of this.connectionStateListeners) {
+      try { cb(snapshot) } catch { /* listener errors must not break transport */ }
+    }
   }
 }

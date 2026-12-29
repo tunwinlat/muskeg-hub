@@ -3,10 +3,13 @@
 param(
     [Parameter(Mandatory)][string]$Installer,
     [Parameter(Mandatory)][string]$EvidenceDir,
-    [ValidateSet('ready', 'unavailable')][string]$Expected = 'ready'
+    [ValidateSet('ready', 'unavailable')][string]$Expected = 'ready',
+    [switch]$VerifyBroker,
+    [switch]$BrokerOnly
 )
 
 $ErrorActionPreference = 'Stop'
+if ($BrokerOnly -and -not $VerifyBroker) { throw "BrokerOnly requires VerifyBroker." }
 if (-not $IsWindows) { throw 'This check requires Windows.' }
 $existingInstall = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue |
     Where-Object DisplayName -EQ 'Muskeg Hub'
@@ -17,13 +20,16 @@ if ((Get-Process -Name 'Muskeg Hub' -ErrorAction SilentlyContinue) -or
 
 $Installer = (Resolve-Path -LiteralPath $Installer).Path
 $EvidenceDir = (New-Item -ItemType Directory -Force -Path $EvidenceDir).FullName
-$root = Join-Path $EvidenceDir ([guid]::NewGuid().ToString('N'))
+# Program Files protects the disposable install root from replacement by the
+# standard user. The broker test grants read/execute on the specific fixture path.
+$installParent = if ($VerifyBroker) { [Environment]::GetFolderPath("ProgramFiles") } else { $EvidenceDir }
+$root = Join-Path $installParent ("muskeg-smoke-" + [guid]::NewGuid().ToString("N"))
 $installDir = Join-Path $root 'Installed Muskeg Hub'
 $exe = Join-Path $installDir 'Muskeg Hub.exe'
 $profile = Join-Path $root 'Electron Profile'
 $cdpJs = Join-Path $PSScriptRoot 'cdp.mjs'
 # Capture the first PATH match before isolating the installed app's environment.
-$node = (Get-Command node -CommandType Application -TotalCount 1).Source
+if (-not $BrokerOnly) { $node = (Get-Command node -CommandType Application -TotalCount 1).Source }
 $port = 9337
 
 # NSIS requires /D to be last and unquoted, even with spaces in the path.
@@ -39,6 +45,12 @@ Write-Host "NSIS installed $exe"
 Write-Host "Installed product version: $((Get-Item -LiteralPath $exe).VersionInfo.ProductVersion)"
 Get-FileHash -Algorithm SHA256 $Installer | Format-List | Out-String |
     Set-Content (Join-Path $EvidenceDir 'installer.log')
+
+if ($BrokerOnly) {
+    $broker = Join-Path $installDir "resources\native-agent\muskeg-native-broker.exe"
+    & (Join-Path $PSScriptRoot "windows-broker-user.ps1") -Broker $broker -EvidenceDir $EvidenceDir
+    return
+}
 
 # Isolate the app from account profiles, inherited runtime overrides and checkout tools.
 Get-ChildItem Env: | Where-Object Name -Match '^(CRAFT_|MUSKEG_|CODEX_|OPENAI_|NODE_PATH$|ELECTRON_RUN_AS_NODE$)' |
@@ -96,4 +108,9 @@ try {
     if (Test-Path -LiteralPath $mainLog -PathType Leaf) {
         Copy-Item -LiteralPath $mainLog -Destination (Join-Path $EvidenceDir 'app-main.log')
     }
+}
+
+if ($VerifyBroker) {
+    $broker = Join-Path $installDir "resources\native-agent\muskeg-native-broker.exe"
+    & (Join-Path $PSScriptRoot "windows-broker-user.ps1") -Broker $broker -EvidenceDir $EvidenceDir
 }

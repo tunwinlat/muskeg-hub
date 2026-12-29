@@ -91,6 +91,14 @@ function visitProtectedIdentities(visit: (info: BigIntStats) => void): void {
   }
 }
 
+/** A bind mount can expose another name for a secret outside the mount.
+ * Refuse native turns when the protected inventory already has aliased files. */
+export function hasAliasedProtectedFiles(): boolean {
+  let aliased = false;
+  visitProtectedIdentities(info => { if (info.nlink > 1n) aliased = true; });
+  return aliased;
+}
+
 /** Prime history before accepting untrusted reads, including files with only one name. */
 export function initializeProtectedIdentityHistory(): void {
   enableProtectedIdentityHistory();
