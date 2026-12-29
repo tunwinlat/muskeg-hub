@@ -11,7 +11,7 @@ if [[ "${1:-}" != --offline ]]; then
     /usr/bin/bash -ec 'cd -- "$1"; shift; exec "$@"' bash "$PWD" /usr/bin/bash "$0" --offline "$version" "$(/usr/bin/id -u)" "$(/usr/bin/id -g)")
   # The host checkout and runner outputs are read-only to candidate code. A fresh
   # PID namespace hides runner processes; /tmp is the only writable test storage.
-  /usr/bin/sudo -n /usr/bin/unshare --net -- /usr/bin/bash -ec '
+  /usr/bin/sudo -n /usr/bin/env -i /usr/bin/unshare --net -- /usr/bin/bash -ec '
     /usr/sbin/ip link set lo up
     temp=$1 uid=$2 gid=$3
     shift 3
@@ -19,7 +19,7 @@ if [[ "${1:-}" != --offline ]]; then
       --cap-drop ALL --cap-add CAP_SETUID --cap-add CAP_SETGID --cap-add CAP_SETPCAP --ro-bind / / --chdir / --dev /dev --proc /proc \
       --tmpfs /run --bind "$temp" /tmp -- \
       /usr/bin/setpriv --reuid "$uid" --regid "$gid" --clear-groups \
-        --inh-caps=-all --bounding-set=-all --no-new-privs "$@"
+        --inh-caps=-all --ambient-caps=-all --bounding-set=-all --no-new-privs "$@"
   ' /usr/bin/bash "$test_tmp" "$(/usr/bin/id -u)" "$(/usr/bin/id -g)" "${offline[@]}"
   exit
 fi
