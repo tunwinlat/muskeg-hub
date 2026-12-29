@@ -121,6 +121,10 @@ An isolated provider attempt also binds the peer's explicitly selected model and
 
 Bind manual reply approval to the run, replying peer, hub and current directional grants. Persist the reply and its request ID in one update. Recheck the actor and direct link before accepting either a submission or a retry. Only the hub confirms manual completion after all required replies.
 
+Coordination approvals bind the resolved backend connection and model as well as the session's
+selection and permission mode. Resolve the same effective backend after session metadata reloads;
+changing inherited connection defaults must invalidate prior approvals.
+
 The busy orchestrator composer queues sends by default when the server advertises explicit
 delivery. Send now uses Native Codex's current turn identity and can fall back to the durable queue.
 If Codex might have consumed the input, retain its card with a delivery warning and skip replay.
@@ -180,10 +184,6 @@ Publish a new session in the runtime map before emitting its ID-only `session_cr
 Observers fetch finalized metadata after that event; the creating RPC client receives it in the
 response. Only an explicit zero message count can mark a new transcript loaded; an absent count
 means unknown and is fetched on selection, including for ordinary new sessions. Do not emit connection updates for an unpublished branch during preflight.
-
-Coordination approvals bind the resolved backend connection and model as well as the session's
-selection and permission mode. Resolve the same effective backend after session metadata reloads;
-changing inherited connection defaults must invalidate prior approvals.
 
 ## Pointers
 

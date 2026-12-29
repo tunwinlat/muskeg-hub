@@ -36,6 +36,20 @@ Operators carry out the handoff and implementation. The run stores each reply an
 
 A workspace-authorized operator can select any project within that workspace. Run roles and direct-link grants govern the reply and completion actions available from each project view.
 
+## Reproducing manual workflow checks
+
+With Bun 1.3.10, run the standalone server regression from the repository root. It uses disposable configuration and three synthetic projects over loopback. The test reopens the same on-disk workspace across server process exits and checks reply and completion retries, changes to links and provider defaults, and recipient visibility.
+
+```sh
+bun --no-env-file test ./packages/server/src/__tests__/coordination-restart.isolated.ts
+```
+
+The keyboard regression exercises the shared settings renderer at compact and wide viewports. Set `PROJECT_LINKS_CHROMIUM` to a local Chromium executable.
+
+```sh
+PROJECT_LINKS_CHROMIUM=/path/to/chromium bun test ./apps/electron/src/renderer/pages/__tests__/project-coordination-keyboard.test.ts
+```
+
 ## Provider requirements
 
 Production generated replies require an explicitly configured, built-in Pi OpenAI API-key connection with a key saved for that connection, a supported model with an approved exact Responses API identity, and approval of the account and its data-retention terms. The adapter accepts only tool-free structured replies and binds each request to the approved brief, direct link and current credential revision. Queued provider work requires fresh approval after a runtime restart.
