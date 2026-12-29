@@ -1,7 +1,7 @@
 // Bun-only persistence for the isolated recovery candidate. Do not import from
 // Electron or wire into bootstrap until the instance's filesystem boundary is qualified.
 import { Database } from 'bun:sqlite'
-import { closeSync, constants, lstatSync, mkdirSync, openSync, realpathSync } from 'node:fs'
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, realpathSync } from 'node:fs'
 import type { BigIntStats } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { DELEGATION_RECOVERY_DIRECTORY } from '@craft-agent/shared/config/paths'
@@ -9,6 +9,9 @@ import { DELEGATION_RECOVERY_DIRECTORY } from '@craft-agent/shared/config/paths'
 const VERSION = 1
 const DEFAULT_LIMIT = 8 * 1024 * 1024
 const DB_NAME = 'authority.sqlite'
+const AUTHORITY_SCHEMA = 'CREATE TABLE authority (id INTEGER PRIMARY KEY CHECK (id = 1), body TEXT NOT NULL) STRICT'
+
+type OpenMode = 'existing' | 'provision' | 'open-or-provision'
 
 function checkIdentity(path: string, directory: boolean): BigIntStats {
   const stat = lstatSync(path, { bigint: true })
@@ -47,7 +50,12 @@ function checkSideFiles(databasePath: string): void {
   }
 }
 
-/** Server-side transactional persistence. The caller owns schema and lifecycle validation. */
+/**
+ * The caller validates the snapshot and decides when provisioning is authorized.
+ * The default supports isolated fixture callers. Startup should require 'existing'.
+ * Path checks detect stable identity changes and require a trusted filesystem boundary
+ * that prevents concurrent mutation by untrusted processes, including same-UID runtimes.
+ */
 export class DelegationRecoveryStore<T> {
   private readonly db: Database
   private readonly profile: string
@@ -62,6 +70,7 @@ export class DelegationRecoveryStore<T> {
     initial: T,
     private readonly parse: (value: unknown) => T,
     private readonly byteLimit = DEFAULT_LIMIT,
+    mode: OpenMode = 'open-or-provision',
   ) {
     if (process.platform !== 'linux' || !process.getuid) throw new Error('Delegation recovery storage unavailable')
     if (!Number.isSafeInteger(byteLimit) || byteLimit < 1 || byteLimit > DEFAULT_LIMIT) {
@@ -71,39 +80,57 @@ export class DelegationRecoveryStore<T> {
     if (this.profile !== realpathSync(this.profile)) throw new Error('Delegation recovery requires a canonical profile')
     this.profileStat = checkIdentity(this.profile, true)
     this.dir = join(this.profile, DELEGATION_RECOVERY_DIRECTORY)
-    try {
-      mkdirSync(this.dir, { mode: 0o700 })
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+    // An existing directory may be evidence of interrupted provisioning or lost state.
+    let provisioned = false
+    if (mode === 'provision' || mode === 'open-or-provision') {
+      try {
+        mkdirSync(this.dir, { mode: 0o700 })
+        provisioned = true
+      } catch (error) {
+        if (mode === 'provision' || (error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+      }
+    } else if (mode !== 'existing') {
+      throw new Error('Invalid delegation recovery open mode')
     }
     this.dirStat = checkIdentity(this.dir, true)
     this.path = join(this.dir, DB_NAME)
-    let created = false
-    try {
+    checkSideFiles(this.path)
+    if (provisioned) {
       const fd = openSync(this.path, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600)
-      closeSync(fd)
-      created = true
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+      try {
+        this.dbStat = fstatSync(fd, { bigint: true })
+      } finally {
+        closeSync(fd)
+      }
+    } else {
+      this.dbStat = checkIdentity(this.path, false)
     }
-    this.dbStat = checkIdentity(this.path, false)
     this.checkStorage()
     this.db = new Database(this.path, { readwrite: true, strict: true })
     try {
       this.db.exec('PRAGMA busy_timeout = 1000')
       this.db.exec('PRAGMA trusted_schema = OFF')
       this.db.exec('PRAGMA synchronous = FULL')
-      const mode = this.db.query<{ journal_mode: string }, []>('PRAGMA journal_mode').get()
-      if (mode?.journal_mode !== 'delete') throw new Error('Unexpected delegation recovery journal mode')
+      const journal = this.db.query<{ journal_mode: string }, []>('PRAGMA journal_mode').get()
+      if (journal?.journal_mode !== 'delete') throw new Error('Unexpected delegation recovery journal mode')
       this.db.transaction(() => {
         this.checkStorage()
         const initialized = this.db.query<{ user_version: number }, []>('PRAGMA user_version').get()?.user_version
-        if (initialized === 0 && created) {
-          this.db.exec('CREATE TABLE authority (id INTEGER PRIMARY KEY CHECK (id = 1), body TEXT NOT NULL) STRICT')
+        if (initialized === 0 && provisioned) {
+          this.db.exec(AUTHORITY_SCHEMA)
           this.db.query('INSERT INTO authority (id, body) VALUES (1, ?)').run(this.serialize(initial))
           this.db.exec('PRAGMA user_version = 1')
         } else if (initialized !== VERSION) {
           throw new Error('Unsupported delegation recovery storage version')
+        }
+        // Only this store emits the versioned DDL, so require its exact persisted form.
+        const schema = this.db.query<{ type: string; name: string; tbl_name: string; sql: string }, []>(
+          'SELECT type, name, tbl_name, sql FROM main.sqlite_schema LIMIT 2',
+        ).all()
+        const [table] = schema
+        if (schema.length !== 1 || table?.type !== 'table' || table.name !== 'authority'
+          || table.tbl_name !== 'authority' || table.sql !== AUTHORITY_SCHEMA) {
+          throw new Error('Unexpected delegation recovery storage schema')
         }
         this.read()
       }).immediate()
@@ -143,6 +170,7 @@ export class DelegationRecoveryStore<T> {
   }
 
   replace(update: (current: T) => T): void {
+    this.checkStorage()
     this.db.transaction(() => {
       const body = this.serialize(update(this.read()))
       this.checkStorage()
