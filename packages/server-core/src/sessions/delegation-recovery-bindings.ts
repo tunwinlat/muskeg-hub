@@ -1,6 +1,7 @@
 // Server lifecycle only. Never populate these bindings from session headers or transcripts.
 import { lstatSync, realpathSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
+import { getSessionPath } from '@craft-agent/shared/sessions/storage'
 
 export type DirectoryIdentity = { path: string; dev: string; ino: string; birth: string }
 export type Binding = { workspace: DirectoryIdentity; parent: DirectoryIdentity; child: DirectoryIdentity; parentId: string; childId: string; lifetime: string }
@@ -23,7 +24,7 @@ function checked(workspace: string, parentId: string, childId: string, lifetime:
   const root = identity(workspace)
   // Session directories must be immediate children of the canonical sessions directory.
   const sessions = identity(join(root.path, 'sessions'))
-  return { workspace: root, parent: identity(join(sessions.path, parentId)), child: identity(join(sessions.path, childId)), parentId, childId, lifetime }
+  return { workspace: root, parent: identity(getSessionPath(root.path, parentId)), child: identity(getSessionPath(root.path, childId)), parentId, childId, lifetime }
 }
 
 export class DelegationRecoveryBindings {
