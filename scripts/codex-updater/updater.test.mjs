@@ -4,6 +4,20 @@ import { parseLock, read } from '../pi-updater/common.mjs';
 import { agreedVersion, checkLock, manifestPath, manifestVersion, name, platforms, repo, updateManifest } from './common.mjs';
 import { mayPublish, publicationState, touchesCodex } from './publish.mjs';
 
+test('workflow verification opts scheduled runs in without changing PR or manual runs', () => {
+  const workflow = read('.github/workflows/codex-updater.yml');
+  const verify = workflow.split('\n  verify:\n')[1].split('\n  publish:\n')[0];
+  assert.match(verify, /\n    if: github\.event_name != 'schedule' \|\| vars\.CODEX_UPDATER_SCHEDULE == 'true'\n/);
+  for (const [event, setting, expected] of [
+    ['schedule', '', false], ['schedule', 'false', false], ['schedule', 'true', true],
+    ['pull_request', '', true], ['workflow_dispatch', '', true],
+  ]) assert.equal(event !== 'schedule' || setting === 'true', expected);
+  const publish = workflow.split('\n  publish:\n')[1];
+  assert.match(publish, /vars\.CODEX_UPDATER_PUBLISH == 'true'/);
+  assert.match(publish, /needs: verify/);
+  assert.match(publish, /needs\.verify\.outputs\.candidate == 'true'/);
+});
+
 test('release discovery requires the same exact stable version from both sources', () => {
   const npm = { name, version: '0.180.0' };
   const release = { tag_name: 'rust-v0.180.0', draft: false, prerelease: false };

@@ -22,6 +22,7 @@ permissions: {}
 jobs:
   verify:
     name: Codex verification
+    if: github.event_name != 'schedule' || vars.CODEX_UPDATER_SCHEDULE == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
