@@ -89,6 +89,16 @@ it('persists manual coordination across standalone server restarts', async () =>
     expect(JSON.stringify(gamma)).not.toContain('Delta private brief')
     expect(JSON.stringify(delta)).not.toContain('Beta private brief')
     expect(JSON.stringify(delta)).not.toContain('Gamma private brief')
+    await call(p.SET_LINK, workspace.id, b.id, c.id, true)
+    for (const [fromProjectId, toProjectId] of [[b.id, c.id], [c.id, b.id]]) {
+      await call(p.COORDINATION_SETPOLICY, workspace.id, { fromProjectId, toProjectId, automation: true, contract: true })
+    }
+    const triangleBeta = (await call(p.COORDINATION_GET, workspace.id, b.id)).runs.find((x: any) => x.id === run.id)
+    const triangleGamma = (await call(p.COORDINATION_GET, workspace.id, c.id)).runs.find((x: any) => x.id === run.id)
+    expect(JSON.stringify(triangleBeta)).not.toContain('Gamma private brief')
+    expect(JSON.stringify(triangleGamma)).not.toContain('Beta private brief')
+    await expect(call(p.COORDINATION_SUBMITREPLY, workspace.id, b.id, run.id, { requestId: 'cross-b', approval: triangleGamma.manualReplyApproval, text: 'Cross peer' })).rejects.toThrow('COORDINATION_CONFLICT')
+    await expect(call(p.COORDINATION_SUBMITREPLY, workspace.id, c.id, run.id, { requestId: 'cross-c', approval: triangleBeta.manualReplyApproval, text: 'Cross peer' })).rejects.toThrow('COORDINATION_CONFLICT')
     const replyD = { requestId: 'reply-d', approval: delta.manualReplyApproval, text: 'Delta private reply' }
     const replyB = { requestId: 'reply-b', approval: beta.manualReplyApproval, text: 'Beta private reply' }
     const replyC = { requestId: 'reply-c', approval: gamma.manualReplyApproval, text: 'Gamma private reply' }
@@ -99,7 +109,9 @@ it('persists manual coordination across standalone server restarts', async () =>
     expect(JSON.stringify(await call(p.COORDINATION_GET, workspace.id, c.id))).not.toContain('Beta private reply')
     await expect(call(p.COORDINATION_COMPLETE, workspace.id, b.id, run.id)).rejects.toThrow()
     await call(p.COORDINATION_SUBMITREPLY, workspace.id, c.id, run.id, replyC)
-    await expect(call(p.COORDINATION_COMPLETE, workspace.id, a.id, run.id)).rejects.toThrow()
+    await expect(call(p.COORDINATION_COMPLETE, workspace.id, a.id, run.id)).rejects.toThrow('COORDINATION_CONFLICT')
+    expect(JSON.stringify(await call(p.COORDINATION_GET, workspace.id, b.id))).not.toContain('Gamma private reply')
+    expect(JSON.stringify(await call(p.COORDINATION_GET, workspace.id, c.id))).not.toContain('Beta private reply')
     expect(JSON.stringify(await call(p.COORDINATION_GET, workspace.id, d.id))).not.toContain('Gamma private reply')
     expect(JSON.stringify(await call(p.COORDINATION_GET, workspace.id, d.id))).not.toContain('Beta private reply')
     await call(p.COORDINATION_SUBMITREPLY, workspace.id, d.id, run.id, replyD)
