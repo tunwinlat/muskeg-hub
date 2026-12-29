@@ -1,0 +1,118 @@
+name: Codex Ubuntu 24.04 sandbox preflight
+on:
+  push:
+    branches: [test/codex-261-ubuntu24-preflight]
+permissions: {}
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Inspect tools and exercise fixed sandbox controls
+        run: |
+          set -euo pipefail
+          /usr/bin/uname -srmo
+          /usr/bin/grep -E '^(NAME|VERSION_ID|PRETTY_NAME)=' /etc/os-release
+          /usr/bin/bwrap --version
+          /usr/bin/setpriv --version
+          /usr/bin/stat -c '%a %U:%G %n' /usr/bin/bwrap /usr/bin/setpriv /usr/bin/python3
+          uid=$(/usr/bin/id -u)
+          gid=$(/usr/bin/id -g)
+          test "$uid" -ne 0
+          test "$gid" -ne 0
+          printf 'runner uid=%s gid=%s\n' "$uid" "$gid"
+          scratch=$(/usr/bin/mktemp -d "$RUNNER_TEMP/offline24.XXXXXX")
+          /usr/bin/mkdir "$scratch/home"
+          /usr/bin/touch "$scratch/readonly-control"
+          echo 'Bubblewrap boundary profile:'
+          /usr/bin/sudo -n /usr/bin/env -i /usr/bin/unshare --net -- /usr/bin/bash -ec '
+            /usr/sbin/ip link set lo up
+            exec /usr/bin/bwrap --die-with-parent --unshare-pid \
+              --cap-drop ALL --cap-add CAP_SETUID --cap-add CAP_SETGID --cap-add CAP_SETPCAP \
+              --ro-bind / / --chdir / --dev /dev --proc /proc --tmpfs /run --bind "$1" /tmp -- \
+              /usr/bin/cat /proc/self/attr/current
+          ' /usr/bin/bash "$scratch"
+          probe='
+          import errno, os, socket, sys, time
+          def require(value, message):
+              if not value: raise RuntimeError(message)
+          uid, gid = int(sys.argv[1]), int(sys.argv[2])
+          require(os.getuid() == os.geteuid() == uid != 0, "uid")
+          require(os.getgid() == os.getegid() == gid != 0 and not os.getgroups(), "gid/groups")
+          status = dict(line.split(":", 1) for line in open("/proc/self/status") if ":" in line)
+          require(all(int(x) == uid for x in status["Uid"].split()), "saved uid")
+          require(all(int(x) == gid for x in status["Gid"].split()), "saved gid")
+          for name in ("CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"):
+              require(int(status[name], 16) == 0, name)
+          require(status["NoNewPrivs"].strip() == "1", "no-new-privs")
+          require(os.environ.get("HOME") == "/tmp/home" and not os.listdir("/tmp/home"), "home")
+          require({name for _, name in socket.if_nameindex()} == {"lo"}, "interfaces")
+          with open("/tmp/write-control", "w") as f: f.write("ok")
+          try:
+              fd = os.open(sys.argv[3], os.O_WRONLY)
+          except OSError as exc:
+              require(exc.errno == errno.EROFS, "readonly root")
+          else:
+              os.close(fd)
+              raise RuntimeError("root writable")
+          with socket.socket() as server:
+              server.bind(("127.0.0.1", 0)); server.listen()
+              with socket.create_connection(server.getsockname(), timeout=2):
+                  peer, _ = server.accept(); peer.close()
+          with socket.socket() as external:
+              external.settimeout(2)
+              try: external.connect(("192.0.2.1", 443))
+              except OSError as exc: require(exc.errno == errno.ENETUNREACH, "external route")
+              else: raise RuntimeError("external route exists")
+          try:
+              with open("/proc/self/attr/current") as f: print("fixed-helper-profile:", f.read().strip(), flush=True)
+          except OSError: print("fixed-helper-profile: unavailable", flush=True)
+          print("fixed controls passed", flush=True)
+          time.sleep(20)
+          '
+          observer='
+          import os, sys
+          from pathlib import Path
+          p = Path("/proc") / sys.argv[1]
+          uid, gid = int(sys.argv[2]), int(sys.argv[3])
+          s = dict(line.split(":", 1) for line in (p / "status").read_text().splitlines() if ":" in line)
+          def require(value, message):
+              if not value: raise RuntimeError(message)
+          for key, expected in (("Uid", uid), ("Gid", gid)):
+              values = list(map(int, s[key].split())); print(key, values)
+              require(expected != 0 and values == [expected] * 4, key)
+          require(not s["Groups"].strip(), "groups")
+          for key in ("CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"):
+              print(key, s[key].strip()); require(int(s[key], 16) == 0, key)
+          print("NoNewPrivs", s["NoNewPrivs"].strip())
+          require(s["NoNewPrivs"].strip() == "1", "no-new-privs")
+          require(os.stat(p / "ns/user").st_ino == os.stat("/proc/self/ns/user").st_ino, "user namespace")
+          for key in ("uid_map", "gid_map"):
+              mapping = (p / key).read_text().strip(); print(key, mapping)
+              require(mapping.split() == ["0", "0", "4294967295"], key)
+          '
+          /usr/bin/sudo -n /usr/bin/env -i /usr/bin/unshare --net -- /usr/bin/bash -ec '
+            /usr/sbin/ip link set lo up
+            scratch=$1 uid=$2 gid=$3 probe=$4
+            exec /usr/bin/bwrap --die-with-parent --unshare-pid \
+              --cap-drop ALL --cap-add CAP_SETUID --cap-add CAP_SETGID --cap-add CAP_SETPCAP \
+              --ro-bind / / --chdir / --dev /dev --proc /proc --tmpfs /run --bind "$scratch" /tmp -- \
+              /usr/bin/setpriv --reuid "$uid" --regid "$gid" --clear-groups \
+                --inh-caps=-all --ambient-caps=-all --bounding-set=-all --no-new-privs \
+                /usr/bin/env -i PATH=/usr/bin:/bin HOME=/tmp/home TMPDIR=/tmp LANG=C.UTF-8 \
+                /usr/bin/bash -ec '\''exec -a codex_offline24_marker /usr/bin/python3 -I -c "$1" "$2" "$3" "$4"'\'' \
+                /usr/bin/bash "$probe" "$uid" "$gid" "$scratch/readonly-control"
+          ' /usr/bin/bash "$scratch" "$uid" "$gid" "$probe" > "$scratch/receipt" 2>&1 & job=$!
+          found=0
+          for i in {1..30}; do
+            pid=$(/usr/bin/pgrep -f '^codex_offline24_marker ' | /usr/bin/head -n1 || true)
+            if [[ -n "$pid" ]]; then
+              /usr/bin/python3 -I -c "$observer" "$pid" "$uid" "$gid"
+              found=1
+              break
+            fi
+            /usr/bin/sleep 1
+          done
+          if ! wait "$job"; then /usr/bin/cat "$scratch/receipt"; exit 1; fi
+          /usr/bin/cat "$scratch/receipt"
+          test "$found" = 1
