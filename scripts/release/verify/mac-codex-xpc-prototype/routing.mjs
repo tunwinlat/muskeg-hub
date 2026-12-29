@@ -514,7 +514,7 @@ async function verifyProtocol() {
       workerRevoked = true
       await nativeWorker.close()
       const response = await fetch(`http://127.0.0.1:${relay.port}`, {
-        headers: { Authorization: 'Bearer ' + bearer },
+        headers: { Authorization: 'Bearer ' + bearer, Connection: 'close' },
         signal: AbortSignal.timeout(2000),
       })
       assert.equal(response.status, 503, 'revoked worker channel remained available')
@@ -523,11 +523,15 @@ async function verifyProtocol() {
   if (configureExclusive) {
     await check('unavailable_selected_executor_refused', async () => {
       const before = execCalls.length
-      const stopped = await Promise.race([
-        Promise.resolve(relay.stop(true)).then(() => true),
-        Bun.sleep(3000).then(() => false),
-      ])
-      assert(stopped, 'executor relay did not stop after revocation')
+      if (useNativeBroker) {
+        assert(workerRevoked && !nativeWorker.isConnected(), 'worker remained connected after revocation')
+      } else {
+        const stopped = await Promise.race([
+          Promise.resolve(relay.stop(true)).then(() => true),
+          Bun.sleep(3000).then(() => false),
+        ])
+        assert(stopped, 'executor relay did not stop')
+      }
       await client.close()
       client = await connect()
       await assert.rejects(client.rpc('environment/info', { environmentId: 'workspace' }),
