@@ -1,6 +1,9 @@
-// Unrouted lifecycle prototype. The composite store must serialize replace callbacks atomically.
+// The composite store must serialize replace callbacks atomically.
 import { DelegationRecoveryBindings, emptyBindingState, type BindingState } from './delegation-recovery-bindings.ts'
 import { DelegationRecoveryAuthority, emptyRecoveryState, type RecoveryState, type Scope } from './delegation-recovery-authority.ts'
+import { parseCompositeRecoveryState } from './delegation-recovery-validation.ts'
+
+export { parseCompositeRecoveryState } from './delegation-recovery-validation.ts'
 
 export type CompositeRecoveryState = { version: 1; binding: BindingState; authority: RecoveryState }
 export interface CompositeRecoveryStore {
@@ -8,14 +11,6 @@ export interface CompositeRecoveryStore {
   replace(update: (state: CompositeRecoveryState) => CompositeRecoveryState): void
 }
 export const emptyCompositeRecoveryState = (): CompositeRecoveryState => ({ version: 1, binding: emptyBindingState(), authority: emptyRecoveryState() })
-
-// Reject malformed envelopes; the individual prototypes validate their own state during use.
-export function parseCompositeRecoveryState(value: unknown): CompositeRecoveryState {
-  if (!value || typeof value !== 'object') throw new Error('Invalid composite recovery state')
-  const s = value as CompositeRecoveryState
-  if (s.version !== 1 || s.binding?.version !== 1 || !Array.isArray(s.binding.bindings) || s.authority?.version !== 1 || !Array.isArray(s.authority.lifetimes)) throw new Error('Invalid composite recovery state')
-  return structuredClone(s)
-}
 
 export class DelegationRecoveryCoordinator {
   constructor(private readonly store: CompositeRecoveryStore) {}
@@ -26,7 +21,7 @@ export class DelegationRecoveryCoordinator {
       const bindings = new DelegationRecoveryBindings({ read: () => state.binding, replace: update => { state.binding = update(state.binding) } })
       const authority = new DelegationRecoveryAuthority({ read: () => state.authority, replace: update => { state.authority = update(state.authority) } })
       result = fn(bindings, authority)
-      return state
+      return parseCompositeRecoveryState(state)
     })
     return result
   }
@@ -37,12 +32,21 @@ export class DelegationRecoveryCoordinator {
     })
   }
   lookup(workspace: string, parent: string, child: string): Scope {
-    return this.transact((bindings) => ({ workspace, parent, child, lifetime: bindings.lookup(workspace, parent, child).lifetime }))
+    const state = parseCompositeRecoveryState(this.store.read())
+    return this.lookupFromState(state, workspace, parent, child)
   }
   capture(scope: Scope, sequence: number, id: string, body: string): void {
     this.withScope(scope, (authority, checked) => authority.capture(checked, sequence, id, body))
   }
-  get(scope: Scope) { return this.withScope(scope, (authority, checked) => authority.get(checked)) }
+  get(scope: Scope) {
+    const state = parseCompositeRecoveryState(this.store.read())
+    const checked = this.lookupFromState(state, scope.workspace, scope.parent, scope.child)
+    if (checked.lifetime !== scope.lifetime) throw new Error('Binding lifetime mismatch')
+    return new DelegationRecoveryAuthority({
+      read: () => state.authority,
+      replace: () => { throw new Error('Read-only recovery state') },
+    }).get(checked)
+  }
   decide(scope: Scope, id: string, generation: number, decision: 'held' | 'admitted', cardId?: string): void {
     this.withScope(scope, (authority, checked) => authority.decide(checked, id, generation, decision, cardId))
   }
@@ -52,5 +56,12 @@ export class DelegationRecoveryCoordinator {
       if (binding.lifetime !== scope.lifetime) throw new Error('Binding lifetime mismatch')
       return operation(authority, scope)
     })
+  }
+  private lookupFromState(state: CompositeRecoveryState, workspace: string, parent: string, child: string): Scope {
+    const bindings = new DelegationRecoveryBindings({
+      read: () => state.binding,
+      replace: () => { throw new Error('Read-only recovery state') },
+    })
+    return { workspace, parent, child, lifetime: bindings.lookup(workspace, parent, child).lifetime }
   }
 }

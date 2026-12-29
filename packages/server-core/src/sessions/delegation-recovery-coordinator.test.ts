@@ -15,10 +15,11 @@ describe.skipIf(process.platform !== 'linux')('composite recovery coordinator', 
     const open = () => new DelegationRecoveryStore(profile, emptyCompositeRecoveryState(), parseCompositeRecoveryState)
     const first = open()
     const coordinator = new DelegationRecoveryCoordinator(first)
-    first.replace(state => ({ ...state, authority: { version: 1, lifetimes: [{ scope: { ...scope, child: 'foreign' }, sequence: 0, generation: 0, charges: 0, outcomes: [] }] } }))
-    expect(() => coordinator.register(scope)).toThrow('Lifetime already bound')
+    expect(() => first.replace(state => ({
+      ...state,
+      authority: { version: 1, lifetimes: [{ scope: { ...scope, child: 'foreign' }, sequence: 0, generation: 0, charges: 0, outcomes: [] }] },
+    }))).toThrow('Invalid composite recovery state')
     expect(first.read().binding.bindings).toHaveLength(0)
-    first.replace(state => ({ ...state, authority: { version: 1, lifetimes: [] } }))
     coordinator.register(scope)
     coordinator.capture(scope, 0, 'report', 'result')
     expect(() => coordinator.register({ ...scope, lifetime: 'other' })).toThrow()
@@ -26,6 +27,12 @@ describe.skipIf(process.platform !== 'linux')('composite recovery coordinator', 
     const second = open()
     const reopened = new DelegationRecoveryCoordinator(second)
     expect(reopened.get(scope).outcomes[0]?.body).toBe('result')
+    const readOnly = new DelegationRecoveryCoordinator({
+      read: () => second.read(),
+      replace: () => { throw new Error('A read must not open a write transaction') },
+    })
+    expect(readOnly.lookup(workspace, 'parent', 'child')).toEqual(scope)
+    expect(readOnly.get(scope).outcomes[0]?.body).toBe('result')
     expect(second.read().binding.bindings).toHaveLength(1)
     expect(second.read().authority.lifetimes).toHaveLength(1)
     expect(() => reopened.capture(scope, 0, 'stale', 'bad')).toThrow()
