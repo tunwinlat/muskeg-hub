@@ -156,6 +156,10 @@ describe('delegation lifecycle (#23)', () => {
     expect(child.delegation?.reportPending).toBeUndefined()
     expect(new DelegationRecoveryCoordinator(reopened).get(scope).outcomes.map(outcome => [outcome.sequence, outcome.decision, outcome.acknowledged]))
       .toEqual([[1, 'held', true], [2, 'held', true]])
+    // A reloaded projection can lag the protected ACK when persistence failed.
+    child.delegation!.status = 'running'
+    await (sm as any).resendPendingReports()
+    expect(child.delegation?.status).toBe('delivered')
     const reports: string[] = (sm as any).protectedHeldReports(parent)
     expect(reports).toHaveLength(2)
     expect(reports[0]).toContain('result')

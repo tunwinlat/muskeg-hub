@@ -3907,6 +3907,9 @@ export class SessionManager implements ISessionManager {
    * replaced (see `SetModeOptions`). The caller broadcasts `projects:changed`.
    */
   async setProjectMode(workspaceId: string, projectSlug: string, mode: import('@craft-agent/shared/projects').ProjectMode, requester?: OrchestratorRequester, opts?: { replaceMissingOrchestrator?: boolean }): Promise<import('@craft-agent/shared/projects').ProjectConfig> {
+    if (this.protectedDelegationRecovery && opts?.replaceMissingOrchestrator) {
+      throw new OrchestrationError('Orchestrator replacement is unavailable in protected recovery.')
+    }
     const workspace = getWorkspaceByNameOrId(workspaceId)
     if (!workspace) throw new Error(`Workspace not found: ${workspaceId}`)
     const release = this.beginProjectLinkLifecycle(workspace.id)
@@ -8249,7 +8252,7 @@ export class SessionManager implements ISessionManager {
      * that should host this session's browser tools. Pass undefined when calling
      * directly (tests, intra-server flows) to leave the existing pin in place.
      */
-    rpcContext?: { callerClientId?: string; authorizeAdmission?: () => void; authorizeDispatch?: () => void },
+    rpcContext?: { callerClientId?: string; authorizeAdmission?: () => void; authorizeDispatch?: () => void; authorizeProtectedContext?: () => void },
   ): Promise<void> {
     if (options?.delivery !== undefined && options.delivery !== 'queue' && options.delivery !== 'steer') {
       throw new Error('Invalid message delivery preference')
@@ -8421,7 +8424,7 @@ export class SessionManager implements ISessionManager {
     existingMessageId?: string,
     _isAuthRetry?: boolean,
     onAck?: (messageId: string, outcome: MessageAdmission) => void,
-    rpcContext?: { callerClientId?: string; authorizeAdmission?: () => void; authorizeDispatch?: () => void },
+    rpcContext?: { callerClientId?: string; authorizeAdmission?: () => void; authorizeDispatch?: () => void; authorizeProtectedContext?: () => void },
     reportMessageIds?: string[],
   ): Promise<void> {
     const managed = this.sessions.get(sessionId)
@@ -8885,8 +8888,10 @@ export class SessionManager implements ISessionManager {
         this.takeProjectStateContext(managed, _isAuthRetry),
       ].filter(Boolean).join('\n\n') || null
       // Team reports recorded while this session wasn't woken by them go with this turn
-      const deferredReports = isCompactCommand ? null : this.takeDeferredTeamReports(managed, _isAuthRetry,
-        rpcContext?.callerClientId !== undefined && !teamReport && !options?.hidden && !activationResend)
+      const includeProtectedReports = !!this.protectedDelegationRecovery && !!rpcContext?.authorizeProtectedContext
+        && !isCompactCommand && !_isAuthRetry && !teamReport && !options?.hidden && !activationResend
+      if (includeProtectedReports) rpcContext?.authorizeProtectedContext?.()
+      const deferredReports = isCompactCommand ? null : this.takeDeferredTeamReports(managed, _isAuthRetry, includeProtectedReports)
       if (deferredReports) turnContext.push(deferredReports)
       if (!isCompactCommand && !_isAuthRetry && this.projectWakeBudget.get(sessionId) === managed.processingGeneration) {
         try {
@@ -12250,7 +12255,9 @@ export class SessionManager implements ISessionManager {
     const { child } = sessions
     const isLatest = (current: typeof lifetime) => current.sequence === report.sequence
       && (current.activeRun?.sequence ?? current.sequence) === current.sequence
-    if (report.acknowledged && (!isLatest(lifetime) || !child.delegation?.reportPending)) return
+    const needsProjection = () => !!child.delegation
+      && (child.delegation.status !== body.outcome || child.delegation.reportPending || child.delegation.reportId !== undefined)
+    if (report.acknowledged && (!isLatest(lifetime) || !needsProjection())) return
     if (isLatest(lifetime) && !report.acknowledged && child.delegation && !child.delegation.reportPending) {
       child.delegation = { ...child.delegation, status: body.outcome, reportPending: true, reportId: undefined }
       this.persistSession(child)
@@ -12260,7 +12267,7 @@ export class SessionManager implements ISessionManager {
     recovery.hold(scope, report.id, report.sequence, report.generation)
     recovery.acknowledgeHeld(scope, report.id, report.sequence, report.generation)
     // Projection can lag across a process crash. Never clear a newer pending run.
-    if (isLatest(recovery.get(scope)) && child.delegation?.reportPending) {
+    if (isLatest(recovery.get(scope)) && child.delegation && needsProjection()) {
       child.delegation = { ...child.delegation, status: body.outcome, reportPending: undefined, reportId: undefined }
       this.persistSession(child)
       await this.flushSession(child.id)
