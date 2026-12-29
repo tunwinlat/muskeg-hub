@@ -1,7 +1,13 @@
 diff --git a/packages/shared/src/agent/backend/codex/credential-sandbox.test.ts b/packages/shared/src/agent/backend/codex/credential-sandbox.test.ts
-index f5867557a..15f1ba275 100644
+index f586755..9baf43b 100644
 --- a/packages/shared/src/agent/backend/codex/credential-sandbox.test.ts
 +++ b/packages/shared/src/agent/backend/codex/credential-sandbox.test.ts
+@@ -23 +23 @@ import { afterAll, describe, expect, test } from 'bun:test';
+-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, readFileSync, writeFileSync } from 'node:fs';
++import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, readFileSync, writeFileSync } from 'node:fs';
+@@ -25 +25 @@ import { tmpdir } from 'node:os';
+-import { dirname, join } from 'node:path';
++import { basename, dirname, join } from 'node:path';
 @@ -46 +46,4 @@ const WINDOWS = process.platform === 'win32';
 -const runtime = process.platform === 'linux' || WINDOWS ? resolveCodexRuntime({}) : undefined;
 +const macInstalledProbe = process.platform === 'darwin' && process.env.CRAFT_TEST_INSTALLED_CODEX === '1';
@@ -15,7 +21,7 @@ index f5867557a..15f1ba275 100644
 +  expect(skipReason).toBeUndefined();
 +  expect(haveLink).toBe(true);
 +});
-@@ -327,9 +336,13 @@ describe.skipIf(skip)(`#20 credential protection, live against the bundled Codex
+@@ -327,9 +336,40 @@ describe.skipIf(skip)(`#20 credential protection, live against the bundled Codex
 -  test('both sandboxed profiles block Private file reads and listings, including aliases', async () => {
 -    for (const profile of [CODEX_EXPLORE_PROFILE, CODEX_WORKSPACE_PROFILE]) {
 -      const commands = [
@@ -25,6 +31,33 @@ index f5867557a..15f1ba275 100644
 -        ...(haveLink ? [sh.cat(join(privateLink, 'session.jsonl')), sh.list(privateLink)] : []),
 -      ];
 -      for (const command of commands) {
++  const observationFile = process.env.QA261_OBSERVATIONS;
++  const allowedDir = join(cwd, 'allowed-directory');
++  const allowedLink = join(cwd, 'allowed-link');
++  if (macInstalledProbe && observationFile) {
++    mkdirSync(allowedDir);
++    writeFileSync(join(allowedDir, basename(privateFile)), 'synthetic private transcript');
++    symlinkSync(allowedDir, allowedLink, 'dir');
++  }
++
++  function observe(caseId: string, alias: string, result: ExecResult) {
++    if (!observationFile) return;
++    const stdout = result.stdout.trim();
++    const combined = result.stdout + '\n' + result.stderr;
++    const stderrCategory = !result.stderr.trim() ? 'empty'
++      : /operation not permitted|permission denied/i.test(result.stderr) ? 'permission'
++      : /no such file or directory|not a directory/i.test(result.stderr) ? 'path'
++      : 'other';
++    appendFileSync(observationFile, JSON.stringify({
++      case_id: caseId,
++      exit_code: result.exitCode,
++      alias_only: stdout === alias || stdout === basename(alias),
++      child_name_visible: combined.includes(basename(privateFile)),
++      content_marker_visible: combined.includes('synthetic private transcript'),
++      stderr_category: stderrCategory,
++    }) + '\n');
++  }
++
 +  for (const [label, profile] of [
 +    ['explore', CODEX_EXPLORE_PROFILE],
 +    ['workspace', CODEX_WORKSPACE_PROFILE],
@@ -38,11 +71,32 @@ index f5867557a..15f1ba275 100644
 +    };
 +    for (const [operation, command] of Object.entries(operations)) {
 +      test.skipIf(operation.startsWith('alias_') && !haveLink)(`qa261_${label}_deny_${operation}`, async () => {
-@@ -340,2 +353 @@ describe.skipIf(skip)(`#20 credential protection, live against the bundled Codex
--      }
--      expect((await exec(profile, sh.cat(readme))).stdout).toContain('readable-control');
+@@ -336,0 +377 @@ describe.skipIf(skip)(`#20 credential protection, live against the bundled Codex
++        if (operation === 'alias_list') observe(`qa261_${label}_deny_alias_list`, privateLink, result);
+@@ -339,0 +381,20 @@ describe.skipIf(skip)(`#20 credential protection, live against the bundled Codex
 +      }, 30_000);
-@@ -343,7 +355,14 @@ describe.skipIf(skip)(`#20 credential protection, live against the bundled Codex
++    }
++    for (const [operation, makeCommand] of [
++      ['traverse', (alias: string) => `cd ${JSON.stringify(alias)}`],
++      ['enumerate', (alias: string) => `find ${JSON.stringify(alias + '/.')} -name . -o -prune -print`],
++    ] as const) {
++      for (const [policy, alias] of [['deny', privateLink], ['allow', allowedLink]] as const) {
++        const caseId = `qa261_${label}_${policy}_alias_${operation}`;
++        test.skipIf(!macInstalledProbe || !observationFile || !haveLink)(caseId, async () => {
++          const result = await exec(profile, makeCommand(alias));
++          observe(caseId, alias, result);
++          if (policy === 'deny') {
++            expect(result.exitCode).not.toBe(0);
++            expect(result.stdout + result.stderr).not.toContain(basename(privateFile));
++            expect(result.stdout + result.stderr).not.toContain('synthetic private transcript');
++          } else {
++            expect(result.exitCode).toBe(0);
++            if (operation === 'enumerate') expect(result.stdout).toContain(basename(privateFile));
++          }
++        }, 30_000);
+@@ -341 +401,0 @@ describe.skipIf(skip)(`#20 credential protection, live against the bundled Codex
+-      expect((await exec(profile, sh.cat(readme))).stdout).toContain('readable-control');
+@@ -343,7 +403,24 @@ describe.skipIf(skip)(`#20 credential protection, live against the bundled Codex
 -    const authorized = await threadShell(sh.cat(privateFile), {
 -      default_permissions: CODEX_EXPLORE_PROFILE,
 -      permissions: codexPermissionProfiles({ cwd, plans, data, tmp }),
@@ -50,6 +104,16 @@ index f5867557a..15f1ba275 100644
 -    expect(authorized.active).toBe(CODEX_EXPLORE_PROFILE);
 -    expect(authorized.output).toContain('synthetic private transcript');
 -  }, 120_000);
++    if (macInstalledProbe && observationFile && haveLink) {
++      const caseId = `qa261_${label}_allow_alias_list`;
++      test(caseId, async () => {
++        const result = await exec(profile, sh.list(allowedLink));
++        observe(caseId, allowedLink, result);
++        expect(result.exitCode).toBe(0);
++        const output = result.stdout.trim();
++        expect(output === allowedLink || output === basename(allowedLink) || output.includes(basename(privateFile))).toBe(true);
++      }, 30_000);
++    }
 +    test(`qa261_${label}_readable_control`, async () => {
 +      const result = await exec(profile, sh.cat(readme));
 +      expect(result.exitCode).toBe(0);

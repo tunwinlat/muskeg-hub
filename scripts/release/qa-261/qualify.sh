@@ -43,8 +43,10 @@ test "$(bun --version)" = 1.3.10
     bun --version
     node --version
 } > "$receipt/host.txt"
-touch "$scratch/tests.log"
+touch "$scratch/tests.log" "$scratch/observations.jsonl"
 python3 "$harness/cases.py" "$scratch/tests.log" "$receipt/cases.json" || true
+python3 "$harness/observations.py" "$scratch/observations.jsonl" "$scratch/tests.log" \
+    "$receipt/observations.json" || true
 pass
 
 phase=locked_build_inputs
@@ -237,11 +239,16 @@ git apply --unidiff-zero "$harness/installed-fixture.patch"
 bun_path=$(command -v bun)
 probe_exit=0
 "${clean[@]}" NO_COLOR=1 CRAFT_TEST_INSTALLED_CODEX=1 CRAFT_CODEX_BINARY="$binary" \
+    QA261_OBSERVATIONS="$scratch/observations.jsonl" \
     "$bun_path" test --test-name-pattern qa261_ \
     packages/shared/src/agent/backend/codex/credential-sandbox.test.ts > "$scratch/tests.log" 2>&1 || probe_exit=$?
 printf 'probe_exit=%s\n' "$probe_exit" >> "$status"
-python3 "$harness/cases.py" "$scratch/tests.log" "$receipt/cases.json"
-test "$probe_exit" = 0
+baseline_exit=0
+observation_exit=0
+python3 "$harness/cases.py" "$scratch/tests.log" "$receipt/cases.json" || baseline_exit=$?
+python3 "$harness/observations.py" "$scratch/observations.jsonl" "$scratch/tests.log" \
+    "$receipt/observations.json" || observation_exit=$?
+test "$probe_exit:$baseline_exit:$observation_exit" = 0:0:0
 pass
 
 phase=complete_qualification
