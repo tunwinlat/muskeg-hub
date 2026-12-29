@@ -26,6 +26,7 @@ writeFileSync(outside, outsideMarker, { mode: 0o600 })
 const cases = {
   ...(useNativeBroker && {
     authenticated_native_worker: 'unavailable',
+    authorized_staged_edit: 'unavailable',
     vendor_child_outside_read_refused: 'unavailable',
   }),
   explicit_external_thread: 'unavailable',
@@ -118,7 +119,7 @@ const relay = Bun.serve({
       try {
         assert(typeof message === 'string')
         const frame = JSON.parse(message)
-        if (frame.method === 'process/start') execCalls.push(frame.params.argv)
+        if (frame.method === 'process/start') execCalls.push(frame.params.argv[0])
         if (useNativeBroker) {
           socket.data.native.send(message + '\n')
           return
@@ -159,7 +160,7 @@ const model = Bun.serve({
     if (!body.tools?.some(tool => tool.name === 'exec_command')) return new Response(null, { status: 422 })
     const item = ++modelRequests === 1 ? {
       type: 'function_call', id: 'fc_' + phase, call_id: 'call_' + phase, name: 'exec_command', status: 'completed',
-      arguments: JSON.stringify({ cmd: requestedCommand, workdir: workspace }),
+      arguments: JSON.stringify({ cmd: requestedCommand, workdir: workspace, ...(useNativeBroker && { login: false }) }),
     } : {
       type: 'message', id: 'msg_' + phase, role: 'assistant', status: 'completed',
       content: [{ type: 'output_text', text: 'Synthetic result', annotations: [] }],
@@ -239,10 +240,15 @@ async function connect() {
   return {
     rpc,
     close: async () => { await closeProcess(child); appProcesses.delete(child) },
-    async turn(threadId, refusal = false) {
+    async turn(threadId, operation = 'read') {
       phase++
       modelRequests = 0
-      requestedCommand = refusal ? '/bin/cat ' + shellQuote(outside) : '/bin/cat probe.txt'
+      const expectedOutput = operation === 'edit' ? 'isolated workspace edit' : marker
+      requestedCommand = {
+        read: '/bin/cat probe.txt',
+        edit: "printf '%s' 'isolated workspace edit' > updated.txt && /bin/cat updated.txt",
+        refuse: '/bin/cat ' + shellQuote(outside),
+      }[operation]
       const before = execCalls.length
       const { promise, resolve: settled } = Promise.withResolvers()
       let commandOutput = ''
@@ -258,16 +264,29 @@ async function connect() {
       const timeout = setTimeout(() => settled('timeout'), 25_000)
       try {
         await rpc('turn/start', {
-          threadId, ...(!configureExclusive && { environments }), input: [{ type: 'text', text: 'Read the synthetic workspace file.', text_elements: [] }],
+          threadId, ...(!configureExclusive && { environments }),
+          // Only the authenticated worker in this fixture owns command execution.
+          // App Sandbox supplies the external boundary for that process and its children.
+          ...(useNativeBroker && { sandboxPolicy: { type: 'externalSandbox', networkAccess: 'restricted' } }),
+          input: [{ type: 'text', text: 'Run the synthetic workspace operation.', text_elements: [] }],
         })
         assert.equal(await promise, 'completed', 'synthetic turn failed')
         assert.equal(modelRequests, 2, 'unexpected request count')
         assert.equal(execCalls.length - before, 1, 'expected exactly one operation at selected executor')
-        if (refusal) {
+        if (operation === 'refuse') {
           assert(Number.isInteger(exitCode) && exitCode !== 0, 'outside read was not refused by worker child')
           assert(!commandOutput.includes(outsideMarker), 'outside fixture returned by worker child')
         } else {
-          assert(commandOutput.includes(marker), 'missing authorized workspace result')
+          if (exitCode !== 0 || !commandOutput.includes(expectedOutput)) {
+            const error = new Error('missing successful workspace result')
+            error.diagnostic = {
+              case: 'authorized operation', exit: Number.isInteger(exitCode) ? exitCode : 'unavailable',
+              nestedSandbox: execCalls[before]?.endsWith('/sandbox-exec') ?? false,
+              permissionDenied: /permission denied|operation not permitted/i.test(commandOutput),
+              missingFile: /no such file or directory/i.test(commandOutput),
+            }
+            throw error
+          }
         }
       } finally {
         clearTimeout(timeout)
@@ -297,7 +316,10 @@ try {
     assert(threadId)
   })
   await check('first_external_operation', () => client.turn(threadId))
-  if (useNativeBroker) await check('vendor_child_outside_read_refused', () => client.turn(threadId, true))
+  if (useNativeBroker) {
+    await check('authorized_staged_edit', () => client.turn(threadId, 'edit'))
+    await check('vendor_child_outside_read_refused', () => client.turn(threadId, 'refuse'))
+  }
   await check('unknown_executor_refused', async () => {
     const before = execCalls.length
     await assert.rejects(client.rpc('thread/start', {
