@@ -16,6 +16,10 @@ type Api = Pick<ElectronAPI,
   'stopProjectCoordination' | 'submitProjectCoordinationReply' | 'completeProjectCoordination' | 'setProjectCoordinationTask' | 'draftProjectCoordinationContract' | 'approveProjectCoordinationContract'
 >
 
+function newCoordinationId() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('')
+}
+
 const statusLabels = {
   running: 'projectCoordination.running', needs_review: 'projectCoordination.reviewStatus', completed: 'projectCoordination.replied', stopped: 'projectCoordination.stopped', expired: 'projectCoordination.expired',
 }
@@ -111,9 +115,10 @@ function CoordinationContent({ workspaceId, projectId, api }: { workspaceId: str
       if (request !== generation.current) return
       done?.()
       await load()
-    } catch {
+    } catch (error) {
       if (request === generation.current || request + 1 === generation.current) {
-        setFailure(t('projectCoordination.mutationFailed'))
+        const capacity = typeof error === 'object' && error !== null && 'code' in error && error.code === 'COORDINATION_RUN_CAPACITY'
+        setFailure(t(capacity ? 'projectCoordination.runCapacity' : 'projectCoordination.mutationFailed'))
       }
     } finally {
       busy.current = false
@@ -208,7 +213,7 @@ function CoordinationContent({ workspaceId, projectId, api }: { workspaceId: str
               !Number.isInteger(Number(duration)) || Number(duration) < 1 || Number(duration) > 60 ||
               !Number.isInteger(Number(attempts)) || Number(attempts) < selected.length || Number(attempts) > 32}
             onClick={() => setReview({
-              requestId: crypto.randomUUID(), hubProjectId: projectId,
+              requestId: newCoordinationId(), hubProjectId: projectId,
               briefs: selected.map(peer => ({ projectId: peer.projectId, text: briefs[peer.projectId]!, approval: runApprovals.get(peer.projectId)! })),
               budget: { maxAttempts: Number(attempts), durationMinutes: Number(duration) },
             })}>{t('projectCoordination.reviewRun')}</Button>}
@@ -226,6 +231,7 @@ function CoordinationContent({ workspaceId, projectId, api }: { workspaceId: str
           {run.briefs.map(brief => <div key={brief.projectId} className="mt-2 break-words text-label-sm">
             <p className="font-medium">{label(brief.projectId)}</p>
             <p className="whitespace-pre-wrap">{brief.text}</p>
+            {(run.hubProjectId === projectId || brief.projectId === projectId) && (run.status === 'running' || run.status === 'needs_review' || run.status === 'expired') && Date.now() >= run.deadline && !run.results.some(result => result.projectId === brief.projectId) && <p className="text-tertiary">{t('projectCoordination.replyDeadlinePassed')}</p>}
             {run.results.filter(result => result.projectId === brief.projectId).map(result =>
               <div key={result.projectId} className="mt-2">{result.kind === 'manual' && <p className="text-tertiary">{t('projectCoordination.manualReply')}</p>}<p className="whitespace-pre-wrap">{result.text}</p>{result.submittedAt != null && <p className="text-tertiary">{t('projectCoordination.replySubmittedAt', { time: formatDate(result.submittedAt) })}</p>}</div>)}
           </div>)}
@@ -243,7 +249,7 @@ function CoordinationContent({ workspaceId, projectId, api }: { workspaceId: str
                   requestId: replyReview.requestId, approval: replyReview.approval, text: replyReview.text,
                 }), () => { setReplyReview(null); setReplyDrafts(previous => ({ ...previous, [run.id]: '' })); focusExchange(run.id) })}>{t('projectCoordination.submitReply')}</Button>
             </div> : <Button variant="secondary" disabled={pending !== null || !replyDrafts[run.id]?.trim() || new TextEncoder().encode(replyDrafts[run.id] ?? '').length > 4000 || replyReview !== null}
-              onClick={() => setReplyReview({ runId: run.id, text: replyDrafts[run.id]!, approval: run.manualReplyApproval!, requestId: crypto.randomUUID() })}>{t('projectCoordination.reviewReply')}</Button>}
+              onClick={() => setReplyReview({ runId: run.id, text: replyDrafts[run.id]!, approval: run.manualReplyApproval!, requestId: newCoordinationId() })}>{t('projectCoordination.reviewReply')}</Button>}
           </div>}
           {run.hubProjectId === projectId && run.canComplete && <div className="mt-3 space-y-2">
             {completion === run.id ? <><p className="text-label-sm">{t('projectCoordination.completeRunDescription')}</p>
@@ -275,7 +281,7 @@ function CoordinationContent({ workspaceId, projectId, api }: { workspaceId: str
             </label>)}
             <Button variant="primary" disabled={pending !== null || !task.title.trim()} onClick={() => {
               void mutate('task', () => api.setProjectCoordinationTask(workspaceId, projectId, {
-                id: crypto.randomUUID(), runId: task.runId, ownerProjectId: task.ownerProjectId, title: task.title, dependsOnTaskIds: task.dependencies, status: 'open',
+                id: newCoordinationId(), runId: task.runId, ownerProjectId: task.ownerProjectId, title: task.title, dependsOnTaskIds: task.dependencies, status: 'open',
               }), () => setTask(null))
             }}>{t('projectCoordination.saveTask')}</Button>
           </div>}

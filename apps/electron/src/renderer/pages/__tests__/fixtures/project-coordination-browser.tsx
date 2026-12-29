@@ -7,27 +7,32 @@ import { ProjectCoordinationSection } from '../../ProjectCoordinationSection'
 
 await i18n.use(initReactI18next).init({ lng: 'en', resources: { en: { translation: en } }, keySeparator: false, interpolation: { escapeValue: false } })
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+Object.defineProperty(crypto, 'randomUUID', { value: undefined, configurable: true })
 const root = createRoot(document.getElementById('root')!)
 const result = document.getElementById('result')!
-const peers = [{ projectId: 'a', name: 'Alpha', linked: true }, { projectId: 'b', name: 'Beta', linked: true }]
+const peers = [{ projectId: 'a', name: 'Alpha', linked: true }, { projectId: 'b', name: 'Beta', linked: true }, { projectId: 'c', name: 'Gamma', linked: true }]
 const calls: unknown[][] = []
 const reads: string[] = []
 let finishReply: (() => void) | undefined
 let runs: any[] = []
+let rejectCapacity = true
+let savedTask: any
 const api: any = {
   async getProjectLinks(_w: string, projectId: string) { return { projectId, projects: peers } },
   async getProjectCoordination(workspace: string, projectId: string) {
     reads.push(workspace)
-    return { projectId, policies: [], runApprovals: [{ projectId: 'a', approval: 'stamp-a' }, { projectId: 'b', approval: 'stamp-b' }], runs, tasks: [], contracts: [] }
+    return { projectId, policies: [], runApprovals: [{ projectId: 'a', approval: 'stamp-a' }, { projectId: 'b', approval: 'stamp-b' }, { projectId: 'c', approval: 'stamp-c' }], runs, tasks: [], contracts: [] }
   },
   async startProjectCoordination(workspace: string, input: any) {
+    if (rejectCapacity) { rejectCapacity = false; throw Object.assign(new Error('private details'), { code: 'COORDINATION_RUN_CAPACITY' }) }
     calls.push(['start', workspace, input])
-    runs = [{ id: 'run-1', hubProjectId: input.hubProjectId, briefs: input.briefs, budget: input.budget, attempts: 0, startedAt: 1, deadline: 600001, status: 'running', results: [], activity: [] }]
+    runs = [{ id: 'run-1', hubProjectId: input.hubProjectId, briefs: input.briefs, budget: input.budget, attempts: 0, startedAt: 1, deadline: Date.now() + 600000, status: 'running', results: [], activity: [] }]
   },
   async submitProjectCoordinationReply(...args: unknown[]) {
     calls.push(['reply', ...args])
     await new Promise<void>(resolve => { finishReply = resolve })
   },
+  async setProjectCoordinationTask(_workspace: string, _project: string, task: any) { savedTask = task },
   async completeProjectCoordination(...args: unknown[]) { calls.push(['complete', ...args]) },
   async stopProjectCoordination(...args: unknown[]) { calls.push(['stop', ...args]); runs = [] },
 }
@@ -51,7 +56,7 @@ try {
   const details = Array.from(document.querySelectorAll('details')).find(d => d.querySelector('summary')?.textContent === i18n.t('projectCoordination.start'))!
   check(details, 'Missing coordination controls')
   details.open = true
-  for (const name of ['Alpha', 'Beta']) {
+  for (const name of ['Alpha', 'Beta', 'Gamma']) {
     const label = Array.from(details.querySelectorAll('label')).find(l => l.textContent?.trim() === name)
     check(label, `Missing ${name}`)
     await click(label.querySelector('input')!)
@@ -61,20 +66,32 @@ try {
   }
   await click(button('projectCoordination.reviewRun'))
   check(calls.slice().length === 0, 'Review caused mutation')
-  check(details.textContent?.includes('Alpha approved text') && details.textContent?.includes('Beta approved text'), 'Review omitted text')
+  check(details.textContent?.includes('Alpha approved text') && details.textContent?.includes('Beta approved text') && details.textContent?.includes('Gamma approved text'), 'Review omitted text')
+  await click(button('projectCoordination.approveStart'))
+  check(document.querySelector('[role=alert]')?.textContent === i18n.t('projectCoordination.runCapacity'), 'Capacity message missing')
+  check(calls.length === 0, 'Capacity refusal started a run')
   await click(button('projectCoordination.approveStart'))
   check(calls.slice().length === 1, 'Expected exactly one start')
   const [kind, workspace, input] = calls[0] as [string, string, any]
-  check(kind === 'start' && workspace === 'workspace' && input.hubProjectId === 'hub' && typeof input.requestId === 'string', 'Wrong start identity')
-  check(JSON.stringify(input.briefs) === JSON.stringify([{ projectId: 'a', text: 'Alpha approved text', approval: 'stamp-a' }, { projectId: 'b', text: 'Beta approved text', approval: 'stamp-b' }]), 'Wrong reviewed briefs or stamps')
+  check(kind === 'start' && workspace === 'workspace' && input.hubProjectId === 'hub' && /^[0-9a-f]{32}$/.test(input.requestId), 'Wrong start identity')
+  check(JSON.stringify(input.briefs) === JSON.stringify([{ projectId: 'a', text: 'Alpha approved text', approval: 'stamp-a' }, { projectId: 'b', text: 'Beta approved text', approval: 'stamp-b' }, { projectId: 'c', text: 'Gamma approved text', approval: 'stamp-c' }]), 'Wrong reviewed briefs or stamps')
   check(JSON.stringify(input.budget) === JSON.stringify({ maxAttempts: 12, durationMinutes: 10 }), 'Wrong budget')
+  await click(button('projectCoordination.addTask'))
+  const taskTitle = document.querySelector('input[aria-label="' + i18n.t('projectCoordination.taskTitle') + '"]') as HTMLInputElement
+  check(taskTitle, 'Missing task title')
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(taskTitle, 'Synthetic task')
+    taskTitle.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await click(button('projectCoordination.saveTask'))
+  check(savedTask?.title === 'Synthetic task' && /^[0-9a-f]{32}$/.test(savedTask.id), 'Wrong task ID')
   await click(button('projectCoordination.stop'))
   check(JSON.stringify(calls[1]) === JSON.stringify(['stop', 'workspace', 'hub', 'run-1']) && calls.slice().length === 2, 'Wrong stop request')
   await click(details.querySelector('label input')!)
   await render('other-workspace', 'other-project')
   check(!document.querySelector('textarea[aria-label="' + i18n.t('projectCoordination.peerBrief', { name: 'Alpha' }) + '"]'), 'Stale draft survived keyed switch')
   check(calls.slice().length === 2, 'Switch caused mutation')
-  runs = [{ id: 'manual', hubProjectId: 'hub', briefs: [{ projectId: 'other-project', text: 'Brief', approval: 'a' }], budget: { maxAttempts: 1 }, attempts: 0, startedAt: 1, deadline: 600001, status: 'needs_review', results: [], activity: [], manualReplyApproval: 'manual-stamp', canComplete: false }]
+  runs = [{ id: 'manual', hubProjectId: 'hub', briefs: [{ projectId: 'other-project', text: 'Brief', approval: 'a' }], budget: { maxAttempts: 1 }, attempts: 0, startedAt: 1, deadline: Date.now() + 600000, status: 'needs_review', results: [], activity: [], manualReplyApproval: 'manual-stamp', canComplete: false }]
   await render('manual-workspace', 'other-project')
   const exchange = Array.from(document.querySelectorAll('details')).find(d => d.textContent?.includes('Brief'))!
   check(exchange, 'Missing manual exchange')
@@ -91,7 +108,7 @@ try {
   await act(async () => { inputText(replyAgain, 'Exact reply\nSecond line') })
   await click(button('projectCoordination.reviewReply'))
   await click(button('projectCoordination.submitReply'))
-  check(calls.slice().length === 3 && (calls[2] as any[])[4].text === 'Exact reply\nSecond line', 'Wrong reply submission')
+  check(calls.slice().length === 3 && (calls[2] as any[])[4].text === 'Exact reply\nSecond line' && /^[0-9a-f]{32}$/.test((calls[2] as any[])[4].requestId), 'Wrong reply submission')
   check(finishReply, 'Reply submission was expected to remain pending')
   const manualRun = runs[0]
   runs = []
@@ -100,8 +117,13 @@ try {
   await act(async () => { finishReply?.() })
   check(JSON.stringify(reads) === JSON.stringify(readsAfterSwitch), 'Late reply refreshed the old workspace')
   check(!document.body.textContent?.includes('Exact reply'), 'Late reply exposed the old draft')
-  runs = [{ ...manualRun, hubProjectId: 'other-project', manualReplyApproval: undefined, canComplete: true }]
+  runs = [{ ...manualRun, deadline: Date.now() - 1, briefs: [{ projectId: 'other-project', text: 'Own brief' }, { projectId: 'sibling', text: 'Sibling brief' }] }]
+  await render('expired-peer-workspace', 'other-project')
+  check(document.body.textContent?.split(i18n.t('projectCoordination.replyDeadlinePassed')).length === 2, 'Peer deadline notice missing or leaked to sibling')
+  runs = [{ ...manualRun, deadline: Date.now() - 1, hubProjectId: 'other-project', manualReplyApproval: undefined, canComplete: true }]
   await render('completion-workspace', 'other-project')
+  check(document.body.textContent?.includes(i18n.t('projectCoordination.replyDeadlinePassed')), 'Hub deadline notice missing')
+  check(button('projectCoordination.stop'), 'Expired window hid Stop')
   await click(button('projectCoordination.completeRun'))
   check(calls.slice().length === 3, 'Completion review mutated')
   await click(button('projectCoordination.confirmCompletion'))
