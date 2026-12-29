@@ -15,8 +15,8 @@ permissions:
 
 jobs:
   launcher:
-    if: github.ref == 'refs/heads/test/258-mac-launcher-control'
-    runs-on: ${{ inputs.architecture == 'arm64' && 'macos-26' || 'macos-15-intel' }}
+    if: github.ref == 'refs/heads/test/258-mac-renderer-sandbox-diagnostic'
+    runs-on: ${{ inputs.architecture == 'arm64' && 'macos-15' || 'macos-15-intel' }}
     timeout-minutes: 15
     env:
       ARCH: ${{ inputs.architecture }}
@@ -38,6 +38,7 @@ jobs:
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(uname -s)" = Darwin
+          printf 'harness=%s\narch=%s\nmacOS=%s\n' "$GITHUB_SHA" "$ARCH" "$(sw_vers -productVersion)" >> "$receipt"
           grep -Fq "\"electron\": [\"electron@$ELECTRON_VERSION\"" bun.lock
           printf 'host_and_lock_verified=true\n' >> "$receipt"
           case "$ARCH:$(uname -m)" in

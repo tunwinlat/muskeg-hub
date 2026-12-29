@@ -3,6 +3,7 @@ import http.client
 import json
 import os
 from pathlib import Path
+import signal
 import socket
 import subprocess
 import sys
@@ -29,6 +30,27 @@ def curl_ok(command, port, env):
     ).returncode == 0
 
 
+def sandbox_error_markers(data):
+    text = data.lower()
+    return {
+        "electron_failed_to_initialize_sandbox": b"failed to initialize sandbox." in text,
+        "electron_failed_to_create_sandbox_server": b"failed to create seatbelt sandbox server." in text,
+        "sandbox_apply_refused": b"sandbox_apply" in text and b"operation not permitted" in text,
+    }
+
+
+def stop_group(child):
+    try:
+        os.killpg(child.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    try:
+        child.wait(timeout=4)
+    except subprocess.TimeoutExpired:
+        os.killpg(child.pid, signal.SIGKILL)
+        child.wait(timeout=4)
+
+
 def probe(executable, directory, confined, use_debugger, permit_ws=False):
     directory.mkdir(mode=0o700)
     for name in ("home", "tmp", "profile"):
@@ -53,6 +75,8 @@ def probe(executable, directory, confined, use_debugger, permit_ws=False):
     result = dict.fromkeys((*markers,
         "unconfined_network_control", "sandboxed_allowed_endpoint", "sandboxed_denied_endpoint",
         "spawned", "early_exit", "devtools_bound",
+        "single_profile_applied", "nested_profile_applied", "nested_profile_application_refused",
+        *sandbox_error_markers(b""),
     ), False)
     with contextlib.ExitStack() as stack:
         sockets = [stack.enter_context(socket.socket()) for _ in range(6)]
@@ -98,6 +122,15 @@ def probe(executable, directory, confined, use_debugger, permit_ws=False):
                 "unconfined_network_control", "sandboxed_allowed_endpoint", "sandboxed_denied_endpoint",
             )):
                 return result
+            # Compare launching a harmless fixed executable under one and two identical policies.
+            single = subprocess.run([*prefix, "/usr/bin/true"], env=env, capture_output=True, timeout=5)
+            nested = subprocess.run([*prefix, *prefix, "/usr/bin/true"], env=env, capture_output=True, timeout=5)
+            result["single_profile_applied"] = single.returncode == 0
+            result["nested_profile_applied"] = nested.returncode == 0
+            nested_text = nested.stderr.lower()
+            result["nested_profile_application_refused"] = (
+                nested.returncode != 0 and b"sandbox" in nested_text and b"operation not permitted" in nested_text
+            )
         command = [*prefix, str(executable), str(Path(__file__).with_name("main.cjs").resolve()),
                    f"--user-data-dir={directory / 'profile'}", "--disable-background-networking",
                    "--proxy-server=http://127.0.0.1:1"]
@@ -106,8 +139,10 @@ def probe(executable, directory, confined, use_debugger, permit_ws=False):
         env.update(ELECTRON_CONTROL_WS_PORT=str(app_ws), ELECTRON_CONTROL_UNRELATED_PORT=str(unrelated))
         for index in (2, 4, 5):
             sockets[index].close()
-        child = subprocess.Popen(command, env=env, cwd=directory, stdin=subprocess.DEVNULL,
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        stderr_path = directory / "stderr.log"
+        with stderr_path.open("xb") as stderr:
+            child = subprocess.Popen(command, env=env, cwd=directory, stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.DEVNULL, stderr=stderr, start_new_session=True)
         result["spawned"] = True
         try:
             deadline = time.monotonic() + 45
@@ -127,13 +162,10 @@ def probe(executable, directory, confined, use_debugger, permit_ws=False):
                     break
                 time.sleep(0.1)
         finally:
-            if child.poll() is None:
-                child.terminate()
-                try:
-                    child.wait(timeout=4)
-                except subprocess.TimeoutExpired:
-                    child.kill()
-                    child.wait(timeout=4)
+            stop_group(child)
+        with stderr_path.open("rb") as stderr:
+            stderr.seek(max(0, stderr_path.stat().st_size - 65536))
+            result.update(sandbox_error_markers(stderr.read(65536)))
     return result
 
 
