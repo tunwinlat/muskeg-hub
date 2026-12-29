@@ -1,5 +1,6 @@
 import { bindRecoveryCandidate } from './sdk-recovery-binding'
 import type { DelegationRecoveryCoordinator, OrderedOutcome, PendingContinuation } from './delegation-recovery-coordinator'
+import { assertUnconfiguredDelegationRecovery } from './delegation-recovery-profile'
 import type { DispatchEntry } from './delegation-recovery-dispatch'
 import { legacyDeferredDisplayBodies, legacyPendingMigrationCandidate } from './delegation-recovery-legacy'
 import type { EventSink, RpcServer } from '@craft-agent/server-core/transport'
@@ -3292,6 +3293,7 @@ export class SessionManager implements ISessionManager {
   }
 
   async initialize(): Promise<void> {
+    if (!this.protectedDelegationRecovery) assertUnconfiguredDelegationRecovery(CONFIG_DIR)
     // Large tool results (decision model, toggle `largeResults`): the process-wide filter keeps the
     // parts the agent's intent needs instead of a summary; it no-ops while the toggle is off.
     setLargeResultFilter(buildLargeResultFilter({ log: (line) => sessionLog.info(line) }))

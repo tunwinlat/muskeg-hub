@@ -1,17 +1,24 @@
-// Bun-only persistence for the isolated recovery candidate. Do not import from
-// Electron or wire into bootstrap until the instance's filesystem boundary is qualified.
+// Bun-only persistence. The standalone and Electron entry points do not select an operator store.
 import { Database } from 'bun:sqlite'
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, realpathSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readSync,
+  readdirSync, realpathSync, statfsSync, writeFileSync } from 'node:fs'
 import type { BigIntStats } from 'node:fs'
-import { join, resolve } from 'node:path'
-import { DELEGATION_RECOVERY_DIRECTORY } from '@craft-agent/shared/config/paths'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { DELEGATION_RECOVERY_DIRECTORY, DELEGATION_RECOVERY_FENCE } from '@craft-agent/shared/config/paths'
+import { assertPrototypeDelegationRecovery } from './delegation-recovery-profile.ts'
 
-const VERSION = 1
+const PROTOTYPE_VERSION = 1
+const OPERATOR_VERSION = 2
 const DEFAULT_LIMIT = 8 * 1024 * 1024
 const DB_NAME = 'authority.sqlite'
 const AUTHORITY_SCHEMA = 'CREATE TABLE authority (id INTEGER PRIMARY KEY CHECK (id = 1), body TEXT NOT NULL) STRICT'
+const OPERATOR_ACCESS = Symbol('protected operator access')
+const EXT_FILESYSTEM = 0xef53n
+const SEAL_BYTES = 4096
 
 type OpenMode = 'existing' | 'provision' | 'open-or-provision'
+type OperatorAccess = { key: typeof OPERATOR_ACCESS; check: () => void }
 
 function checkIdentity(path: string, directory: boolean): BigIntStats {
   const stat = lstatSync(path, { bigint: true })
@@ -64,6 +71,7 @@ export class DelegationRecoveryStore<T> {
   private readonly profileStat: BigIntStats
   private readonly dirStat: BigIntStats
   private readonly dbStat: BigIntStats
+  private readonly version: number
 
   constructor(
     profile: string,
@@ -71,6 +79,7 @@ export class DelegationRecoveryStore<T> {
     private readonly parse: (value: unknown) => T,
     private readonly byteLimit = DEFAULT_LIMIT,
     mode: OpenMode = 'open-or-provision',
+    private readonly operator?: OperatorAccess,
   ) {
     if (process.platform !== 'linux' || !process.getuid) throw new Error('Delegation recovery storage unavailable')
     if (!Number.isSafeInteger(byteLimit) || byteLimit < 1 || byteLimit > DEFAULT_LIMIT) {
@@ -79,6 +88,11 @@ export class DelegationRecoveryStore<T> {
     this.profile = resolve(profile)
     if (this.profile !== realpathSync(this.profile)) throw new Error('Delegation recovery requires a canonical profile')
     this.profileStat = checkIdentity(this.profile, true)
+    if (operator && (operator.key !== OPERATOR_ACCESS || mode === 'open-or-provision')) {
+      throw new Error('Invalid operator recovery access')
+    }
+    this.version = operator ? OPERATOR_VERSION : PROTOTYPE_VERSION
+    if (!operator) assertPrototypeDelegationRecovery(this.profile)
     this.dir = join(this.profile, DELEGATION_RECOVERY_DIRECTORY)
     // An existing directory may be evidence of interrupted provisioning or lost state.
     let provisioned = false
@@ -119,8 +133,8 @@ export class DelegationRecoveryStore<T> {
         if (initialized === 0 && provisioned) {
           this.db.exec(AUTHORITY_SCHEMA)
           this.db.query('INSERT INTO authority (id, body) VALUES (1, ?)').run(this.serialize(initial))
-          this.db.exec('PRAGMA user_version = 1')
-        } else if (initialized !== VERSION) {
+          this.db.exec(`PRAGMA user_version = ${this.version}`)
+        } else if (initialized !== this.version) {
           throw new Error('Unsupported delegation recovery storage version')
         }
         // Only this store emits the versioned DDL, so require its exact persisted form.
@@ -141,6 +155,7 @@ export class DelegationRecoveryStore<T> {
   }
 
   private checkStorage(): void {
+    this.operator?.check()
     if (realpathSync(this.profile) !== this.profile) throw new Error('Delegation recovery profile was replaced')
     checkSameFile(this.profileStat, checkIdentity(this.profile, true))
     checkSameFile(this.dirStat, checkIdentity(this.dir, true))
@@ -159,7 +174,7 @@ export class DelegationRecoveryStore<T> {
   read(): T {
     this.checkStorage()
     const version = this.db.query<{ user_version: number }, []>('PRAGMA user_version').get()
-    if (version?.user_version !== VERSION) throw new Error('Unsupported delegation recovery storage version')
+    if (version?.user_version !== this.version) throw new Error('Unsupported delegation recovery storage version')
     const snapshot = this.db.query<{ body: string }, [number]>(
       'SELECT body FROM authority WHERE id = 1 AND length(CAST(body AS BLOB)) <= ?',
     ).get(this.byteLimit)
@@ -180,5 +195,158 @@ export class DelegationRecoveryStore<T> {
 
   close(): void {
     this.db.close()
+  }
+}
+
+function acquireOperatorLease(profile: string) {
+  if (process.platform !== 'linux' || !process.getuid || process.getuid() !== process.geteuid?.()) {
+    throw new Error('Operator recovery requires a Linux process without setuid elevation')
+  }
+  if (!isAbsolute(profile) || resolve(profile) !== profile || realpathSync(profile) !== profile) {
+    throw new Error('Operator recovery requires an absolute canonical profile')
+  }
+  if (statfsSync(profile, { bigint: true }).type !== EXT_FILESYSTEM) {
+    throw new Error('Operator recovery requires a qualified local ext filesystem')
+  }
+  for (let ancestor = dirname(profile); ; ancestor = dirname(ancestor)) {
+    if ((lstatSync(ancestor, { bigint: true }).mode & 0o022n) !== 0n) {
+      throw new Error('Operator recovery ancestor is writable by other users')
+    }
+    if (ancestor === dirname(ancestor)) break
+  }
+  const identity = checkIdentity(profile, true)
+  const fd = openSync(profile, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
+  let closed = false
+  const check = () => {
+    if (closed) throw new Error('Operator recovery lease is closed')
+    if (realpathSync(profile) !== profile) throw new Error('Operator recovery profile was replaced')
+    checkSameFile(identity, checkIdentity(profile, true))
+  }
+  try {
+    checkSameFile(identity, fstatSync(fd, { bigint: true }))
+    // flock locks the open file description, which the parent retains after
+    // the helper exits. The kernel releases it even if the owner is killed.
+    const acquired = spawnSync('/usr/bin/flock', ['-n', '-x', '-E', '75', '3'], {
+      stdio: ['ignore', 'ignore', 'ignore', fd],
+      env: {},
+      timeout: 2000,
+    })
+    if (acquired.status === 75) throw new Error('Operator recovery already has a writer')
+    if (acquired.error || acquired.status !== 0) throw new Error('Unable to acquire the operator recovery lease')
+    check()
+  } catch (error) {
+    closeSync(fd)
+    throw error
+  }
+  return {
+    check,
+    sync: () => fsyncSync(fd),
+    close: () => {
+      if (closed) return
+      closed = true
+      closeSync(fd)
+    },
+  }
+}
+
+function sealFor(profile: string, fence: BigIntStats): string {
+  const directory = join(profile, DELEGATION_RECOVERY_DIRECTORY)
+  const fingerprint = ({ dev, ino, birthtimeNs }: BigIntStats) => {
+    if (ino <= 0n || birthtimeNs <= 0n) throw new Error('Operator recovery cannot identify a filesystem entry')
+    return [String(dev), String(ino), String(birthtimeNs)]
+  }
+  return JSON.stringify({
+    version: OPERATOR_VERSION,
+    profile: fingerprint(checkIdentity(profile, true)),
+    directory: fingerprint(checkIdentity(directory, true)),
+    database: fingerprint(checkIdentity(join(directory, DB_NAME), false)),
+    fence: fingerprint(fence),
+  }) + '\n'
+}
+
+function assertOperatorSeal(profile: string): void {
+  const path = join(profile, DELEGATION_RECOVERY_FENCE)
+  const expected = checkIdentity(path, false)
+  if (readdirSync(profile).some(entry => entry !== DELEGATION_RECOVERY_FENCE && entry !== DELEGATION_RECOVERY_DIRECTORY)) {
+    throw new Error('Operator recovery profile must remain dedicated')
+  }
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  try {
+    const opened = fstatSync(fd, { bigint: true })
+    checkSameFile(expected, opened)
+    const buffer = Buffer.alloc(SEAL_BYTES)
+    const size = readSync(fd, buffer, 0, buffer.length, 0)
+    if (size === buffer.length || buffer.subarray(0, size).toString('utf8') !== sealFor(profile, opened)) {
+      throw new Error('Operator recovery seal is incomplete, changed or unsupported')
+    }
+    checkSameFile(opened, checkIdentity(path, false))
+  } finally {
+    closeSync(fd)
+  }
+}
+
+/** A failed or interrupted provision leaves its fence in place for manual disposition. */
+export function provisionOperatorDelegationRecovery<T>(profile: string, initial: T, parse: (value: unknown) => T): void {
+  const lease = acquireOperatorLease(profile)
+  try {
+    if (readdirSync(profile).length) throw new Error('Operator recovery provisioning requires an empty profile')
+    const path = join(profile, DELEGATION_RECOVERY_FENCE)
+    const fence = openSync(path, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600)
+    try {
+      const identity = checkIdentity(path, false)
+      checkSameFile(identity, fstatSync(fence, { bigint: true }))
+      fsyncSync(fence)
+      lease.sync()
+      const store = new DelegationRecoveryStore(profile, initial, parse, DEFAULT_LIMIT, 'provision',
+        { key: OPERATOR_ACCESS, check: lease.check })
+      try {
+        lease.check()
+        checkSameFile(identity, checkIdentity(path, false))
+        const directory = openSync(join(profile, DELEGATION_RECOVERY_DIRECTORY),
+          constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
+        try {
+          fsyncSync(directory)
+        } finally {
+          closeSync(directory)
+        }
+        writeFileSync(fence, sealFor(profile, identity))
+        fsyncSync(fence)
+        lease.sync()
+        assertOperatorSeal(profile)
+      } finally {
+        store.close()
+      }
+    } finally {
+      closeSync(fence)
+    }
+  } finally {
+    lease.close()
+  }
+}
+
+/** Opens existing operator authority under a process-lifetime lease, with no provision fallback. */
+export function openOperatorDelegationRecovery<T>(profile: string, initial: T, parse: (value: unknown) => T) {
+  const lease = acquireOperatorLease(profile)
+  try {
+    const check = () => {
+      lease.check()
+      assertOperatorSeal(profile)
+    }
+    check()
+    const store = new DelegationRecoveryStore(profile, initial, parse, DEFAULT_LIMIT, 'existing',
+      { key: OPERATOR_ACCESS, check })
+    return {
+      store,
+      close: () => {
+        try {
+          store.close()
+        } finally {
+          lease.close()
+        }
+      },
+    }
+  } catch (error) {
+    lease.close()
+    throw error
   }
 }

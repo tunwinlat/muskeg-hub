@@ -705,6 +705,22 @@ describe('recovery filesystem enumeration', () => {
     }
   })
 
+  it('omits the operator fence and its alias from authenticated search', async () => {
+    const { call } = unlockedHarness()
+    const fence = join(profile, '.delegation-recovery-required')
+    const visible = join(profile, 'browse-control.txt')
+    const alias = join(profile, 'browse-fence.txt')
+    writeFileSync(visible, '')
+    symlinkSync(fence, alias)
+    for (const provisioned of [false, true]) {
+      if (provisioned) writeFileSync(fence, 'synthetic fence')
+      expect(await call(UNLOCKED, RPC_CHANNELS.fs.SEARCH, fence, '')).toEqual([])
+      expect(await call(UNLOCKED, RPC_CHANNELS.fs.SEARCH, alias, '')).toEqual([])
+      const results = await call(UNLOCKED, RPC_CHANNELS.fs.SEARCH, profile, 'browse') as Array<{ name: string }>
+      expect(results.map(result => result.name)).toEqual(['browse-control.txt'])
+    }
+  })
+
   it('drops candidates that become aliases of the reserved root after collection', async () => {
     for (const [channel, finalCheck] of [[RPC_CHANNELS.fs.SEARCH, 4], [RPC_CHANNELS.fs.LIST_DIRECTORY, 3]] as const) {
       const { call, sessionManager } = unlockedHarness()

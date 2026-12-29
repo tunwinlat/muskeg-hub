@@ -11,6 +11,7 @@ import { configureNativeCodex } from '@craft-agent/shared/agent/codex'
 import { setBundledAssetsRoot } from '@craft-agent/shared/utils'
 import { WsRpcServer, type WsRpcTlsOptions } from '../transport/server'
 import { privateUnlocks } from '../sessions/private-access'
+import { assertUnconfiguredDelegationRecovery } from '../sessions/delegation-recovery-profile'
 import { createPrivatePushFilter, type PrivateSessionLookup } from '../sessions/private-events'
 import type { EventSink, RpcServer } from '../transport/types'
 import { createHeadlessPlatform } from '../runtime/platform-headless'
@@ -352,6 +353,7 @@ export async function bootstrapServer<TSessionManager, THandlerDeps>(
   if (!entropy.ok) {
     throw new Error(`Weak server token: ${entropy.error}`)
   }
+  assertUnconfiguredDelegationRecovery(CONFIG_DIR)
 
   const platform = options.platformFactory?.() ?? createHeadlessPlatform({ appVersion: options.serverVersion })
 
