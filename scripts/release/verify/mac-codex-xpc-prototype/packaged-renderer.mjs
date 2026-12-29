@@ -5,13 +5,13 @@ export async function createNativeFixtureSession(workspaceRoot, stage) {
   const connectionSlug = 'chatgpt-codex-native'
   const saved = await api.saveLlmConnection({
     slug: connectionSlug, name: 'Isolated Codex', providerType: 'codex', authType: 'none',
-    models: ['gpt-5.4'], defaultModel: 'gpt-5.4', createdAt: Date.now(),
+    models: ['codex/gpt-5.4'], defaultModel: 'codex/gpt-5.4', createdAt: Date.now(),
   })
   if (!saved.success) throw new Error('synthetic connection setup failed')
   const workspace = await api.createWorkspace(workspaceRoot, 'Isolated Codex')
   await api.switchWorkspace(workspace.id)
   const session = await api.createSession(workspace.id, {
-    name: 'Isolated Codex', llmConnection: connectionSlug, model: 'gpt-5.4',
+    name: 'Isolated Codex', llmConnection: connectionSlug, model: 'codex/gpt-5.4',
     workingDirectory: stage, permissionMode: 'safe',
   })
   return { sessionId: session.id, workspaceId: workspace.id, connectionSlug }
