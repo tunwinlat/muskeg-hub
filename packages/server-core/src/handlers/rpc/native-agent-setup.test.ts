@@ -7,12 +7,15 @@ import type { HandlerDeps } from '../handler-deps'
 import { registerLlmConnectionsHandlers } from './llm-connections'
 import { createNativeSetupHandler } from './native-agent-setup'
 
+const loginId = '10000000-0000-4000-8000-000000000001'
+
 describe('native setup request boundary', () => {
   it('derives the owner from the attached client and workspace', async () => {
     const setup = mock(async (..._args: unknown[]) => ({ state: 'pending' as const }))
-    const handler = createNativeSetupHandler({ workspaceExists: id => id === 'ws', setup })
+    const handler = createNativeSetupHandler({ workspaceExists: id => id === 'ws', canLogin: () => true, setup })
     expect(await handler({ clientId: 'client', workspaceId: 'ws', webContentsId: null }, 'muse', 'login')).toEqual({ state: 'pending' })
-    expect(setup).toHaveBeenCalledWith('muse', 'login', { clientId: 'client', workspaceId: 'ws' })
+    expect(setup).toHaveBeenCalledWith('muse', 'login', { clientId: 'client', workspaceId: 'ws' },
+      { loginMode: 'device', loginId: undefined, authorizationCode: undefined })
   })
 
   it('rejects missing workspaces, invalid actions, and extra caller-supplied arguments', async () => {
@@ -25,6 +28,8 @@ describe('native setup request boundary', () => {
     await expect(handler(ctx, 'muse', 'disconnect')).rejects.toThrow()
     await expect(handler(ctx, 'other', 'status')).rejects.toThrow()
     await expect(handler(ctx, 'muse', 'login', { clientId: 'other' })).rejects.toThrow()
+    await expect(handler(ctx, 'muse', 'poll')).rejects.toThrow()
+    await expect(handler(ctx, 'muse', 'cancel', 'invalid-id')).rejects.toThrow()
     await expect(handler(ctx, 'muse', 'install', { url: 'https://example.org' })).rejects.toThrow()
     await expect(handler(ctx, 'muse', 'install')).resolves.toEqual({ state: 'unsupported' })
     expect(setup).not.toHaveBeenCalled()
@@ -32,16 +37,16 @@ describe('native setup request boundary', () => {
 
   it('returns only a Meta device challenge from the verified HTTPS origin', async () => {
     const ctx = { clientId: 'client', workspaceId: 'ws', webContentsId: null }
-    const challenge = { state: 'pending' as const, url: 'https://auth.meta.com/oauth/device/example', code: 'ABCD' }
+    const challenge = { state: 'pending' as const, url: 'https://auth.meta.com/oauth/device/example', code: 'ABCD', loginId }
     const setup = mock(async (_provider: native.NativeProvider, action: string) =>
       action === 'cancel' ? { state: 'cancelled' as const } : challenge)
     const handler = createNativeSetupHandler({ workspaceExists: () => true, setup })
-    expect(await handler(ctx, 'muse', 'poll')).toEqual(challenge)
-    expect(await handler(ctx, 'antigravity', 'poll')).toEqual({ state: 'signed-out', terminalLogin: true })
-    expect(setup).toHaveBeenCalledWith('antigravity', 'cancel', { clientId: 'client', workspaceId: 'ws' })
+    expect(await handler(ctx, 'muse', 'poll', loginId)).toEqual(challenge)
+    expect(await handler(ctx, 'antigravity', 'poll', loginId)).toEqual({ state: 'signed-out', terminalLogin: true })
+    expect(setup).toHaveBeenCalledWith('antigravity', 'cancel', { clientId: 'client', workspaceId: 'ws' }, { loginId })
     for (const url of ['http://auth.meta.com', 'https://auth.meta.com.example.org', 'https://user@auth.meta.com', 'https://auth.meta.com:8443']) {
       challenge.url = url
-      expect(await handler(ctx, 'muse', 'poll')).toEqual({ state: 'signed-out', terminalLogin: true })
+      expect(await handler(ctx, 'muse', 'poll', loginId)).toEqual({ state: 'signed-out', terminalLogin: true })
     }
   })
 
@@ -53,7 +58,7 @@ describe('native setup request boundary', () => {
     })
     const url = 'https://accounts.google.com/o/oauth2/auth?' + params
     const setup = mock(async (..._args: unknown[]) => ({
-      state: 'pending' as const, remoteLogin: 'authorization-code' as const, awaitingCode: true, url,
+      state: 'pending' as const, remoteLogin: 'authorization-code' as const, awaitingCode: true, url, loginId,
     }))
     const handler = createNativeSetupHandler({
       workspaceExists: () => true,
@@ -62,16 +67,16 @@ describe('native setup request boundary', () => {
     })
     await expect(handler(ctx, 'antigravity', 'login')).resolves.toMatchObject({ url, awaitingCode: true })
     setup.mockClear()
-    await expect(handler({ ...ctx, tlsOrLoopback: false }, 'antigravity', 'submitLoginCode', 'synthetic-code'))
+    await expect(handler({ ...ctx, tlsOrLoopback: false }, 'antigravity', 'submitLoginCode', loginId, 'synthetic-code'))
       .resolves.toEqual({ state: 'unsupported' })
-    await expect(handler({ ...ctx, workspaceId: 'other' }, 'antigravity', 'submitLoginCode', 'synthetic-code'))
+    await expect(handler({ ...ctx, workspaceId: 'other' }, 'antigravity', 'submitLoginCode', loginId, 'synthetic-code'))
       .resolves.toEqual({ state: 'unsupported' })
-    await expect(handler(ctx, 'muse', 'submitLoginCode', 'synthetic-code')).rejects.toThrow('Invalid native setup request')
-    await expect(handler(ctx, 'antigravity', 'submitLoginCode', 'synthetic\ncode')).rejects.toThrow('Invalid native setup request')
+    await expect(handler(ctx, 'muse', 'submitLoginCode', loginId, 'synthetic-code')).rejects.toThrow('Invalid native setup request')
+    await expect(handler(ctx, 'antigravity', 'submitLoginCode', loginId, 'synthetic\ncode')).rejects.toThrow('Invalid native setup request')
     expect(setup).not.toHaveBeenCalled()
-    await handler(ctx, 'antigravity', 'submitLoginCode', 'synthetic-code')
+    await handler(ctx, 'antigravity', 'submitLoginCode', loginId, 'synthetic-code')
     expect(setup).toHaveBeenCalledWith('antigravity', 'submitLoginCode', { clientId: 'requester', workspaceId: 'authorized' },
-      { remoteAntigravity: true, authorizationCode: 'synthetic-code' })
+      { loginMode: 'remote-antigravity', loginId, authorizationCode: 'synthetic-code' })
   })
 
   it('requires a trusted local connection or the designated headless workspace for runtime mutation', async () => {
@@ -114,10 +119,10 @@ describe('native setup request boundary', () => {
     }
   })
 
-  it('registers setup and admits saving only verified models on the attached host', async () => {
+  it.each(['antigravity', 'muse'] as const)('%s status, list, save and test use the same account probe', async provider => {
     const ctx: RequestContext = { clientId: 'client', workspaceId: 'ws', webContentsId: null }
     const draft: config.LlmConnection = {
-      slug: 'muse', name: 'Meta Muse Code', providerType: 'muse', authType: 'none',
+      slug: provider, name: 'Fixture', providerType: provider, authType: 'none',
       models: ['verified-model'], defaultModel: 'verified-model', createdAt: 1,
     }
     const handlers = new Map<string, HandlerFn>()
@@ -136,15 +141,19 @@ describe('native setup request boundary', () => {
     const spies = [
       spyOn(config, 'getWorkspaceByNameOrId').mockReturnValue({ id: 'ws' } as config.Workspace),
       spyOn(config, 'getDefaultLlmConnection').mockReturnValue('other'),
+      spyOn(config, 'getLlmConnections').mockReturnValue([draft]),
       readConnection,
     ]
     const save = spyOn(config, 'addLlmConnection').mockReturnValue(true)
     const setup = spyOn(native, 'nativeSetup').mockResolvedValue({ state: 'signed-out' })
     try {
       registerLlmConnectionsHandlers(server, deps)
-      await expect(handlers.get(RPC_CHANNELS.nativeAgent.SETUP)!(ctx, 'muse', 'status'))
+      await expect(handlers.get(RPC_CHANNELS.nativeAgent.SETUP)!(ctx, provider, 'status'))
         .resolves.toMatchObject({ state: 'signed-out', runtime: { canInstall: false, canUpdate: false } })
-      expect(setup).toHaveBeenCalledWith('muse', 'status', JSON.stringify(['client', 'ws']))
+      expect(setup).toHaveBeenCalledWith(provider, 'status', JSON.stringify(['client', 'ws']))
+      await expect(handlers.get(RPC_CHANNELS.llmConnections.LIST_WITH_STATUS)!(ctx))
+        .resolves.toMatchObject([{ isAuthenticated: false }])
+      expect(setup).toHaveBeenLastCalledWith(provider, 'status', 'connection-list')
       const saveConnection = handlers.get(RPC_CHANNELS.llmConnections.SAVE)!
       await expect(saveConnection(ctx, draft)).resolves.toMatchObject({ success: false })
       setup.mockResolvedValue({ state: 'connected', models: [{ id: 'verified-model', name: 'Verified' }] })
@@ -154,6 +163,8 @@ describe('native setup request boundary', () => {
       await expect(saveConnection(ctx, draft)).resolves.toEqual({ success: true })
       expect(save).toHaveBeenCalledWith(draft)
       readConnection.mockReturnValue(draft)
+      await expect(handlers.get(RPC_CHANNELS.llmConnections.TEST)!(ctx, draft.slug)).resolves.toEqual({ success: true })
+      expect(setup).toHaveBeenLastCalledWith(provider, 'status', JSON.stringify(['client', 'ws']))
       await expect(handlers.get(RPC_CHANNELS.llmConnections.DELETE)!({ ...ctx, workspaceId: null }, draft.slug))
         .resolves.toEqual({ success: false, error: 'An attached workspace is required.' })
     } finally {

@@ -9,6 +9,7 @@ test.skipIf(process.platform !== 'linux' || !existsSync('/usr/bin/bwrap'))('setu
   const home = mkdtempSync(join(tmpdir(), 'native-account-'))
   mkdirSync(join(home, 'repo'))
   writeFileSync(join(home, 'repo', 'marker'), 'ok')
+  writeFileSync(join(home, 'unmounted-marker'), 'synthetic')
   const bin = join(home, '.local/bin')
   mkdirSync(bin, { recursive: true })
   writeFileSync(join(bin, 'agy'), `#!/usr/bin/python3
@@ -21,6 +22,8 @@ for line in sys.stdin:
   if req["method"] == "initialize":
     msg["result"] = {"protocolVersion":1,"authMethods":[{"id":"oauth-personal"}]}
   elif req["method"] == "session/new":
+    if "DISPLAY" not in os.environ:
+      assert not os.path.exists(os.path.join(os.environ["HOME"], "unmounted-marker"))
     assert req["params"]["cwd"] == os.getcwd()
     if os.path.exists("marker"):
       assert not os.path.exists(os.path.join(os.environ["HOME"],"login.pid"))
@@ -31,6 +34,7 @@ for line in sys.stdin:
     print(json.dumps({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"new-acp-session","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"fixture"}}}}),flush=True)
     msg["result"] = {"stopReason":"end_turn"}
   elif req["method"] == "authenticate":
+    assert os.environ["DISPLAY"] == "fixture-display"
     with open(os.path.join(os.environ["HOME"], "login.pid"),"w") as f:
       f.write(str(os.getpid()))
     continue
@@ -42,15 +46,19 @@ for line in sys.stdin:
     import { nativeSetup, nativeTurn } from '${import.meta.dir}/service.ts'
     import { existsSync, readFileSync, mkdirSync, writeFileSync, linkSync } from 'node:fs'
     import assert from 'node:assert/strict'
-    const setup = (action, owner='a') => nativeSetup('antigravity',action,owner)
+    let loginId
+    const setup = (action, owner='a') => nativeSetup('antigravity',action,owner,{loginMode:'interactive', loginId})
     if (!supportsIsolation()) {
       assert.equal((await setup('status')).state, 'unsupported')
       process.exit(0)
     }
     assert.equal((await setup('status')).state,'signed-out')
-    assert.equal((await setup('login')).state,'pending')
-    assert.equal((await setup('poll','b')).state,'error')
-    assert.equal((await setup('cancel','b')).state,'error')
+    const login = await setup('login')
+    assert.equal(login.state,'pending')
+    loginId = login.loginId
+    assert(loginId)
+    assert.equal((await setup('poll','b')).state,'expired')
+    assert.equal((await setup('cancel','b')).state,'expired')
     const path = process.env.HOME + '/login.pid'
     for(let i=0; i<100 && !existsSync(path); i++) await Bun.sleep(10)
     const pid = Number(readFileSync(path,'utf8'))
@@ -58,7 +66,7 @@ for line in sys.stdin:
     assert.equal((await setup('cancel')).state,'cancelled')
     await Bun.sleep(150)
     assert.throws(() => process.kill(pid,0))
-    assert.equal((await setup('poll')).state,'expired')
+    assert.equal((await setup('poll')).state,'cancelled')
     const events = []
     const turn = {cwd:process.env.HOME+'/repo',prompt:'fixture',model:'',signal:new AbortController().signal,
       onSession: id => assert.equal(id,'new-acp-session'), onEvent: event => events.push(event),
@@ -71,7 +79,8 @@ for line in sys.stdin:
     writeFileSync(config+'/credentials.enc', 'synthetic')
     linkSync(config+'/credentials.enc', turn.cwd+'/aliased')
     await assert.rejects(nativeTurn('antigravity',{...turn, permissionMode:'allow-all'}), /isolate/)
-  `], { env: { HOME: home, PATH: '/usr/bin:/bin', GOOGLE_API_KEY: 'dummy', TMPDIR: home },
+    assert.equal((await setup('status')).state,'unsupported')
+  `], { env: { HOME: home, PATH: '/usr/bin:/bin', GOOGLE_API_KEY: 'dummy', TMPDIR: home, DISPLAY: 'fixture-display' },
     encoding: 'utf8', timeout: 4000 })
   expect(child.stderr).toBe('')
   expect(child.status).toBe(0)

@@ -23,7 +23,7 @@ cd packages/shared && bun run tsc --noEmit
 ```
 
 ## Hard rules
-- Native provider setup and turns both require the host isolation capability gate; setup itself is not sandboxed. Windows and macOS stay unsupported until their containment is implemented and verified on those hosts.
+- Native provider account probes, device sign-in, remote sign-in, and turns require Linux isolation. Only the explicitly authorized local Antigravity browser sign-in may start a direct child. Bind login controls to the owner and login ID, and retain ownership until its children drain. Keep production setup and turns closed on Windows and macOS.
 - Pi direct OpenAI and Anthropic API-key model discovery filters account listings through validated chat metadata; provider errors and empty results retain a connection-scoped live cache before falling back to bundled models. User-owned tiers keep their chosen IDs and order. Unknown Anthropic pricing is an SDK-only sentinel and must be omitted from app cost reporting while token counts remain available. Keep discovery scoped to the connection's credential and endpoint, and never route custom endpoints through these fixed provider URLs.
 - Permission modes are fixed: `safe`, `ask`, `allow-all`.
 - Source types are fixed: `mcp`, `api`, `local`.

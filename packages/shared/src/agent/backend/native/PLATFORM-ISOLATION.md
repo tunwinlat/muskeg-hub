@@ -325,14 +325,15 @@ temporary working directory. On Linux x64, remote Antigravity login requires the
 1.6.4 managed runtime, verifies its extracted executable through an open descriptor,
 and launches it in Bubblewrap without the ambient session D-Bus environment.
 
-Ordinary local interactive Antigravity and Muse status and login start the vendor as a
-direct child in a temporary working directory. The isolation capability check does not
-confine these setup processes. A setup sandbox must expose only
-an ephemeral working directory, the selected vendor profile and necessary runtime
-files, while keeping Hub config, other profiles and protected paths inaccessible. The
-turn sandbox cannot simply be reused: setup may require browser or desktop integration,
-and forwarding display, session bus or runtime sockets can grant broader host access.
-Determine each vendor's supported device/browser flow and minimal socket access before
-granting it; otherwise refuse setup with remote Linux guidance. Test login, status,
-cancellation and descendant cleanup with fake providers before live account testing.
-Retirement currently signals the direct child; prove descendant cleanup separately.
+Linux account and model probes, including the preflight for login, run in Bubblewrap
+with an empty temporary working directory, the selected vendor profile and runtime
+files. Muse device login uses the same boundary. Preserve a failed probe as a failure.
+An explicitly authorized local Antigravity browser login uses a direct child to access
+desktop credential services. Retirement signals that direct child; descendant cleanup
+requires separate qualification.
+
+Poll, cancel and authorization-code submission require the same owner and login ID.
+An expired or cancelled login keeps its provider slot until its setup processes close.
+Terminal status is available to its owner from an in-memory cache for up to five
+minutes, capped at 32 results per provider. Challenges and submitted codes are excluded
+from that cache. A terminal receipt can be read while a different login runs.

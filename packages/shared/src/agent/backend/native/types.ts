@@ -3,6 +3,11 @@ import type { AgentEvent } from '@craft-agent/core/types'
 export type NativeProvider = 'antigravity' | 'muse'
 export type NativeAccountAction = 'status' | 'login' | 'poll' | 'cancel' | 'submitLoginCode'
 export type NativeManagementAction = 'install' | 'update' | 'operationStatus' | 'cancelOperation'
+export interface NativeSetupOptions {
+  loginMode?: 'interactive' | 'device' | 'remote-antigravity'
+  loginId?: string
+  authorizationCode?: string
+}
 export interface NativeRuntimeStatus {
   kind: 'managed' | 'external' | 'missing'
   installedVersion?: string
@@ -24,6 +29,7 @@ export interface NativeStatus {
   terminalLogin?: boolean
   remoteLogin?: 'authorization-code'
   awaitingCode?: boolean
+  loginId?: string
   runtime?: NativeRuntimeStatus
 }
 export interface NativeTurn {

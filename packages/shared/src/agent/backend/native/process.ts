@@ -126,6 +126,17 @@ export function startNative(provider: NativeProvider, workspace?: string, privat
   return { child, cwd }
 }
 
+/** Account RPCs need the vendor profile and an empty working directory. */
+export function startConfinedSetup(provider: NativeProvider) {
+  if (!supportsIsolation()) throw new UnsupportedHost()
+  const directory = mkdtempSync(join(tmpdir(), 'native-account-'))
+  try { return startNative(provider, directory) }
+  catch (error) {
+    try { rmdirSync(directory) } catch { /* Leave unexpected contents untouched. */ }
+    throw error
+  }
+}
+
 export function remoteAntigravityRuntime() {
   if (process.platform !== 'linux' || process.arch !== 'x64' || !supportsIsolation()) return undefined
   const runtime = resolveManagedRuntime('antigravity')

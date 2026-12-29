@@ -8,9 +8,11 @@ import { tmpdir } from 'node:os'
 test.skipIf(process.platform !== 'linux' || !existsSync('/usr/bin/bwrap'))('Muse device flow, model discovery, turn and revocation', () => {
   const home = mkdtempSync(join(tmpdir(), 'msp-test-'))
   for (const folder of ['.local/bin', '.local/share/muse', 'repo']) mkdirSync(join(home, folder), { recursive: true })
+  writeFileSync(join(home, 'unmounted-marker'), 'synthetic')
   writeFileSync(join(home, '.local/bin/muse'), `#!/usr/bin/python3
 import sys,os,json,time
 assert sys.argv[1:] == ['serve'] and 'META_API_KEY' not in os.environ
+assert not os.path.exists(os.path.expanduser('~/unmounted-marker'))
 auth=os.path.expanduser('~/.local/share/muse/ready')
 def emit(method,params):
   print(json.dumps(dict(jsonrpc='2.0',method=method,params=params)),flush=True)
@@ -47,7 +49,8 @@ for line in sys.stdin:
     import { supportsIsolation } from '${import.meta.dir}/process.ts'
     import { nativeSetup, nativeTurn } from '${import.meta.dir}/service.ts'
     if (!supportsIsolation()) process.exit(0)
-    const setup = action => nativeSetup('muse', action, 'fixture')
+    let loginId
+    const setup = action => nativeSetup('muse', action, 'fixture', {loginMode:'device',loginId})
     const auth = process.env.HOME+'/.local/share/muse/ready'
     async function wait(check) {
       for (let i=0; i<150; i++) {
@@ -56,9 +59,13 @@ for line in sys.stdin:
       }
       assert.fail('fixture timed out')
     }
-    assert.equal((await setup('login')).state, 'pending')
+    assert.equal((await setup('status')).state, 'signed-out')
+    const login = await setup('login')
+    assert.equal(login.state, 'pending')
+    loginId = login.loginId
+    assert(loginId)
     await wait(async () => (await setup('poll')).code === 'EXAMPLE')
-    assert.equal((await nativeSetup('muse','poll','other')).state, 'error')
+    assert.equal((await nativeSetup('muse','poll','other',{loginId})).state, 'expired')
     writeFileSync(auth,'synthetic')
     await wait(async () => (await setup('poll')).models?.[0]?.id === 'mock')
     const cwd = process.env.HOME+'/repo'

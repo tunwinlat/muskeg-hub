@@ -51,18 +51,29 @@ export function NativeAgentSetupDialog({ provider, attachment, host, remote, sec
   const closeRef = useRef(close)
   closeRef.current = close
   const requestId = useRef(0)
+  const loginId = useRef<string>()
   const terminalSeen = useRef<string>()
   const request = useCallback(async (action: SetupAction | 'submitLoginCode', value?: string) => {
+    const controlsLogin = action === 'poll' || action === 'cancel' || action === 'submitLoginCode'
+    const currentLogin = loginId.current
+    if (controlsLogin && !currentLogin) return
     const id = ++requestId.current
     if (action === 'install' || action === 'update') terminalSeen.current = undefined
     const polling = action === 'poll' || action === 'operationStatus'
     if (!polling) setBusy(true)
     try {
-      const result = action === 'submitLoginCode'
-        ? await window.electronAPI.setupNativeAgent(provider, action, attachment, value ?? '')
-        : await window.electronAPI.setupNativeAgent(provider, action, attachment)
+      let result = action === 'submitLoginCode'
+        ? await window.electronAPI.setupNativeAgent(provider, action, attachment, currentLogin, value ?? '')
+        : controlsLogin
+          ? await window.electronAPI.setupNativeAgent(provider, action, attachment, currentLogin)
+          : await window.electronAPI.setupNativeAgent(provider, action, attachment)
       if (action === 'submitLoginCode' && id === requestId.current) setCodeError(result.awaitingCode === true)
       if (id !== requestId.current) return
+      if (action === 'login' || controlsLogin) {
+        const expectedId = action === 'login' ? result.loginId : currentLogin
+        if (result.state === 'pending' && (!expectedId || result.loginId !== expectedId)) result = { state: 'error' }
+        loginId.current = result.state === 'pending' ? result.loginId : undefined
+      }
       setStatus(previous => mergeSetupReply(previous, result, action === 'submitLoginCode' ? "poll" : action))
       setModel(current => result.models?.some(item => item.id === current)
         ? current
@@ -76,7 +87,7 @@ export function NativeAgentSetupDialog({ provider, attachment, host, remote, sec
     }
   }, [provider, attachment])
 
-  useLayoutEffect(() => () => { requestId.current++ }, [attachment])
+  useLayoutEffect(() => () => { requestId.current++; loginId.current = undefined }, [attachment, provider])
 
   useEffect(() => {
     void request('status')
@@ -84,7 +95,7 @@ export function NativeAgentSetupDialog({ provider, attachment, host, remote, sec
   }, [request])
 
   useEffect(() => {
-    if (status?.state !== 'pending' || busy || runtimeView(status.runtime).active) return
+    if (status?.state !== 'pending' || !status.loginId || busy || runtimeView(status.runtime).active) return
     const poll = setTimeout(() => { void request('poll') }, 1500)
     return () => clearTimeout(poll)
   }, [request, status, busy])
@@ -144,7 +155,7 @@ export function NativeAgentSetupDialog({ provider, attachment, host, remote, sec
   const googleChallenge = googleAuthorizationChallenge(provider, remote, secureTransport, status)
   useLayoutEffect(() => { clearCode(); setCodeError(false); return () => { if (codeRef.current) codeRef.current.value = '' } }, [googleChallenge, attachment])
   const submitCode = () => {
-    if (submitting.current || busy || !googleChallenge || !codeRef.current) return
+    if (submitting.current || busy || !googleChallenge || !loginId.current || !codeRef.current) return
     const value = codeRef.current.value.trim()
     if (!value) return
     submitting.current = true

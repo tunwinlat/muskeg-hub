@@ -1,15 +1,14 @@
-import { mkdtempSync, rmdirSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { rmdirSync } from 'node:fs'
 import { antigravity } from './antigravity.ts'
 import { runAntigravityAuthorization } from './antigravity-authorization.ts'
 import { muse } from './muse.ts'
-import { findExternalRuntime, MissingRuntime, probeManagedNative, remoteAntigravityRuntime, UnsupportedHost, retire, startManagedProbe, startNative, startRemoteAntigravityLogin, supportsIsolation, supportsManagedIsolation, nativeArtifact, nativePayloadFetch } from './setup-host.ts'
+import { findExternalRuntime, MissingRuntime, probeManagedNative, remoteAntigravityRuntime, UnsupportedHost, retire, startConfinedSetup, startManagedProbe, startNative, startRemoteAntigravityLogin, supportsIsolation, supportsManagedIsolation, nativeArtifact, nativePayloadFetch } from './setup-host.ts'
 import { startNative as startProductionTurn, supportsIsolation as supportsProductionIsolation } from './process.ts'
 import { managedRuntimeStatus, manageNativeRuntime } from './managed-runtime.ts'
 import { nativeRuntimeAdmission } from './managed-runtime-lock.ts'
 import { NativeTransport } from './transport.ts'
-import type { NativeAdapter, NativeAccountAction, NativeManagementAction, NativeProvider, NativeRpc, NativeStatus, NativeTurn } from './types.ts'
+import type { NativeAdapter, NativeAccountAction, NativeManagementAction, NativeProvider, NativeRpc, NativeSetupOptions, NativeStatus, NativeTurn } from './types.ts'
 export type * from './types.ts'
 
 const adapters: Record<NativeProvider, NativeAdapter> = { antigravity, muse }
@@ -18,38 +17,56 @@ const active = new Map<NativeProvider, Set<AbortController>>()
 // setup or turn until the old child has actually closed, even after the wait bound.
 const draining = new Map<NativeProvider, Set<object>>()
 interface Login {
+  id: string
   owner: string
   controller: AbortController
   status: NativeStatus
+  drains: Promise<void>[]
   submitCode?: (code: string) => boolean
   expiry?: ReturnType<typeof setTimeout>
+  discardResult?: boolean
 }
 // The settings list can render repeatedly. Never cache a device challenge.
 const verified = new Map<NativeProvider, { until: number; status: NativeStatus }>()
 const logins = new Map<NativeProvider, Login>()
+type LoginResult = { owner: string; until: number; status: NativeStatus }
+const loginResults = new Map<NativeProvider, Map<string, LoginResult>>()
+const loginResultLimit = 32
+const loginResultLifetime = 5 * 60_000
 
-function stopLogin(provider: NativeProvider) {
-  const login = logins.get(provider)
-  logins.delete(provider)
-  if (login) login.submitCode = undefined
-  clearTimeout(login?.expiry)
-  login?.controller.abort()
+function stopLogin(login: Login, state: 'cancelled' | 'expired') {
+  if (login.status.state !== 'pending') return
+  login.status = { state, remoteLogin: login.status.remoteLogin }
+  login.submitCode = undefined
+  clearTimeout(login.expiry)
+  login.controller.abort()
 }
 
 export function disconnectNative(provider: NativeProvider) {
   verified.delete(provider)
-  stopLogin(provider)
+  loginResults.delete(provider)
+  const login = logins.get(provider)
+  if (login) {
+    login.discardResult = true
+    stopLogin(login, 'cancelled')
+  }
   for (const op of active.get(provider) ?? []) op.abort()
 }
 
-async function run<T>(provider: NativeProvider, controller: AbortController, cwd: string | undefined,
-  fn: (rpc: NativeRpc) => Promise<T>, privateFolders?: readonly string[], loginSetup = false): Promise<T> {
+type NativeRun = 'confined' | 'interactive' | { cwd: string; privateFolders?: readonly string[] }
+
+async function run<T>(provider: NativeProvider, controller: AbortController, target: NativeRun,
+  fn: (rpc: NativeRpc) => Promise<T>, login?: Login, gracefulLogin = false): Promise<T> {
   const { signal } = controller
   signal.throwIfAborted()
   const release = nativeRuntimeAdmission.enterProcess(provider)
   if (!release) throw new Error('Native runtime update in progress')
   let host: ReturnType<typeof startNative>
-  try { host = cwd === undefined ? startNative(provider) : startProductionTurn(provider, cwd, privateFolders) }
+  const turn = typeof target === 'object'
+  try {
+    host = turn ? startProductionTurn(provider, target.cwd, target.privateFolders)
+      : target === 'interactive' ? startNative(provider) : startConfinedSetup(provider)
+  }
   catch (error) { release(); throw error }
   host.child.once('close', release)
   let childClosed = false
@@ -58,6 +75,7 @@ async function run<T>(provider: NativeProvider, controller: AbortController, cwd
     draining.get(provider)?.delete(host.child)
     resolve()
   }))
+  login?.drains.push(closed)
   const rpc = new NativeTransport(host.child, host.cwd)
   const ops = active.get(provider) ?? new Set<AbortController>()
   active.set(provider, ops)
@@ -67,12 +85,12 @@ async function run<T>(provider: NativeProvider, controller: AbortController, cwd
     // Give the adapter's AbortSignal listener a bounded chance to flush
     // session/cancel or turn/interrupt before terminating the process.
     // Muse gets time to send its bounded account/loginCancel request.
-    if (cwd || loginSetup) shutdown = setTimeout(() => rpc.close(), loginSetup ? 2_500 : 250)
+    if (turn || gracefulLogin) shutdown = setTimeout(() => rpc.close(), gracefulLogin ? 2_500 : 250)
     else rpc.close()
   }
   signal.addEventListener('abort', abort, { once: true })
   // The login record owns the overall deadline and publishes "expired" before aborting.
-  const timeout = loginSetup ? undefined : setTimeout(() => controller.abort(), cwd ? 3_600_000 : 600_000)
+  const timeout = login ? undefined : setTimeout(() => controller.abort(), turn ? 3_600_000 : 600_000)
   try {
     return await Promise.race([fn(rpc), rpc.closed.then(reason => { throw reason })])
   } finally {
@@ -80,18 +98,18 @@ async function run<T>(provider: NativeProvider, controller: AbortController, cwd
     clearTimeout(timeout)
     signal.removeEventListener('abort', abort)
     rpc.close()
-    if (!cwd) {
+    if (!turn) {
       const clean = () => { try { rmdirSync(host.cwd) } catch { /* Never recursively remove provider files. */ } }
       if (childClosed) clean()
       else host.child.once('close', clean)
     }
-    if (!cwd && !childClosed) {
+    if (!turn && !childClosed) {
       const pending = draining.get(provider) ?? new Set<object>()
       draining.set(provider, pending)
       pending.add(host.child)
     }
     retire(host.child)
-    if (!cwd && !childClosed) {
+    if (!turn && !childClosed) {
       let timer: ReturnType<typeof setTimeout> | undefined
       await Promise.race([closed, new Promise<void>(resolve => { timer = setTimeout(resolve, 2_500) })])
       clearTimeout(timer)
@@ -138,7 +156,7 @@ export function nativeSetupRuntime(
     },
   }
   if (action === 'status') return managedRuntimeStatus(provider, owner, authorized, host)
-  if ((action === 'install' || action === 'update') && logins.get(provider)?.status.state === 'pending') {
+  if ((action === 'install' || action === 'update') && logins.has(provider)) {
     return { ...managedRuntimeStatus(provider, owner, authorized, host), canInstall: false, canUpdate: false, blockedReason: 'runtime-busy' }
   }
   const runtime = manageNativeRuntime(provider, action, owner, authorized, host)
@@ -180,109 +198,145 @@ async function remoteAntigravityLogin(login: Login): Promise<NativeStatus> {
   if (!authenticated || signal.aborted) return { state: 'error' }
 
   // Check account and models through the same filesystem boundary as a native turn.
-  const checkDirectory = mkdtempSync(join(tmpdir(), 'antigravity-status-'))
+  const status = await run('antigravity', controller, 'confined', rpc => antigravity.status(rpc), login)
+  return status.state === 'connected' ? status : { state: 'error' }
+}
+
+async function readAccount(provider: NativeProvider, owner: string, remoteLogin: boolean): Promise<NativeStatus> {
+  const cached = verified.get(provider)
+  if (owner === 'connection-list' && cached && cached.until > Date.now()) return cached.status
+  if (logins.has(provider) || draining.get(provider)?.size ||
+    [...(active.get(provider) ?? [])].some(op => op.signal.aborted)) return { state: 'error' }
+  const controller = new AbortController()
+  const limit = setTimeout(() => controller.abort(), 30_000)
   try {
-    const status = await run('antigravity', controller, checkDirectory, rpc => antigravity.status(rpc))
-    return status.state === 'connected' ? status : { state: 'error' }
-  } finally {
-    try { rmdirSync(checkDirectory) } catch { /* Never recursively remove provider files. */ }
+    const status = await run(provider, controller, 'confined', rpc => adapters[provider].status(rpc))
+    if (controller.signal.aborted) return { state: 'cancelled' }
+    if (status.state === 'connected') {
+      verified.set(provider, { until: Date.now() + 30_000, status: { state: 'connected', models: status.models } })
+    } else {
+      verified.delete(provider)
+      // A confined probe can observe revocation, but cannot retire a new login.
+      if (!logins.has(provider) && (status.state === 'signed-out' || status.state === 'expired')) {
+        for (const op of active.get(provider) ?? []) op.abort()
+      }
+    }
+    return remoteLogin && (status.state === 'signed-out' || status.state === 'expired')
+      ? { ...status, remoteLogin: 'authorization-code', terminalLogin: undefined } : status
+  }
+  catch (error) { verified.delete(provider); return failure(error) }
+  finally { clearTimeout(limit) }
+}
+
+function retainLoginResult(provider: NativeProvider, login: Login) {
+  const { state, models, terminalLogin, remoteLogin } = login.status
+  const status = { state, models, terminalLogin, remoteLogin, loginId: login.id }
+  const results = loginResults.get(provider) ?? new Map<string, LoginResult>()
+  loginResults.set(provider, results)
+  const now = Date.now()
+  for (const [id, result] of results) {
+    if (result.until <= now) results.delete(id)
+  }
+  if (results.size >= loginResultLimit) {
+    const oldest = results.keys().next().value
+    if (oldest !== undefined) results.delete(oldest)
+  }
+  results.set(login.id, { owner: login.owner, until: now + loginResultLifetime, status })
+}
+
+async function runLogin(provider: NativeProvider, login: Login, mode: NonNullable<NativeSetupOptions['loginMode']>) {
+  const { controller } = login
+  const adapter = adapters[provider]
+  const show = (status: NativeStatus) => {
+    if (!controller.signal.aborted) login.status = status
+  }
+  let status: NativeStatus
+  try {
+    // Verify the account in confinement before offering to replace a shared login.
+    status = await run(provider, controller, 'confined', rpc => adapter.status(rpc), login)
+    if (status.state === 'signed-out' || status.state === 'expired') {
+      await Promise.all(login.drains)
+      status = mode === 'remote-antigravity' ? await remoteAntigravityLogin(login) :
+        await run(provider, controller, mode === 'interactive' ? 'interactive' : 'confined',
+          rpc => adapter.login(rpc, show, controller.signal), login, provider === 'muse')
+      if (mode === 'interactive' && status.state === 'connected') {
+        await Promise.all(login.drains)
+        status = await run(provider, controller, 'confined', rpc => adapter.status(rpc), login)
+      }
+    }
+  } catch (error) { status = failure(error) }
+  await Promise.all(login.drains)
+  clearTimeout(login.expiry)
+  login.submitCode = undefined
+  if (!controller.signal.aborted) login.status = status.state === 'pending' ? { state: 'error' } : status
+  if (logins.get(provider) === login) {
+    logins.delete(provider)
+    if (!login.discardResult) retainLoginResult(provider, login)
   }
 }
 
 export async function nativeSetup(provider: NativeProvider, action: NativeAccountAction | 'disconnect',
-  owner: string, options?: { remoteAntigravity: true; authorizationCode?: string }): Promise<NativeStatus> {
+  owner: string, options?: NativeSetupOptions): Promise<NativeStatus> {
   if (!Object.hasOwn(adapters, provider) || !owner) return { state: 'error' }
   if (action === 'disconnect') {
     disconnectNative(provider)
     return { state: 'cancelled' }
   }
   if (!supportsIsolation()) return { state: 'unsupported' }
-  const remoteLogin = provider === 'antigravity' && !!options?.remoteAntigravity && supportsRemoteAntigravityLogin()
-  const cached = verified.get(provider)
-  if (action === 'status' && owner === 'connection-list' && cached && cached.until > Date.now()) return cached.status
-  const previous = logins.get(provider)
-  if (previous && previous.owner !== owner) return { state: 'error' }
+  const mode = options?.loginMode
+  const remoteLogin = provider === 'antigravity' && mode === 'remote-antigravity' && supportsRemoteAntigravityLogin()
+  if (action === 'status') return readAccount(provider, owner, remoteLogin)
+
+  const login = logins.get(provider)
+  if (action === 'login') {
+    if (!mode || !(remoteLogin || (provider === 'antigravity' && mode === 'interactive') ||
+      (provider === 'muse' && mode === 'device'))) return { state: 'unsupported' }
+    if (login || active.get(provider)?.size || draining.get(provider)?.size) return { state: 'error' }
+    verified.delete(provider)
+    const current: Login = {
+      id: randomUUID(), owner, controller: new AbortController(), drains: [],
+      status: { state: 'pending', remoteLogin: remoteLogin ? 'authorization-code' : undefined },
+    }
+    logins.set(provider, current)
+    current.expiry = setTimeout(() => stopLogin(current, 'expired'), 600_000)
+    current.expiry.unref()
+    void runLogin(provider, current, mode)
+    return { ...current.status, loginId: current.id }
+  }
+
+  const loginId = options?.loginId
+  if (!login || login.id !== loginId || login.owner !== owner) {
+    if (action === 'poll' && loginId) {
+      const result = loginResults.get(provider)?.get(loginId)
+      if (result?.owner === owner && result.until > Date.now()) return result.status
+    }
+    return { state: 'expired' }
+  }
+  if (action === 'cancel') stopLogin(login, 'cancelled')
   if (action === 'submitLoginCode') {
-    if (!remoteLogin || !options?.authorizationCode || !previous || previous.controller.signal.aborted) {
-      return { state: 'expired' }
-    }
-    if (!previous.submitCode?.(options.authorizationCode)) {
-      return previous.status
-    }
-    previous.submitCode = undefined
-    previous.status = { state: 'pending', remoteLogin: 'authorization-code' }
-    return previous.status
-  }
-  if (action === 'cancel') {
-    stopLogin(provider)
-    return { state: 'cancelled' }
-  }
-  if (action === 'poll') {
-    if (!previous) return { state: 'expired' }
-    if (previous.status.state !== 'pending') stopLogin(provider)
-    return previous.status
-  }
-  if (previous?.status.state === 'pending' && !previous.controller.signal.aborted) return previous.status
-  if (draining.get(provider)?.size || [...(active.get(provider) ?? [])].some(op => op.signal.aborted)) return { state: 'error' }
-  stopLogin(provider)
-  const controller = new AbortController()
-  const adapter = adapters[provider]
-  if (action === 'status') {
-    const limit = setTimeout(() => controller.abort(), 30_000)
-    try {
-      const status = await run(provider, controller, undefined, rpc => adapter.status(rpc))
-      if (controller.signal.aborted) return { state: 'cancelled' }
-      if (status.state === 'connected') {
-        verified.set(provider, { until: Date.now() + 30_000, status: { state: 'connected', models: status.models } })
-      } else {
-        verified.delete(provider)
-        if (status.state === 'signed-out' || status.state === 'expired') disconnectNative(provider)
-      }
-      return remoteLogin && (status.state === 'signed-out' || status.state === 'expired')
-        ? { ...status, remoteLogin: 'authorization-code', terminalLogin: undefined } : status
-    }
-    catch (error) { verified.delete(provider); return failure(error) }
-    finally { clearTimeout(limit) }
-  }
-  if (action !== 'login' || active.get(provider)?.size) return { state: 'error' }
-  verified.delete(provider)
-  const login: Login = { owner, controller, status: { state: 'pending' } }
-  logins.set(provider, login)
-  login.expiry = setTimeout(() => {
-    if (logins.get(provider) === login && login.status.state === 'pending') {
-      login.status = { state: 'expired' }
+    if (!remoteLogin || !options?.authorizationCode || login.controller.signal.aborted) return { state: 'expired' }
+    if (login.submitCode?.(options.authorizationCode)) {
       login.submitCode = undefined
-      controller.abort()
+      login.status = { state: 'pending', remoteLogin: 'authorization-code' }
     }
-  }, 600_000)
-  login.expiry.unref()
-  const update = (status: NativeStatus) => {
-    if (logins.get(provider) === login && !controller.signal.aborted) login.status = status
   }
-  // Never silently replace an authenticated account shared with the vendor CLI.
-  void run(provider, controller, undefined, rpc => adapter.status(rpc)).then(status => {
-    if (status.state !== 'signed-out' && status.state !== 'expired') return status
-    if (draining.get(provider)?.size) return { state: 'error' as const }
-    return remoteLogin ? remoteAntigravityLogin(login) :
-      run(provider, controller, undefined, rpc => adapter.login(rpc, update, controller.signal), undefined, provider === 'muse')
-  }).then(update, error => update(failure(error)))
-  return login.status
+  return { ...login.status, loginId: login.id }
 }
 
 export async function nativeTurn(provider: NativeProvider, turn: NativeTurn) {
   if (!supportsProductionIsolation() || !Object.hasOwn(adapters, provider) || turn.permissionMode !== 'allow-all' ||
-    !turn.cwd || logins.get(provider)?.status.state === 'pending' || draining.get(provider)?.size ||
+    !turn.cwd || logins.has(provider) || draining.get(provider)?.size ||
     [...(active.get(provider) ?? [])].some(op => op.signal.aborted)) throw new Error('Native agent turn unavailable')
   const controller = new AbortController()
   const abort = () => controller.abort()
   turn.signal.throwIfAborted()
   turn.signal.addEventListener('abort', abort, { once: true })
   try {
-    await run(provider, controller, turn.cwd, rpc => adapters[provider].turn(rpc, {
+    await run(provider, controller, { cwd: turn.cwd, privateFolders: turn.privateFolders }, rpc => adapters[provider].turn(rpc, {
       ...turn, signal: controller.signal,
       onEvent: event => { if (!controller.signal.aborted) turn.onEvent(event) },
       onSession: id => { if (!controller.signal.aborted) turn.onSession(id) },
-    }), turn.privateFolders)
+    }))
   } catch (error) {
     if (error instanceof MissingRuntime) throw new Error('Install the native agent on the workspace host')
     if (error instanceof UnsupportedHost) throw new Error('Cannot isolate this native agent workspace')

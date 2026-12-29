@@ -18,7 +18,12 @@ readline.createInterface({input: process.stdin}).on('line', line => {
   const req = JSON.parse(line); if (!req.id) return;
   fs.appendFileSync(record, req.method + (req.method === 'account/loginCancel' ? ':' + ('params' in req) : '') + '\\n');
   let result;
-  if (req.method === 'initialize') result = {experimentalApi:true};
+  if (req.method === 'initialize') result = {experimentalApi:true, protocolVersion:1, authMethods:[{id:'oauth-personal'}]};
+  else if (req.method === 'session/new') {
+    process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:req.id,error:{code:-32000,message:'signed out'}})+'\\n');
+    return;
+  }
+  else if (req.method === 'authenticate') { loginStarted = true; setInterval(() => {}, 1000); return; }
   else if (req.method === 'account/read') { if (fs.readFileSync(record + '.stall','utf8') === 'probe') { setInterval(() => {}, 1000); return; } result = {state:'loggedOut', credentialRequired:true}; }
   else if (req.method === 'account/loginStart') { loginStarted = true; if (fs.readFileSync(record + '.stall','utf8') === 'yes') setInterval(() => {}, 1000); result = {verificationUrl:'https://auth.meta.com/device',userCode:'TEST-CODE'}; }
   else if (req.method === 'account/loginCancel') { if (fs.readFileSync(record + '.stall','utf8') !== 'yes') setTimeout(() => reply({cancelled:true}), 200); return; }
@@ -32,21 +37,24 @@ class UnsupportedHost extends Error {}
 let children = 0
 let failStart = false
 let failedSpawnAttempts = 0
+let interactiveStarts = 0
 const exits: Array<string | null> = []
 const actualProcess = await import('./process.ts')
 const { nativeRuntimeAdmission } = await import('./managed-runtime-lock.ts')
 const { manageNativeRuntime } = await import('./managed-runtime.ts')
+function startFixture() {
+  if (failStart) { failedSpawnAttempts++; throw new Error('synthetic spawn failure') }
+  const cwd = mkdtempSync(join(root, 'setup-'))
+  const child = spawn(process.execPath, [fixture, record], { cwd, env: { HOME: root, PATH: '/usr/bin:/bin' }, stdio: 'pipe' })
+  children++
+  child.once('close', (_code, signal) => { children--; exits.push(signal) })
+  return { cwd, child }
+}
 mock.module('./process.ts', () => ({
   ...actualProcess,
   MissingRuntime, UnsupportedHost, supportsIsolation: () => true,
-  startNative: () => {
-    if (failStart) { failedSpawnAttempts++; throw new Error('synthetic spawn failure') }
-    const cwd = mkdtempSync(join(root, 'setup-'))
-    const child = spawn(process.execPath, [fixture, record], { cwd, env: { HOME: root, PATH: '/usr/bin:/bin' }, stdio: 'pipe' })
-    children++
-    child.once('close', (_code, signal) => { children--; exits.push(signal) })
-    return { cwd, child }
-  },
+  startConfinedSetup: startFixture,
+  startNative: () => { interactiveStarts++; return startFixture() },
 }))
 
 const nativeTimers = globalThis.setTimeout
@@ -66,13 +74,15 @@ test.skipIf(process.platform === 'win32')('cancel and expiry flush vendor cancel
     writeFileSync(record, '')
     writeFileSync(record + '.stall', mode === 'stall' ? 'yes' : 'no')
     exits.length = 0
-    expect((await nativeSetup('muse', 'login', 'owner')).state).toBe('pending')
+    const login = await nativeSetup('muse', 'login', 'owner', { loginMode: 'device' })
+    expect(login.state).toBe('pending')
+    const loginId = login.loginId!
     await waitFor(() => lines().includes('account/loginStart'))
-    expect((await nativeSetup('muse', 'cancel', 'other')).state).toBe('error')
-    if (mode !== 'expiry') expect((await nativeSetup('muse', 'cancel', 'owner')).state).toBe('cancelled')
+    expect((await nativeSetup('muse', 'cancel', 'other', { loginId })).state).toBe('expired')
+    if (mode !== 'expiry') expect((await nativeSetup('muse', 'cancel', 'owner', { loginId })).state).toBe('cancelled')
     else await waitFor(() => lines().includes('account/loginCancel:false'))
     await waitFor(() => lines().includes('account/loginCancel:false'))
-    expect((await nativeSetup('muse', 'login', 'owner')).state).toBe('error')
+    expect((await nativeSetup('muse', 'login', 'owner', { loginMode: 'device' })).state).toBe('error')
     expect(nativeRuntimeAdmission.enterUpdate('muse')).toBeUndefined()
     if (mode === 'stall') {
       const host = {
@@ -92,24 +102,24 @@ test.skipIf(process.platform === 'win32')('cancel and expiry flush vendor cancel
       expect(update.blockedReason).toBe('runtime-busy')
       expect(update.operation).toBeUndefined()
     }
-    if (mode === 'expiry') expect((await nativeSetup('muse', 'poll', 'owner')).state).toBe('expired')
     await waitFor(() => children === 0)
     const release = nativeRuntimeAdmission.enterUpdate('muse')
     expect(release).toBeDefined()
     release?.()
     expect(exits).toHaveLength(2)
     if (mode === 'stall') expect(exits.at(-1)).toBe('SIGKILL')
-    expect((await nativeSetup('muse', 'poll', 'owner')).state).toBe('expired')
+    expect((await nativeSetup('muse', 'poll', 'owner', { loginId })).state).toBe(mode === 'expiry' ? 'expired' : 'cancelled')
   }
 }, 15_000)
 
 test.skipIf(process.platform === 'win32')('immediate cancellation during preflight keeps admission until close', async () => {
   writeFileSync(record, '')
   writeFileSync(record + '.stall', 'probe')
-  expect((await nativeSetup('muse', 'login', 'owner')).state).toBe('pending')
+  const login = await nativeSetup('muse', 'login', 'owner', { loginMode: 'device' })
+  expect(login.state).toBe('pending')
   await waitFor(() => lines().includes('account/read'))
-  expect((await nativeSetup('muse', 'cancel', 'owner')).state).toBe('cancelled')
-  expect((await nativeSetup('muse', 'login', 'owner')).state).toBe('error')
+  expect((await nativeSetup('muse', 'cancel', 'owner', { loginId: login.loginId })).state).toBe('cancelled')
+  expect((await nativeSetup('muse', 'login', 'owner', { loginMode: 'device' })).state).toBe('error')
   expect(nativeRuntimeAdmission.enterUpdate('muse')).toBeUndefined()
   await waitFor(() => children === 0)
   expect(lines()).not.toContain('account/loginStart')
@@ -118,13 +128,44 @@ test.skipIf(process.platform === 'win32')('immediate cancellation during preflig
   release?.()
 }, 10_000)
 
-test('spawn failure releases runtime admission', async () => {
-  failStart = true
-  try {
-    expect((await nativeSetup('muse', 'status', 'owner')).state).toBe('error')
-    expect(failedSpawnAttempts).toBe(1)
-    const release = nativeRuntimeAdmission.enterUpdate('muse')
-    expect(release).toBeDefined()
-    release?.()
-  } finally { failStart = false }
-})
+for (const [provider, loginMode, challenge] of [
+  ['antigravity', 'interactive', 'authenticate'],
+  ['muse', 'device', 'account/loginStart'],
+] as const) {
+  test.skipIf(process.platform === 'win32')(`${provider} releases an abandoned login after drain and fences stale controls`, async () => {
+    writeFileSync(record, '')
+    writeFileSync(record + '.stall', 'no')
+    expect((await nativeSetup(provider, 'login', 'owner')).state).toBe('unsupported')
+    const first = await nativeSetup(provider, 'login', 'owner', { loginMode })
+    expect(first.state).toBe('pending')
+    expect(first.loginId).toBeTruthy()
+    await waitFor(() => lines().includes(challenge))
+    await waitFor(() => children === 0)
+    // A different operator can proceed without the original operator polling.
+    expect((await nativeSetup(provider, 'status', 'other')).state).toBe('signed-out')
+    const next = await nativeSetup(provider, 'login', 'owner', { loginMode })
+    expect(next.state).toBe('pending')
+    expect(next.loginId).not.toBe(first.loginId)
+    const old = { loginId: first.loginId }
+    expect(await nativeSetup(provider, 'poll', 'owner', old)).toMatchObject({ state: 'expired', loginId: first.loginId })
+    expect((await nativeSetup(provider, 'poll', 'other', old)).loginId).toBeUndefined()
+    expect((await nativeSetup(provider, 'cancel', 'owner', old)).state).toBe('expired')
+    expect((await nativeSetup(provider, 'poll', 'owner', { loginId: next.loginId })).state).toBe('pending')
+    expect((await nativeSetup(provider, 'cancel', 'owner', { loginId: next.loginId })).state).toBe('cancelled')
+    await waitFor(() => children === 0)
+  }, 15_000)
+
+  test(`${provider} probe failure releases runtime admission without a direct launch`, async () => {
+    const directBefore = interactiveStarts
+    const failedBefore = failedSpawnAttempts
+    failStart = true
+    try {
+      expect((await nativeSetup(provider, 'status', 'owner')).state).toBe('error')
+      expect(failedSpawnAttempts).toBe(failedBefore + 1)
+      expect(interactiveStarts).toBe(directBefore)
+      const release = nativeRuntimeAdmission.enterUpdate(provider)
+      expect(release).toBeDefined()
+      release?.()
+    } finally { failStart = false }
+  })
+}

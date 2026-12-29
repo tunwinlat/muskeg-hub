@@ -11,6 +11,7 @@ const saveChannel = RPC_CHANNELS.llmConnections.SAVE
 const switchChannel = RPC_CHANNELS.window.SWITCH_WORKSPACE
 const stale = { code: 'STALE_WORKSPACE_ATTACHMENT' }
 const connection = { providerType: 'muse', defaultModel: 'fixture' }
+const loginId = '10000000-0000-4000-8000-000000000001'
 
 async function waitAttachment(client: { getConnectionState(): TransportConnectionState }, previous?: string) {
   for (let i = 0; i < 200; i++) {
@@ -59,12 +60,12 @@ test('one socket fences native setup and save during a workspace change and reco
   try {
     const first = await waitAttachment(client)
     expect(first.workspace).toBe('before')
-    const pendingPoll = invokeAttachedNativeSetup(client, setupChannel, ['muse', 'poll', first.attachment]).catch(error => error)
+    const pendingPoll = invokeAttachedNativeSetup(client, setupChannel, ['muse', 'poll', first.attachment, loginId]).catch(error => error)
     await pollReceived.promise
     const switching = client.invoke(switchChannel, 'after')
     await switchReceived.promise
     expect(client.getConnectionState().nativeSetupAttachment).toBeUndefined()
-    await expect(invokeAttachedNativeSetup(client, setupChannel, ['muse', 'cancel', first.attachment])).rejects.toMatchObject(stale)
+    await expect(invokeAttachedNativeSetup(client, setupChannel, ['muse', 'cancel', first.attachment, loginId])).rejects.toMatchObject(stale)
     await expect(invokeAttachedNativeSetup(client, saveChannel, [connection, first.attachment])).rejects.toMatchObject(stale)
     releaseSwitch.resolve()
     await switching
@@ -72,22 +73,22 @@ test('one socket fences native setup and save during a workspace change and reco
     expect(second.workspace).toBe('after')
     releasePoll.resolve()
     expect(await pendingPoll).toMatchObject(stale)
-    await expect(invokeAttachedNativeSetup(client, setupChannel, ['muse', 'poll', first.attachment])).rejects.toMatchObject(stale)
+    await expect(invokeAttachedNativeSetup(client, setupChannel, ['muse', 'poll', first.attachment, loginId])).rejects.toMatchObject(stale)
     await expect(invokeAttachedNativeSetup(client, setupChannel,
-      ['antigravity', 'submitLoginCode', first.attachment, 'synthetic-code'])).rejects.toMatchObject(stale)
-    await invokeAttachedNativeSetup(client, setupChannel, ['antigravity', 'submitLoginCode', second.attachment, 'synthetic-code'])
+      ['antigravity', 'submitLoginCode', first.attachment, loginId, 'synthetic-code'])).rejects.toMatchObject(stale)
+    await invokeAttachedNativeSetup(client, setupChannel, ['antigravity', 'submitLoginCode', second.attachment, loginId, 'synthetic-code'])
     await expect(invokeAttachedNativeSetup(client, saveChannel, [connection, second.attachment])).resolves.toEqual({ success: true })
 
     client.reconnectNow()
-    await expect(invokeAttachedNativeSetup(client, setupChannel, ['muse', 'cancel', second.attachment])).rejects.toMatchObject(stale)
+    await expect(invokeAttachedNativeSetup(client, setupChannel, ['muse', 'cancel', second.attachment, loginId])).rejects.toMatchObject(stale)
     const reconnected = await waitAttachment(client, second.attachment)
     expect(reconnected.url).toBe(second.url)
     expect(reconnected.workspace).toBe('after')
     await expect(invokeAttachedNativeSetup(client, saveChannel, [connection, second.attachment])).rejects.toMatchObject(stale)
     await invokeAttachedNativeSetup(client, setupChannel, ['muse', 'status', reconnected.attachment])
     expect(received).toEqual([
-      ['before', 'muse', 'poll'],
-      ['after', 'antigravity', 'submitLoginCode', 'synthetic-code'],
+      ['before', 'muse', 'poll', loginId],
+      ['after', 'antigravity', 'submitLoginCode', loginId, 'synthetic-code'],
       ['after', connection],
       ['after', 'muse', 'status'],
     ])
@@ -131,8 +132,8 @@ test('desktop routing never forwards stale native setup or save to a replacement
     await routed.invoke(switchChannel, 'mirror')
     const mirror = await waitAttachment(routed, initial.attachment)
     expect(mirror.workspace).toBe('mirror')
-    await expect(host.invoke(setupChannel, ['muse', 'poll', initial.attachment])).resolves.toMatchObject(staleReply)
-    await expect(host.invoke(setupChannel, ['muse', 'cancel', initial.attachment])).resolves.toMatchObject(staleReply)
+    await expect(host.invoke(setupChannel, ['muse', 'poll', initial.attachment, loginId])).resolves.toMatchObject(staleReply)
+    await expect(host.invoke(setupChannel, ['muse', 'cancel', initial.attachment, loginId])).resolves.toMatchObject(staleReply)
     await expect(host.invoke(saveChannel, [connection, initial.attachment])).resolves.toMatchObject(staleReply)
     await expect(host.invoke(setupChannel, ['muse', 'status'])).resolves.toMatchObject(staleReply)
     await expect(host.invoke(saveChannel, [connection])).resolves.toMatchObject(staleReply)
@@ -142,8 +143,8 @@ test('desktop routing never forwards stale native setup or save to a replacement
     await routed.invoke(switchChannel, 'local')
     const localAgain = await waitAttachment(routed, mirror.attachment)
     expect(localAgain.attachment).not.toBe(initial.attachment)
-    await expect(host.invoke(setupChannel, ['muse', 'cancel', mirror.attachment])).resolves.toMatchObject(staleReply)
-    await expect(host.invoke(setupChannel, ['muse', 'poll', initial.attachment])).resolves.toMatchObject(staleReply)
+    await expect(host.invoke(setupChannel, ['muse', 'cancel', mirror.attachment, loginId])).resolves.toMatchObject(staleReply)
+    await expect(host.invoke(setupChannel, ['muse', 'poll', initial.attachment, loginId])).resolves.toMatchObject(staleReply)
     await host.invoke(setupChannel, ['muse', 'status', localAgain.attachment])
     expect(received).toEqual([
       ['remote', 'server-workspace', 'muse', 'status'],
