@@ -38,5 +38,21 @@ codesign --verify --deep --strict "$app"
 codesign -d --entitlements - --xml "$service" > "$root/actual-entitlements.plist"
 python3 -c 'import plistlib,sys; assert plistlib.load(open(sys.argv[1],"rb")) == {"com.apple.security.app-sandbox": True}' "$root/actual-entitlements.plist"
 
-open -n -W "$app" --args "$receipt" "$root/outside"
+launch_status=0
+open -n -W "$app" --args "$receipt" "$root/outside" || launch_status=$?
+/usr/bin/log show --last 1m --style compact \
+    --predicate 'process == "IsolationExecutor" AND eventMessage CONTAINS "IsolationFixture:"' 2>/dev/null \
+    | grep -oE 'IsolationFixture: host requirement (unavailable|resolved)' \
+    > "$(dirname "$receipt")/xpc-peer-events.txt" || true
+direct_status=0
+mkdir "$root/direct-outside"
+printf '%s' workspace-fixture > "$root/direct-outside/read"
+test "$(cat "$root/direct-outside/read")" = workspace-fixture
+xcrun clang -fobjc-arc -mmacosx-version-min=15.0 -framework Foundation -framework Security \
+    -DPROBE_EXECUTOR=1 -DPROBE_DIRECT=1 "$script/fixture.m" -o "$root/IsolationDirect"
+codesign --force --sign - --entitlements "$root/entitlements.plist" "$root/IsolationDirect"
+codesign --verify --strict "$root/IsolationDirect"
+"$root/IsolationDirect" "$root/direct-outside/read" "$root/direct-outside/write" > "$(dirname "$receipt")/native-worker.json" || direct_status=$?
+test ! -e "$root/direct-outside/write"
+if [[ "$launch_status" != 0 || "$direct_status" != 0 ]]; then exit 1; fi
 python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(json.dumps(d["cases"],sort_keys=True)); sys.exit(any(v!="pass" for v in d["cases"].values()))' "$receipt"

@@ -46,7 +46,11 @@ static BOOL RefusesOpen(NSString *path, int flags) {
     NSURL *host = NSBundle.mainBundle.bundleURL;
     for (NSUInteger index = 0; index < 3; index++) host = host.URLByDeletingLastPathComponent;
     NSString *requirement = BundleRequirement(host);
-    if (requirement == nil) return NO;
+    if (requirement == nil) {
+        NSLog(@"IsolationFixture: host requirement unavailable");
+        return NO;
+    }
+    NSLog(@"IsolationFixture: host requirement resolved");
     [connection setCodeSigningRequirement:requirement];
     connection.exportedInterface = [NSXPCInterface interfaceWithProtocol:@protocol(ProbeExecutor)];
     connection.exportedObject = self;
@@ -116,6 +120,32 @@ static BOOL RefusesOpen(NSString *path, int flags) {
 }
 @end
 
+#if PROBE_DIRECT
+int main(int argc, const char **argv) {
+    @autoreleasepool {
+        if (argc != 3) return 2;
+        NSString *outsideRead = [NSString stringWithUTF8String:argv[1]];
+        NSString *outsideWrite = [NSString stringWithUTF8String:argv[2]];
+        NSData *bytes = [@"workspace-fixture" dataUsingEncoding:NSUTF8StringEncoding];
+        Executor *executor = [[Executor alloc] init];
+        __block BOOL passed = NO;
+        [executor probeWithBytes:bytes outsideRead:outsideRead outsideWrite:outsideWrite reply:^(NSDictionary *result) {
+            NSMutableDictionary *cases = [NSMutableDictionary dictionary];
+            NSArray *required = @[@"staged_authorized_read", @"outside_read_refusal", @"outside_write_refusal",
+                @"staged_shell_and_child_refusal", @"tracked_child_cancelled", @"stage_cleanup"];
+            for (NSString *name in required) {
+                NSNumber *value = result[name];
+                cases[name] = value == nil ? @"unavailable" : value.boolValue ? @"pass" : @"fail";
+            }
+            passed = [result.allValues containsObject:@(NO)] == NO && result.count == required.count;
+            NSDictionary *report = @{@"cases": cases, @"scope": @"direct ad-hoc App Sandbox worker"};
+            NSData *json = [NSJSONSerialization dataWithJSONObject:report options:NSJSONWritingPrettyPrinted error:NULL];
+            [NSFileHandle.fileHandleWithStandardOutput writeData:json];
+        }];
+        return passed ? 0 : 1;
+    }
+}
+#else
 int main(void) {
     @autoreleasepool {
         NSXPCListener *listener = NSXPCListener.serviceListener;
@@ -126,6 +156,7 @@ int main(void) {
     }
     return 0;
 }
+#endif
 #else
 int main(int argc, const char **argv) {
     @autoreleasepool {
@@ -143,7 +174,7 @@ int main(int argc, const char **argv) {
             @"Contents/XPCServices/IsolationExecutor.xpc" isDirectory:YES];
         NSString *requirement = BundleRequirement(service);
         __block NSDictionary *observed = nil;
-        __block BOOL xpcError = NO;
+        __block NSNumber *xpcErrorCode = nil;
         NSXPCConnection *connection = [[NSXPCConnection alloc] initWithServiceName:ServiceName];
         dispatch_semaphore_t signal = dispatch_semaphore_create(0);
         if (requirement != nil) {
@@ -151,7 +182,7 @@ int main(int argc, const char **argv) {
             connection.remoteObjectInterface = [NSXPCInterface interfaceWithProtocol:@protocol(ProbeExecutor)];
             [connection resume];
             id<ProbeExecutor> proxy = [connection remoteObjectProxyWithErrorHandler:^(NSError *error) {
-                xpcError = YES;
+                xpcErrorCode = @(error.code);
                 dispatch_semaphore_signal(signal);
             }];
             [proxy probeWithBytes:bytes outsideRead:outsideRead outsideWrite:outsideWrite reply:^(NSDictionary *result) {
@@ -165,7 +196,7 @@ int main(int argc, const char **argv) {
             @"staged_shell_and_child_refusal", @"tracked_child_cancelled", @"stage_cleanup"];
         NSMutableDictionary *cases = [NSMutableDictionary dictionary];
         cases[@"unrestricted_positive_control"] = @"pass";
-        cases[@"bundled_xpc_peers"] = completed && !xpcError && observed != nil ? @"pass" : @"fail";
+        cases[@"bundled_xpc_peers"] = completed && xpcErrorCode == nil && observed != nil ? @"pass" : @"fail";
         for (NSString *name in expected) {
             NSNumber *value = observed[name];
             cases[name] = value == nil ? @"unavailable" : value.boolValue ? @"pass" : @"fail";
@@ -174,7 +205,9 @@ int main(int argc, const char **argv) {
         [connection invalidate];
 
         NSDictionary *report = @{ @"os": NSProcessInfo.processInfo.operatingSystemVersionString,
-            @"cases": cases, @"scope": @"ad-hoc disposable standalone fixture" };
+            @"cases": cases, @"scope": @"ad-hoc disposable standalone fixture",
+            @"service_requirement_resolved": @(requirement != nil),
+            @"xpc_error_code": xpcErrorCode ?: NSNull.null };
         NSData *json = [NSJSONSerialization dataWithJSONObject:report options:NSJSONWritingPrettyPrinted error:NULL];
         return [json writeToFile:receipt atomically:YES] ? 0 : 1;
     }
