@@ -126,12 +126,13 @@ describe('delegation lifecycle (#23)', () => {
     const coordinator = new DelegationRecoveryCoordinator(store)
     const scope = { workspace: tmpRoot, parent: parent.id, child: child.id, lifetime: 'lifetime' }
     coordinator.register(scope)
+    coordinator.beginRun(scope, 0, 'reserved-run')
     ;(sm as any).protectedDelegationRecovery = coordinator
     expect((sm as any).finishDelegation(child, 'delivered', 'result')).toBe(true)
     const reopened = open()
     expect(new DelegationRecoveryCoordinator(reopened).get(scope).outcomes[0]?.body).toContain('result')
     child.delegation!.status = 'running'
-    expect(() => (sm as any).finishDelegation(child, 'delivered', 'result')).toThrow('repeat completion')
+    expect(() => (sm as any).finishDelegation(child, 'delivered', 'different result')).toThrow('Completion mismatch')
     expect(new DelegationRecoveryCoordinator(reopened).get(scope).outcomes).toHaveLength(1)
     reopened.close()
     store.close()

@@ -11222,6 +11222,10 @@ export class SessionManager implements ISessionManager {
     } : handoverPrivacy)
     const child = this.sessions.get(created.id)
     if (!child) throw new Error('The team session could not be created.')
+    if (this.protectedDelegationRecovery) {
+      const scope = this.protectedDelegationRecovery.lookup(realpathSync(child.workspace.rootPath), parent.id, child.id)
+      this.protectedDelegationRecovery.beginRun(scope, 0, randomUUID())
+    }
     child.team = { teamSlug: team.slug, profileId: profile.id }
     child.delegation = {
       kind: req.kind, title, task: req.task, status: 'running', startedAt: now, updatedAt: now,
@@ -11413,9 +11417,8 @@ export class SessionManager implements ISessionManager {
       if (child.delegation.kind === 'worker' || !child.parentSessionId) throw new Error('Protected delegation recovery does not support workers or unbound children')
       const scope = this.protectedDelegationRecovery.lookup(realpathSync(child.workspace.rootPath), child.parentSessionId, child.id)
       const current = this.protectedDelegationRecovery.get(scope)
-      // Until a durable active-run token exists, never capture a second completion for this lifetime.
-      if (current.sequence !== 0) throw new Error('Protected delegation repeat completion is not wired')
-      this.protectedDelegationRecovery.capture(scope, current.sequence, randomUUID(), JSON.stringify({ outcome, text, deferReason: opts.deferReason }))
+      if (!current.activeRun) throw new Error('Protected delegation run is not reserved')
+      this.protectedDelegationRecovery.captureRun(scope, current.activeRun.id, JSON.stringify({ outcome, text, deferReason: opts.deferReason }))
     }
     if (child.delegation.kind === 'worker') {
       // Parse the structured result, book stats and cost, audit the ceiling (R15, §7)
