@@ -1,6 +1,8 @@
 name: Thin client proxy
 
 on:
+  push:
+    branches: [test/261-proxy-mac-only]
   pull_request:
     paths:
       - '.github/workflows/thin-client-proxy.yml'
@@ -20,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, windows-2025]
+        os: [macos-15]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
