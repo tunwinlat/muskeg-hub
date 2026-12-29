@@ -2,10 +2,19 @@
 import { DelegationRecoveryBindings, emptyBindingState, type BindingState } from './delegation-recovery-bindings.ts'
 import { DelegationRecoveryAuthority, emptyRecoveryState, type Outcome, type RecoveryState, type Scope } from './delegation-recovery-authority.ts'
 import { parseCompositeRecoveryState } from './delegation-recovery-validation.ts'
+import { recordDispatchIntent, type DispatchIntent, type DispatchLedger } from './delegation-recovery-dispatch.ts'
 
 export { parseCompositeRecoveryState } from './delegation-recovery-validation.ts'
 
-export type CompositeRecoveryState = { version: 1; binding: BindingState; authority: RecoveryState; lastCaptureOrder?: number }
+export type ResetReceipt = { workspace: string; session: string; continuationId: string }
+export type CompositeRecoveryState = {
+  version: 1
+  binding: BindingState
+  authority: RecoveryState
+  lastCaptureOrder?: number
+  dispatchLedger?: DispatchLedger
+  resets?: ResetReceipt[]
+}
 export type OrderedOutcome = { scope: Scope; outcome: Outcome & { captureOrder: number } }
 export interface CompositeRecoveryStore {
   read(): CompositeRecoveryState
@@ -105,10 +114,63 @@ export class DelegationRecoveryCoordinator {
       return this.exactOutcome(authority, checked, id, sequence, generation)
     })
   }
+  recordParentDispatchIntent(request: DispatchIntent): boolean {
+    return this.transact((bindings, authority, state) => {
+      for (const entry of request.entries) {
+        const checked = bindings.lookup(entry.scope.workspace, entry.scope.parent, entry.scope.child)
+        if (checked.lifetime !== entry.scope.lifetime) throw new Error('Binding lifetime mismatch')
+      }
+      const { ledger, recorded } = recordDispatchIntent(state.authority, state.dispatchLedger ?? [], request)
+      if (!recorded) return false
+      const groups = new Map<string, { scope: Scope; entries: Array<{ id: string; sequence: number }> }>()
+      for (const entry of request.entries) {
+        const group = groups.get(entry.scope.lifetime) ?? { scope: entry.scope, entries: [] }
+        group.entries.push({ id: entry.outcomeId, sequence: entry.sequence })
+        groups.set(entry.scope.lifetime, group)
+      }
+      for (const group of groups.values()) authority.dispatch(group.scope, request.batchId, group.entries)
+      state.dispatchLedger = ledger
+      return true
+    })
+  }
+  resetForUser(workspace: string, session: string, continuationId: string): boolean {
+    return this.transact((bindings, authority, state) => {
+      const receipts = state.resets ?? []
+      const previous = receipts.find(receipt => receipt.continuationId === continuationId)
+      if (previous) {
+        if (previous.workspace !== workspace || previous.session !== session) throw new Error('Continuation identity mismatch')
+        return false
+      }
+      const targets = state.authority.lifetimes.filter(({ scope, kind }) => kind !== 'worker'
+        && scope.workspace === workspace && (scope.parent === session || scope.child === session))
+      if (!targets.length) return false
+      for (const { scope } of targets) {
+        const checked = bindings.lookup(scope.workspace, scope.parent, scope.child)
+        if (checked.lifetime !== scope.lifetime) throw new Error('Binding lifetime mismatch')
+        authority.resetGeneration(scope)
+      }
+      state.resets = [...receipts, { workspace, session, continuationId }]
+      return true
+    })
+  }
+  hasCurrentCap(workspace: string, parent: string): boolean {
+    const state = parseCompositeRecoveryState(this.store.read())
+    return state.authority.lifetimes.some(({ scope, generation, outcomes }) => {
+      if (scope.workspace !== workspace || scope.parent !== parent
+        || !outcomes.some(outcome => outcome.waitReason === 'cap' && outcome.generation === generation)) return false
+      const checked = this.lookupFromState(state, scope.workspace, scope.parent, scope.child)
+      return checked.lifetime === scope.lifetime
+    })
+  }
   acknowledgeAdmission(scope: Scope, id: string, sequence: number, generation: number): void {
-    this.withScope(scope, (authority, checked) => {
+    this.withScope(scope, (authority, checked, state) => {
       const outcome = this.exactOutcome(authority, checked, id, sequence, generation)
       if (outcome.decision !== 'held' && outcome.decision !== 'admitted') throw new Error('Protected completion has no durable decision')
+      if (outcome.decision === 'admitted' && (!outcome.dispatchBatch || !state.dispatchLedger?.some(intent =>
+        intent.batchId === outcome.dispatchBatch && intent.entries.some(entry => entry.scope.lifetime === checked.lifetime
+          && entry.sequence === sequence && entry.outcomeId === id && entry.generation === generation)))) {
+        throw new Error('Protected admission has no dispatch intent')
+      }
       if (!outcome.acknowledged) authority.acknowledge(checked, id, sequence, generation)
       if (authority.get(checked).activeRun?.sequence === sequence) authority.endRun(checked, id)
     })

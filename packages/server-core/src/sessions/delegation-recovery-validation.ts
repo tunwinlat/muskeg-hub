@@ -1,5 +1,6 @@
 import { posix } from 'node:path'
 import type { CompositeRecoveryState } from './delegation-recovery-coordinator.ts'
+import { parseDispatchLedger } from './delegation-recovery-dispatch.ts'
 
 const CHARGE_LIMIT = 5
 const RECORD_LIMIT = 10_000
@@ -132,7 +133,7 @@ function validateLifetime(value: unknown, cardIds: Set<string>, captureOrders: S
 
 /** Parse a version 1 persistence snapshot and return a detached, validated copy. */
 export function parseCompositeRecoveryState(value: unknown): CompositeRecoveryState {
-  const state = record(value, ['version', 'binding', 'authority'], ['lastCaptureOrder'])
+  const state = record(value, ['version', 'binding', 'authority'], ['lastCaptureOrder', 'dispatchLedger', 'resets'])
   const binding = record(state.binding, ['version', 'bindings'])
   const authority = record(state.authority, ['version', 'lifetimes'])
   requireValid(state.version === 1 && binding.version === 1 && authority.version === 1)
@@ -170,5 +171,42 @@ export function parseCompositeRecoveryState(value: unknown): CompositeRecoverySt
     requireValid(active <= RECORD_LIMIT)
   }
   requireValid(scopes.size === 0)
+  const composite = value as CompositeRecoveryState
+  if (state.dispatchLedger !== undefined) {
+    const ledger = parseDispatchLedger(state.dispatchLedger)
+    const lifetimes = new Map(composite.authority.lifetimes.map(lifetime => [lifetime.scope.lifetime, lifetime]))
+    const dispatched = new Set<string>()
+    for (const intent of ledger) {
+      let lastOrder = 0
+      for (const entry of intent.entries) {
+        const lifetime = lifetimes.get(entry.scope.lifetime)
+        requireValid(lifetime && lifetime.scope.workspace === entry.scope.workspace
+          && lifetime.scope.parent === entry.scope.parent && lifetime.scope.child === entry.scope.child)
+        if (entry.sequence <= (lifetime.retiredThrough ?? 0)) continue
+        const outcome = lifetime.outcomes.find(value => value.sequence === entry.sequence)
+        requireValid(outcome && outcome.id === entry.outcomeId && outcome.generation === entry.generation
+          && outcome.cardId === entry.cardId && outcome.dispatchBatch === intent.batchId && outcome.decision === 'admitted'
+          && count(outcome.captureOrder) && outcome.captureOrder > lastOrder)
+        lastOrder = outcome.captureOrder
+        dispatched.add(JSON.stringify([entry.scope.lifetime, entry.sequence]))
+      }
+    }
+    for (const lifetime of composite.authority.lifetimes) {
+      for (const outcome of lifetime.outcomes) {
+        requireValid(outcome.dispatchBatch === undefined || dispatched.has(JSON.stringify([lifetime.scope.lifetime, outcome.sequence])))
+      }
+    }
+  }
+  if (state.resets !== undefined) {
+    requireValid(Array.isArray(state.resets) && state.resets.length <= RECORD_LIMIT)
+    const keys = new Set<string>()
+    for (const value of state.resets) {
+      const receipt = record(value, ['workspace', 'session', 'continuationId'])
+      requireValid(authorityId(receipt.workspace) && posix.isAbsolute(receipt.workspace)
+        && posix.resolve(receipt.workspace) === receipt.workspace
+        && bindingId(receipt.session) && authorityId(receipt.continuationId) && !keys.has(receipt.continuationId))
+      keys.add(receipt.continuationId)
+    }
+  }
   return structuredClone(value as CompositeRecoveryState)
 }

@@ -92,7 +92,15 @@ export class DelegationRecoveryAuthority {
       const l = this.lifetime(s, scope)
       if (l.kind === 'worker') throw new Error('Worker generation cannot reset')
       if (!Number.isSafeInteger(l.generation + 1)) throw new Error('Generation exhausted')
-      for (const o of l.outcomes) if (o.decision === 'pending') { o.decision = 'held'; o.waitReason = 'generation' }
+      for (const outcome of l.outcomes) {
+        if (outcome.decision === 'pending') {
+          outcome.decision = 'held'
+          outcome.waitReason = 'generation'
+        } else if (outcome.decision === 'admitted' && !outcome.dispatchBatch && !outcome.acknowledged) {
+          outcome.decision = 'held'
+          outcome.waitReason = 'queue'
+        }
+      }
       l.generation++; l.charges = 0
     })
   }

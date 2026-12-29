@@ -1,5 +1,6 @@
 import { bindRecoveryCandidate } from './sdk-recovery-binding'
 import type { DelegationRecoveryCoordinator, OrderedOutcome } from './delegation-recovery-coordinator'
+import type { DispatchEntry } from './delegation-recovery-dispatch'
 import type { EventSink, RpcServer } from '@craft-agent/server-core/transport'
 import type { PrivateSessionRef } from './private-access'
 import { isPrivateSession, CodedError } from '@craft-agent/shared/protocol'
@@ -1519,6 +1520,8 @@ export class SessionManager implements ISessionManager {
   // Test-only injection: no production bootstrap installs this coordinator yet.
   private protectedDelegationRecovery?: DelegationRecoveryCoordinator
   private protectedReportReplay = Promise.resolve()
+  // A synthetic test observer, never a provider or a production dispatch route.
+  private protectedWakeObserver?: (intent: { parentId: string; batchId: string; cardIds: readonly string[] }) => void
   private readonly protectedTurnRuns = new WeakMap<ManagedSession, string>()
   private readonly protectedCompletionRuns = new WeakMap<SessionCompletionEvent, string>()
   // Retain settled failures as well as pending writes for privacy transitions.
@@ -8459,8 +8462,10 @@ export class SessionManager implements ISessionManager {
     }
     // A person typing (a client over the RPC; agent messages come through admitMessage, which carries
     // no client) ends the automatic report loop: the delegations around this session may wake it again
+    let protectedContinuationId: string | undefined
     if (rpcContext?.callerClientId !== undefined && !activationResend && !_isAuthRetry && !existingMessageId && !options?.hidden && !teamReport) {
-      this.resetReportRounds(managed)
+      if (this.protectedDelegationRecovery) protectedContinuationId = generateMessageId()
+      this.resetReportRounds(managed, protectedContinuationId)
     }
     // Clear any pending plan execution state when a new user message is sent.
     // The explicit /compact turn immediately after "Accept & Compact" is the
@@ -8562,7 +8567,7 @@ export class SessionManager implements ISessionManager {
 
       // Create user message for UI
       const userMessage: Message = {
-        id: generateMessageId(),
+        id: protectedContinuationId ?? generateMessageId(),
         role: 'user',
         content: message,
         timestamp: this.monotonic(),
@@ -8645,7 +8650,7 @@ export class SessionManager implements ISessionManager {
     } else {
       // Create new message
       userMessage = {
-        id: generateMessageId(),
+        id: protectedContinuationId ?? generateMessageId(),
         role: 'user',
         content: message,
         timestamp: this.monotonic(),
@@ -11438,7 +11443,7 @@ export class SessionManager implements ISessionManager {
       if (!current.activeRun) throw new Error('Protected delegation run is not reserved')
       if (opts.protectedRun && opts.protectedRun !== current.activeRun.id) return false
       this.protectedDelegationRecovery.captureRun(scope, opts.protectedRun ?? current.activeRun.id, JSON.stringify({
-        outcome, text, privateAtCapture: child.isPrivate === true,
+        outcome, text, privateAtCapture: child.isPrivate === true, holdAtCapture: opts.deferReason !== undefined,
       }))
     }
     if (child.delegation.kind === 'worker') {
@@ -11614,7 +11619,22 @@ export class SessionManager implements ISessionManager {
    * The cap exists to stop an agent-only loop (send_agent_message → turn → report → …), and a person
    * joining it ends that loop; agent messages never reset it. A worker task keeps its single round.
    */
-  private resetReportRounds(session: ManagedSession): void {
+  private resetReportRounds(session: ManagedSession, continuationId?: string): void {
+    if (this.protectedDelegationRecovery) {
+      if (!continuationId) throw new Error('Protected user continuation has no identity')
+      const reset = this.protectedDelegationRecovery.resetForUser(realpathSync(session.workspace.rootPath), session.id, continuationId)
+      if (reset) {
+        for (const target of this.sessions.values()) {
+          if (target.workspace.id !== session.workspace.id || (target !== session && target.parentSessionId !== session.id)) continue
+          if (target.delegation && target.delegation.kind !== 'worker' && target.delegation.rounds) {
+            target.delegation = { ...target.delegation, rounds: 0 }
+            this.persistSession(target)
+          }
+        }
+        this.clearProtectedReportWait(session)
+      }
+      return
+    }
     const reset = (target: ManagedSession) => {
       target.helperMessageRounds = undefined
       const delegation = target.delegation
@@ -12177,13 +12197,14 @@ export class SessionManager implements ISessionManager {
     return { parent, child }
   }
 
-  private protectedReportBody(body: string): { outcome: 'delivered' | 'failed' | 'stopped'; text?: string; privateAtCapture: boolean } {
-    const value = JSON.parse(body) as { outcome?: unknown; text?: unknown; privateAtCapture?: unknown }
+  private protectedReportBody(body: string): { outcome: 'delivered' | 'failed' | 'stopped'; text?: string; privateAtCapture: boolean; holdAtCapture: boolean } {
+    const value = JSON.parse(body) as { outcome?: unknown; text?: unknown; privateAtCapture?: unknown; holdAtCapture?: unknown }
     if (!value || (value.outcome !== 'delivered' && value.outcome !== 'failed' && value.outcome !== 'stopped')
-      || (value.text !== undefined && typeof value.text !== 'string') || typeof value.privateAtCapture !== 'boolean') {
+      || (value.text !== undefined && typeof value.text !== 'string') || typeof value.privateAtCapture !== 'boolean'
+      || (value.holdAtCapture !== undefined && typeof value.holdAtCapture !== 'boolean')) {
       throw new Error('Invalid protected report')
     }
-    return { outcome: value.outcome, text: value.text, privateAtCapture: value.privateAtCapture }
+    return { outcome: value.outcome, text: value.text, privateAtCapture: value.privateAtCapture, holdAtCapture: value.holdAtCapture === true }
   }
 
   private protectedHeldReports(parent: ManagedSession): string[] {
@@ -12233,11 +12254,41 @@ export class SessionManager implements ISessionManager {
     const replay = this.protectedReportReplay.then(async () => {
       const recovery = this.protectedDelegationRecovery
       if (!recovery) return
+      const batches = new Map<string, Array<{ record: OrderedOutcome; entry: DispatchEntry }>>()
+      const unavailableParents = new Set<string>()
       for (const record of recovery.orderedOutcomes()) {
+        const parentId = record.scope.parent
         try {
-          await this.reconcileProtectedReport(recovery, record)
+          const entry = await this.reconcileProtectedReport(recovery, record)
+          if (entry) {
+            const batch = batches.get(parentId) ?? []
+            batch.push({ record, entry })
+            batches.set(parentId, batch)
+          }
         } catch {
+          unavailableParents.add(parentId)
           sessionLog.warn('[teams] Protected report remains unreconciled')
+        }
+      }
+      for (const [parentId, pending] of batches) {
+        const parent = this.sessions.get(parentId)
+        if (!this.protectedWakeObserver || !parent || unavailableParents.has(parentId) || this.reportDeferral(parent)) continue
+        for (let offset = 0; offset < pending.length; offset += SessionManager.MAX_REPORT_BATCH) {
+          const batch = pending.slice(offset, offset + SessionManager.MAX_REPORT_BATCH)
+          const entries = batch.map(item => item.entry)
+          const first = entries[0]
+          if (!first || this.isDeletedOrDeleting(parent) || this.reportDeferral(parent)) break
+          const batchId = randomUUID()
+          try {
+            const recorded = recovery.recordParentDispatchIntent({ parent: { workspace: first.scope.workspace, parent: parentId }, batchId, entries })
+            // An existing intent is always ambiguous on reopen. The test-only
+            // observer is called only for the transaction that created it.
+            if (recorded) this.protectedWakeObserver({ parentId, batchId, cardIds: entries.map(entry => entry.cardId) })
+            for (const { record } of batch) await this.reconcileProtectedReport(recovery, record, recorded ? batchId : undefined)
+          } catch {
+            sessionLog.warn('[teams] Protected dispatch intent remains unreconciled')
+            break
+          }
         }
       }
     })
@@ -12245,30 +12296,103 @@ export class SessionManager implements ISessionManager {
     return replay
   }
 
-  private async reconcileProtectedReport(recovery: DelegationRecoveryCoordinator, { scope, outcome }: OrderedOutcome): Promise<void> {
+  private async projectProtectedWakeCard(parent: ManagedSession, cardId: string): Promise<void> {
+    await this.ensureMessagesLoaded(parent)
+    if (this.isDeletedOrDeleting(parent)) throw new Error('Protected report recipient unavailable')
+    // The real report body stays in authority. This draft only projects a
+    // stable receipt card, and never enqueues a provider-facing report.
+    const content = '[Team update] A protected report was recorded.'
+    const isExpected = (messages: readonly { id: string; role?: string; type?: string; content?: string }[]) => {
+      const matches = messages.filter(message => message.id === cardId)
+      const match = matches[0]
+      return matches.length === 1 && (match?.role ?? match?.type) === 'info' && match?.content === content
+    }
+    if (!parent.messages.some(message => message.id === cardId)) {
+      parent.messages.push({ id: cardId, role: 'info', content, timestamp: this.monotonic() })
+    }
+    if (!isExpected(parent.messages)) throw new Error('Protected report card collision')
+    this.persistSession(parent)
+    await this.flushSession(parent.id)
+    const persisted = loadStoredSession(parent.workspace.rootPath, parent.id)
+    if (this.isDeletedOrDeleting(parent) || !persisted || !isExpected(persisted.messages)) {
+      throw new Error('Protected report projection was not persisted')
+    }
+  }
+
+  private reconcileProtectedReportWait(parent: ManagedSession, childId: string): void {
+    if (parent.delegation?.status !== 'running' || this.reportDeferral(parent) || parent.isProcessing || parent.messageQueue.length) return
+    this.markCappedReportWait(parent, childId)
+    if (parent.delegation.childReportWait !== 'manual') {
+      // The protected capped outcome is the evidence for a missing or stale
+      // legacy wait projection during recovery.
+      parent.delegation = { ...parent.delegation, childReportWait: 'manual' }
+      this.persistSession(parent)
+    }
+  }
+
+  private clearProtectedReportWait(parent: ManagedSession): void {
+    if (parent.delegation?.childReportWait !== 'manual') return
+    const wait = this.readChildReportWait(parent)
+    if (wait?.state === 'manual') this.writeChildReportWait(parent, { ...wait, state: 'clear' })
+    parent.delegation = { ...parent.delegation, childReportWait: undefined }
+    this.persistSession(parent)
+  }
+
+  private async reconcileProtectedReport(
+    recovery: DelegationRecoveryCoordinator,
+    { scope, outcome }: OrderedOutcome,
+    observedBatch?: string,
+  ): Promise<DispatchEntry | undefined> {
     const sessions = this.protectedReportSessions(scope)
     if (!sessions) return
     const lifetime = recovery.get(scope)
     const report = lifetime.outcomes.find(record => record.id === outcome.id && record.sequence === outcome.sequence)
-    if (!report || report.decision === 'admitted') return
+    if (!report) return
     const body = this.protectedReportBody(report.body)
-    const { child } = sessions
+    const { parent, child } = sessions
     const isLatest = (current: typeof lifetime) => current.sequence === report.sequence
       && (current.activeRun?.sequence ?? current.sequence) === current.sequence
-    const needsProjection = () => !!child.delegation
-      && (child.delegation.status !== body.outcome || child.delegation.reportPending || child.delegation.reportId !== undefined)
-    if (report.acknowledged && (!isLatest(lifetime) || !needsProjection())) return
+    const needsProjection = (charges: number) => !!child.delegation
+      && (child.delegation.status !== body.outcome || child.delegation.reportPending || child.delegation.reportId !== undefined
+        || (child.delegation.rounds ?? 0) !== charges)
+    if (report.waitReason === 'cap') {
+      if (lifetime.generation === report.generation) this.reconcileProtectedReportWait(parent, child.id)
+      else if (!recovery.hasCurrentCap(scope.workspace, parent.id)) this.clearProtectedReportWait(parent)
+    }
+    if (report.acknowledged && (!isLatest(lifetime) || !needsProjection(lifetime.charges))) return
     if (isLatest(lifetime) && !report.acknowledged && child.delegation && !child.delegation.reportPending) {
       child.delegation = { ...child.delegation, status: body.outcome, reportPending: true, reportId: undefined }
       this.persistSession(child)
     }
     if (isLatest(lifetime) && !report.acknowledged) await this.flushSession(child.id)
     if (this.protectedReportSessions(scope)?.child !== child) return
-    recovery.hold(scope, report.id, report.sequence, report.generation)
-    recovery.acknowledgeHeld(scope, report.id, report.sequence, report.generation)
+    if (report.decision === 'pending' && this.protectedWakeObserver && !body.holdAtCapture && !this.reportDeferral(parent)) {
+      recovery.admitWake(scope, report.id, report.sequence, report.generation, generateMessageId())
+    } else if (report.decision === 'pending') {
+      recovery.hold(scope, report.id, report.sequence, report.generation)
+    }
+    const current = recovery.get(scope)
+    const decided = current.outcomes.find(record => record.id === report.id && record.sequence === report.sequence)
+    if (!decided) return
+    if (decided.decision === 'admitted') {
+      if (!decided.cardId) throw new Error('Protected admission has no card')
+      await this.projectProtectedWakeCard(parent, decided.cardId)
+      if (this.protectedReportSessions(scope)?.child !== child) return
+      const afterWrite = recovery.get(scope).outcomes.find(record => record.id === decided.id && record.sequence === decided.sequence)
+      if (!afterWrite || afterWrite.decision !== 'admitted' || afterWrite.cardId !== decided.cardId) return
+      if (!afterWrite.dispatchBatch) return { scope, outcomeId: decided.id, sequence: decided.sequence, generation: decided.generation, cardId: decided.cardId }
+      if (!afterWrite.acknowledged && afterWrite.dispatchBatch !== observedBatch && recovery.get(scope).generation === afterWrite.generation) {
+        this.reconcileProtectedReportWait(parent, child.id)
+      }
+      recovery.acknowledgeAdmission(scope, report.id, report.sequence, report.generation)
+    } else {
+      if (decided.waitReason === 'cap' && current.generation === decided.generation) this.reconcileProtectedReportWait(parent, child.id)
+      recovery.acknowledgeHeld(scope, report.id, report.sequence, report.generation)
+    }
     // Projection can lag across a process crash. Never clear a newer pending run.
-    if (isLatest(recovery.get(scope)) && child.delegation && needsProjection()) {
-      child.delegation = { ...child.delegation, status: body.outcome, reportPending: undefined, reportId: undefined }
+    const reloaded = recovery.get(scope)
+    if (isLatest(reloaded) && child.delegation && needsProjection(reloaded.charges)) {
+      child.delegation = { ...child.delegation, status: body.outcome, reportPending: undefined, reportId: undefined, rounds: reloaded.charges }
       this.persistSession(child)
       await this.flushSession(child.id)
     }

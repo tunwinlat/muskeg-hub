@@ -32,6 +32,14 @@ describe.skipIf(process.platform !== 'linux')('composite recovery coordinator', 
         coordinator = new DelegationRecoveryCoordinator(store)
         expect(coordinator.admitWake(scope, id, n, 0, 'different-card')).toEqual(decision)
         expect(() => coordinator.acknowledgeAdmission(scope, id, n + 1, 0)).toThrow()
+        if (decision.cardId) {
+          expect(() => coordinator.acknowledgeAdmission(scope, id, n, 0)).toThrow('no dispatch intent')
+          expect(coordinator.recordParentDispatchIntent({
+            parent: { workspace, parent: scope.parent },
+            batchId: `batch-${n}`,
+            entries: [{ scope, outcomeId: id, sequence: n, generation: 0, cardId: decision.cardId }],
+          })).toBe(true)
+        }
         coordinator.acknowledgeAdmission(scope, id, n, 0)
         coordinator.acknowledgeAdmission(scope, id, n, 0)
       }
@@ -39,6 +47,45 @@ describe.skipIf(process.platform !== 'linux')('composite recovery coordinator', 
       store.close()
     })
   }
+  test('preserves a parent-wide intent across reset and delayed acknowledgement', () => {
+    const profile = mkdtempSync(join(realpathSync(tmpdir()), 'recovery-profile-'))
+    const workspace = mkdtempSync(join(realpathSync(tmpdir()), 'recovery-workspace-'))
+    for (const id of ['parent', 'first', 'second']) mkdirSync(join(workspace, 'sessions', id), { recursive: true })
+    const open = () => new DelegationRecoveryStore(profile, emptyCompositeRecoveryState(), parseCompositeRecoveryState)
+    let store = open()
+    let coordinator = new DelegationRecoveryCoordinator(store)
+    const first = { workspace, parent: 'parent', child: 'first', lifetime: 'first-life' }
+    const second = { ...first, child: 'second', lifetime: 'second-life' }
+    const add = (scope: typeof first, sequence: number, outcomeId: string) => {
+      coordinator.beginRun(scope, sequence - 1, outcomeId)
+      coordinator.captureRun(scope, outcomeId, 'same')
+      const cardId = `card-${outcomeId}`
+      expect(coordinator.admitWake(scope, outcomeId, sequence, 0, cardId).cardId).toBe(cardId)
+      return { scope, outcomeId, sequence, generation: 0, cardId }
+    }
+    coordinator.register(first)
+    coordinator.register(second, 'worker')
+    const a = add(first, 1, 'one')
+    const b = add(second, 1, 'two')
+    const intent = { parent: { workspace, parent: 'parent' }, batchId: 'batch', entries: [a, b] }
+    expect(coordinator.recordParentDispatchIntent(intent)).toBe(true)
+    coordinator.reserveNewTurn(first, 'three')
+    coordinator.captureRun(first, 'three', 'same')
+    coordinator.admitWake(first, 'three', 2, 0, 'card-three')
+    expect(coordinator.resetForUser(workspace, 'parent', 'continuation')).toBe(true)
+    store.close()
+    store = open()
+    coordinator = new DelegationRecoveryCoordinator(store)
+    expect(coordinator.resetForUser(workspace, 'parent', 'continuation')).toBe(false)
+    expect(coordinator.recordParentDispatchIntent(intent)).toBe(false)
+    expect(() => coordinator.recordParentDispatchIntent({ ...intent, entries: [b, a] })).toThrow()
+    coordinator.acknowledgeAdmission(first, 'one', 1, 0)
+    expect(coordinator.get(first).activeRun?.id).toBe('three')
+    expect(coordinator.get(first)).toMatchObject({ generation: 1, charges: 0 })
+    expect(coordinator.get(second)).toMatchObject({ generation: 0, charges: 1 })
+    expect(coordinator.get(first).outcomes[1]).toMatchObject({ decision: 'held', waitReason: 'queue', charged: true })
+    store.close()
+  })
   test('persists run reservation and retries the exact capture after reopen', () => {
     const profile = mkdtempSync(join(realpathSync(tmpdir()), 'recovery-profile-'))
     const workspace = mkdtempSync(join(realpathSync(tmpdir()), 'recovery-workspace-'))
