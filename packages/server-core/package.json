@@ -12,6 +12,7 @@
     "./runtime": "./src/runtime/index.ts",
     "./handlers": "./src/handlers/index.ts",
     "./bootstrap": "./src/bootstrap/index.ts",
+    "./delegation-recovery-profile": "./src/sessions/delegation-recovery-profile.ts",
     "./model-fetchers": "./src/model-fetchers/index.ts",
     "./domain": "./src/domain/index.ts",
     "./services": "./src/services/index.ts",

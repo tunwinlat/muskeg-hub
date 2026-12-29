@@ -11,8 +11,10 @@
 
 import {
   PROTOCOL_VERSION,
+  RPC_CHANNELS,
   REQUEST_TIMEOUT_MS,
   SEQUENCE_ACK_INTERVAL_MS,
+  secureNativeAuthorizationTransport,
   isErrorCode,
   type ErrorCode,
   type MessageEnvelope,
@@ -74,6 +76,8 @@ export interface TransportConnectionState {
   lastClose?: TransportCloseInfo
   /** Largest message the connected server accepts (from handshake_ack); absent for older servers */
   maxMessageBytes?: number
+  nativeSetupAttachment?: string
+  nativeSetupWorkspaceId?: string
   updatedAt: number
 }
 
@@ -115,6 +119,12 @@ export interface WsRpcClientOptions {
 // WsRpcClient
 // ---------------------------------------------------------------------------
 
+export function staleWorkspaceAttachment(): Error {
+  return Object.assign(new Error('Workspace connection changed. Reopen provider setup.'), {
+    code: 'STALE_WORKSPACE_ATTACHMENT',
+  })
+}
+
 export class WsRpcClient implements RpcClient {
   private ws: WebSocket | null = null
   private pending = new Map<string, PendingRequest>()
@@ -146,7 +156,9 @@ export class WsRpcClient implements RpcClient {
   private serverChannels: Set<string> | null = null
 
   private readonly url: string
-  private readonly workspaceId: string | undefined
+  private workspaceId: string | undefined
+  private nativeSetupAttachment: string | undefined
+  private workspaceSwitches = 0
   private readonly webContentsId: number | undefined
   private readonly token: string | undefined
   private readonly clientCapabilities: string[]
@@ -186,10 +198,55 @@ export class WsRpcClient implements RpcClient {
   // -------------------------------------------------------------------------
 
   async invoke(channel: string, ...args: any[]): Promise<any> {
+    if (channel === RPC_CHANNELS.window.SWITCH_WORKSPACE) return this.switchWorkspace(args)
     await this.ensureConnected(channel)
+    return this.sendRequest(this.ws, channel, args)
+  }
 
-    return await new Promise((resolve, reject) => {
-      if (!this.connected || !this.ws) {
+  async invokeInNativeSetupAttachment(attachment: string, channel: string, ...args: unknown[]): Promise<any> {
+    if (!attachment || this.getConnectionState().nativeSetupAttachment !== attachment) {
+      throw staleWorkspaceAttachment()
+    }
+    if (channel === RPC_CHANNELS.nativeAgent.SETUP && args[1] === 'submitLoginCode' &&
+      !secureNativeAuthorizationTransport(this.url)) {
+      throw new Error('A secure workspace connection is required for the authorization code')
+    }
+    // No connect wait here. Validation and the physical socket send happen together.
+    const request = this.sendRequest(this.ws, channel, args)
+    try {
+      return await request
+    } finally {
+      if (this.getConnectionState().nativeSetupAttachment !== attachment) throw staleWorkspaceAttachment()
+    }
+  }
+
+  private async switchWorkspace(args: unknown[]): Promise<unknown> {
+    const channel = RPC_CHANNELS.window.SWITCH_WORKSPACE
+    this.workspaceSwitches++
+    this.nativeSetupAttachment = undefined
+    this.setConnectionState({})
+    try {
+      await this.ensureConnected(channel)
+      const socket = this.ws
+      const result = await this.sendRequest(socket, channel, args)
+      if (this.ws === socket && typeof result?.workspaceId === 'string' && result.workspaceId === args[0]) {
+        // The next handshake must carry the last confirmed workspace too.
+        this.workspaceId = result.workspaceId
+        this.nativeSetupAttachment = crypto.randomUUID()
+      }
+      return result
+    } catch (error) {
+      this.nativeSetupAttachment = undefined
+      throw error
+    } finally {
+      this.workspaceSwitches--
+      this.setConnectionState({})
+    }
+  }
+
+  private sendRequest(socket: WebSocket | null, channel: string, args: unknown[]): Promise<any> {
+    return new Promise((resolve, reject) => {
+      if (!this.connected || !socket) {
         reject(new Error(`Not connected (channel: ${channel})`))
         return
       }
@@ -209,7 +266,7 @@ export class WsRpcClient implements RpcClient {
         args,
       }
 
-      if (!this.trySendEnvelope(this.ws, envelope)) {
+      if (!this.trySendEnvelope(socket, envelope)) {
         this.pending.delete(id)
         clearTimeout(timeout)
         reject(new Error(`Not connected (channel: ${channel})`))
@@ -253,8 +310,12 @@ export class WsRpcClient implements RpcClient {
   }
 
   getConnectionState(): TransportConnectionState {
+    const attachment = this.connected && this.ws?.readyState === WebSocket.OPEN && this.workspaceSwitches === 0
+      && this.workspaceId ? this.nativeSetupAttachment : undefined
     return {
       ...this.connectionState,
+      nativeSetupAttachment: attachment,
+      nativeSetupWorkspaceId: attachment ? this.workspaceId : undefined,
       lastError: this.connectionState.lastError ? { ...this.connectionState.lastError } : undefined,
       lastClose: this.connectionState.lastClose ? { ...this.connectionState.lastClose } : undefined,
     }
@@ -509,6 +570,10 @@ export class WsRpcClient implements RpcClient {
     })
   }
 
+  ownsConnection(clientId: string): boolean {
+    return this.isConnected && this.clientId === clientId
+  }
+
   get isConnected(): boolean {
     return this.connected
   }
@@ -538,6 +603,7 @@ export class WsRpcClient implements RpcClient {
           ? new Set(envelope.registeredChannels)
           : null
         this.connected = true
+        this.nativeSetupAttachment = crypto.randomUUID()
         this.connectError = null
         // Delay backoff reset — only reset after 10s of stable connection.
         // Immediate reset causes rapid reconnect loops when the server

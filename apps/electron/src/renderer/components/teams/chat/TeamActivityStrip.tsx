@@ -20,8 +20,9 @@ import { AlertCircle, ArrowUpRight, BellOff, Check, ChevronRight, CircleDashed, 
 import { toast } from 'sonner'
 import { Spinner } from '@craft-agent/ui'
 import type { AgentTeam } from '@craft-agent/shared/teams/types'
-import { markSessionPrivateLockedAtom, delegationIndexAtom } from '@/atoms/sessions'
+import { markSessionPrivateLockedAtom, delegationIndexAtom, sessionMetaMapAtom } from '@/atoms/sessions'
 import { projectsAtom } from '@/atoms/projects'
+import { mappedWorkersShownAtom } from '@/atoms/mapped-workers'
 import { useTeams } from '@/atoms/teams'
 import { useAppShellContext } from '@/context/AppShellContext'
 import { Button } from '@/components/ui/button'
@@ -44,7 +45,9 @@ import {
   type DelegationRow,
   type HasPendingPrompt,
 } from './team-chat-helpers'
+import { buildMappedTree, mappedActivityRows } from '@/components/projects/mapped-tree'
 import { sendDelegationMessage } from './send-delegation-message'
+import { isManualContinuation, ManualContinuation } from './ManualContinuation'
 
 export interface TeamActivityStripProps {
   sessionId: string
@@ -86,7 +89,24 @@ function useNow(active: boolean): number {
 
 export function TeamActivityStrip({ sessionId, workspaceId }: TeamActivityStripProps) {
   const { t, i18n } = useTranslation()
-  const rows = useDelegationRows(sessionId)
+  const allRows = useDelegationRows(sessionId)
+  const scopeAtom = React.useMemo(() => selectAtom(
+    atom(get => {
+      const meta = get(sessionMetaMapAtom)
+      const session = meta.get(sessionId)
+      const project = get(projectsAtom).find(p => p.config.id === session?.projectId && p.config.mode === 'orchestration')
+      const root = project?.config.orchestratorSessionId ? meta.get(project.config.orchestratorSessionId) : undefined
+      if (!session || !project || !root || root.workspaceId !== session.workspaceId) return null
+      const rows = buildDelegationRowsFromIndex(root.id, get(delegationIndexAtom), true)
+      if (sessionId !== root.id && !rows.some(row => row.session.id === sessionId)) return null
+      return { projectId: project.config.id, root, rows }
+    }),
+    value => value,
+    (a, b) => a === b || (!!a && !!b && a.projectId === b.projectId && a.root === b.root &&
+      a.rows.length === b.rows.length && a.rows.every((row, i) => row.depth === b.rows[i]?.depth && row.session === b.rows[i]?.session)),
+  ), [sessionId])
+  const scope = useAtomValue(scopeAtom)
+  const shownWorkers = useAtomValue(mappedWorkersShownAtom(scope?.projectId))
   const teams = useTeams(workspaceId)
   const { pendingPermissions } = useAppShellContext()
   const hasPendingPrompt = React.useCallback<HasPendingPrompt>(
@@ -96,14 +116,31 @@ export function TeamActivityStrip({ sessionId, workspaceId }: TeamActivityStripP
   const [expandedOverride, setExpandedOverride] = React.useState<boolean | null>(null)
   React.useEffect(() => { setExpandedOverride(null) }, [sessionId])
 
+  const [mapNow, setMapNow] = React.useState(() => Date.now())
+  const isMapped = scope !== null
+  React.useEffect(() => {
+    if (!isMapped) return
+    setMapNow(Date.now())
+    const timer = setInterval(() => setMapNow(Date.now()), 60_000)
+    return () => clearInterval(timer)
+  }, [isMapped])
+  const tree = React.useMemo(() => scope && buildMappedTree({
+    orchestrator: scope.root, sessions: scope.rows.map(row => row.session), teams, hasPendingPrompt,
+  }), [scope, teams, hasPendingPrompt])
+  const rows = React.useMemo(() => tree
+    ? mappedActivityRows(tree, allRows, new Set(shownWorkers), mapNow)
+    : allRows, [tree, allRows, shownWorkers, mapNow])
+
   if (rows.length === 0) return null
 
   const counts = countDelegations(rows, hasPendingPrompt)
-  const expanded = stripExpanded(expandedOverride, rows.length, counts)
+  const manualWait = rows.some(({ session }) => isManualContinuation(session.delegation))
+  const expanded = expandedOverride ?? (manualWait || stripExpanded(null, rows.length, counts))
   return (
     <TeamActivityStripBody
       rows={rows}
       counts={counts}
+      manualWait={manualWait}
       hasPendingPrompt={hasPendingPrompt}
       expanded={expanded}
       onToggle={() => setExpandedOverride(!expanded)}
@@ -116,9 +153,10 @@ export function TeamActivityStrip({ sessionId, workspaceId }: TeamActivityStripP
 
 type T = ReturnType<typeof useTranslation>['t']
 
-function TeamActivityStripBody({ rows, counts, hasPendingPrompt, expanded, onToggle, teams, t, locale }: {
+function TeamActivityStripBody({ rows, counts, manualWait, hasPendingPrompt, expanded, onToggle, teams, t, locale }: {
   rows: DelegationRow[]
   counts: DelegationCounts
+  manualWait: boolean
   hasPendingPrompt: HasPendingPrompt
   expanded: boolean
   onToggle: () => void
@@ -147,6 +185,7 @@ function TeamActivityStripBody({ rows, counts, hasPendingPrompt, expanded, onTog
         <ChevronRight aria-hidden="true" className={cn('size-3.5 shrink-0 text-tertiary transition-transform duration-micro', expanded && 'rotate-90')} />
         <Users aria-hidden="true" className="size-3.5 shrink-0" />
         <span className="font-medium text-foreground">{t('teams.activity.title', 'Team activity')}</span>
+        {manualWait && <span className="shrink-0 text-info">{t('teams.activity.needsYourInput', 'Needs your input')}</span>}
         <span className="min-w-0 truncate text-tertiary">{summaryText(counts, t)}</span>
         {(counts.needsApproval > 0 || counts.running > 0) && (
           <span className="ml-auto flex shrink-0 items-center gap-1.5">
@@ -317,6 +356,9 @@ function DelegationRowView({ row, status, now, teams, t, locale }: {
               </Button>
             </div>
           )}
+          <ManualContinuation delegation={delegation} onOpen={open}
+            hint={t('teams.activity.manualContinuationHint', 'Send one message in this session to resume the lead.')}
+            openLabel={t('teams.activity.open', 'Open')} />
           {done && delegation.summary && (
             <p className={cn('mt-0.5 line-clamp-2 text-label-sm', status === 'failed' ? 'text-destructive' : 'text-secondary')} title={delegation.summary}>
               {delegation.summary}

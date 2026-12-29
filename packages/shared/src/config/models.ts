@@ -120,7 +120,7 @@ export function normalizeDeprecatedModelId(modelId: string): string {
 /**
  * Provider identifier for AI backends.
  */
-export type ModelProvider = 'anthropic' | 'pi' | 'codex';
+export type ModelProvider = 'anthropic' | 'pi' | 'codex' | 'antigravity' | 'muse';
 
 /**
  * Full model definition with capabilities and costs.

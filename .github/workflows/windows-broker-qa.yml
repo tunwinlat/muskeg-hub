@@ -1,0 +1,134 @@
+name: Windows installed broker QA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [test/windows-installed-broker]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  installed-broker:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      BUN_VERSION: "1.3.10"
+      NODE_VERSION: "22"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+          no-cache: true
+
+      - name: Setup Node.js (electron-builder, npx)
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+
+      # Same job/step environment as the build steps below (they set no step-level env), so this
+      # checks what the build will see. No token either: --forbid-github-token.
+      - name: Build environment guard (no secrets, no token, no .env)
+        run: bun run --silent release:check-env --forbid-github-token
+
+      - name: Defender exclusions (Windows)
+        shell: pwsh
+        run: |
+          Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE" -ErrorAction SilentlyContinue
+          Add-MpPreference -ExclusionProcess "bun.exe" -ErrorAction SilentlyContinue
+
+      # The only step that sees a token: @vscode/ripgrep's postinstall downloads rg through the
+      # GitHub API and hits the anonymous rate limit on shared runner IPs without one. It is this
+      # job's GITHUB_TOKEN (contents: read on a public repo). The build scripts' own
+      # `bun install --frozen-lockfile` then finds everything already installed, so nothing is
+      # downloaded again. It still runs the postinstall script, including `deps:check`.
+      - name: Install dependencies
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bun install --frozen-lockfile
+
+      # electron-builder >= 26.12.0 ships the fix for the NSIS first-install crash (PR #9769: the stock
+      # template over-read the per-user Programs path and crashed first installs intermittently,
+      # System.dll 0xC0000005, electron-builder #10296). Fail if a downgrade brings the old template back.
+      - name: NSIS template has the first-install fix
+        run: |
+          set -euo pipefail
+          f=node_modules/app-builder-lib/templates/nsis/multiUser.nsh
+          node -p "'app-builder-lib ' + require('./node_modules/app-builder-lib/package.json').version"
+          if ! grep -nF "System::Call 'KERNEL32::lstrcpynW(w .r0, p r2, i \${NSIS_MAX_STRLEN})p'" "$f"; then
+            echo "::error::$f lacks the lstrcpynW fix (electron-builder #9769); use electron-builder >= 26.12.0"
+            exit 1
+          fi
+          if grep -v '^[[:space:]]*#' "$f" | grep -n 'NSIS_MAX_STRLEN} .s)'; then
+            echo "::error::$f still has the over-read (electron-builder #10296); use electron-builder >= 26.12.0"
+            exit 1
+          fi
+
+      - name: Build Windows installer
+        id: build_windows
+        shell: pwsh
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File apps/electron/scripts/build-win.ps1 -IncludeSyntheticBroker
+
+      - name: Scan packaged app for secrets
+        run: bun run --silent release:check-env --scan apps/electron/release/win-unpacked/resources
+
+      - name: Record build revision and installer hash
+        shell: pwsh
+        run: |
+          $revision = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $revision -ne $env:GITHUB_SHA) { throw "Unexpected checkout revision." }
+          $evidence = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/broker-evidence"
+          $installer = Get-FileHash apps/electron/release/Muskeg-Hub-x64.exe
+          $broker = Get-FileHash apps/electron/release/win-unpacked/resources/native-agent/muskeg-native-broker.exe
+          @{
+              revision = $revision
+              runId = $env:GITHUB_RUN_ID
+              runAttempt = $env:GITHUB_RUN_ATTEMPT
+              os = [Environment]::OSVersion.VersionString
+              installerSha256 = $installer.Hash
+              unpackedBrokerSha256 = $broker.Hash
+          } | ConvertTo-Json | Set-Content "$evidence/build.json"
+
+      - name: Verify signed-out Native Codex and installed broker
+        shell: pwsh
+        run: |
+          bun test packages/shared/src/agent/backend/codex/session-client.test.ts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $smoke = @{
+              Installer = "apps/electron/release/Muskeg-Hub-x64.exe"
+              EvidenceDir = "$env:RUNNER_TEMP/broker-evidence"
+              VerifyBroker = $true
+          }
+          ./scripts/release/verify/windows-codex-runtime.ps1 @smoke
+
+      - name: Upload receipts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-installed-broker-evidence
+          path: |
+            ${{ runner.temp }}/broker-evidence/*.json
+            ${{ runner.temp }}/broker-evidence/*.log
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Upload exact test installer
+        if: ${{ !cancelled() && steps.build_windows.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-installed-broker-test-installer
+          path: apps/electron/release/Muskeg-Hub-x64.exe
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

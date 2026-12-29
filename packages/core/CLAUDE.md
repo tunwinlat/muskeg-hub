@@ -14,6 +14,7 @@ cd packages/core && bun run tsc --noEmit
 ```
 
 ## Hard rules
+- Team-report completion IDs are server-generated and optional for legacy cards; preserve them through message storage and privacy redaction.
 - Keep this package stable and dependency-light.
 - Prefer type-only changes unless there is a clear cross-package runtime need.
 - When changing exported types, validate downstream usage in `packages/shared` and `apps/*`.

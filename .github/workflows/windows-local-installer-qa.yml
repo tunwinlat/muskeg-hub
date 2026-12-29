@@ -1,0 +1,67 @@
+name: Windows desktop installer client QA
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/windows-local-installer-qa.yml'
+      - 'apps/electron/src/main/renderer-transport/**'
+      - 'apps/electron/src/transport/routed-client.ts'
+      - 'packages/shared/src/agent/backend/native/windows/installer-peer.*'
+      - 'scripts/release/verify/windows-local-installer*'
+  push:
+    branches: [feature/windows-settings-local-installer]
+permissions:
+  contents: read
+jobs:
+  local-installer:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Verify local peer and operation handling with an unsigned fixture
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $reports = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'local-installer-receipts')
+          $scratch = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'local-installer-build')
+          $vs = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ($LASTEXITCODE -ne 0 -or !$vs) { throw 'MSVC x64 is required.' }
+          $native = Join-Path $env:GITHUB_WORKSPACE 'packages/shared/src/agent/backend/native/windows'
+          $fixture = Join-Path $env:GITHUB_WORKSPACE 'scripts/release/verify/windows-local-installer-bridge.fixture.cpp'
+          $endpointFixture = Join-Path $env:GITHUB_WORKSPACE 'scripts/release/verify/windows-local-installer-endpoints.fixture.cpp'
+          $env:MUSKEG_TEST_INSTALLER_BRIDGE = Join-Path $scratch.FullName 'bridge.exe'
+          $env:MUSKEG_TEST_INSTALLER_ENDPOINTS = Join-Path $scratch.FullName 'endpoints.exe'
+          Push-Location $scratch.FullName
+          try {
+            cmd.exe /d /c ('call "{0}\VC\Auxiliary\Build\vcvars64.bat" && cl.exe /nologo /std:c++17 /EHsc /W4 /WX /MT /I"{1}" "{1}/installer-peer.cpp" "{2}" /Fe:"{3}" /link advapi32.lib ole32.lib' -f $vs, $native, $fixture, $env:MUSKEG_TEST_INSTALLER_BRIDGE)
+            if ($LASTEXITCODE -ne 0) { throw 'Native peer verification fixture compilation failed.' }
+            cmd.exe /d /c ('call "{0}\VC\Auxiliary\Build\vcvars64.bat" && cl.exe /nologo /std:c++17 /EHsc /W4 /WX /MT /I"{1}" "{1}/installer-peer.cpp" "{2}" /Fe:"{3}" /link advapi32.lib ole32.lib' -f $vs, $native, $endpointFixture, $env:MUSKEG_TEST_INSTALLER_ENDPOINTS)
+            if ($LASTEXITCODE -ne 0) { throw 'Native reciprocal peer verification fixture compilation failed.' }
+          } finally { Pop-Location }
+          $files = git ls-files '*windows-local-installer*' '*installer-peer.*' '*windows-installer-client.ts'
+          $files = @($files) + @(git ls-files 'apps/electron/src/main/renderer-transport/host.ts' 'apps/electron/src/main/renderer-transport/create-transport.ts' 'apps/electron/src/transport/routed-client.ts')
+          $hashes = @{}
+          foreach ($file in $files) {
+            $source = [IO.File]::ReadAllText((Join-Path $env:GITHUB_WORKSPACE $file)).Replace("`r`n", "`n")
+            $hashes[$file] = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($source))).ToLowerInvariant()
+          }
+          @{
+            revision = (git rev-parse HEAD)
+            os = [Environment]::OSVersion.VersionString
+            sourceLfSha256 = $hashes
+          } | ConvertTo-Json | Set-Content (Join-Path $reports.FullName 'build.json')
+          node --test --test-reporter=tap scripts/release/verify/windows-local-installer.node-tests.ts |
+            Tee-Object -FilePath (Join-Path $reports.FullName 'test.tap')
+          if ($LASTEXITCODE -ne 0) { throw 'Windows local installer tests failed.' }
+      - name: Retain synthetic evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-local-installer-qa
+          path: ${{ runner.temp }}/local-installer-receipts/
+          retention-days: 7

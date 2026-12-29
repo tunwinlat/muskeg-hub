@@ -52,6 +52,7 @@ function harness(getMetadata = async () => ({ width: 8, height: 8 }), processIma
   const record = (method: string, result?: unknown) => (...args: unknown[]) => { calls.push({ method, args }); return result }
   const pendingFolders: string[] = []
   let beforeBranchPublication = async () => {}
+  let beforeSendAdmission = async () => {}
   const sessionManager = {
     async listSdkRecovery(workspaceId: string, allowed: () => boolean) { return allowed() ? [{ id: workspaceId }] : [] },
     async getSdkRecoveryStatus(workspaceId: string, id: string, allowed: () => boolean) { return allowed() ? { outcome: 'eligible', canAdopt: workspaceId === 'ws' && id === 'pub' } : { outcome: 'unavailable' } },
@@ -65,6 +66,10 @@ function harness(getMetadata = async () => ({ width: 8, height: 8 }), processIma
     async getSession(id: string) { calls.push({ method: 'getSession', args: [id] }); return sessions.has(id) ? { ...sessions.get(id)!, messages: ['SECRET'] } : null },
     getSessionPath: (id: string) => (sessions.get(id)?.sessionFolderPath as string | undefined) ?? null,
     async sendMessage(...args: unknown[]) {
+      const context = args[8] as { authorizeAdmission?: () => void } | undefined
+      context?.authorizeAdmission?.()
+      await beforeSendAdmission()
+      context?.authorizeAdmission?.()
       calls.push({ method: 'sendMessage', args: [args[0], args[1], args[4]] });
       (args[7] as (id: string) => void)('msg-1')
     },
@@ -136,7 +141,7 @@ function harness(getMetadata = async () => ({ width: 8, height: 8 }), processIma
     expect(err?.code).not.toBe('PRIVATE_LOCKED')
   }
   const callContext = (ctx: RequestContext, channel: string, ...args: unknown[]) => Promise.resolve().then(() => handlers.get(channel)!(ctx, ...args))
-  return { call, callContext, calls, imageCalls, debugLogs, store, locked, notLocked, advance: (ms: number) => { now += ms }, sessions, sessionManager, pendingFolders, onBeforeBranchPublication: (fn: () => Promise<void>) => { beforeBranchPublication = fn } }
+  return { call, callContext, calls, imageCalls, debugLogs, store, locked, notLocked, advance: (ms: number) => { now += ms }, sessions, sessionManager, pendingFolders, onBeforeSendAdmission: (fn: () => Promise<void>) => { beforeSendAdmission = fn }, onBeforeBranchPublication: (fn: () => Promise<void>) => { beforeBranchPublication = fn } }
 }
 
 const UNLOCKED = 'conn-unlocked'
@@ -224,6 +229,31 @@ describe('sessions:sendMessage', () => {
     expect(calls.find(c => c.method === 'sendMessage')?.args[2])
       .toEqual({ publicSessionOnly: true, optimisticMessageId: 'synthetic-message' })
   })
+
+  for (const delivery of ['queue', 'steer'] as const) {
+    it(`rechecks the caller's PIN entitlement before admitting an explicit ${delivery} with attachments`, async () => {
+      const h = unlockedHarness()
+      h.store.unlock(LOCKED, 'ws')
+      h.store.unlock(UNLOCKED, 'other-workspace')
+      const admitting = Promise.withResolvers<void>()
+      const resume = Promise.withResolvers<void>()
+      h.onBeforeSendAdmission(async () => {
+        admitting.resolve()
+        await resume.promise
+      })
+      const attachment = { type: 'image', mimeType: 'image/png', name: 'test.png', size: tinyPng.length, base64: tinyPng.toString('base64') }
+      const send = () => h.call(UNLOCKED, RPC_CHANNELS.sessions.SEND_MESSAGE, 'priv', 'test', [attachment], undefined, { delivery })
+      const pending = send()
+      await admitting.promise
+      h.store.lock(UNLOCKED, 'ws')
+      resume.resolve()
+      await h.locked(pending)
+      expect(h.calls.filter(c => c.method === 'sendMessage')).toEqual([])
+
+      h.store.unlock(UNLOCKED, 'ws')
+      expect(await send()).toEqual({ accepted: true, messageId: 'msg-1' })
+    })
+  }
 
   it('refuses a locked connection before the message is persisted', async () => {
     const { call, calls, locked } = unlockedHarness()
@@ -527,7 +557,7 @@ describe('other session reads', () => {
 
 describe('public-only attachment storage', () => {
   it('rolls back a rejected send after upload, using only server-recorded paths', async () => {
-    const { call, sessions } = unlockedHarness()
+    const { call, sessions, onBeforeSendAdmission } = unlockedHarness()
     const workspace = spyOn(config, 'getWorkspaceByNameOrId').mockReturnValue({
       id: 'ws', name: 'W', slug: 'w', rootPath: root, createdAt: 0,
     })
@@ -560,6 +590,15 @@ describe('public-only attachment storage', () => {
       sessions.get('upload')!.isPrivate = true
       await expect(call(UNLOCKED, RPC_CHANNELS.sessions.SEND_MESSAGE, 'upload', 'denied', [attachment], [kept], options))
         .rejects.toThrow('Session not available.')
+      expect(readdirSync(attachmentsDir)).toContain(basename(kept.storedPath))
+
+      sessions.get('upload')!.isPrivate = false
+      const pending = await call(UNLOCKED, RPC_CHANNELS.file.STORE_ATTACHMENT, 'upload', attachment, options) as StoredAttachment
+      onBeforeSendAdmission(async () => { sessions.get('upload')!.isPrivate = true })
+      await expect(call(UNLOCKED, RPC_CHANNELS.sessions.SEND_MESSAGE, 'upload', 'denied', [attachment], [pending], { delivery: 'queue' }))
+        .rejects.toThrow('Session not available.')
+      expect(readdirSync(attachmentsDir)).not.toContain(basename(pending.storedPath))
+      expect(readdirSync(attachmentsDir)).not.toContain(basename(pending.thumbnailPath!))
       expect(readdirSync(attachmentsDir)).toContain(basename(kept.storedPath))
     } finally {
       workspace.mockRestore()
@@ -596,6 +635,110 @@ describe('public-only attachment storage', () => {
       expect(readdirSync(attachmentsDir)).toHaveLength(2)
     } finally {
       workspace.mockRestore()
+    }
+  })
+})
+
+describe('recovery filesystem enumeration', () => {
+  let previousConfig: string | undefined
+  let profile: string
+  let reserved: string
+
+  beforeEach(() => {
+    previousConfig = process.env.CRAFT_CONFIG_DIR
+    profile = mkdtempSync(join(root, 'profile-'))
+    reserved = join(profile, '.delegation-recovery')
+    process.env.CRAFT_CONFIG_DIR = profile
+  })
+
+  afterEach(() => {
+    if (previousConfig === undefined) delete process.env.CRAFT_CONFIG_DIR
+    else process.env.CRAFT_CONFIG_DIR = previousConfig
+  })
+
+  it('refuses reserved bases and aliases before and after creation, with ordinary navigation available', async () => {
+    const { call } = unlockedHarness()
+    const alias = join(profile, 'browse-alias')
+    const visible = join(profile, 'browse-folder')
+    mkdirSync(visible)
+    symlinkSync(visible, join(profile, 'browse-link'), 'dir')
+    symlinkSync(reserved, alias, 'dir')
+    writeFileSync(join(visible, 'browse.txt'), '')
+
+    for (const created of [false, true]) {
+      if (created) {
+        mkdirSync(join(reserved, 'nested'), { recursive: true })
+        writeFileSync(join(reserved, 'browse.txt'), '')
+        symlinkSync(join(reserved, 'browse.txt'), join(profile, 'browse-file'))
+      }
+
+      for (const base of [reserved, alias, join(alias, 'nested')]) {
+        expect(await call(UNLOCKED, RPC_CHANNELS.fs.SEARCH, base, '')).toEqual([])
+        await expect(call(UNLOCKED, RPC_CHANNELS.fs.LIST_DIRECTORY, base))
+          .rejects.toThrow('Directory is unavailable')
+      }
+      const results = await call(UNLOCKED, RPC_CHANNELS.fs.SEARCH, profile, 'browse') as Array<{ name: string }>
+      expect(results.map(result => result.name).sort()).toEqual(['browse-folder', 'browse-link', 'browse.txt'])
+      const listing = await call(UNLOCKED, RPC_CHANNELS.fs.LIST_DIRECTORY, profile) as { entries: Array<{ name: string }> }
+      expect(listing.entries.map(entry => entry.name)).toEqual(['browse-folder', 'browse-link'])
+    }
+    expect(await call(UNLOCKED, RPC_CHANNELS.fs.SEARCH, visible, 'browse')).toHaveLength(1)
+    expect(await call(UNLOCKED, RPC_CHANNELS.fs.LIST_DIRECTORY, visible)).toMatchObject({ parentPath: profile })
+  })
+
+  it('refuses a base that becomes reserved while its entries are in flight', async () => {
+    for (const channel of [RPC_CHANNELS.fs.SEARCH, RPC_CHANNELS.fs.LIST_DIRECTORY]) {
+      const { call, sessionManager } = unlockedHarness()
+      profile = mkdtempSync(join(root, 'profile-'))
+      reserved = join(profile, '.delegation-recovery')
+      process.env.CRAFT_CONFIG_DIR = profile
+      const base = mkdtempSync(join(root, 'browse-'))
+      writeFileSync(join(base, 'browse.txt'), '')
+      let checks = 0
+      sessionManager.waitForSessionsLoaded = async () => {
+        if (++checks === 3) symlinkSync(base, reserved, 'dir')
+      }
+      const result = call(UNLOCKED, channel, base, 'browse')
+      if (channel === RPC_CHANNELS.fs.SEARCH) expect(await result).toEqual([])
+      else await expect(result).rejects.toThrow('Directory is unavailable')
+      expect(checks).toBeGreaterThanOrEqual(3)
+    }
+  })
+
+  it('omits the operator fence and its alias from authenticated search', async () => {
+    const { call } = unlockedHarness()
+    const fence = join(profile, '.delegation-recovery-required')
+    const visible = join(profile, 'browse-control.txt')
+    const alias = join(profile, 'browse-fence.txt')
+    writeFileSync(visible, '')
+    symlinkSync(fence, alias)
+    for (const provisioned of [false, true]) {
+      if (provisioned) writeFileSync(fence, 'synthetic fence')
+      expect(await call(UNLOCKED, RPC_CHANNELS.fs.SEARCH, fence, '')).toEqual([])
+      expect(await call(UNLOCKED, RPC_CHANNELS.fs.SEARCH, alias, '')).toEqual([])
+      const results = await call(UNLOCKED, RPC_CHANNELS.fs.SEARCH, profile, 'browse') as Array<{ name: string }>
+      expect(results.map(result => result.name)).toEqual(['browse-control.txt'])
+    }
+  })
+
+  it('drops candidates that become aliases of the reserved root after collection', async () => {
+    for (const [channel, finalCheck] of [[RPC_CHANNELS.fs.SEARCH, 4], [RPC_CHANNELS.fs.LIST_DIRECTORY, 3]] as const) {
+      const { call, sessionManager } = unlockedHarness()
+      profile = mkdtempSync(join(root, 'profile-'))
+      reserved = join(profile, '.delegation-recovery')
+      process.env.CRAFT_CONFIG_DIR = profile
+      const target = mkdtempSync(join(root, 'target-'))
+      const ordinary = mkdtempSync(join(root, 'ordinary-'))
+      symlinkSync(target, join(profile, 'browse-target'), 'dir')
+      symlinkSync(ordinary, join(profile, 'browse-ordinary'), 'dir')
+      let checks = 0
+      sessionManager.waitForSessionsLoaded = async () => {
+        if (++checks === finalCheck) symlinkSync(target, reserved, 'dir')
+      }
+      const result = await call(UNLOCKED, channel, profile, 'browse') as Array<{ name: string }> | { entries: Array<{ name: string }> }
+      const rows = Array.isArray(result) ? result : result.entries
+      expect(checks).toBeGreaterThanOrEqual(finalCheck)
+      expect(rows.map(row => row.name)).toEqual(['browse-ordinary'])
     }
   })
 })
@@ -859,6 +1002,16 @@ describe('session file previews', () => {
     writeFileSync(join(dir, 'nested', 'image.png'), tinyPng)
     const files = await h.call(UNLOCKED, RPC_CHANNELS.sessions.GET_FILES, 'priv') as Array<{ name: string; children?: Array<{ name: string; relativePath: string }> }>
     expect(files.find(f => f.name === 'nested')?.children?.find(f => f.name === 'image.png')?.relativePath).toBe('nested/image.png')
+  })
+
+  it('hides delegation wait snapshots and temporary files from session files and preview', async () => {
+    const h = harness()
+    const dir = h.sessions.get('pub')!.sessionFolderPath as string
+    const names = ['session.jsonl.team-wait', 'session.jsonl.team-wait.123.abcdef.tmp']
+    for (const name of names) writeFileSync(join(dir, name), 'internal wait membership')
+    const files = await h.call(LOCKED, RPC_CHANNELS.sessions.GET_FILES, 'pub') as Array<{ name: string }>
+    expect(files.some(file => names.includes(file.name))).toBe(false)
+    for (const name of names) await expect(h.call(LOCKED, RPC_CHANNELS.sessions.READ_FILE_PREVIEW, 'pub', name)).rejects.toThrow('File not found')
   })
 
   it('enforces session, workspace, private lock and path boundaries even on a cache hit', async () => {

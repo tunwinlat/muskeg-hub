@@ -65,6 +65,9 @@ it('refuses to branch the orchestrator before copying anything, and says so in t
 
   expect(h.supportsBranching(orchestratorSessionId!)).toBe(false)
   expect((await h.manager.getSession(orchestratorSessionId!))?.supportsBranching).toBe(false)
+  expect(h.manager.getSessions(h.workspace.id).find(s => s.id === orchestratorSessionId)?.supportsMessageDeliveryQueue).toBe(true)
+  expect((await h.manager.getSession(orchestratorSessionId!))?.supportsMessageDeliveryQueue).toBe(true)
+  expect(h.manager.getSessionSnapshot(orchestratorSessionId!)?.supportsMessageDeliveryQueue).toBe(true)
   expect(h.manager.getSessionSnapshot(orchestratorSessionId!)?.supportsBranching).toBe(false)
 
   const before = h.sessionDirs()
@@ -91,6 +94,19 @@ it('still branches an ordinary chat and a standard-mode project main chat', asyn
 
   const projectBranch = await h.manager.createSession(h.workspace.id, { branchFromSessionId: inProject.id, branchFromMessageId: inProject.messageId })
   expect(projectBranch).toMatchObject({ projectId: project.id, supportsBranching: true })
+})
+
+it('refuses to branch a cold native chat after its original connection disappears', async () => {
+  const h = harness('native-connection-missing')
+  const { id, messageId, managed } = await h.chat()
+  managed.sdkSessionId = 'muse:provider-session'
+  managed.llmConnection = 'deleted-native-connection'
+
+  expect(h.supportsBranching(id)).toBe(false)
+  const before = h.sessionDirs()
+  await expect(h.manager.createSession(h.workspace.id, { branchFromSessionId: id, branchFromMessageId: messageId }))
+    .rejects.toThrow('Native agents do not support branching')
+  expect(h.sessionDirs()).toEqual(before)
 })
 
 it('keeps the orchestrator unbranchable only while its project is in orchestration mode, and tells clients when the role changes', async () => {

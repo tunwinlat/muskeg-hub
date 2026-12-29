@@ -187,6 +187,7 @@ const EXPECTED_CHANNELS: string[] = [
   'messaging:wa:status',
   'messaging:wa:submitPhone',
   'messaging:wa:uiEvent',
+  'nativeAgent:setup',
   'notification:getEnabled',
   'notification:navigate',
   'notification:setEnabled',

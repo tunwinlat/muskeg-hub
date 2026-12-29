@@ -12,7 +12,7 @@
  */
 import { lstatSync, opendirSync, readdirSync } from 'node:fs';
 import pathModule, { isAbsolute, join, resolve, win32 } from 'node:path';
-import { BROWSER_UPLOAD_STAGING_DIRECTORY, CONFIG_DIR } from '../../config/paths.ts';
+import { BROWSER_UPLOAD_STAGING_DIRECTORY, CONFIG_DIR, DELEGATION_RECOVERY_DIRECTORY, DELEGATION_RECOVERY_FENCE } from '../../config/paths.ts';
 import { PROTECTED_IDENTITY_DIRECTORY } from '../../utils/protected-identities.ts';
 import { resolvePhysical, resolvePhysicalPath, type PathCache } from './physical-path.ts';
 
@@ -23,7 +23,7 @@ export const CONFIG_DIR_READABLE_ENTRIES: readonly string[] = Object.freeze([
 
 /** Secret (or private) config-dir entries, protected even when they don't exist yet. */
 export const CONFIG_DIR_KNOWN_PROTECTED_ENTRIES: readonly string[] = Object.freeze([
-  PROTECTED_IDENTITY_DIRECTORY, BROWSER_UPLOAD_STAGING_DIRECTORY, 'codex', 'credentials.enc', 'sdk-recovery-ownership', 'sdk-recovery-receipts',
+  PROTECTED_IDENTITY_DIRECTORY, BROWSER_UPLOAD_STAGING_DIRECTORY, DELEGATION_RECOVERY_DIRECTORY, DELEGATION_RECOVERY_FENCE, 'codex', 'credentials.enc', 'sdk-recovery-ownership', 'sdk-recovery-receipts',
   // Migration backups of the old credentials format (they still hold the old secrets). Other
   // siblings (`credentials.enc.legacy-craft-vN.<hash>.bak`, `credentials.enc.corrupt-*`,
   // `credentials.enc.*.tmp`) are covered by the default-deny listing of the config dir.

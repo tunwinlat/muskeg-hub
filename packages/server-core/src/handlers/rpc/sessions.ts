@@ -429,18 +429,22 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
     const callerClientId = ctx.clientId
     const uploads = claimPublicUploads(sessionManager, callerClientId, sessionId, storedAttachments)
     let privacyDenied = false
-    const authorizeAdmission = options?.publicSessionOnly === true || uploads
+    const publicOnly = options?.publicSessionOnly === true || !!uploads
+    const explicitDelivery = options?.delivery !== undefined
+    // Explicit delivery uses the same connection's current PIN entitlement at each admission check.
+    const authorizeAdmission = publicOnly || explicitDelivery
       ? () => {
           const session = sessionManager.getSessionSnapshot(sessionId)
-          if (!session || session.isPrivate === true) {
+          if (publicOnly && (!session || session.isPrivate === true)) {
             privacyDenied = true
             throw new Error('Session not available.')
           }
+          if (explicitDelivery) assertCanSeeSession({ clientId: callerClientId }, session, privateUnlocks)
         }
       : undefined
     try {
       authorizeAdmission?.()
-      guardSession(ctx, sessionId)
+      if (!explicitDelivery) guardSession(ctx, sessionId)
     } catch (error) {
       uploads?.finish(privacyDenied)
       throw error
@@ -457,7 +461,18 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
       }
 
       sessionManager
-        .sendMessage(sessionId, message, attachments, storedAttachments, options, undefined, undefined, onAck, { callerClientId, ...(authorizeAdmission && { authorizeAdmission }) })
+        .sendMessage(sessionId, message, attachments, storedAttachments, options, undefined, undefined, onAck, {
+          callerClientId,
+          ...(authorizeAdmission && { authorizeAdmission }),
+          authorizeProtectedContext: () => {
+            const session = sessionManager.getSessionSnapshot(sessionId)
+            if (!ctx.workspaceId || session?.workspaceId !== ctx.workspaceId) {
+              throw new Error('Session unavailable in this workspace')
+            }
+            authorizeAdmission?.()
+            guardSession(ctx, sessionId)
+          },
+        })
         .then(() => {
           // sendMessage finished without firing onAck — should not happen in
           // practice (every code path that creates a user message acks).

@@ -100,12 +100,29 @@ The parent session's durable queue batches consecutive team reports into one tur
 keeps its own transcript card and ID. Model dispatch and retries rebuild the input from those
 cards and check each source's privacy again.
 
+A delegated lead whose member report reaches the wake limit stays available for manual
+continuation when it was waiting on that work. The report cap remains in force; Stop still ends
+the assignment, and a new turn clears the manual-wait state. Before completion cleanup yields,
+atomically persist the parent-owned child membership snapshot in its protected session sidecar;
+match held reports against it so unrelated reports cannot claim the wait. The sidecar is excluded
+from file RPCs and exports. A compact-only turn preserves the held reports and wait.
+
+Check the delegation recovery profile fence before Electron loads profile-writing
+modules, including thin-client startup. Embedded Electron reserves its RPC port
+before starting session services and rejects requests until initialization completes.
+Standalone recovery finishes replay before binding its port.
+
 ## Queued prompts
 
 Turn completion updates unread state in memory before replay. Unread metadata writes must not
 hold queued prompts back. Replay keeps each admitted card's identity and persists the queue
 transition before provider dispatch. Stop persists cancellation while the backend drains, and
 its watchdog belongs to the stopped turn.
+
+The busy orchestrator composer queues sends by default when the server advertises explicit
+delivery. Send now uses Native Codex's current turn identity and can fall back to the durable queue.
+If Codex might have consumed the input, retain its card with a delivery warning and skip replay.
+Clients without delivery capabilities retain their existing mid-stream behavior.
 
 ## Image preview refusals
 
@@ -129,6 +146,8 @@ App-owned read-only Git probes disable optional locks; mutating Git operations r
 
 ## Renderer layouts
 
+- Same-ID queue-state changes must update the rendered user-message badge.
+
 - Pi model refresh uses the existing connection refresh RPC and the connection-change event.
   The tier editor requests choices for the saved connection and keeps its current selections
   when those choices refresh. Setup without a saved connection uses the bundled provider list.
@@ -140,6 +159,19 @@ App-owned read-only Git probes disable optional locks; mutating Git operations r
   Keep workspace switching, project actions, notes, and completed team activity reachable
   from Project details, and surface work that needs attention directly above the transcript.
   The compact composer should keep attach, permission mode, and send or stop available as a draft grows.
+- The project Map follows the orchestrator through layout changes until the user navigates the
+  canvas. Fit uses the measured scrollport and can zoom below the manual minimum.
+- Opening the project Map refreshes session metadata for the project without fetching transcripts.
+  Preserve live updates received while the list is in flight, and honor fresh Private redaction
+  before applying the snapshot.
+- In an orchestration project, Team Activity follows the normal Map cards, including visible
+  workers and the per-project idle-worker expansion. Keep earlier sessions available in Sessions.
+
+- Native provider Settings captures the active workspace attachment for every setup action and connection save. Validate the witness against the selected physical socket before sending. Rotate it before workspace switches and on each handshake, including same-URL reconnections. Keep these requests out of reconnect queues and discard replies for retired attachments.
+
+- Native provider setup uses the attached workspace host's advertised runtime capabilities;
+  absent capabilities do not enable managed installation, and external installations remain untouched.
+  Never display raw host operation failure reasons or assume host support from the client platform.
 
 - Reconnect recovery refreshes transcripts for visible split chats and loaded running chats.
   Changed idle transcripts outside the visible panels are evicted and fetched when opened.
@@ -149,6 +181,9 @@ App-owned read-only Git probes disable optional locks; mutating Git operations r
   unchanged user messages take their queue state from the returned snapshot. A queued row
   removed during the request must not return from an older queued snapshot, including in
   direct visible refresh; retain an already processed snapshot row.
+- A restored chat can start before its session owner is known. Retry an incomplete load when
+  the owner arrives or the transport reconnects. Keep the panel bound to the selected workspace
+  and established owner so metadata removal and workspace changes do not refetch the old chat.
 
 ## Session publication
 
@@ -171,6 +206,7 @@ means unknown and is fetched on selection, including for ordinary new sessions. 
   in-app agent at runtime, not repo conventions. Edit them only when changing that product content.
 - [`CONTRIBUTING.md`](CONTRIBUTING.md): setup, branch naming, PR template.
 - [`docs/pi-sdk-updater.md`](docs/pi-sdk-updater.md): weekly Pi SDK checks, candidate handoff and draft PR publication.
+- [`docs/codex-updater.md`](docs/codex-updater.md) covers weekly Codex verification, candidate handoff and draft PR publication.
 
 ## Branding
 
