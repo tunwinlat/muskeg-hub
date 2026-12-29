@@ -159,7 +159,7 @@ describe('delegation lifecycle (#23)', () => {
     // A reloaded projection can lag the protected ACK when persistence failed.
     child.delegation!.status = 'running'
     await (sm as any).resendPendingReports()
-    expect(child.delegation?.status).toBe('delivered')
+    expect(String(child.delegation?.status)).toBe('delivered')
     const reports: string[] = (sm as any).protectedHeldReports(parent)
     expect(reports).toHaveLength(2)
     expect(reports[0]).toContain('result')
