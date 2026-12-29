@@ -136,7 +136,14 @@ describe('delegation lifecycle (#23)', () => {
     expect(() => (sm as any).finishDelegation(child, 'delivered', 'different result')).toThrow('Completion mismatch')
     expect(new DelegationRecoveryCoordinator(reopened).get(scope).outcomes).toHaveLength(1)
     ;(sm as any).markDelegationTurnStarted(child)
-    expect((sm as any).finishDelegation(child, 'delivered', 'second result')).toBe(true)
+    const completion = { sessionId: child.id, workspaceId: child.workspace.id, reason: 'complete', finalText: 'second result' }
+    ;(sm as any).protectedCompletionRuns.set(completion, 'reserved-run')
+    ;(sm as any).onDelegatedTurnEnded(completion)
+    expect(coordinator.get(scope).outcomes).toHaveLength(1)
+    const boundCompletion = { ...completion }
+    ;(sm as any).protectedCompletionRuns.set(boundCompletion, (sm as any).protectedTurnRuns.get(child))
+    ;(sm as any).onDelegatedTurnEnded(boundCompletion)
+    expect(coordinator.get(scope).outcomes).toHaveLength(2)
     const acknowledge = coordinator.acknowledgeHeld.bind(coordinator)
     let newerWasPending = false
     coordinator.acknowledgeHeld = (scope, id, sequence, generation) => {

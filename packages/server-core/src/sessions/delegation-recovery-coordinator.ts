@@ -37,12 +37,13 @@ export class DelegationRecoveryCoordinator {
     return this.lookupFromState(state, workspace, parent, child)
   }
   beginRun(scope: Scope, expectedSequence: number, id: string): void { this.withScope(scope, (authority, checked) => authority.beginRun(checked, expectedSequence, id)) }
-  reserveNewTurn(scope: Scope, id: string): void {
-    this.withScope(scope, (authority, checked) => {
+  reserveNewTurn(scope: Scope, id: string): string {
+    return this.withScope(scope, (authority, checked) => {
       const { sequence, activeRun } = authority.get(checked)
-      if (activeRun?.sequence === sequence + 1) return
+      if (activeRun?.sequence === sequence + 1) return activeRun.id
       if (activeRun) authority.endRun(checked, activeRun.id)
       authority.beginRun(checked, sequence, id)
+      return id
     })
   }
   captureRun(scope: Scope, id: string, body: string): void {
@@ -70,6 +71,9 @@ export class DelegationRecoveryCoordinator {
     const outcomes: OrderedOutcome[] = []
     for (const lifetime of state.authority.lifetimes) {
       for (const outcome of lifetime.outcomes) {
+        if (outcome.captureOrder === undefined && !outcome.acknowledged) {
+          throw new Error('Unordered prototype recovery data requires offline migration')
+        }
         if (outcome.captureOrder !== undefined) {
           outcomes.push({ scope: lifetime.scope, outcome: { ...outcome, captureOrder: outcome.captureOrder } })
         }

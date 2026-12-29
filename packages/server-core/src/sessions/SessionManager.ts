@@ -1519,6 +1519,8 @@ export class SessionManager implements ISessionManager {
   // Test-only injection: no production bootstrap installs this coordinator yet.
   private protectedDelegationRecovery?: DelegationRecoveryCoordinator
   private protectedReportReplay = Promise.resolve()
+  private readonly protectedTurnRuns = new WeakMap<ManagedSession, string>()
+  private readonly protectedCompletionRuns = new WeakMap<SessionCompletionEvent, string>()
   // Retain settled failures as well as pending writes for privacy transitions.
   private recoveryOwnershipWrites = new Map<string, Promise<void>>()
 
@@ -9662,7 +9664,7 @@ export class SessionManager implements ISessionManager {
         // reason + this turn's final assistant message, so the Conductor can advance
         // the corresponding node. In-process only; never sent to the renderer/agents.
         const turnFinalMessageId = didReceiveNewFinalMessage ? currentFinalMessageId : undefined
-        this.emitSessionComplete({
+        const completion: SessionCompletionEvent = {
           sessionId,
           workspaceId: managed.workspace.id,
           reason,
@@ -9673,7 +9675,10 @@ export class SessionManager implements ISessionManager {
           backgroundWorkRunning: this.countRunningBackgroundWork(managed),
           fromUser: managed.turnFromUser !== false,
           tokenUsage: managed.tokenUsage,
-        })
+        }
+        const protectedRun = this.protectedTurnRuns.get(managed)
+        if (protectedRun) this.protectedCompletionRuns.set(completion, protectedRun)
+        this.emitSessionComplete(completion)
 
         // Hidden/mini sessions have no status worth changing; task sessions are the Conductor's.
         if (reason === 'complete' && didReceiveNewFinalMessage && currentFinalMessageId
@@ -11374,6 +11379,9 @@ export class SessionManager implements ISessionManager {
   private onDelegatedTurnEnded(evt: SessionCompletionEvent): void {
     const child = this.sessions.get(evt.sessionId)
     if (!child?.delegation || !child.parentSessionId || child.delegation.status !== 'running') return
+    const protectedRun = this.protectedCompletionRuns.get(evt)
+    if (this.protectedDelegationRecovery && (!protectedRun || this.protectedTurnRuns.get(child) !== protectedRun)) return
+    const opts = { protectedRun }
     if (evt.backgroundWorkRunning) {
       // Its result comes with the turn the background work's completion starts. Record that it is
       // waiting, so the watchdog doesn't take the quiet for a crash (#23).
@@ -11394,14 +11402,14 @@ export class SessionManager implements ISessionManager {
     // An error, timeout or stop also ends whatever it delegated (finishDelegation cascades), so a
     // member finishing later can't wake it into a second, conflicting report.
     if (evt.reason === 'complete' && evt.finalText?.trim()) {
-      this.finishDelegation(child, 'delivered', evt.finalText)
+      this.finishDelegation(child, 'delivered', evt.finalText, opts)
     } else if (evt.reason === 'complete') {
       // A turn can "complete" with nothing but an error (an unknown model, an API failure)
-      this.finishDelegation(child, 'failed', summarize(turnError, 300) ?? 'it ended without producing a result')
+      this.finishDelegation(child, 'failed', summarize(turnError, 300) ?? 'it ended without producing a result', opts)
     } else if (evt.reason === 'interrupted') {
-      this.finishDelegation(child, 'stopped')
+      this.finishDelegation(child, 'stopped', undefined, opts)
     } else {
-      this.finishDelegation(child, 'failed', evt.reason === 'timeout' ? 'the turn timed out' : summarize(turnError, 300) ?? 'the session ended with an error')
+      this.finishDelegation(child, 'failed', evt.reason === 'timeout' ? 'the turn timed out' : summarize(turnError, 300) ?? 'the session ended with an error', opts)
     }
   }
 
@@ -11415,7 +11423,7 @@ export class SessionManager implements ISessionManager {
     child: ManagedSession,
     outcome: 'delivered' | 'failed' | 'stopped',
     text?: string,
-    opts: { cascade?: boolean; deferReason?: string } = {},
+    opts: { cascade?: boolean; deferReason?: string; protectedRun?: string } = {},
   ): boolean {
     if (child.delegation?.status !== 'running') return false
     if (this.protectedDelegationRecovery) {
@@ -11423,7 +11431,8 @@ export class SessionManager implements ISessionManager {
       const scope = this.protectedDelegationRecovery.lookup(realpathSync(child.workspace.rootPath), child.parentSessionId, child.id)
       const current = this.protectedDelegationRecovery.get(scope)
       if (!current.activeRun) throw new Error('Protected delegation run is not reserved')
-      this.protectedDelegationRecovery.captureRun(scope, current.activeRun.id, JSON.stringify({
+      if (opts.protectedRun && opts.protectedRun !== current.activeRun.id) return false
+      this.protectedDelegationRecovery.captureRun(scope, opts.protectedRun ?? current.activeRun.id, JSON.stringify({
         outcome, text, privateAtCapture: child.isPrivate === true,
       }))
     }
@@ -12175,8 +12184,15 @@ export class SessionManager implements ISessionManager {
   private protectedHeldReports(parent: ManagedSession): string[] {
     const recovery = this.protectedDelegationRecovery
     if (!recovery) return []
+    let ordered: OrderedOutcome[]
+    try {
+      ordered = recovery.orderedOutcomes()
+    } catch {
+      sessionLog.warn('[teams] Protected held reports unavailable')
+      return []
+    }
     const reports: string[] = []
-    for (const { scope, outcome } of recovery.orderedOutcomes()) {
+    for (const { scope, outcome } of ordered) {
       if (scope.parent !== parent.id || outcome.decision !== 'held') continue
       try {
         const sessions = this.protectedReportSessions(scope)
@@ -12344,7 +12360,9 @@ export class SessionManager implements ISessionManager {
     const wasRunning = status === 'running'
     if (this.protectedDelegationRecovery && !preserveReportWait && managed.parentSessionId) {
       const scope = this.protectedDelegationRecovery.lookup(realpathSync(managed.workspace.rootPath), managed.parentSessionId, managed.id)
-      this.protectedDelegationRecovery.reserveNewTurn(scope, randomUUID())
+      this.protectedTurnRuns.set(managed, this.protectedDelegationRecovery.reserveNewTurn(scope, randomUUID()))
+    } else if (preserveReportWait) {
+      this.protectedTurnRuns.delete(managed)
     }
     const wasManual = managed.delegation.childReportWait === 'manual'
     if (!wasRunning && managed.parentSessionId) {
