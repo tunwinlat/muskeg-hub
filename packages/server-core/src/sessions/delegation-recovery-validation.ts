@@ -44,13 +44,19 @@ function directoryPath(value: unknown): string {
 }
 
 function validateLifetime(value: unknown, cardIds: Set<string>): { scope: Record<string, unknown>; active: number } {
-  const lifetime = record(value, ['scope', 'sequence', 'generation', 'charges', 'outcomes'], ['retiredThrough'])
+  const lifetime = record(value, ['scope', 'sequence', 'generation', 'charges', 'outcomes'], ['retiredThrough', 'activeRun'])
   const scope = record(lifetime.scope, ['workspace', 'parent', 'child', 'lifetime'])
   const { sequence, generation, charges, outcomes } = lifetime
   const fence = lifetime.retiredThrough === undefined ? 0 : lifetime.retiredThrough
   requireValid(count(sequence) && count(generation) && count(charges) && charges <= CHARGE_LIMIT)
   requireValid(count(fence) && fence <= sequence && Array.isArray(outcomes) && outcomes.length === sequence - fence)
   requireValid(outcomes.length <= RECORD_LIMIT)
+  if (lifetime.activeRun !== undefined) {
+    const run = record(lifetime.activeRun, ['id', 'sequence'])
+    requireValid(authorityId(run.id) && count(run.sequence) && (run.sequence === sequence + 1 || run.sequence === sequence))
+    if (run.sequence === sequence) requireValid(outcomes.some(value => (value as { id?: unknown; sequence?: unknown }).id === run.id && (value as { sequence?: unknown }).sequence === sequence))
+    else requireValid(!outcomes.some(value => (value as { id?: unknown }).id === run.id))
+  }
   const outcomeIds = new Set<string>()
   const generationCharges = new Map<number, number>()
   const capHolds = new Set<number>()

@@ -6,6 +6,34 @@ import { DelegationRecoveryStore } from './delegation-recovery-store.bun.ts'
 import { DelegationRecoveryCoordinator, emptyCompositeRecoveryState, parseCompositeRecoveryState } from './delegation-recovery-coordinator.ts'
 
 describe.skipIf(process.platform !== 'linux')('composite recovery coordinator', () => {
+  test('persists run reservation and retries the exact capture after reopen', () => {
+    const profile = mkdtempSync(join(realpathSync(tmpdir()), 'recovery-profile-'))
+    const workspace = mkdtempSync(join(realpathSync(tmpdir()), 'recovery-workspace-'))
+    mkdirSync(join(workspace, 'sessions', 'parent'), { recursive: true })
+    mkdirSync(join(workspace, 'sessions', 'child'))
+    const scope = { workspace, parent: 'parent', child: 'child', lifetime: 'life' }
+    const open = () => new DelegationRecoveryStore(profile, emptyCompositeRecoveryState(), parseCompositeRecoveryState)
+    let store = open()
+    let coordinator = new DelegationRecoveryCoordinator(store)
+    coordinator.register(scope)
+    coordinator.beginRun(scope, 0, 'run-one')
+    expect(() => coordinator.beginRun(scope, 0, 'other')).toThrow()
+    store.close()
+    store = open()
+    coordinator = new DelegationRecoveryCoordinator(store)
+    expect(coordinator.get(scope).activeRun).toEqual({ id: 'run-one', sequence: 1 })
+    coordinator.beginRun(scope, 0, 'run-one')
+    coordinator.captureRun(scope, 'run-one', 'body')
+    coordinator.captureRun(scope, 'run-one', 'body')
+    expect(() => coordinator.captureRun(scope, 'run-one', 'different')).toThrow()
+    expect(() => coordinator.captureRun(scope, 'other', 'body')).toThrow()
+    expect(coordinator.get(scope).outcomes).toHaveLength(1)
+    coordinator.endRun(scope, 'run-one')
+    expect(() => coordinator.beginRun(scope, 0, 'stale')).toThrow()
+    coordinator.beginRun(scope, 1, 'run-two')
+    expect(coordinator.get(scope).activeRun?.sequence).toBe(2)
+    store.close()
+  })
   test('commits binding and outcome together, survives reopen and refuses replaced directories', () => {
     const profile = mkdtempSync(join(realpathSync(tmpdir()), 'recovery-profile-'))
     const workspace = mkdtempSync(join(realpathSync(tmpdir()), 'recovery-workspace-'))

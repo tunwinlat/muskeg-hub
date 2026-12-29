@@ -1,7 +1,7 @@
 // Isolated prototype: bindings and identities must be supplied by server lifecycle code.
 export type Scope = { workspace: string; parent: string; child: string; lifetime: string }
 export type Outcome = { id: string; sequence: number; body: string; generation: number; decision: 'pending' | 'held' | 'admitted'; cardId?: string; charged: boolean; acknowledged: boolean; waitReason?: 'cap' | 'generation' | 'queue'; dispatchBatch?: string }
-export type Lifetime = { scope: Scope; sequence: number; generation: number; charges: number; outcomes: Outcome[]; retiredThrough?: number }
+export type Lifetime = { scope: Scope; sequence: number; generation: number; charges: number; outcomes: Outcome[]; retiredThrough?: number; activeRun?: { id: string; sequence: number } }
 export type RecoveryState = { version: 1; lifetimes: Lifetime[] }
 export interface RecoveryStore { read(): RecoveryState; replace(update: (state: RecoveryState) => RecoveryState): void }
 export const emptyRecoveryState = (): RecoveryState => ({ version: 1, lifetimes: [] })
@@ -33,10 +33,48 @@ export class DelegationRecoveryAuthority {
     })
   }
   get(scope: Scope): Lifetime { return structuredClone(this.lifetime(this.store.read(), scope)) }
+  /** Reserve the identity before dispatch. Repeating the same reservation is harmless. */
+  beginRun(scope: Scope, expectedSequence: number, id: string): void {
+    if (!valid(id)) throw new Error('Invalid run identity')
+    this.mutate(s => {
+      const l = this.lifetime(s, scope)
+      if (l.activeRun) {
+        if (l.activeRun.id === id && l.activeRun.sequence === expectedSequence + 1) return
+        throw new Error('Another run is active')
+      }
+      if (l.sequence !== expectedSequence) throw new Error('Stale run reservation')
+      if (l.outcomes.some(o => o.id === id) || !Number.isSafeInteger(l.sequence + 1)) throw new Error('Invalid run identity')
+      l.activeRun = { id, sequence: l.sequence + 1 }
+    })
+  }
+  captureRun(scope: Scope, id: string, body: string): void {
+    if (!valid(id) || typeof body !== 'string') throw new Error('Invalid completion')
+    this.mutate(s => {
+      const l = this.lifetime(s, scope)
+      const run = l.activeRun
+      if (!run || run.id !== id) throw new Error('Run identity mismatch')
+      const existing = l.outcomes.find(o => o.id === id && o.sequence === run.sequence)
+      if (existing) {
+        if (existing.body !== body) throw new Error('Completion mismatch')
+        return
+      }
+      if (run.sequence !== l.sequence + 1) throw new Error('Stale run')
+      l.sequence = run.sequence
+      l.outcomes.push({ id, sequence: run.sequence, body, generation: l.generation, decision: 'pending', charged: false, acknowledged: false })
+    })
+  }
+  endRun(scope: Scope, id: string): void {
+    this.mutate(s => {
+      const l = this.lifetime(s, scope)
+      if (!l.activeRun || l.activeRun.id !== id || l.sequence !== l.activeRun.sequence) throw new Error('Run is not captured')
+      delete l.activeRun
+    })
+  }
   capture(scope: Scope, expectedSequence: number, id: string, body: string): void {
     if (!valid(id) || typeof body !== 'string') throw new Error('Invalid completion')
     this.mutate(s => {
       const l = this.lifetime(s, scope)
+      if (l.activeRun) throw new Error('Run is active')
       if (l.sequence !== expectedSequence || l.outcomes.some(o => o.id === id)) throw new Error('Stale or duplicate completion')
       if (!Number.isSafeInteger(l.sequence + 1)) throw new Error('Sequence exhausted')
       l.sequence++
@@ -96,7 +134,7 @@ export class DelegationRecoveryAuthority {
     this.mutate(s => {
       const l = this.lifetime(s, scope)
       let fence = l.retiredThrough ?? 0
-      while (l.outcomes.some(o => o.sequence === fence + 1 && o.acknowledged)) fence++
+      while (l.outcomes.some(o => o.sequence === fence + 1 && o.acknowledged && o.sequence !== l.activeRun?.sequence)) fence++
       l.retiredThrough = fence
       l.outcomes = l.outcomes.filter(o => o.sequence > fence)
     })

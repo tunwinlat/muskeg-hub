@@ -38,6 +38,9 @@ export class DelegationRecoveryCoordinator {
   capture(scope: Scope, sequence: number, id: string, body: string): void {
     this.withScope(scope, (authority, checked) => authority.capture(checked, sequence, id, body))
   }
+  beginRun(scope: Scope, expectedSequence: number, id: string): void { this.withScope(scope, (authority, checked) => authority.beginRun(checked, expectedSequence, id)) }
+  captureRun(scope: Scope, id: string, body: string): void { this.withScope(scope, (authority, checked) => authority.captureRun(checked, id, body)) }
+  endRun(scope: Scope, id: string): void { this.withScope(scope, (authority, checked) => authority.endRun(checked, id)) }
   get(scope: Scope) {
     const state = parseCompositeRecoveryState(this.store.read())
     const checked = this.lookupFromState(state, scope.workspace, scope.parent, scope.child)
