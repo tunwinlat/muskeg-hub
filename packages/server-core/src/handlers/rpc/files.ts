@@ -9,6 +9,8 @@ import { RPC_CHANNELS, isPrivateSession, type FileAttachment, type ImagePreviewR
 import type { StoredAttachment } from '@craft-agent/core/types'
 import { readFileAttachment, validateImageForClaudeAPI, IMAGE_LIMITS, MAX_FILE_SIZE } from '@craft-agent/shared/utils'
 import { getSessionAttachmentsPath, validateSessionId } from '@craft-agent/shared/sessions'
+import { CONFIG_DIR, DELEGATION_RECOVERY_DIRECTORY, resolveConfigDir } from '@craft-agent/shared/config/paths'
+import { resolveThroughExistingAncestor } from '@craft-agent/shared/agent/core/protected-paths'
 import { getWorkspaceByNameOrId } from '@craft-agent/shared/config'
 import { resizeImageForAPI, inspectImageBuffer, isHeicMime, isHeicBuffer, decodeHeicToJpeg, thumbnailCache, buildImagePreview, clampImagePreviewSize, assertImagePixelsWithinLimit, assertDimensionsWithinLimit, readImageBytesWithinLimit, readBoundedFile, isImageTooLargeError, isImagePreviewUnsupportedError } from '@craft-agent/server-core/services'
 import { sanitizeFilename, withValidatedFile, getWorkspaceAllowedDirs } from '@craft-agent/server-core/handlers'
@@ -31,6 +33,17 @@ import {
   isPendingBranchPath,
   privateUnlocks as defaultPrivateUnlocks,
 } from '../../sessions/private-access'
+
+// Compare the reserved roots even before they exist, including their on-disk aliases.
+function recoveryEnumerationGuard(): (path: string) => boolean {
+  const roots = [...new Set([CONFIG_DIR, resolveConfigDir(), resolveConfigDir({})])]
+    .flatMap(profile => {
+      const root = resolve(profile, DELEGATION_RECOVERY_DIRECTORY)
+      return [foldPath(root), foldPath(resolveThroughExistingAncestor(root))]
+    })
+  return path => isInsideAnyFolder(foldPath(resolve(path)), roots)
+    || isInsideAnyFolder(foldPath(resolveThroughExistingAncestor(path)), roots)
+}
 
 export async function renderFilePreview(file: import('@craft-agent/shared/agent/core/verified-read').VerifiedReadFile, size: number, imageProcessor: HandlerDeps['platform']['imageProcessor']): Promise<string> {
   return await thumbnailCache.get(file.path, `preview:${size}`, async () => {
@@ -603,7 +616,9 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
   // avoiding reading node_modules/etc. contents entirely. Uses withFileTypes
   // to get entry types without separate stat calls.
   server.handle(RPC_CHANNELS.fs.SEARCH, async (ctx, basePath: string, query: string) => {
-    deps.platform.logger.info('[FS_SEARCH] called:', basePath, query)
+    if (typeof basePath !== 'string' || !basePath) return []
+    let isRecoveryPath = recoveryEnumerationGuard()
+    if (isRecoveryPath(basePath)) return []
     const MAX_RESULTS = 50
     // Never list (or walk into) private session folders this connection hasn't unlocked
     let lockedFolders = await lockedFoldersFor(ctx, deps.sessionManager, privateUnlocks)
@@ -632,13 +647,14 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
       while (queue.length > 0 && results.length < MAX_RESULTS) {
         lockedFolders = await lockedFoldersFor(ctx, deps.sessionManager, privateUnlocks)
         refreshPublished()
+        isRecoveryPath = recoveryEnumerationGuard()
         // Process current level: read all directories in parallel
         const nextQueue: string[] = []
 
         const dirResults = await Promise.all(
           queue.map(async (relDir) => {
             const absDir = relDir ? join(basePath, relDir) : basePath
-            if (isLocked(relDir)) return { relDir, entries: [] as import('fs').Dirent[] }
+            if (isLocked(relDir) || isRecoveryPath(absDir)) return { relDir, entries: [] as import('fs').Dirent[] }
             try {
               return { relDir, entries: await readdir(absDir, { withFileTypes: true }) }
             } catch {
@@ -650,7 +666,9 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
 
         lockedFolders = await lockedFoldersFor(ctx, deps.sessionManager, privateUnlocks)
         refreshPublished()
+        isRecoveryPath = recoveryEnumerationGuard()
         for (const { relDir, entries } of dirResults) {
+          if (isRecoveryPath(relDir ? join(basePath, relDir) : basePath)) continue
           if (results.length >= MAX_RESULTS) break
 
           for (const entry of entries) {
@@ -672,10 +690,11 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
             // Check if name or path matches the query
             const lowerName = name.toLowerCase()
             const lowerRelative = relativePath.toLowerCase()
-            if (lowerName.includes(lowerQuery) || lowerRelative.includes(lowerQuery)) {
+            const path = join(basePath, relativePath)
+            if ((lowerName.includes(lowerQuery) || lowerRelative.includes(lowerQuery)) && !isRecoveryPath(path)) {
               results.push({
                 name,
-                path: join(basePath, relativePath),
+                path,
                 type: isDir ? 'directory' : 'file',
                 relativePath,
               })
@@ -692,13 +711,13 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
         return a.name.length - b.name.length
       })
 
-      deps.platform.logger.info('[FS_SEARCH] returning', results.length, 'results')
       lockedFolders = await lockedFoldersFor(ctx, deps.sessionManager, privateUnlocks)
       refreshPublished()
-      if (isLocked('')) return []
-      return results.filter(result => !isLocked(result.relativePath))
-    } catch (err) {
-      deps.platform.logger.error('[FS_SEARCH] error:', err)
+      isRecoveryPath = recoveryEnumerationGuard()
+      if (isLocked('') || isRecoveryPath(basePath)) return []
+      return results.filter(result => !isLocked(result.relativePath) && !isRecoveryPath(result.path))
+    } catch {
+      deps.platform.logger.error('[FS_SEARCH] error')
       return []
     }
   })
@@ -719,16 +738,23 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
 
     // Normalize (collapses .. segments, trailing slashes, etc.)
     const resolved = resolve(dirPath)
+    let isRecoveryPath = recoveryEnumerationGuard()
+    if (isRecoveryPath(resolved)) throw new Error('Directory is unavailable')
     await guardPath(ctx, resolved)
 
     // A task directory's name is derived from its title, so omit locked entries too.
     let lockedFolders = await lockedFoldersFor(ctx, deps.sessionManager, privateUnlocks)
+    isRecoveryPath = recoveryEnumerationGuard()
+    if (isRecoveryPath(resolved)) throw new Error('Directory is unavailable')
     const raw = await readdir(resolved, { withFileTypes: true })
 
+    isRecoveryPath = recoveryEnumerationGuard()
+    if (isRecoveryPath(resolved)) throw new Error('Directory is unavailable')
     const entries: Array<{ name: string; path: string; isSymlink: boolean }> = []
     for (const entry of raw) {
       const fullPath = join(resolved, entry.name)
       const isSymlink = entry.isSymbolicLink()
+      if (isRecoveryPath(fullPath)) continue
       if (isSessionSidecarPath(fullPath) || (isSymlink && isSessionSidecarPath(canonicalPath(fullPath)))) continue
       if (isPendingBranchPath(fullPath, deps.sessionManager) || (lockedFolders.length && isInsideAnyFolder(canonicalPath(fullPath), lockedFolders))) continue
 
@@ -750,10 +776,11 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
     await guardPath(ctx, resolved)
     lockedFolders = await lockedFoldersFor(ctx, deps.sessionManager, privateUnlocks)
     lockedFolders.push(...lockedPrivateSessionFolders(ctx, deps.sessionManager.getSessions(), privateUnlocks))
-    if (isPendingBranchPath(resolved, deps.sessionManager) || isInsideAnyFolder(canonicalPath(resolved), lockedFolders)) throw new Error('Directory is unavailable')
-    // A pending branch may have appeared while readdir, stat or the guard yielded.
+    isRecoveryPath = recoveryEnumerationGuard()
+    if (isRecoveryPath(resolved) || isPendingBranchPath(resolved, deps.sessionManager) || isInsideAnyFolder(canonicalPath(resolved), lockedFolders)) throw new Error('Directory is unavailable')
+    // Directory entries and symlink targets can change while enumeration yields.
     for (let i = entries.length - 1; i >= 0; i--) {
-      if (isPendingBranchPath(entries[i]!.path, deps.sessionManager) || isInsideAnyFolder(canonicalPath(entries[i]!.path), lockedFolders)) entries.splice(i, 1)
+      if (isRecoveryPath(entries[i]!.path) || isPendingBranchPath(entries[i]!.path, deps.sessionManager) || isInsideAnyFolder(canonicalPath(entries[i]!.path), lockedFolders)) entries.splice(i, 1)
     }
     // Sort alphabetically (case-insensitive), cap at 500
     entries.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
