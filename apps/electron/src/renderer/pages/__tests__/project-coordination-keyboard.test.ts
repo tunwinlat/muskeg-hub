@@ -12,9 +12,9 @@ test.skipIf(!chromium)('manual reply and completion are operable with a keyboard
     const build = await Bun.build({
       entrypoints: [join(import.meta.dir, 'fixtures/project-coordination-keyboard.tsx')], outdir: dir, target: 'browser',
       define: { 'process.env.NODE_ENV': '"development"' },
-      plugins: [{ name: 'pdf-worker', setup(build) {
-        build.onResolve({ filter: /pdf[.]worker[.]min[.]mjs[?]url$/ }, args => ({ path: args.path, namespace: 'pdf-worker' }))
-        build.onLoad({ filter: /.*/, namespace: 'pdf-worker' }, () => ({ contents: 'export default ""', loader: 'js' }))
+      plugins: [{ name: 'vite-pdf-worker-url', setup(build) {
+        build.onResolve({ filter: /pdf[.]worker[.]min[.]mjs[?]url$/ }, args => ({ path: args.path, namespace: 'vite-pdf-worker-url' }))
+        build.onLoad({ filter: /.*/, namespace: 'vite-pdf-worker-url' }, () => ({ contents: 'export default ""', loader: 'js' }))
       } }],
     })
     expect(build.success, build.logs.join('\n')).toBe(true)
