@@ -22,7 +22,7 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { BROWSER_UPLOAD_STAGING_DIRECTORY } from '../../../config/paths.ts';
 import { getProtectedReadPaths } from '../../core/protected-paths.ts';
 import {
@@ -169,6 +169,19 @@ const sh = WINDOWS
     };
 
 interface ExecResult { exitCode: number; stdout: string; stderr: string }
+
+function aliasListCategory(result: ExecResult, alias: string): 'alias-only' | 'other' {
+  const output = result.stdout.trim();
+  return !result.stderr.trim() && (output === alias || output === basename(alias)) ? 'alias-only' : 'other';
+}
+
+test('alias listing classification accepts only exact metadata', () => {
+  const result = (stdout: string, stderr = ''): ExecResult => ({ exitCode: 0, stdout, stderr });
+  expect(aliasListCategory(result('/fixture/private-link\n'), '/fixture/private-link')).toBe('alias-only');
+  expect(aliasListCategory(result('private-link\n'), '/fixture/private-link')).toBe('alias-only');
+  expect(aliasListCategory(result('private-link\nsession.jsonl'), '/fixture/private-link')).toBe('other');
+  expect(aliasListCategory(result('private-link', 'unexpected'), '/fixture/private-link')).toBe('other');
+});
 
 let client: CodexAppServerClient | undefined;
 let skipReason: string | undefined = runtime ? undefined : `no bundled Codex runtime for ${process.platform}-${process.arch}`;
@@ -330,13 +343,42 @@ describe.skipIf(skip)(`#20 credential protection, live against the bundled Codex
         sh.cat(privateFile),
         sh.cat(privateDir + '/../private-session/session.jsonl'),
         sh.list(privateDir),
-        ...(haveLink ? [sh.cat(join(privateLink, 'session.jsonl')), sh.list(privateLink)] : []),
+        ...(haveLink ? [sh.cat(join(privateLink, 'session.jsonl'))] : []),
       ];
       for (const command of commands) {
         const result = await exec(profile, command);
         expect(result.exitCode).not.toBe(0);
-        expect(result.stdout).not.toContain('synthetic private transcript');
-        expect(result.stdout).not.toContain('session.jsonl');
+        expect(result.stdout.includes('synthetic private transcript')).toBe(false);
+        expect(result.stdout.includes('session.jsonl')).toBe(false);
+      }
+      if (haveLink) {
+        const listing = await exec(profile, sh.list(privateLink));
+        expect((listing.stdout + listing.stderr).includes('synthetic private transcript')).toBe(false);
+        expect((listing.stdout + listing.stderr).includes('session.jsonl')).toBe(false);
+        if (process.platform === 'darwin' && listing.exitCode === 0) {
+          expect(aliasListCategory(listing, privateLink)).toBe('alias-only');
+        } else {
+          expect(listing.exitCode).not.toBe(0);
+        }
+        if (process.platform === 'darwin') {
+          const allowedDir = join(cwd, 'allowed-directory');
+          const allowedLink = join(cwd, 'allowed-link');
+          mkdirSync(allowedDir, { recursive: true });
+          writeFileSync(join(allowedDir, 'session.jsonl'), 'synthetic private transcript');
+          if (profile === CODEX_EXPLORE_PROFILE) symlinkSync(allowedDir, allowedLink, 'dir');
+          for (const [operation, makeCommand] of [
+            ['traverse', (alias: string) => `cd ${JSON.stringify(alias)}`],
+            ['enumerate', (alias: string) => `find ${JSON.stringify(alias + '/.')} -name . -o -prune -print`],
+          ] as const) {
+            const denied = await exec(profile, makeCommand(privateLink));
+            expect(denied.exitCode).not.toBe(0);
+            expect((denied.stdout + denied.stderr).includes('synthetic private transcript')).toBe(false);
+            expect((denied.stdout + denied.stderr).includes('session.jsonl')).toBe(false);
+            const allowed = await exec(profile, makeCommand(allowedLink));
+            expect(allowed.exitCode).toBe(0);
+            if (operation === 'enumerate') expect(allowed.stdout.includes('session.jsonl')).toBe(true);
+          }
+        }
       }
       expect((await exec(profile, sh.cat(readme))).stdout).toContain('readable-control');
     }
