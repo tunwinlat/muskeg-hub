@@ -70,19 +70,26 @@ it('persists manual coordination across standalone server restarts', async () =>
     const a = await call(p.CREATE, workspace.id, { name: 'Alpha' })
     const b = await call(p.CREATE, workspace.id, { name: 'Beta' })
     const c = await call(p.CREATE, workspace.id, { name: 'Gamma' })
-    for (const project of [a, b, c]) await call(p.SET_MODE, workspace.id, project.slug, 'orchestration')
-    for (const peer of [b, c]) await call(p.SET_LINK, workspace.id, a.id, peer.id, true)
-    for (const [fromProjectId, toProjectId] of [[a.id, b.id], [b.id, a.id], [a.id, c.id], [c.id, a.id]]) {
+    const d = await call(p.CREATE, workspace.id, { name: 'Delta' })
+    for (const project of [a, b, c, d]) await call(p.SET_MODE, workspace.id, project.slug, 'orchestration')
+    for (const peer of [b, c, d]) await call(p.SET_LINK, workspace.id, a.id, peer.id, true)
+    for (const [fromProjectId, toProjectId] of [[a.id, b.id], [b.id, a.id], [a.id, c.id], [c.id, a.id], [a.id, d.id], [d.id, a.id]]) {
       await call(p.COORDINATION_SETPOLICY, workspace.id, { fromProjectId, toProjectId, automation: true, contract: true })
     }
     const approved = await call(p.COORDINATION_GET, workspace.id, a.id)
-    const briefs = [b, c].map((peer, index) => ({ projectId: peer.id, text: index ? 'Gamma private brief' : 'Beta private brief', approval: approved.runApprovals.find((x: any) => x.projectId === peer.id).approval }))
+    const briefs = [b, c, d].map((peer, index) => ({ projectId: peer.id, text: ['Beta private brief', 'Gamma private brief', 'Delta private brief'][index], approval: approved.runApprovals.find((x: any) => x.projectId === peer.id).approval }))
     const run = await call(p.COORDINATION_START, workspace.id, { requestId: 'start', hubProjectId: a.id, briefs })
     expect(run.status).toBe('needs_review'); expect(run.attempts).toBe(0)
     const beta = (await call(p.COORDINATION_GET, workspace.id, b.id)).runs[0]
     const gamma = (await call(p.COORDINATION_GET, workspace.id, c.id)).runs[0]
     expect(JSON.stringify(beta)).not.toContain('Gamma private brief')
     expect(JSON.stringify(gamma)).not.toContain('Beta private brief')
+    const delta = (await call(p.COORDINATION_GET, workspace.id, d.id)).runs[0]
+    expect(JSON.stringify(beta)).not.toContain('Delta private brief')
+    expect(JSON.stringify(gamma)).not.toContain('Delta private brief')
+    expect(JSON.stringify(delta)).not.toContain('Beta private brief')
+    expect(JSON.stringify(delta)).not.toContain('Gamma private brief')
+    const replyD = { requestId: 'reply-d', approval: delta.manualReplyApproval, text: 'Delta private reply' }
     const replyB = { requestId: 'reply-b', approval: beta.manualReplyApproval, text: 'Beta private reply' }
     const replyC = { requestId: 'reply-c', approval: gamma.manualReplyApproval, text: 'Gamma private reply' }
     await call(p.COORDINATION_SUBMITREPLY, workspace.id, b.id, run.id, replyB)
@@ -92,6 +99,10 @@ it('persists manual coordination across standalone server restarts', async () =>
     expect(JSON.stringify(await call(p.COORDINATION_GET, workspace.id, c.id))).not.toContain('Beta private reply')
     await expect(call(p.COORDINATION_COMPLETE, workspace.id, b.id, run.id)).rejects.toThrow()
     await call(p.COORDINATION_SUBMITREPLY, workspace.id, c.id, run.id, replyC)
+    await expect(call(p.COORDINATION_COMPLETE, workspace.id, a.id, run.id)).rejects.toThrow()
+    expect(JSON.stringify(await call(p.COORDINATION_GET, workspace.id, d.id))).not.toContain('Gamma private reply')
+    expect(JSON.stringify(await call(p.COORDINATION_GET, workspace.id, d.id))).not.toContain('Beta private reply')
+    await call(p.COORDINATION_SUBMITREPLY, workspace.id, d.id, run.id, replyD)
     await call(p.COORDINATION_COMPLETE, workspace.id, a.id, run.id)
     await stop()
     await start()
@@ -99,8 +110,8 @@ it('persists manual coordination across standalone server restarts', async () =>
     await call(p.COORDINATION_COMPLETE, workspace.id, a.id, run.id)
     const final = (await call(p.COORDINATION_GET, workspace.id, a.id)).runs[0]
     expect(final.status).toBe('completed'); expect(final.attempts).toBe(0)
-    expect(final.results).toHaveLength(2)
-    expect(final.activity.filter((x: any) => x.kind === 'manual_reply')).toHaveLength(2)
+    expect(final.results).toHaveLength(3)
+    expect(final.activity.filter((x: any) => x.kind === 'manual_reply')).toHaveLength(3)
     await call(p.SET_LINK, workspace.id, a.id, b.id, false)
     await expect(call(p.COORDINATION_SUBMITREPLY, workspace.id, b.id, run.id, replyB)).rejects.toThrow()
     await expect(call(p.COORDINATION_COMPLETE, workspace.id, a.id, run.id)).rejects.toThrow('COORDINATION_CONFLICT')
@@ -113,7 +124,7 @@ it('persists manual coordination across standalone server restarts', async () =>
     const nextApprovals = await call(p.COORDINATION_GET, workspace.id, a.id)
     const next = await call(p.COORDINATION_START, workspace.id, {
       requestId: 'start-stopped', hubProjectId: a.id,
-      briefs: [b, c].map(peer => ({ projectId: peer.id, text: 'Stop test', approval: nextApprovals.runApprovals.find((x: any) => x.projectId === peer.id).approval })),
+      briefs: [b, c, d].map(peer => ({ projectId: peer.id, text: 'Stop test', approval: nextApprovals.runApprovals.find((x: any) => x.projectId === peer.id).approval })),
     })
     await call(p.COORDINATION_STOP, workspace.id, a.id, next.id)
     await stop()
@@ -125,7 +136,7 @@ it('persists manual coordination across standalone server restarts', async () =>
     const newApprovals = await call(p.COORDINATION_GET, workspace.id, a.id)
     const swapRun = await call(p.COORDINATION_START, workspace.id, {
       requestId: 'start-swap', hubProjectId: a.id,
-      briefs: [b, c].map(peer => ({ projectId: peer.id, text: 'Connection swap test', approval: newApprovals.runApprovals.find((x: any) => x.projectId === peer.id).approval })),
+      briefs: [b, c, d].map(peer => ({ projectId: peer.id, text: 'Connection swap test', approval: newApprovals.runApprovals.find((x: any) => x.projectId === peer.id).approval })),
     })
     const swapBeta = (await call(p.COORDINATION_GET, workspace.id, b.id)).runs.find((x: any) => x.id === swapRun.id)
     await stop()
