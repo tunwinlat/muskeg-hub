@@ -45,10 +45,11 @@ function directoryPath(value: unknown): string {
 }
 
 function validateLifetime(value: unknown, cardIds: Set<string>, captureOrders: Set<number>, lastCaptureOrder: number): { scope: Record<string, unknown>; active: number } {
-  const lifetime = record(value, ['scope', 'sequence', 'generation', 'charges', 'outcomes'], ['retiredThrough', 'activeRun', 'kind'])
+  const lifetime = record(value, ['scope', 'sequence', 'generation', 'charges', 'outcomes'], ['retiredThrough', 'activeRun', 'kind', 'legacyEligible'])
   const scope = record(lifetime.scope, ['workspace', 'parent', 'child', 'lifetime'])
   const { sequence, generation, charges, outcomes } = lifetime
   requireValid(lifetime.kind === undefined || lifetime.kind === 'member' || lifetime.kind === 'worker')
+  requireValid(lifetime.legacyEligible === undefined || (lifetime.legacyEligible === true && lifetime.kind === 'member'))
   const chargeLimit = lifetime.kind === 'worker' ? 1 : CHARGE_LIMIT
   if (lifetime.kind === 'worker') requireValid(generation === 0)
   const fence = lifetime.retiredThrough === undefined ? 0 : lifetime.retiredThrough

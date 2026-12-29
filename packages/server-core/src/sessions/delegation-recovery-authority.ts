@@ -1,7 +1,7 @@
 // Isolated prototype: bindings and identities must be supplied by server lifecycle code.
 export type Scope = { workspace: string; parent: string; child: string; lifetime: string }
 export type Outcome = { id: string; sequence: number; body: string; generation: number; decision: 'pending' | 'held' | 'admitted'; cardId?: string; charged: boolean; acknowledged: boolean; waitReason?: 'cap' | 'generation' | 'queue'; dispatchBatch?: string; captureOrder?: number; manualRecovery?: true; bodyRetired?: true; parentWaitToken?: string }
-export type Lifetime = { kind?: 'member' | 'worker'; scope: Scope; sequence: number; generation: number; charges: number; outcomes: Outcome[]; retiredThrough?: number; activeRun?: { id: string; sequence: number } }
+export type Lifetime = { kind?: 'member' | 'worker'; scope: Scope; sequence: number; generation: number; charges: number; outcomes: Outcome[]; retiredThrough?: number; activeRun?: { id: string; sequence: number }; legacyEligible?: true }
 export type RecoveryState = { version: 1; lifetimes: Lifetime[] }
 export interface RecoveryStore { read(): RecoveryState; replace(update: (state: RecoveryState) => RecoveryState): void }
 export const emptyRecoveryState = (): RecoveryState => ({ version: 1, lifetimes: [] })
@@ -24,14 +24,18 @@ export class DelegationRecoveryAuthority {
     if (!found) throw new Error('Unknown recovery scope')
     return found
   }
-  register(scope: Scope, kind: 'member' | 'worker' = 'member'): void {
+  register(scope: Scope, kind: 'member' | 'worker' = 'member', legacyEligible = false): void {
     if (kind !== 'member' && kind !== 'worker') throw new Error('Invalid lifetime kind')
     if (![scope.workspace, scope.parent, scope.child, scope.lifetime].every(valid)) throw new Error('Invalid recovery scope')
     this.mutate(s => {
       const existing = s.lifetimes.find(l => same(l.scope, scope))
-      if (existing) { if ((existing.kind ?? 'member') !== kind) throw new Error('Lifetime kind mismatch'); return }
+      if (existing) {
+        if ((existing.kind ?? 'member') !== kind || (existing.legacyEligible === true) !== legacyEligible) throw new Error('Lifetime registration mismatch')
+        return
+      }
       if (s.lifetimes.some(l => l.scope.lifetime === scope.lifetime)) throw new Error('Lifetime already bound')
-      s.lifetimes.push({ kind, scope: { ...scope }, sequence: 0, generation: 0, charges: 0, outcomes: [] })
+      s.lifetimes.push({ kind, scope: { ...scope }, sequence: 0, generation: 0, charges: 0, outcomes: [],
+        ...(legacyEligible ? { legacyEligible: true } : {}) })
     })
   }
   get(scope: Scope): Lifetime { return structuredClone(this.lifetime(this.store.read(), scope)) }

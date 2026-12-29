@@ -6,6 +6,30 @@ import { DelegationRecoveryStore } from './delegation-recovery-store.bun.ts'
 import { DelegationRecoveryCoordinator, emptyCompositeRecoveryState, parseCompositeRecoveryState } from './delegation-recovery-coordinator.ts'
 
 describe.skipIf(process.platform !== 'linux')('composite recovery coordinator', () => {
+  test('migrates only a preauthorized legacy lifetime and reserves one held identity', () => {
+    const profile = mkdtempSync(join(realpathSync(tmpdir()), 'recovery-profile-'))
+    const workspace = mkdtempSync(join(realpathSync(tmpdir()), 'recovery-workspace-'))
+    for (const id of ['parent', 'ordinary', 'legacy']) mkdirSync(join(workspace, 'sessions', id), { recursive: true })
+    const ordinary = { workspace, parent: 'parent', child: 'ordinary', lifetime: 'ordinary-life' }
+    const legacy = { ...ordinary, child: 'legacy', lifetime: 'legacy-life' }
+    const open = () => new DelegationRecoveryStore(profile, emptyCompositeRecoveryState(), parseCompositeRecoveryState)
+    const first = open()
+    const recovery = new DelegationRecoveryCoordinator(first)
+    recovery.register(ordinary)
+    recovery.registerLegacyBinding(legacy)
+    expect(recovery.migrateLegacyHeld(ordinary, 'not-authorized', 'workspace hint')).toBe(false)
+    expect(recovery.migrateLegacyHeld(legacy, 'protected-new-id', 'legacy hint')).toBe(true)
+    first.close()
+    const second = open()
+    const reopened = new DelegationRecoveryCoordinator(second)
+    expect(reopened.migrateLegacyHeld(legacy, 'different-id', 'other text')).toBe(false)
+    expect(reopened.get(legacy).outcomes).toEqual([expect.objectContaining({
+      id: 'protected-new-id', sequence: 1, decision: 'held', acknowledged: false, charged: false,
+    })])
+    expect(reopened.get(ordinary).outcomes).toHaveLength(0)
+    second.close()
+  })
+
   test('retains the newest held bodies and persists compact markers atomically', () => {
     const profile = mkdtempSync(join(realpathSync(tmpdir()), 'recovery-profile-'))
     const workspace = mkdtempSync(join(realpathSync(tmpdir()), 'recovery-workspace-'))

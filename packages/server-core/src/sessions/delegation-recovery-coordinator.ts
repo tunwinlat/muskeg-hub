@@ -41,6 +41,13 @@ export class DelegationRecoveryCoordinator {
       authority.register(scope, kind)
     })
   }
+  /** Only a trusted migration bootstrap can opt a canonical legacy lifetime in. */
+  registerLegacyBinding(scope: Scope): void {
+    this.transact((bindings, authority) => {
+      bindings.register(scope.workspace, scope.parent, scope.child, scope.lifetime)
+      authority.register(scope, 'member', true)
+    })
+  }
   lookup(workspace: string, parent: string, child: string): Scope {
     const state = parseCompositeRecoveryState(this.store.read())
     return this.lookupFromState(state, workspace, parent, child)
@@ -60,6 +67,19 @@ export class DelegationRecoveryCoordinator {
       const order = (state.lastCaptureOrder ?? 0) + 1
       if (!Number.isSafeInteger(order)) throw new Error('Recovery capture order exhausted')
       if (authority.captureRun(checked, id, body, order, parentWaitToken)) state.lastCaptureOrder = order
+    })
+  }
+  migrateLegacyHeld(scope: Scope, id: string, body: string): boolean {
+    return this.withScope(scope, (authority, checked, state) => {
+      const lifetime = authority.get(checked)
+      if (!lifetime.legacyEligible || lifetime.sequence !== 0 || lifetime.activeRun || lifetime.kind === 'worker') return false
+      const order = (state.lastCaptureOrder ?? 0) + 1
+      if (!Number.isSafeInteger(order)) throw new Error('Recovery capture order exhausted')
+      authority.beginRun(checked, 0, id)
+      authority.captureRun(checked, id, body, order)
+      authority.decide(checked, id, lifetime.generation, 'held')
+      state.lastCaptureOrder = order
+      return true
     })
   }
   endRun(scope: Scope, id: string): void { this.withScope(scope, (authority, checked) => authority.endRun(checked, id)) }
