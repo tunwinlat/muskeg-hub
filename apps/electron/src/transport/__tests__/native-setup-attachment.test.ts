@@ -117,6 +117,7 @@ test('desktop routing never forwards stale native setup or save to a replacement
   for (const [name, endpoint] of [['local', local], ['remote', remote]] as const) {
     endpoint.server.handle(setupChannel, (ctx, ...args) => { received.push([name, ctx.workspaceId, ...args]) })
     endpoint.server.handle(saveChannel, (ctx, ...args) => { received.push([name, ctx.workspaceId, ...args]) })
+    endpoint.server.handle(RPC_CHANNELS.system.VERSIONS, (_ctx, ...args) => ({ host: name, args }))
   }
   local.server.handle(switchChannel, (ctx, workspaceId: string) => {
     local.server.updateClientWorkspace(ctx.clientId, workspaceId)
@@ -132,6 +133,10 @@ test('desktop routing never forwards stale native setup or save to a replacement
     await routed.invoke(switchChannel, 'mirror')
     const mirror = await waitAttachment(routed, initial.attachment)
     expect(mirror.workspace).toBe('mirror')
+    // The original API remains local; the attachment-bearing alias reaches the workspace host.
+    await expect(host.invoke(RPC_CHANNELS.system.VERSIONS, [])).resolves.toEqual({ ok: true, value: { host: 'local', args: [] } })
+    await expect(host.invoke(RPC_CHANNELS.system.VERSIONS, [mirror.attachment])).resolves.toEqual({ ok: true, value: { host: 'remote', args: [] } })
+    await expect(host.invoke(RPC_CHANNELS.system.VERSIONS, [initial.attachment])).resolves.toMatchObject(staleReply)
     await expect(host.invoke(setupChannel, ['muse', 'poll', initial.attachment, loginId])).resolves.toMatchObject(staleReply)
     await expect(host.invoke(setupChannel, ['muse', 'cancel', initial.attachment, loginId])).resolves.toMatchObject(staleReply)
     await expect(host.invoke(saveChannel, [connection, initial.attachment])).resolves.toMatchObject(staleReply)
@@ -143,6 +148,7 @@ test('desktop routing never forwards stale native setup or save to a replacement
     await routed.invoke(switchChannel, 'local')
     const localAgain = await waitAttachment(routed, mirror.attachment)
     expect(localAgain.attachment).not.toBe(initial.attachment)
+    await expect(host.invoke(RPC_CHANNELS.system.VERSIONS, [mirror.attachment])).resolves.toMatchObject(staleReply)
     await expect(host.invoke(setupChannel, ['muse', 'cancel', mirror.attachment, loginId])).resolves.toMatchObject(staleReply)
     await expect(host.invoke(setupChannel, ['muse', 'poll', initial.attachment, loginId])).resolves.toMatchObject(staleReply)
     await host.invoke(setupChannel, ['muse', 'status', localAgain.attachment])
