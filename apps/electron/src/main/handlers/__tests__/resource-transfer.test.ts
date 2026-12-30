@@ -51,6 +51,12 @@ describe('resource transfer', () => {
     const duplicate = { ...automation, id: 'a2' }
     expect(() => validateResourceExport({ bundle: { version: 1, exportedAt: 1, resources: { automations: [automation, duplicate] } }, warnings: [] }, 'automations', ['a1', 'a2'])).toThrow('Invalid resource export')
   })
+  it('refuses import results that add or omit resource IDs', () => {
+    const exported = validateResourceExport({ bundle, warnings: [] }, 'skills', ['safe'])
+    for (const imported of [['other'], []]) {
+      expect(() => projectImportResult({ ...result, skills: { imported, skipped: [], failed: [], warnings: [] } }, 'skills', exported.resultIds)).toThrow('Invalid import result')
+    }
+  })
   it('exports a bounded selection on the source and imports the generated bundle on the target', async () => {
     const h = setup()
     expect(await h.run()).toEqual({ result, warnings: ['Some resources could not be exported or were adjusted.'] })
