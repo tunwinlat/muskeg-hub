@@ -61,7 +61,7 @@ createInterface({ input: process.stdin }).on('line', line => {
   // 'legacy-sandbox': as if a config.toml sandbox_mode won over the profile (Codex then reports none).
   // 'legacy-profile-id': a resume reports the pre-rename id (craft-*) of the profile it was asked to apply.
   const reportedId = flag('legacy-profile-id') && method === 'thread/resume' ? String(msg.params?.permissions).replace(/^muskeg-/, 'craft-') : msg.params?.permissions;
-  const profile = { activePermissionProfile: msg.params?.permissions && !flag('legacy-sandbox') ? { id: reportedId, extends: null } : null };
+  const profile = { approvalsReviewer: flag('missing-reviewer') ? undefined : flag('wrong-reviewer') ? 'auto_review' : 'user', activePermissionProfile: msg.params?.permissions && !flag('legacy-sandbox') ? { id: reportedId, extends: null } : null };
   if ((method === 'thread/start' || method === 'thread/resume') && flag('slow-thread')) return setTimeout(() => send({ id, result: { thread: { id: THREAD }, ...profile } }), 300);
   if (method === 'thread/compact/start') {
     send({ id, result: {} });
@@ -276,13 +276,13 @@ afterEach(async () => {
 test('maps Craft modes to Codex permission profiles: untrusted approvals outside Execute, yolo for Execute', () => {
   // Explore: Codex asks nothing but MCP elicitations, and refuses escalation, rules and permission requests itself.
   expect(codexPolicy('safe')).toEqual({ permissions: 'muskeg-explore', approvalPolicy: { granular: { sandbox_approval: false, rules: false, request_permissions: false, skill_approval: false, mcp_elicitations: true } } });
-  expect(codexTurnPermissions(codexPolicy('safe'))).toEqual({ approvalPolicy: { granular: { sandbox_approval: false, rules: false, request_permissions: false, skill_approval: false, mcp_elicitations: true } }, permissions: 'muskeg-explore' });
+  expect(codexTurnPermissions(codexPolicy('safe'))).toEqual({ approvalsReviewer: 'user', approvalPolicy: { granular: { sandbox_approval: false, rules: false, request_permissions: false, skill_approval: false, mcp_elicitations: true } }, permissions: 'muskeg-explore' });
   expect(codexPolicy('ask')).toEqual({ permissions: 'muskeg-workspace', approvalPolicy: 'untrusted' });
   expect(codexPolicy('guarded')).toEqual(codexPolicy('ask'));
   expect(codexPolicy('allow-all')).toEqual({ permissions: ':danger-full-access', approvalPolicy: 'on-request' });
   // Turns select the thread's profile; Execute uses dangerFullAccess (see codexTurnPermissions).
-  expect(codexTurnPermissions(codexPolicy('ask'))).toEqual({ approvalPolicy: 'untrusted', permissions: 'muskeg-workspace' });
-  expect(codexTurnPermissions(codexPolicy('allow-all'))).toEqual({ approvalPolicy: 'on-request', sandboxPolicy: { type: 'dangerFullAccess' } });
+  expect(codexTurnPermissions(codexPolicy('ask'))).toEqual({ approvalsReviewer: 'user', approvalPolicy: 'untrusted', permissions: 'muskeg-workspace' });
+  expect(codexTurnPermissions(codexPolicy('allow-all'))).toEqual({ approvalsReviewer: 'user', approvalPolicy: 'on-request', sandboxPolicy: { type: 'dangerFullAccess' } });
 
   const profiles = codexPermissionProfiles({ cwd: '/w', plans: '/p', data: '/d', tmp: '/t', protectedPaths: ['/cfg/codex', '/cfg/credentials.enc', '/p/secret'] });
   // Explore: read-only except plans/data/private TMPDIR, no network, secrets denied.
@@ -1135,6 +1135,7 @@ test('GHSA-v36q: the MCP bridge starts in the private socket dir (never the proj
       ['thread/fork', messages().find(m => m.method === 'thread/fork')!.params],
     ] as const;
     for (const [method, params] of configs) {
+      expect(params.approvalsReviewer, method).toBe('user');
       const bridge = params.config.mcp_servers.muskeg;
       const socketDir = dirname(bridge.args[1] as string);
       expect(bridge.cwd, method).toBe(socketDir);
@@ -2201,7 +2202,8 @@ test('#20 F2: a completion thread refuses every command approval (untrusted, no 
   try {
     await agent.runMiniCompletion(`APPROVALS:${JSON.stringify([{ command: `cat ${join(profile, 'auth.json')}` }])}`);
     const log = messages();
-    expect(log.find(m => m.method === 'thread/start')!.params).toMatchObject({ ephemeral: true, approvalPolicy: 'untrusted' });
+    expect(log.find(m => m.method === 'thread/start')!.params).toMatchObject({ ephemeral: true, approvalPolicy: 'untrusted', approvalsReviewer: 'user' });
+    expect(log.find(m => m.method === 'turn/start')!.params.approvalsReviewer).toBe('user');
     const answer = log.find(m => m.id === 'approve-0')!;
     expect(answer.result).toBeUndefined();
     // startCodexSessionClient's default handler refuses every server request.
@@ -2276,6 +2278,18 @@ test('a resume that reports the pre-rename profile id (craft-workspace) fails cl
     expect(log.find(m => m.method === 'thread/resume')!.params).toMatchObject({ threadId: THREAD, permissions: 'muskeg-workspace', config: { default_permissions: 'muskeg-workspace' } });
     expect(log.some(m => m.method === 'thread/start')).toBe(false);
     expect(log.some(m => m.method === 'turn/start')).toBe(false);
+  } finally {
+    agent.destroy();
+  }
+});
+
+test.each(['wrong-reviewer', 'missing-reviewer'])('an invalid approval reviewer (%s) prevents turns', async flag => {
+  writeFileSync(join(profile, flag), '');
+  const agent = agentFor();
+  try {
+    const events = await collectEvents(agent.chat('QUICK'));
+    expect(events.find(e => e.type === 'error')).toMatchObject({ message: expect.stringContaining('requested approval reviewer') });
+    expect(messages().some(m => m.method === 'turn/start')).toBe(false);
   } finally {
     agent.destroy();
   }

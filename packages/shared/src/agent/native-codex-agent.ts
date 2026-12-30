@@ -522,8 +522,8 @@ export function codexPolicy(mode: PermissionMode): {
  */
 export function codexTurnPermissions(policy: ReturnType<typeof codexPolicy>): Json {
   return policy.permissions === CODEX_FULL_ACCESS_PROFILE
-    ? { approvalPolicy: policy.approvalPolicy, sandboxPolicy: { type: 'dangerFullAccess' } }
-    : { approvalPolicy: policy.approvalPolicy, permissions: policy.permissions };
+    ? { approvalsReviewer: 'user', approvalPolicy: policy.approvalPolicy, sandboxPolicy: { type: 'dangerFullAccess' } }
+    : { approvalsReviewer: 'user', approvalPolicy: policy.approvalPolicy, permissions: policy.permissions };
 }
 
 /**
@@ -617,6 +617,9 @@ function codexProtectedGlobs(configDirs: readonly string[], exact: readonly stri
 
 /** Codex must report the profile Craft asked for; anything else (legacy sandbox_mode in a config) fails closed. */
 function checkActiveProfile(result: unknown, expected: string): void {
+  if (object(result)?.approvalsReviewer !== 'user') {
+    throw new Error("Codex did not apply Muskeg Hub's requested approval reviewer.");
+  }
   const active = object(object(result)?.activePermissionProfile)?.id;
   if (active !== expected) {
     throw new Error(`Codex did not apply Muskeg Hub's permission profile (${expected}; got ${typeof active === 'string' ? active : 'none'}). Check the Codex profile's config.toml for sandbox settings.`);
@@ -1243,7 +1246,7 @@ export class NativeCodexAgent extends BaseAgent {
     // (turn/start). The protected paths are listed again at every start/resume/fork.
     // `resumed`: fork/resume carry history from before the bridge rename, so they get the legacy-name note.
     const common = async (resumed: boolean) => ({
-      cwd, approvalPolicy: policy.approvalPolicy, permissions: policy.permissions,
+      cwd, approvalsReviewer: 'user', approvalPolicy: policy.approvalPolicy, permissions: policy.permissions,
       developerInstructions: this.buildDeveloperInstructions(resumed),
       config: {
         ...NATIVE_CODEX_THREAD_CONFIG, ...await this.craftMcpConfig(client, this.writableRoots(cwd)),
@@ -2380,7 +2383,7 @@ export class NativeCodexAgent extends BaseAgent {
       // Keep approvals untrusted as a second layer alongside utility tool settings.
       // This client refuses all server requests.
       const started = object(await client.request('thread/start', {
-        cwd: tmpdir(), ephemeral: true, approvalPolicy: 'untrusted', permissions: CODEX_EXPLORE_PROFILE,
+        cwd: tmpdir(), ephemeral: true, approvalsReviewer: 'user', approvalPolicy: 'untrusted', permissions: CODEX_EXPLORE_PROFILE,
         ...(model && { model }),
         ...(request.systemPrompt && { developerInstructions: request.systemPrompt }),
         dynamicTools: [],
@@ -2424,6 +2427,7 @@ export class NativeCodexAgent extends BaseAgent {
       completed.catch(() => undefined);
       const turnStarted = object(await client.request('turn/start', {
         threadId: completionThread,
+        approvalsReviewer: 'user',
         input: [{ type: 'text', text: request.prompt, text_elements: [] }],
         effort: 'low',
         ...(request.outputSchema && { outputSchema: request.outputSchema }),

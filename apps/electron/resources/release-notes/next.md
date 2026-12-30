@@ -13,6 +13,8 @@ This file accumulates release notes for the next unreleased version. PRs that ad
 
 ## Improvements
 
+- **Bundled Codex** — Updated the bundled Codex CLI to 0.180.0.
+
 - **Queued prompt delivery** — Queued prompts run in order after the active turn finishes. Pressing Stop returns pending prompts to the composer and keeps them out of the queue after a restart. — `f70cf6ff3`
 
 - **Automatic Pi model discovery** — Direct Anthropic and OpenAI API-key connections refresh model availability automatically. Pi can use new Anthropic models when Anthropic reports the capabilities Pi needs. OpenAI discovery shows account models that the bundled SDK supports. If discovery fails, Pi can use cached or bundled choices. — [#250](https://github.com/tunwinlat/muskeg-hub/pull/250) — `2f8572f41`
