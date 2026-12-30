@@ -31,7 +31,7 @@ for line in lines:
         obj = json.loads(line.split(": ", 1)[1])
         keys = ("commit", "payload_sha256", "bun_archive_sha256", "bun_sha256", "lock_sha256", "bubblewrap_sha256")
         if obj.get("commit") != sys.argv[3] or any(not re.fullmatch(r"[0-9a-f]{64}", str(obj.get(k, ""))) for k in keys[1:]): raise SystemExit("invalid input manifest")
-        if obj.get("bun_version") != "1.3.10" or obj.get("bun_archive_sha256") != "41201a8c5ee74a9dcbb1ce25a1104f1f929838b57a845aa78d98379b0ce7cde2" or obj.get("bubblewrap_version") != "0.6.1-1ubuntu0.3" or obj.get("bubblewrap_sha256") != "706763714e5d19fc7ab2572a6418506e3a4a5d5960e99309707b58117e6b40cb": raise SystemExit("unexpected pinned inputs")
+        if obj.get("bun_version") != "1.3.10" or obj.get("bun_archive_sha256") != "41201a8c5ee74a9dcbb1ce25a1104f1f929838b57a845aa78d98379b0ce7cde2" or obj.get("lock_sha256") != "359c13699c04740e6a28914db7f5cfe3aec1a030cecd714755d44aef5e4c824a" or obj.get("bubblewrap_version") != "0.6.1-1ubuntu0.3" or obj.get("bubblewrap_sha256") != "706763714e5d19fc7ab2572a6418506e3a4a5d5960e99309707b58117e6b40cb": raise SystemExit("unexpected pinned inputs")
         manifests += 1
         print("input receipt:", " ".join(k + "=" + obj[k] for k in keys))
 if int(sys.argv[2]) == 0:

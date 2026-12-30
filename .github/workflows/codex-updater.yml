@@ -23,8 +23,8 @@ jobs:
   verify:
     name: Codex verification
     if: github.event_name != 'schedule' || vars.CODEX_UPDATER_SCHEDULE == 'true'
-    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-24.04' || 'ubuntu-latest' }}
-    timeout-minutes: ${{ github.event_name == 'pull_request' && 35 || 25 }}
+    runs-on: ${{ github.event_name == 'pull_request' && github.repository == 'tunwinlat/muskeg-hub' && github.event.pull_request.number == 261 && 'ubuntu-24.04' || 'ubuntu-latest' }}
+    timeout-minutes: ${{ github.event_name == 'pull_request' && github.repository == 'tunwinlat/muskeg-hub' && github.event.pull_request.number == 261 && 35 || 25 }}
     permissions:
       contents: read
     outputs:
@@ -36,18 +36,18 @@ jobs:
           fetch-depth: 0
       - name: Select qualified offline VM
         id: qualified-vm
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && github.repository == 'tunwinlat/muskeg-hub' && github.event.pull_request.number == 261
         env:
           PULL_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           node --input-type=module -e '
           import { git, read } from "./scripts/pi-updater/common.mjs";
           import { manifestPath, manifestVersion } from "./scripts/codex-updater/common.mjs";
-          import { useQualifiedVM } from "./scripts/codex-updater/vm-selection.mjs";
+          import { hostedPRContext, useQualifiedVM } from "./scripts/codex-updater/vm-selection.mjs";
           const base = git("rev-parse", process.env.PULL_BASE).trim();
           const previous = manifestVersion(git("show", `${base}:${manifestPath}`));
           const current = manifestVersion(read(manifestPath));
-          console.log(`enabled=${useQualifiedVM("pull-request", previous, current)}`);
+          console.log(`enabled=${useQualifiedVM("pull-request", previous, current, hostedPRContext())}`);
           ' >> "$GITHUB_OUTPUT"
       - name: Checkout qualified offline VM harness
         if: steps.qualified-vm.outputs.enabled == 'true'

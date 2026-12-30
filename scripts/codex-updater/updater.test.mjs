@@ -1,30 +1,40 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { parseLock, read } from '../pi-updater/common.mjs';
 import { agreedVersion, checkLock, manifestPath, manifestVersion, name, platforms, repo, updateManifest, verifyTarballs } from './common.mjs';
 import { mayPublish, publicationState, touchesCodex } from './publish.mjs';
-import { requireHostedVM, useQualifiedVM } from './vm-selection.mjs';
+import { hostedPRContext, requireHostedVM, useQualifiedVM } from './vm-selection.mjs';
 
-test('qualified VM is limited to a pull-request upgrade to the reviewed pin', () => {
-  assert.equal(useQualifiedVM('pull-request', '0.177.1', '0.180.0'), true);
+test('qualified VM is limited to the reviewed canonical PR and exact transition', () => {
+  const context = { repository: 'tunwinlat/muskeg-hub', number: 261 };
+  assert.equal(useQualifiedVM('pull-request', '0.177.1', '0.180.0', context), true);
   for (const [mode, previous, version] of [
     ['dry-run', '0.177.1', '0.180.0'],
     ['pull-request', '0.180.0', '0.180.0'],
     ['pull-request', '0.181.0', '0.180.0'],
+    ['pull-request', '0.177.0', '0.180.0'],
     ['pull-request', '0.177.1', '0.181.0'],
-  ]) assert.equal(useQualifiedVM(mode, previous, version), false);
+  ]) assert.equal(useQualifiedVM(mode, previous, version, context), false);
+  assert.equal(useQualifiedVM('pull-request', '0.177.1', '0.180.0', { ...context, number: 262 }), false);
+  assert.equal(useQualifiedVM('pull-request', '0.177.1', '0.180.0', { ...context, repository: 'other/fork' }), false);
   const verify = read('scripts/codex-updater/verify.mjs');
   assert.ok(verify.indexOf('await verifyTarballs(records)') < verify.indexOf('run-qualified-vm.sh'));
   assert.ok(verify.indexOf('requireHostedVM(mode, previous, version)') < verify.indexOf('if (process.env.CODEX_UPDATER_VM_HARNESS)'));
-  assert.match(verify, /useQualifiedVM\(mode, previous, version\)/);
-  const hosted = { GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'pull_request' };
-  assert.throws(() => requireHostedVM('pull-request', '0.177.1', '0.180.0', hosted), /harness is required/);
-  assert.doesNotThrow(() => requireHostedVM('pull-request', '0.177.1', '0.180.0', { ...hosted, CODEX_UPDATER_VM_HARNESS: '/fixture' }));
+  assert.match(verify, /useQualifiedVM\(mode, previous, version, hostedPRContext\(\)\)/);
+  const hosted = { GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'pull_request', GITHUB_REPOSITORY: 'tunwinlat/muskeg-hub', GITHUB_EVENT_PATH: '/fixture' };
+  const event261 = () => '{"number":261}';
+  assert.deepEqual(hostedPRContext(hosted, event261), context);
+  assert.throws(() => hostedPRContext(hosted, () => '{"number":true}'), /Invalid hosted/);
+  assert.throws(() => requireHostedVM('pull-request', '0.177.1', '0.180.0', hosted, event261), /harness is required/);
+  assert.doesNotThrow(() => requireHostedVM('pull-request', '0.177.1', '0.180.0', { ...hosted, CODEX_UPDATER_VM_HARNESS: '/fixture' }, event261));
   assert.doesNotThrow(() => requireHostedVM('pull-request', '0.177.1', '0.180.0', {}));
-  assert.doesNotThrow(() => requireHostedVM('pull-request', '0.177.1', '0.181.0', hosted));
+  assert.doesNotThrow(() => requireHostedVM('pull-request', '0.177.1', '0.181.0', hosted, event261));
+  assert.doesNotThrow(() => requireHostedVM('pull-request', '0.177.1', '0.180.0', hosted, () => '{"number":262}'));
 });
 
 test('all seven tarball digests must match before qualification', async () => {
@@ -53,6 +63,44 @@ test('qualified VM wrapper rejects untrusted or incomplete contexts before launc
     const result = spawnSync('/usr/bin/bash', ['scripts/codex-updater/run-qualified-vm.sh', '/nonexistent-qa-harness'], { env, encoding: 'utf8' });
     assert.notEqual(result.status, 0);
   }
+  const directory = mkdtempSync(join(tmpdir(), 'codex-pr-event-'));
+  try {
+    const eventPath = join(directory, 'event.json');
+    const env = { ...base, GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'pull_request',
+      GITHUB_REPOSITORY: 'tunwinlat/muskeg-hub', GITHUB_EVENT_PATH: eventPath };
+    writeFileSync(eventPath, '{"number":262}');
+    const other = spawnSync('/usr/bin/bash', ['scripts/codex-updater/run-qualified-vm.sh', '/nonexistent-qa-harness'], { env, encoding: 'utf8' });
+    assert.notEqual(other.status, 0);
+    assert.equal(other.stderr, '');
+    writeFileSync(eventPath, '{"number":261}');
+    const selected = spawnSync('/usr/bin/bash', ['scripts/codex-updater/run-qualified-vm.sh', '/nonexistent-qa-harness'], { env, encoding: 'utf8' });
+    assert.notEqual(selected.status, 0);
+    assert.match(selected.stderr, /realpath/);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('reviewed source admission permits only the nine named paths', () => {
+  const wrapper = read('scripts/codex-updater/run-qualified-vm.sh');
+  const body = wrapper.split('  case "$path" in\n')[1].split('  esac\n')[0];
+  const script = 'path="$1"\ncase "$path" in\n' + body + 'esac\n';
+  const allowed = [
+    '.github/workflows/codex-updater.yml', '.github/workflows/thin-client-proxy.yml', 'docs/codex-updater.md',
+    'scripts/codex-updater/updater.test.mjs', 'scripts/codex-updater/verify.mjs',
+    'scripts/codex-updater/run-qualified-vm.sh', 'scripts/codex-updater/vm-receipt-test.py',
+    'scripts/codex-updater/vm-receipt.py', 'scripts/codex-updater/vm-selection.mjs',
+  ];
+  for (const path of allowed) {
+    assert.equal(spawnSync('/usr/bin/bash', ['-c', script, 'fixture', path]).status, 0, path);
+  }
+  for (const path of ['scripts/codex-updater/compatibility.sh',
+    'packages/shared/src/agent/backend/codex/credential-sandbox.test.ts',
+    'scripts/codex-updater/vm-receipt.py.extra', '.github/workflows/other.yml', 'bun.lock']) {
+    assert.notEqual(spawnSync('/usr/bin/bash', ['-c', script, 'fixture', path]).status, 0, path);
+  }
+  assert.match(wrapper, /merge-tree --write-tree/);
+  assert.match(wrapper, /de51b7ecfdc61f673fc784bdb6b28279fc3366a2 aaf5e2f50a771487543f72a2d4d22d70d4f6bf4b/);
 });
 
 test('workflow verification opts scheduled runs in without changing PR or manual runs', () => {

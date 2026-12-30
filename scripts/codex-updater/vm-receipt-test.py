@@ -13,6 +13,7 @@ SHA = "b" * 64
 IMAGE = "c6a20ae560937359db570f9cd8e2be69671c3344eba122796ef769e78fbadd58"
 BUN = "41201a8c5ee74a9dcbb1ce25a1104f1f929838b57a845aa78d98379b0ce7cde2"
 BWRAP = "706763714e5d19fc7ab2572a6418506e3a4a5d5960e99309707b58117e6b40cb"
+LOCK = "359c13699c04740e6a28914db7f5cfe3aec1a030cecd714755d44aef5e4c824a"
 STAGES = ["qa-stage: host-preflight", "qa-stage: input-download", "qa-stage: image-verification",
           "qa-stage: media-staging", "qa-stage: vm-launch"]
 FIXED = ["host free-space budget: >=12 GiB",
@@ -22,7 +23,7 @@ FIXED = ["host free-space budget: >=12 GiB",
 
 def good():
     manifest = {"commit": COMMIT, "payload_sha256": SHA, "bun_archive_sha256": BUN,
-                "bun_sha256": SHA, "lock_sha256": SHA, "bubblewrap_sha256": BWRAP,
+                "bun_sha256": SHA, "lock_sha256": LOCK, "bubblewrap_sha256": BWRAP,
                 "bun_version": "1.3.10", "bubblewrap_version": "0.6.1-1ubuntu0.3"}
     return "\n".join([*STAGES, *FIXED, "verified official cloud image sha256=" + IMAGE,
                       "seed sha256=" + SHA, "offline VM input manifest: " + json.dumps(manifest)]) + "\n"
@@ -44,7 +45,7 @@ class ReceiptTests(unittest.TestCase):
 
     def test_rejects_missing_duplicate_or_wrong_inputs(self):
         for data in (good().replace(FIXED[-1] + "\n", ""), good() + FIXED[-1] + "\n",
-                     good().replace(COMMIT, "c" * 40), good().replace(BUN, "d" * 64),
+                     good().replace(COMMIT, "c" * 40), good().replace(BUN, "d" * 64), good().replace(LOCK, "e" * 64),
                      good().replace("seed sha256=" + SHA + "\n", "")):
             with self.subTest(data=data[-90:]):
                 self.assertNotEqual(self.invoke(data).returncode, 0)
