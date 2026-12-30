@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs'
 import { join } from 'path'
 import { CONFIG_DIR } from '@craft-agent/shared/config/paths'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
-import { getWorkspaceByNameOrId, addWorkspace, setActiveWorkspace, updateWorkspaceRemoteServer } from '@craft-agent/shared/config'
+import { getWorkspaceByNameOrId, getWorkspaces, addWorkspace, setActiveWorkspace, updateWorkspaceRemoteServer, publicWorkspace, publicRemoteServer } from '@craft-agent/shared/config'
 import { perf } from '@craft-agent/shared/utils'
 import { pushTyped, type RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handler-deps'
@@ -41,7 +41,7 @@ export function registerWorkspaceCoreHandlers(server: RpcServer, deps: HandlerDe
 
   // Get workspaces (LOCAL_ONLY — includes rootPath for local Electron renderer)
   server.handle(RPC_CHANNELS.workspaces.GET, async () => {
-    return sessionManager.getWorkspaces()
+    return sessionManager.getWorkspaces().map(publicWorkspace)
   })
 
   // Create a new workspace at a folder path (Obsidian-style: folder IS the workspace)
@@ -56,8 +56,8 @@ export function registerWorkspaceCoreHandlers(server: RpcServer, deps: HandlerDe
     const workspace = addWorkspace({ name, rootPath, ...(remoteServer && { remoteServer }) })
     // Make it active
     setActiveWorkspace(workspace.id)
-    deps.platform.logger.info(`Created workspace "${name}" at ${rootPath}${remoteServer ? ` (remote: ${remoteServer.url})` : ''}`)
-    return workspace
+    deps.platform.logger.info(`Created workspace "${name}" at ${rootPath}`)
+    return publicWorkspace(workspace)
   })
 
   // Check if a workspace slug already exists (for validation before creation)
@@ -69,9 +69,9 @@ export function registerWorkspaceCoreHandlers(server: RpcServer, deps: HandlerDe
   })
 
   // Update remote server config for an existing workspace (reconnect flow)
-  server.handle(RPC_CHANNELS.workspaces.UPDATE_REMOTE, async (_ctx, workspaceId: string, remoteServer: { url: string; token: string; remoteWorkspaceId: string }) => {
+  server.handle(RPC_CHANNELS.workspaces.UPDATE_REMOTE, async (_ctx, workspaceId: string, remoteServer: { url: string; token?: string; remoteWorkspaceId: string }) => {
     updateWorkspaceRemoteServer(workspaceId, remoteServer)
-    deps.platform.logger.info(`Updated remote server for workspace ${workspaceId}: ${remoteServer.url}`)
+    deps.platform.logger.info(`Updated remote server for workspace ${workspaceId}`)
     return { success: true }
   })
 
@@ -95,6 +95,7 @@ export function registerWorkspaceCoreHandlers(server: RpcServer, deps: HandlerDe
 
   // Switch workspace in current window (in-window switching)
   server.handle(RPC_CHANNELS.window.SWITCH_WORKSPACE, async (ctx, workspaceId: string) => {
+    if (typeof workspaceId !== 'string' || !getWorkspaces().some(workspace => workspace.id === workspaceId)) throw new Error('Workspace not found')
     const end = perf.start('ipc.switchWorkspace', { workspaceId })
 
     // Keep WS push routing in sync (works for both GUI and headless)
@@ -130,7 +131,7 @@ export function registerWorkspaceCoreHandlers(server: RpcServer, deps: HandlerDe
     }
 
     // Set up ConfigWatcher for the new workspace
-    const workspace = getWorkspaceByNameOrId(workspaceId)
+    const workspace = getWorkspaces().find(w => w.id === workspaceId)
     if (workspace) {
       sessionManager.setupConfigWatcher(workspace.rootPath, workspaceId)
     }
@@ -140,7 +141,7 @@ export function registerWorkspaceCoreHandlers(server: RpcServer, deps: HandlerDe
     // whether to connect directly to a remote server for this workspace.
     return {
       workspaceId,
-      remoteServer: workspace?.remoteServer ?? null,
+      remoteServer: publicRemoteServer(workspace?.remoteServer) ?? null,
     }
   })
 

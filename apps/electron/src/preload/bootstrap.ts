@@ -138,6 +138,8 @@ const crafty: CraftyApi = {
 ;(api as ElectronAPI).createRemoteWorkspace = (params) => ipcRenderer.invoke('server:createRemoteWorkspace', params)
 ;(api as ElectronAPI).importResourceToWorkspace = (targetWorkspaceId, bundle, mode) =>
   ipcRenderer.invoke('server:importResourceToWorkspace', targetWorkspaceId, bundle, mode)
+;(api as ElectronAPI).transferResourceToWorkspace = (sourceWorkspaceId, targetWorkspaceId, resourceType, ids, mode) =>
+  ipcRenderer.invoke('server:transferResourceToWorkspace', sourceWorkspaceId, targetWorkspaceId, resourceType, ids, mode)
 ;(api as ElectronAPI).copyServerToken = () => ipcRenderer.invoke('server:copyServerToken')
 ;(api as ElectronAPI).setServerConfig = (config, expected) => ipcRenderer.invoke('server:setConfig', config, expected)
 ;(api as ElectronAPI).regenerateServerToken = () => ipcRenderer.invoke('server:regenerateToken')

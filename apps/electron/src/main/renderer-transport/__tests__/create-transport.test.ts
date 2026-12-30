@@ -33,6 +33,25 @@ function build(overrides: Partial<CreateTransportDeps> & { env?: Record<string, 
 }
 
 describe('createTransport: thin client', () => {
+  it('redacts the saved token and URL query from remote RPC errors', async () => {
+    const { deps, made } = build({ env: { CRAFT_SERVER_URL: 'wss://server.example.com/?key=query-secret', CRAFT_SERVER_TOKEN: 'saved-secret' } })
+    const handle = createTransport(5, deps)
+    made[0].invokeImpl = () => { throw new Error('saved-secret query-secret wss://server.example.com/?key=query-secret') }
+    try { await handle.client.invoke(RPC_CHANNELS.sessions.GET, 'id'); throw new Error('unexpected success') }
+    catch (error) {
+      expect((error as Error).message).not.toContain('saved-secret')
+      expect((error as Error).message).not.toContain('query-secret')
+    }
+    handle.destroy()
+  })
+  it('refuses renderer-supplied remote resource bundles', async () => {
+    const { deps, made } = build({ env: { CRAFT_SERVER_URL: 'wss://server.example.com' } })
+    const handle = createTransport(5, deps)
+    await expect(handle.client.invoke(RPC_CHANNELS.resources.IMPORT, 'ws', { version: 1 }, 'overwrite')).rejects.toThrow('workspace transfer')
+    await expect(handle.client.invoke(RPC_CHANNELS.transfer.START, { channel: RPC_CHANNELS.resources.IMPORT })).rejects.toThrow('workspace transfer')
+    expect(made[0].invokes).toEqual([])
+    handle.destroy()
+  })
   it('connects one client to CRAFT_SERVER_URL with the token, and registers capabilities', () => {
     const { deps, made } = build({ env: { CRAFT_SERVER_URL: 'wss://server.example.com', CRAFT_SERVER_TOKEN: 'remote-token', CRAFT_WORKSPACE_ID: 'ws-env' } })
     const handle = createTransport(5, deps)
@@ -78,6 +97,41 @@ describe('createTransport: thin client', () => {
 })
 
 describe('createTransport: local server', () => {
+  it('uses saved routing for an older switch response and never returns its token', async () => {
+    const saved = { url: 'wss://remote.example.com', token: 'saved-secret', remoteWorkspaceId: 'remote-id' }
+    const { deps, made } = build({ getRemoteServerForWorkspace: id => id === 'local-id' ? saved : null })
+    const handle = createTransport(5, deps)
+    made[0].invokeImpl = () => ({ workspaceId: 'local-id', remoteServer: { ...saved, token: 'legacy-secret' } })
+    const response = await handle.client.invoke(RPC_CHANNELS.window.SWITCH_WORKSPACE, 'local-id')
+    expect(response).toEqual({ workspaceId: 'local-id', remoteServer: { url: 'wss://remote.example.com/', remoteWorkspaceId: 'remote-id', hasToken: true } })
+    expect(made[1].options.token).toBe('saved-secret')
+    expect(JSON.stringify(response)).not.toContain('secret')
+    handle.destroy()
+  })
+
+  it('falls back to saved routing when an older switch returns no details', async () => {
+    const { deps, made } = build({ getRemoteServerForWorkspace: () => ({ url: 'wss://remote.example.com', token: 'saved-secret', remoteWorkspaceId: 'remote-id' }) })
+    const handle = createTransport(5, deps)
+    made[0].invokeImpl = () => undefined
+    const response = await handle.client.invoke(RPC_CHANNELS.window.SWITCH_WORKSPACE, 'local-id')
+    expect((response as any).remoteServer.remoteWorkspaceId).toBe('remote-id')
+    expect(made[1].options.token).toBe('saved-secret')
+    handle.destroy()
+  })
+
+  it('sanitizes all workspace-returning channels from an older server', async () => {
+    const { deps, made } = build()
+    const handle = createTransport(5, deps)
+    const legacy = { id: 'one', name: 'One', remoteServer: { url: 'wss://example.test/?key=secret', token: 'secret', remoteWorkspaceId: 'remote' } }
+    for (const channel of [RPC_CHANNELS.workspaces.GET, RPC_CHANNELS.server.GET_WORKSPACES, RPC_CHANNELS.workspaces.CREATE, RPC_CHANNELS.server.CREATE_WORKSPACE]) {
+      made[0].invokeImpl = () => channel.endsWith('getWorkspaces') || channel === RPC_CHANNELS.workspaces.GET ? [legacy] : legacy
+      const response = await handle.client.invoke(channel)
+      expect(JSON.stringify(response)).not.toContain('secret')
+      expect(JSON.stringify(response)).toContain('hasToken')
+    }
+    handle.destroy()
+  })
+
   it('connects to the embedded server with its token, advertising the remote-browser authorizer instead of the browser capability', () => {
     const { deps, made } = build()
     const handle = createTransport(5, deps)
@@ -100,7 +154,7 @@ describe('createTransport: local server', () => {
       getRemoteServer: () => ({ url: 'wss://remote.example.com', token: 'rt', remoteWorkspaceId: 'rw' }),
     })
     const handle = createTransport(5, deps)
-    expect(made.map(c => c.url).sort()).toEqual(['ws://127.0.0.1:4321', 'wss://remote.example.com'])
+    expect(made.map(c => c.url).sort()).toEqual(['ws://127.0.0.1:4321', 'wss://remote.example.com/'])
     const remote = made.find(c => c.url.startsWith('wss'))!
     expect(remote.options).toMatchObject({ token: 'rt', workspaceId: 'rw', mode: 'remote' })
     for (const channel of [CLIENT_OPEN_PATH, CLIENT_SHOW_IN_FOLDER]) {
@@ -114,9 +168,9 @@ describe('createTransport: local server', () => {
   })
 
   it('does not register or advertise local paths after switching to a remote workspace', () => {
-    const { deps, made } = build()
+    const { deps, made } = build({ getRemoteServerForWorkspace: () => ({ url: 'wss://remote.example.com', token: 'token', remoteWorkspaceId: 'remote-id' }) })
     const handle = createTransport(5, deps)
-    ;(handle.client as any).handleWorkspaceSwitch({ workspaceId: 'local-id', remoteServer: { url: 'wss://remote.example.com', token: 'token', remoteWorkspaceId: 'remote-id' } })
+    ;(handle.client as any).handleWorkspaceSwitch({ workspaceId: 'local-id', remoteServer: { url: 'wss://remote.example.com/', hasToken: true, remoteWorkspaceId: 'remote-id' } })
     const remote = made[1]
     for (const channel of [CLIENT_OPEN_PATH, CLIENT_SHOW_IN_FOLDER]) {
       expect(remote.options.clientCapabilities).not.toContain(channel)

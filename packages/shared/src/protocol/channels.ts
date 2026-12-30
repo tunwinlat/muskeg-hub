@@ -6,6 +6,7 @@
 export const RPC_CHANNELS = {
   remote: {
     TEST_CONNECTION: 'remote:testConnection',
+    TEST_SAVED_CONNECTION: 'remote:testSavedConnection',
   },
   server: {
     GET_WORKSPACES: 'server:getWorkspaces',

@@ -28,6 +28,7 @@ type ApiToChannelMapKeys = Exclude<
   | 'setDefaultZoomLevel' // direct IPC to main process — saves and applies the default zoom
   | 'createRemoteWorkspace' // direct IPC to main process — validated, fixed-channel remote op
   | 'importResourceToWorkspace' // direct IPC to main process — URL/token resolved from saved config
+  | 'transferResourceToWorkspace' // direct IPC to main process — source export and target import
   | 'copyServerToken' // direct IPC to main process — clipboard write from main
   | 'setServerConfig' // direct IPC to main process — native confirmation belongs to the sending window
   | 'regenerateServerToken' // direct IPC to main process — native confirmation and token rotation

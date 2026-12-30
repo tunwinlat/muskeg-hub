@@ -18,6 +18,12 @@ export interface RemoteServerConfig {
   remoteWorkspaceId: string; // ID of the workspace on the remote server
 }
 
+export interface PublicRemoteServerConfig {
+  url: string;
+  remoteWorkspaceId: string;
+  hasToken: boolean;
+}
+
 /**
  * Client-facing workspace DTO — safe to send over RPC to remote clients.
  * Does not expose server-internal filesystem paths.
@@ -30,17 +36,21 @@ export interface WorkspaceInfo {
   iconUrl?: string;
   mcpUrl?: string;
   mcpAuthType?: McpAuthType;
-  remoteServer?: RemoteServerConfig;
+  remoteServer?: PublicRemoteServerConfig;
 }
 
 /**
  * Full workspace with server-internal details.
  * Used by server code and local Electron renderer (LOCAL_ONLY channels).
  */
-export interface Workspace extends WorkspaceInfo {
+export interface Workspace extends Omit<WorkspaceInfo, 'remoteServer'> {
+  remoteServer?: RemoteServerConfig;
   rootPath: string;        // Absolute path to local workspace folder (metadata, config). Auto-created for remote workspaces.
   createdAt: number;
 }
+
+/** Workspace details exposed to a local renderer without saved credentials. */
+export type PublicWorkspace = Omit<Workspace, 'remoteServer'> & { remoteServer?: PublicRemoteServerConfig };
 
 /**
  * Authentication type for AI provider

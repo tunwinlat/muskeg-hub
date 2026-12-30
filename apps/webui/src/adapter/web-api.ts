@@ -276,6 +276,7 @@ export function createWebApi(options: WebApiOptions): {
     relaunchApp: () => { window.location.reload(); return Promise.resolve() },
     removeWorkspace: () => Promise.resolve(false), // not supported in web UI
     createRemoteWorkspace: () => Promise.reject(new Error('Remote workspaces are not available in web UI')),
+    importResourceToWorkspace: () => Promise.reject(new Error('Remote workspaces are not available in web UI')),
     testSavedRemoteConnection: () => Promise.reject(new Error('Remote workspaces are not available in web UI')),
     transferResourceToWorkspace: () => Promise.reject(new Error('Remote workspaces are not available in web UI')),
     copyServerToken: () => Promise.resolve(false),

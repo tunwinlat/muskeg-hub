@@ -44,6 +44,7 @@ import { InitGate } from '@craft-agent/server-core/domain'
 import { i18n } from '@craft-agent/shared/i18n'
 import {
   getWorkspaces,
+  publicRemoteServer,
   getWorkspaceByNameOrId,
   loadConfigDefaults,
   loadPreferences,
@@ -4060,7 +4061,7 @@ export class SessionManager implements ISessionManager {
   }
 
   getWorkspacesInfo(): WorkspaceInfo[] {
-    return getWorkspaces().map(({ rootPath, createdAt, ...info }) => info)
+    return getWorkspaces().map(({ rootPath, createdAt, remoteServer, ...info }) => ({ ...info, ...(remoteServer ? { remoteServer: publicRemoteServer(remoteServer) } : {}) }))
   }
 
   getActiveSessionCount(workspaceId?: string): number {

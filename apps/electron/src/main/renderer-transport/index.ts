@@ -5,7 +5,7 @@
 
 import { BrowserWindow, dialog, ipcMain, shell, webContents as electronWebContents } from 'electron'
 import type { MessageBoxOptions, OpenDialogOptions } from 'electron'
-import { addPersistedAllowedLinkScheme, getPersistedAllowedLinkSchemes, getWorkspaceByNameOrId } from '@craft-agent/shared/config'
+import { addPersistedAllowedLinkScheme, getPersistedAllowedLinkSchemes, getWorkspaceByNameOrId, getWorkspaces } from '@craft-agent/shared/config'
 import { i18n } from '@craft-agent/shared/i18n'
 import { mainLog } from '../logger'
 import { isRendererAppUrl } from '../renderer-url'
@@ -93,6 +93,7 @@ export function initRendererTransport(options: RendererTransportOptions): Render
         if (!workspaceId) return null
         return getWorkspaceByNameOrId(workspaceId)?.remoteServer ?? null
       },
+      getRemoteServerForWorkspace: (id) => getWorkspaces().find(workspace => workspace.id === id)?.remoteServer ?? null,
       capabilities,
       createRemoteWebSocket: (url) => getRemoteTls()?.createWebSocket(url),
       onCertificateTrusted: (listener) => getRemoteTls()?.trust.onTrusted(listener) ?? (() => {}),

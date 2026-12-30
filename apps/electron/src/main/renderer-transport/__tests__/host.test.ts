@@ -38,6 +38,21 @@ function setup(flows: (deps: Parameters<NonNullable<HostOptions['createOAuth']>>
 const tick = (ms = 0) => new Promise(r => setTimeout(r, ms))
 const abortion = (signal: AbortSignal) => new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))
 
+it('removes remote URL secrets and peer-supplied error text from renderer state and logs', async () => {
+  const client = new FakeClient()
+  client.state = connectedState({ mode: 'remote', url: 'wss://user:synthetic-secret@example.test/?token=synthetic-secret', lastError: { kind: 'network', message: 'synthetic-secret' }, lastClose: { code: 1006, reason: 'synthetic-secret' } })
+  const handle = fakeHandle(client)
+  const webContents = new FakeWebContents(1)
+  const log = silentLog()
+  const host = new RendererTransportHost({ webContents, handle, openExternal: async () => {}, vcredist: () => ({ missing: false }), log })
+  const info = host.initInfo()
+  expect(JSON.stringify(info)).not.toContain('synthetic-secret')
+  client.setState({ ...client.state, status: 'failed' })
+  expect(JSON.stringify(webContents.sent)).not.toContain('synthetic-secret')
+  expect(JSON.stringify(log.errors)).not.toContain('synthetic-secret')
+  await host.dispose()
+})
+
 describe('Windows installer attachment', () => {
   it('derives the owner in main and revokes it when the managed local workspace changes', async () => {
     const handle = fakeHandle()

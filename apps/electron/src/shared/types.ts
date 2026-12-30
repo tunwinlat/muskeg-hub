@@ -14,7 +14,7 @@ import type {
   TypedError,
   TokenUsage as CoreTokenUsage,
   WorkspaceInfo as CoreWorkspaceInfo,
-  Workspace as CoreWorkspace,
+  PublicWorkspace as CoreWorkspace,
   SessionMetadata as CoreSessionMetadata,
   StoredAttachment as CoreStoredAttachment,
   ContentBadge,
@@ -192,7 +192,7 @@ export interface TransportConnectionState {
 // =============================================================================
 
 // Re-import types for ElectronAPI
-import type { WorkspaceInfo, Workspace, SessionMetadata, StoredAttachment as StoredAttachmentType } from '@craft-agent/core/types';
+import type { WorkspaceInfo, PublicWorkspace as Workspace, SessionMetadata, StoredAttachment as StoredAttachmentType } from '@craft-agent/core/types';
 
 // Import protocol types used by ElectronAPI (they come through the `export *` above,
 // but we need them in scope for the interface definition)
@@ -337,6 +337,7 @@ export interface ElectronAPI {
    * saved config by `targetWorkspaceId`; the renderer supplies neither.
    */
   importResourceToWorkspace(targetWorkspaceId: string, bundle: ResourceBundle, mode: ResourceImportMode): Promise<ResourceImportResult>
+  transferResourceToWorkspace(sourceWorkspaceId: string, targetWorkspaceId: string, resourceType: 'source' | 'skill' | 'automation', ids: string[], mode: ResourceImportMode): Promise<{ result: ResourceImportResult; warnings: string[] } | null>
   /** Copies the local server token to the system clipboard from main. False when there is none. */
   copyServerToken(): Promise<boolean>
   /** Generates a new saved token after native confirmation. Applies on restart. */
@@ -368,7 +369,7 @@ export interface ElectronAPI {
   getWorkspaces(): Promise<Workspace[]>
   createWorkspace(folderPath: string, name: string, remoteServer?: { url: string; token: string; remoteWorkspaceId: string }): Promise<Workspace>
   checkWorkspaceSlug(slug: string): Promise<{ exists: boolean; path: string }>
-  updateWorkspaceRemoteServer(workspaceId: string, remoteServer: { url: string; token: string; remoteWorkspaceId: string }): Promise<{ success: boolean }>
+  updateWorkspaceRemoteServer(workspaceId: string, remoteServer: { url: string; token?: string; remoteWorkspaceId: string }): Promise<{ success: boolean }>
 
   // Server-level workspace operations (for thin client / remote workspace discovery)
   getServerWorkspaces(): Promise<WorkspaceInfo[]>
@@ -383,6 +384,7 @@ export interface ElectronAPI {
     remoteWorkspaceName?: string // auto-set when exactly one workspace
     serverVersion?: string       // server app version from handshake
   }>
+  testSavedRemoteConnection(workspaceId: string): ReturnType<ElectronAPI['testRemoteConnection']>
 
   // Window management
   getWindowWorkspace(): Promise<string | null>

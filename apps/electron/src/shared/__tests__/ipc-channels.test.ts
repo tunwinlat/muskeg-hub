@@ -277,6 +277,7 @@ const EXPECTED_CHANNELS: string[] = [
   'releaseNotes:get',
   'releaseNotes:getLatestVersion',
   'remote:testConnection',
+  'remote:testSavedConnection',
   'resources:export',
   'resources:import',
   'rtk:getEnabled',

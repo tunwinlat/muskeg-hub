@@ -11,6 +11,7 @@
 
 import { LOCAL_CLIENT_CAPABILITIES, CLIENT_BROWSER_INVOKE, CLIENT_OPEN_PATH, CLIENT_SHOW_IN_FOLDER } from '@craft-agent/server-core/transport'
 import type { RemoteServerConfig } from '@craft-agent/core/types'
+import { publicWorkspace, publicRemoteServer, validateRemoteWorkspaceConfig } from '@craft-agent/shared/config'
 import { WsRpcClient, type WsRpcClientOptions } from '../../transport/client'
 import { RoutedClient } from '../../transport/routed-client'
 import { AUTHORIZE_REMOTE_BROWSER } from '../../shared/remote-browser'
@@ -40,6 +41,8 @@ export interface CreateTransportDeps {
   getInstallerWorkspace?(webContentsId: number): string | null
   /** The remote server behind this window's workspace, if it is a remote workspace. */
   getRemoteServer(webContentsId: number): RemoteServerConfig | null
+  /** Resolve saved credentials by exact local workspace ID, never by a response payload. */
+  getRemoteServerForWorkspace?(workspaceId: string): RemoteServerConfig | null
   capabilities: CapabilityDeps
   /** Override in tests; defaults to `new WsRpcClient`. */
   createWsClient?: (url: string, options: WsRpcClientOptions) => WsRpcClient
@@ -84,16 +87,46 @@ export function createTransport(webContentsId: number, deps: CreateTransportDeps
   // A client the user has just trusted a certificate for stops waiting out its reconnect backoff.
   const makeClient = (url: string, options: WsRpcClientOptions): WsRpcClient => {
     const client = baseMakeClient(url, options)
-    if (options.mode === 'remote') {
+    {
       // Bind filtering to this connection, not the workspace active when the reply arrives.
       const invoke = client.invoke.bind(client)
       client.invoke = async (channel: string, ...args: any[]) => {
-        const result = await invoke(channel, ...args)
+        if (options.mode === 'remote' && channel === RPC_CHANNELS.resources.IMPORT) throw new Error('Remote resource imports require a workspace transfer')
+        if (options.mode === 'remote' && channel === RPC_CHANNELS.transfer.START && args[0]?.channel === RPC_CHANNELS.resources.IMPORT) throw new Error('Remote resource imports require a workspace transfer')
+        let result: any
+        try { result = await invoke(channel, ...args) } catch (error) {
+          if (options.mode !== 'remote') throw error
+          const secrets = [options.token, url]
+          try {
+            const parsed = new URL(url)
+            if (parsed.search) secrets.push(parsed.search, ...Array.from(parsed.searchParams.values()))
+          } catch { /* invalid URL will not connect */ }
+          const redact = (value: string) => secrets.filter((secret): secret is string => !!secret).reduce((text, secret) => text.split(secret).join('[redacted]'), value)
+          const original = error instanceof Error ? error : new Error('Remote request failed')
+          const clean = new Error(redact(original.message)) as Error & { code?: string }
+          clean.name = redact(original.name)
+          const code = (original as Error & { code?: unknown }).code
+          if (typeof code === 'string') clean.code = redact(code)
+          throw clean
+        }
+        if ([RPC_CHANNELS.workspaces.GET, RPC_CHANNELS.server.GET_WORKSPACES].includes(channel as never) && Array.isArray(result)) {
+          return result.map(item => item && typeof item === 'object' ? publicWorkspace(item) : item)
+        }
+        if ([RPC_CHANNELS.workspaces.CREATE, RPC_CHANNELS.server.CREATE_WORKSPACE].includes(channel as never) && result && typeof result === 'object') {
+          return publicWorkspace(result)
+        }
+        if (channel === RPC_CHANNELS.window.SWITCH_WORKSPACE) {
+          const workspaceId = args[0]
+          const returnedId = result && typeof result === 'object' ? (result as { workspaceId?: unknown }).workspaceId : undefined
+          if (typeof workspaceId !== 'string' || (returnedId !== undefined && returnedId !== workspaceId)) throw new Error('Invalid workspace switch response')
+          const saved = options.mode === 'local' ? deps.getRemoteServerForWorkspace?.(workspaceId) : undefined
+          return { workspaceId, remoteServer: options.mode === 'local' ? publicRemoteServer(saved) ?? null : publicRemoteServer((result as any)?.remoteServer) ?? null }
+        }
         const clean = (draft: any) => draft && typeof draft === 'object' && Array.isArray(draft.attachments)
           ? { ...draft, attachments: draft.attachments.filter((ref: any) => ref && typeof ref === 'object' && ref.content) }
           : draft
-        if (channel === RPC_CHANNELS.drafts.GET) return clean(result)
-        if (channel === RPC_CHANNELS.drafts.GET_ALL && result && typeof result === 'object' && !Array.isArray(result)) {
+        if (options.mode === 'remote' && channel === RPC_CHANNELS.drafts.GET) return clean(result)
+        if (options.mode === 'remote' && channel === RPC_CHANNELS.drafts.GET_ALL && result && typeof result === 'object' && !Array.isArray(result)) {
           return Object.fromEntries(Object.entries(result).map(([key, draft]) => [key, clean(draft)]))
         }
         return result
@@ -173,7 +206,8 @@ export function createTransport(webContentsId: number, deps: CreateTransportDeps
     ],
   })
 
-  const remoteConfig = deps.getRemoteServer(webContentsId)
+  const savedRemote = deps.getRemoteServer(webContentsId)
+  const remoteConfig = savedRemote ? validateRemoteWorkspaceConfig(savedRemote) : null
 
   let initialWorkspaceClient: WsRpcClient
   if (remoteConfig && typeof remoteConfig.url === 'string') {
@@ -199,7 +233,12 @@ export function createTransport(webContentsId: number, deps: CreateTransportDeps
   }
 
   // Factory for the remote workspace clients that workspace switches create
-  routedClient.setClientFactory((remoteServer: RemoteServerConfig) => {
+  routedClient.setClientFactory((_publicServer, localWorkspaceId) => {
+    const saved = deps.getRemoteServerForWorkspace?.(localWorkspaceId)
+    if (!saved) throw new Error('Remote workspace configuration is unavailable')
+    const remoteServer = validateRemoteWorkspaceConfig(saved)
+    const projected = publicRemoteServer(remoteServer)
+    if (!projected || projected.url !== _publicServer.url || projected.remoteWorkspaceId !== _publicServer.remoteWorkspaceId || projected.hasToken !== _publicServer.hasToken) throw new Error('Remote workspace configuration changed')
     const remoteClient = makeClient(remoteServer.url, {
       token: remoteServer.token,
       workspaceId: remoteServer.remoteWorkspaceId,

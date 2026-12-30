@@ -9,6 +9,7 @@ export * from './pi-discovered-resolver.ts';
 export * from './model-fetcher.ts';
 export * from './preferences.ts';
 export * from './storage.ts';
+export * from './remote-workspace.ts';
 export * from './server-config.ts';
 export * from './theme.ts';
 export * from './validators.ts';

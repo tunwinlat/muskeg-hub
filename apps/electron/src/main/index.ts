@@ -851,8 +851,8 @@ app.whenReady().then(async () => {
                 ;(bundle.session.header as any).transferredSessionSummaryApplied = false
                 console.log(`[Transfer] Summary generated: ${transferPayload.summary.length} chars`)
               }
-            } catch (err) {
-              console.warn('[Transfer] Source-server summary generation failed:', err)
+            } catch {
+              console.warn('[Transfer] Source-server summary generation failed')
             }
           } finally {
             sourceClient.destroy()
@@ -893,7 +893,7 @@ app.whenReady().then(async () => {
         }
 
         const { url, token, remoteWorkspaceId } = targetWorkspace.remoteServer
-        console.log(`[Transfer] Connecting to target remote server: ${url}`)
+        console.log('[Transfer] Connecting to target remote server')
         const { client, error } = await connectToRemote(url, token, remoteWorkspaceId, { requestTimeout: TRANSFER_REQUEST_TIMEOUT_MS })
         if (!client) throw new Error(error ?? 'Connection failed to target remote server')
         console.log('[Transfer] Connected to target remote server')
@@ -973,6 +973,7 @@ app.whenReady().then(async () => {
         const { registerRemoteServerOps, createSenderCheck } = await import('./handlers/remote-server-ops')
         const { connectToRemote } = await import('./handlers/workspace')
         const { getWorkspaces: getSavedWorkspaces } = await import('@craft-agent/shared/config')
+        const { createLocalResourceTransferClient } = await import('@craft-agent/server-core/handlers/rpc/resources')
         registerRemoteServerOps(ipc, {
           connectToRemote,
           getWorkspaces: () => getSavedWorkspaces(),
@@ -986,6 +987,24 @@ app.whenReady().then(async () => {
             },
             (url) => isRendererAppUrl(url),
           ),
+        }, {
+          getWorkspaces: () => getSavedWorkspaces(),
+          getSourceWorkspaceId: (event) => windowManager?.getWorkspaceForWindow(event.sender.id) ?? null,
+          connectLocal: async (workspaceId) => ({ client: createLocalResourceTransferClient({ sessionManager: instance.sessionManager, platform: instance.platform, oauthFlowStore: instance.oauthFlowStore }, workspaceId), error: null }),
+          connectRemote: (url, token, workspaceId) => connectToRemote(url, token, workspaceId, { requestTimeout: 120_000 }),
+          confirmOverwrite: async (event, target) => {
+            const win = windowManager?.getWindowByWebContentsId(event.sender.id)
+            if (!win || win.isDestroyed()) return false
+            const targetName = (target.name ?? target.id).replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, ' ').slice(0, 200)
+            let host = ''
+            try { host = new URL(target.remoteServer!.url).host } catch { return false }
+            const choice = await dialog.showMessageBox(win, {
+              type: 'warning', buttons: ['Cancel', 'Overwrite'], defaultId: 0, cancelId: 0,
+              message: 'Overwrite resources in the remote workspace?',
+              detail: `Workspace: ${targetName}\nServer: ${host}\nExisting resources with matching IDs will be replaced.`,
+            })
+            return choice.response === 1
+          },
         })
       }
 
