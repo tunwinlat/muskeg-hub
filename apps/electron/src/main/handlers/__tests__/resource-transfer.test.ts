@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
-import { projectImportResult, transferResourceToWorkspace, validateResourceExport, type ResourceTransferDeps } from '../resource-transfer'
+import { importGeneratedResources, projectImportResult, transferResourceToWorkspace, validateResourceExport, type ResourceTransferDeps } from '../resource-transfer'
 import type { RemoteWorkspaceLike } from '../remote-server-ops'
 
 const bundle = { version: 1, exportedAt: 1, resources: { skills: [{ slug: 'safe', files: [{ relativePath: 'SKILL.md', contentBase64: 'eA==', size: 1 }] }] } }
@@ -42,6 +42,28 @@ function setup() {
 }
 
 describe('resource transfer', () => {
+  it('allows a legacy direct fallback above 10 MiB when the advertised limit has room', async () => {
+    const channels: string[] = []
+    const client = { getConnectionState: () => ({ maxMessageBytes: 16 * 1024 * 1024 }), destroy() {}, invoke: async (channel: string) => {
+      channels.push(channel)
+      if (channel === RPC_CHANNELS.transfer.START) throw new Error('Channel resources:import does not support chunked transfer')
+      return result
+    } }
+    expect(await importGeneratedResources(client, 'remote', { payload: 'x'.repeat(11 * 1024 * 1024) }, 'skip', true, async () => {})).toEqual(result)
+    expect(channels).toEqual([RPC_CHANNELS.transfer.START, RPC_CHANNELS.resources.IMPORT])
+  })
+  it('refuses a legacy fallback at the advertised cap and on an invalid advertised limit', async () => {
+    for (const limit of [12 * 1024 * 1024, NaN]) {
+      const channels: string[] = []
+      const client = { getConnectionState: () => ({ maxMessageBytes: limit }), destroy() {}, invoke: async (channel: string) => {
+        channels.push(channel)
+        if (channel === RPC_CHANNELS.transfer.START) throw new Error('Channel resources:import does not support chunked transfer')
+        return result
+      } }
+      await expect(importGeneratedResources(client, 'remote', { payload: 'x'.repeat(12 * 1024 * 1024) }, 'skip', true, async () => {})).rejects.toThrow()
+      expect(channels).toEqual([RPC_CHANNELS.transfer.START])
+    }
+  })
   it('refuses two registrations for the same normalized remote workspace before confirmation or connection', async () => {
     const h = setup()
     h.workspaces[0]!.remoteServer = { url: 'wss://EXAMPLE.test:443', token: 'first', remoteWorkspaceId: 'same' }

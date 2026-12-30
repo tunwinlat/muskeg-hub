@@ -51,6 +51,7 @@ export const MAX_WORKSPACE_ID_LENGTH = 256
 
 export interface RemoteClientLike {
   invoke(channel: string, ...args: unknown[]): Promise<unknown>
+  getConnectionState?(): { maxMessageBytes?: number }
   destroy(): void
 }
 

@@ -1,4 +1,4 @@
-import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
+import { DEFAULT_MAX_MESSAGE_BYTES, NODE_WS_MAX_MESSAGE_BYTES, RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import { normalizeRemoteWorkspaceUrl, validateRemoteWorkspaceConfig } from '@craft-agent/shared/config'
 import { validateResourceBundle, type ResourceImportResult } from '@craft-agent/shared/resources'
 import type { IpcEventLike } from '../renderer-transport/types'
@@ -116,8 +116,18 @@ export async function importGeneratedResources(client: RemoteClientLike, targetI
   } } as WsRpcClient
   try { return await invokeChunked(safeClient, RPC_CHANNELS.resources.IMPORT, args, 1, undefined, prepared, checkCurrent) }
   catch (error) {
-    // Old servers reject START before importing. Small bundles retain the former direct path.
-    if (unsupported && prepared.bytes.length < 10 * 1024 * 1024) { await checkCurrent(); return await client.invoke(RPC_CHANNELS.resources.IMPORT, ...args) }
+    // Old servers reject START before importing. Include the RPC envelope and reserve
+    // additional room rather than assuming the serialized bundle is the whole message.
+    if (unsupported) {
+      const advertised = client.getConnectionState?.()?.maxMessageBytes
+      const limit = advertised === undefined ? DEFAULT_MAX_MESSAGE_BYTES
+        : Number.isSafeInteger(advertised) && advertised > 0 ? Math.min(advertised, NODE_WS_MAX_MESSAGE_BYTES) : 0
+      const envelopeBytes = Buffer.byteLength(JSON.stringify({ id: '00000000-0000-0000-0000-000000000000', type: 'request', channel: RPC_CHANNELS.resources.IMPORT, args: [targetId, null, mode] }))
+      if (prepared.bytes.length + envelopeBytes + 64 * 1024 <= limit) {
+        await checkCurrent()
+        return await client.invoke(RPC_CHANNELS.resources.IMPORT, ...args)
+      }
+    }
     throw error
   }
 }
