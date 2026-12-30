@@ -44,6 +44,19 @@ function mustInit(env: ReturnType<typeof setup>, wc: FakeWebContents): RendererT
   return result
 }
 
+it('retires the initiating host when the main document begins navigation', () => {
+  const env = setup()
+  const wc = new FakeWebContents(1)
+  mustInit(env, wc)
+  const host = env.manager.getHost(1)
+  wc.emit('did-start-navigation', {}, 'file:///same', true, true)
+  wc.emit('did-start-navigation', {}, 'https://frame.example', false, false)
+  expect(env.manager.getHost(1)).toBe(host)
+  wc.emit('did-start-navigation', {}, 'file:///new', false, true)
+  expect(env.manager.getHost(1)).toBeUndefined()
+  expect(env.handles.get(1)![0].destroyed).toBe(1)
+})
+
 describe('validateRendererSender', () => {
   const owned = (id: number) => id === 1
 

@@ -279,6 +279,11 @@ export function createTransport(webContentsId: number, deps: CreateTransportDeps
   return {
     client: routedClient,
     isClientOnly: false,
+    getAttachedWorkspace: async () => {
+      const state = routedClient.getConnectionState()
+      return state.status === 'connected' && state.nativeSetupAttachment && state.nativeSetupWorkspaceId
+        ? { workspaceId: state.nativeSetupWorkspaceId, revision: state.nativeSetupAttachment } : null
+    },
     ownsLocalConnection: clientId => localClient.ownsConnection(clientId),
     localInstallerWorkspace: attachment => {
       const workspace = routedClient.localInstallerWorkspace(attachment)

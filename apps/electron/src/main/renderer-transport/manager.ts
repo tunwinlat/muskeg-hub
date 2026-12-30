@@ -181,15 +181,20 @@ export class RendererTransportManager {
     const id = webContents.id
     if (this.watched.has(id)) return
     const onGone = () => this.disposeHost(id)
+    const onNavigation = (_event: unknown, _url: string, isInPlace: boolean, isMainFrame: boolean) => {
+      if (isMainFrame && !isInPlace) this.disposeHost(id)
+    }
     const onDestroyed = () => {
       this.disposeHost(id)
       this.watched.delete(id)
     }
     webContents.on('render-process-gone', onGone)
+    webContents.on('did-start-navigation', onNavigation)
     webContents.once('destroyed', onDestroyed)
     this.watched.set(id, () => {
       try {
         webContents.removeListener('render-process-gone', onGone)
+        webContents.removeListener('did-start-navigation', onNavigation)
         webContents.removeListener('destroyed', onDestroyed)
       } catch { /* webContents already torn down */ }
     })

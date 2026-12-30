@@ -96,7 +96,7 @@ export class RendererTransportHost {
     return !this.disposed && this.handle.ownsLocalConnection?.(clientId) === true
   }
 
-  async attachedWorkspace(): Promise<{ workspaceId: string; revision: number; hostId: string } | null> {
+  async attachedWorkspace(): Promise<{ workspaceId: string; revision: string | number; hostId: string } | null> {
     if (this.disposed) return null
     const attachment = await this.handle.getAttachedWorkspace?.()
     return this.disposed || !attachment ? null : { ...attachment, hostId: this.id }

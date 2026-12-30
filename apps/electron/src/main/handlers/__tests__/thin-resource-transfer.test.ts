@@ -3,7 +3,7 @@ import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import { transferThinResources, type ThinTransferDeps } from '../thin-resource-transfer'
 
 const event = { sender: { id: 1 } } as never
-const bundle = { version: 1, resources: { skills: [] } }
+const bundle = { version: 1, exportedAt: 1, resources: { skills: [] } }
 const bucket = { imported: [], skipped: [], failed: [], warnings: [] }
 const result = { sources: bucket, skills: bucket, automations: bucket }
 
@@ -33,13 +33,18 @@ function setup() {
 describe('thin client resource transfer', () => {
   it('uses fixed same-server discovery and transfers the source-generated selection', async () => {
     const h = setup()
-    expect(await h.run()).toEqual({ result, warnings: ['notice'] })
+    expect(await h.run()).toEqual({ result, warnings: ['Some resources could not be exported or were adjusted.'] })
     expect(h.connects).toEqual(['source'])
     expect(h.calls.filter(c => c.channel === RPC_CHANNELS.resources.EXPORT)).toEqual([{ channel: RPC_CHANNELS.resources.EXPORT, args: ['source', { skills: ['safe'] }] }])
     expect(h.calls.filter(c => c.channel === RPC_CHANNELS.resources.IMPORT)).toEqual([{ channel: RPC_CHANNELS.resources.IMPORT, args: ['target', bundle, 'skip'] }])
   })
   it('refuses an unknown or remote nested target before export', async () => {
     const h = setup(); h.setWorkspaces([{ id: 'source', name: 'Source' }, { id: 'target', name: 'Target', remoteServer: { token: 'synthetic-secret' } }])
+    await expect(h.run()).rejects.toThrow('Unknown workspace')
+    expect(h.calls.some(c => c.channel === RPC_CHANNELS.resources.EXPORT)).toBe(false)
+  })
+  it('refuses a legacy name collision before export', async () => {
+    const h = setup(); h.setWorkspaces([{ id: 'other', name: 'target' }, { id: 'source', name: 'Source' }, { id: 'target', name: 'Target' }])
     await expect(h.run()).rejects.toThrow('Unknown workspace')
     expect(h.calls.some(c => c.channel === RPC_CHANNELS.resources.EXPORT)).toBe(false)
   })

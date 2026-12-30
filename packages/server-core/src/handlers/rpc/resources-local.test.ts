@@ -18,8 +18,8 @@ describe('local resource transfer client', () => {
     mkdirSync(join(source, 'skills', 'example'), { recursive: true })
     mkdirSync(target, { recursive: true })
     writeFileSync(join(source, 'skills', 'example', 'SKILL.md'), '# Synthetic skill')
-    const workspaces = [{ id: 'source', rootPath: source }, { id: 'target', rootPath: target }]
-    const lookup = spyOn(config, 'getWorkspaceByNameOrId').mockImplementation((id: string) => workspaces.find(w => w.id === id) as never)
+    const workspaces = [{ id: 'other', name: 'source', rootPath: target }, { id: 'source', name: 'Source', rootPath: source }, { id: 'target', name: 'Target', rootPath: target }]
+    const lookup = spyOn(config, 'getWorkspaces').mockReturnValue(workspaces as never)
     try {
       const deps = { sessionManager: { notifyConfigFileChange() {} }, platform: { logger: { info() {} } } } as never
       const from = createLocalResourceTransferClient(deps, 'source')

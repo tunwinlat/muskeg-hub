@@ -552,7 +552,12 @@ app.whenReady().then(async () => {
         writeClipboardText: (text) => clipboard.writeText(text),
         checkSender: sender,
       }, undefined, (event, ...args) => transferThinResources({
-        attachedWorkspace: async (request) => await rendererTransport?.getHost(request.sender.id)?.attachedWorkspace() ?? null,
+        attachedWorkspace: async (request) => {
+          if (!sender(request).ok) return null
+          const host = rendererTransport?.getHost(request.sender.id)
+          const witness = await host?.attachedWorkspace()
+          return sender(request).ok && rendererTransport?.getHost(request.sender.id) === host ? witness ?? null : null
+        },
         connect: (workspaceId) => connectToRemote(configuredUrl, configuredToken, workspaceId, { requestTimeout: 120_000 }),
         confirmOverwrite: async (request, target) => {
           const win = windowManager?.getWindowByWebContentsId(request.sender.id)
@@ -1010,22 +1015,32 @@ app.whenReady().then(async () => {
         const { connectToRemote } = await import('./handlers/workspace')
         const { getWorkspaces: getSavedWorkspaces } = await import('@craft-agent/shared/config')
         const { createLocalResourceTransferClient } = await import('@craft-agent/server-core/handlers/rpc/resources')
+        const sender = createSenderCheck((id) => {
+          const win = windowManager?.getWindowByWebContentsId(id)
+          return !!win && !win.isDestroyed()
+        }, (url) => isRendererAppUrl(url))
         registerRemoteServerOps(ipc, {
           connectToRemote,
           getWorkspaces: () => getSavedWorkspaces(),
           getLocalServerToken: () => runningServerState.token || null,
           writeClipboardText: (text) => clipboard.writeText(text),
           // Main app windows only: not the Crafty window, a Pages iframe or a navigated-away page
-          checkSender: createSenderCheck(
-            (id) => {
-              const win = windowManager?.getWindowByWebContentsId(id)
-              return !!win && !win.isDestroyed()
-            },
-            (url) => isRendererAppUrl(url),
-          ),
+          checkSender: sender,
         }, {
           getWorkspaces: () => getSavedWorkspaces(),
           getSourceWorkspaceId: (event) => windowManager?.getWorkspaceForWindow(event.sender.id) ?? null,
+          attachedWorkspace: async (request) => {
+            if (!sender(request).ok) return null
+            const host = rendererTransport?.getHost(request.sender.id)
+            const witness = await host?.attachedWorkspace()
+            return sender(request).ok && rendererTransport?.getHost(request.sender.id) === host ? witness ?? null : null
+          },
+          registrationVersion: () => {
+            try {
+              const info = lstatSync(join(CONFIG_DIR, 'config.json'), { bigint: true })
+              return info.isFile() ? `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}` : null
+            } catch { return null }
+          },
           connectLocal: async (workspaceId) => ({ client: createLocalResourceTransferClient({ sessionManager: instance.sessionManager, platform: instance.platform, oauthFlowStore: instance.oauthFlowStore }, workspaceId), error: null }),
           connectRemote: (url, token, workspaceId) => connectToRemote(url, token, workspaceId, { requestTimeout: 120_000 }),
           confirmOverwrite: async (event, target) => {

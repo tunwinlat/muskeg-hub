@@ -880,10 +880,9 @@ export function getActiveWorkspace(): Workspace | null {
  */
 export function getWorkspaceByNameOrId(nameOrId: string): Workspace | null {
   const workspaces = getWorkspaces();
-  return workspaces.find(w =>
-    w.id === nameOrId ||
-    w.name.toLowerCase() === nameOrId.toLowerCase()
-  ) || null;
+  return workspaces.find(w => w.id === nameOrId)
+    || workspaces.find(w => w.name.toLowerCase() === nameOrId.toLowerCase())
+    || null;
 }
 
 export function updateWorkspaceRemoteServer(
