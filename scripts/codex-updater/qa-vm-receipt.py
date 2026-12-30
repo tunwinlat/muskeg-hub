@@ -25,11 +25,17 @@ FAIL_STAGES |= {f"credential-skip-{phase}-{category}" for phase in ("start", "co
 SUMMARY = "credential-11-live8-skip0"
 
 
+class NoReceiptError(ValueError):
+    pass
+
+
 def verify(path: Path, nonce: str, commit: str, payload: str) -> None:
     if not HEX64.fullmatch(nonce) or not HEX40.fullmatch(commit) or not HEX64.fullmatch(payload):
         raise ValueError("invalid expected receipt fields")
     with path.open("rb") as stream:
         data = stream.read(LIMIT + 1)
+    if not data:
+        raise NoReceiptError("missing receipt")
     if len(data) > LIMIT or not data.endswith(b"\n"):
         raise ValueError("oversized or incomplete serial receipt")
     try:
@@ -39,6 +45,8 @@ def verify(path: Path, nonce: str, commit: str, payload: str) -> None:
     # Count every line that starts with the magic, even malformed or wrong-nonce lines.
     # A candidate must not be able to inject a second plausible result.
     lines = [line for line in text.splitlines() if line.startswith(MAGIC)]
+    if not lines:
+        raise NoReceiptError("missing receipt")
     if len(lines) != 1:
         raise ValueError("missing or duplicate receipt")
     fields = lines[0].split(" ")

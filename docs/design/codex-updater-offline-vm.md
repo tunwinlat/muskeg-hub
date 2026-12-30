@@ -121,7 +121,8 @@ by one strict rescan. The final launcher requires the original
 UID/GID, exactly the scoped KVM supplementary group, zero capabilities, no-new-privs and
 a fresh host network namespace. It generates its own private seed and nonce, selects q35
 and KVM only, disables the default NIC and host sharing, and bounds serial output. The
-guest root supervisor runs the existing `--offline` test branch as an unprivileged user;
+host reports only fixed categories for VM timeout, process failure, and a missing receipt.
+The guest root supervisor runs the existing `--offline` test branch as an unprivileged user;
 the VM replaces the old outer host Bubblewrap wrapper, which is **not** exercised by
 this direct guest QA. Reviewers must assess equivalence of the new VM boundary before
 any production wiring.

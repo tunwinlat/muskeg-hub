@@ -68,8 +68,10 @@ class VMTests(unittest.TestCase):
     def test_captures_bounded_success_and_failure(self):
         env = {"PATH": "/usr/bin:/bin"}
         self.assertEqual(vm.bounded_run(["/usr/bin/printf", "hello\n"], env), b"hello\n")
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(vm.VMProcessFailure):
             vm.bounded_run(["/usr/bin/false"], env)
+        with self.assertRaises(vm.VMProcessFailure):
+            vm.bounded_run(["/no-such-vm-executable"], env)
         limit = vm.LIMIT
         try:
             vm.LIMIT = 8
@@ -82,8 +84,10 @@ class VMTests(unittest.TestCase):
         timeout = vm.TIMEOUT
         try:
             vm.TIMEOUT = 0.05
-            with self.assertRaises(RuntimeError):
+            with self.assertRaises(vm.VMTimeout):
                 vm.bounded_run(["/usr/bin/sleep", "2"], {"PATH": "/usr/bin:/bin"})
+            with self.assertRaises(vm.VMTimeout):
+                vm.bounded_run(["/usr/bin/bash", "-c", "exec 1>&- 2>&-; exec /usr/bin/sleep 2"], {"PATH": "/usr/bin:/bin"})
         finally:
             vm.TIMEOUT = timeout
 

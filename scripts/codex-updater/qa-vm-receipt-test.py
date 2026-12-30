@@ -33,6 +33,18 @@ class ReceiptTests(unittest.TestCase):
         for data in (b"boot\n", GOOD + GOOD, GOOD[:-1]):
             self.check(data)
 
+    def test_missing_receipt_is_distinct_from_invalid_receipt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "serial"
+            for data in (b"", b"boot\n"):
+                path.write_bytes(data)
+                with self.assertRaises(receipt.NoReceiptError):
+                    receipt.verify(path, NONCE, COMMIT, PAYLOAD)
+            path.write_bytes(GOOD + GOOD)
+            with self.assertRaises(ValueError) as error:
+                receipt.verify(path, NONCE, COMMIT, PAYLOAD)
+            self.assertNotIsInstance(error.exception, receipt.NoReceiptError)
+
     def test_wrong_fields_failure_and_malformed(self):
         for data in (GOOD.replace(b"PASS complete credential-11-live8-skip0", b"FAIL package none"), GOOD.replace(b"PASS complete credential-11-live8-skip0", b"FAIL vendor-bwrap none"), GOOD.replace(b"a" * 64, b"d" * 64),
                      GOOD.replace(b"b" * 40, b"e" * 40), GOOD.replace(b"c" * 64, b"f" * 64),

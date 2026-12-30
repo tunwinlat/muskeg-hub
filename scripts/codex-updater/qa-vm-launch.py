@@ -31,6 +31,18 @@ TIMEOUT = 1200
 GUEST_VIRTUAL_SIZE = "4G"
 
 
+class VMTimeout(RuntimeError):
+    pass
+
+
+class VMProcessFailure(RuntimeError):
+    pass
+
+
+class VMNoReceipt(RuntimeError):
+    pass
+
+
 def require_host_boundary(uid: int, gid: int, kvm_gid: int, original_netns: int) -> None:
     if min(uid, gid, kvm_gid, original_netns) <= 0 or kvm_gid == gid:
         raise RuntimeError("invalid expected host identity")
@@ -95,8 +107,11 @@ def command(overlay: Path, seed: Path, payload: Path) -> list[str]:
 
 
 def bounded_run(argv: list[str], env: dict[str, str]) -> bytes:
-    proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, env=env, start_new_session=True)
+    try:
+        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, env=env, start_new_session=True)
+    except OSError as exc:
+        raise VMProcessFailure("VM process failed") from exc
     if proc.stdout is None:
         raise RuntimeError("missing VM output pipe")
     output = bytearray()
@@ -107,7 +122,7 @@ def bounded_run(argv: list[str], env: dict[str, str]) -> bytes:
         while selector.get_map():
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise RuntimeError("VM timed out")
+                raise VMTimeout("VM timed out")
             for key, _ in selector.select(min(remaining, 1)):
                 chunk = os.read(key.fd, 65536)
                 if not chunk:
@@ -116,8 +131,12 @@ def bounded_run(argv: list[str], env: dict[str, str]) -> bytes:
                 output.extend(chunk)
                 if len(output) > LIMIT:
                     raise RuntimeError("VM serial output exceeded limit")
-        if proc.wait(timeout=max(0.01, deadline - time.monotonic())) != 0:
-            raise RuntimeError("VM process failed")
+        try:
+            status = proc.wait(timeout=max(0.01, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired as exc:
+            raise VMTimeout("VM timed out") from exc
+        if status != 0:
+            raise VMProcessFailure("VM process failed")
         return bytes(output)
     finally:
         selector.close()
@@ -177,7 +196,19 @@ def main() -> int:
             data = bounded_run(command(overlay, seed_file, args.payload), env)
             serial = temp / "serial.log"
             serial.write_bytes(data)
-            receipt.verify(serial, nonce, args.commit, args.payload_sha256)
+            try:
+                receipt.verify(serial, nonce, args.commit, args.payload_sha256)
+            except receipt.NoReceiptError as exc:
+                raise VMNoReceipt("missing VM receipt") from exc
+    except (VMTimeout, subprocess.TimeoutExpired):
+        print("offline VM QA failed: vm-timeout", file=sys.stderr)
+        return 1
+    except VMProcessFailure:
+        print("offline VM QA failed: vm-process-failure", file=sys.stderr)
+        return 1
+    except VMNoReceipt:
+        print("offline VM QA failed: vm-no-receipt", file=sys.stderr)
+        return 1
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         print(f"offline VM QA failed: {exc}", file=sys.stderr)
         return 1
