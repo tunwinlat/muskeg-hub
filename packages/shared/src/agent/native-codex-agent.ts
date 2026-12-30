@@ -1335,6 +1335,15 @@ export class NativeCodexAgent extends BaseAgent {
   // Chat
   // ============================================================
 
+  override async *chat(message: string, attachments?: FileAttachment[], options?: ChatOptions): AsyncGenerator<AgentEvent> {
+    if (process.platform === 'win32') {
+      yield { type: 'error', message: new CodexExecutionUnavailableError('win32').message };
+      yield { type: 'complete' };
+      return;
+    }
+    yield* super.chat(message, attachments, options);
+  }
+
   protected async *chatImpl(message: string, attachments?: FileAttachment[], options?: ChatOptions): AsyncGenerator<AgentEvent> {
     if (this.destroyed || this.disposed) {
       yield { type: 'error', message: 'Native Codex agent is closed.' };
@@ -2369,6 +2378,7 @@ export class NativeCodexAgent extends BaseAgent {
   // ============================================================
 
   private async ephemeralCompletion(request: LLMQueryRequest): Promise<LLMQueryResult> {
+    assertWindowsCodexExecutionAvailable();
     const host = getNativeCodexHost();
     if (!host) throw new Error('Native Codex runtime is not configured on this host.');
     // A shared utility app-server (utility-client.ts), not one process per call (#38 O1): each call is

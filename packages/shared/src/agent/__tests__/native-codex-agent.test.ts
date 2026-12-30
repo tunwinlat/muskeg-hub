@@ -456,9 +456,16 @@ test('#95 Windows refuses all session modes before starting a client and preserv
   try {
     for (const mode of ['safe', 'ask', 'guarded', 'allow-all'] as const) {
       let cleared = 0;
+      let branchApplied = 0;
+      let summaryApplied = 0;
+      let contextRead = 0;
       const agent = agentFor({
         session: createMockSession({ id: SESSION, workspaceRootPath: join(dir, 'workspace'), sdkSessionId: `codex:${THREAD}` }),
         onSdkSessionIdCleared: () => cleared++,
+        getBranchSeedMessages: () => { contextRead++; return [{ role: 'user', content: 'seed' }]; },
+        markBranchSeedApplied: () => branchApplied++,
+        getTransferredSessionSummary: () => { contextRead++; return 'pending summary'; },
+        markTransferredSessionSummaryApplied: () => summaryApplied++,
       });
       agent.setPermissionMode(mode);
       try {
@@ -467,6 +474,9 @@ test('#95 Windows refuses all session modes before starting a client and preserv
         expect(events.find(e => e.type === 'error')).toMatchObject({ message: "ChatGPT Codex isn't available on Windows yet." });
         expect((agent as any).threadId).toBe(THREAD);
         expect(cleared).toBe(0);
+        expect(contextRead).toBe(0);
+        expect(branchApplied).toBe(0);
+        expect(summaryApplied).toBe(0);
         expect(existsSync(join(profile, 'log.jsonl'))).toBe(false);
       } finally {
         Object.defineProperty(process, 'platform', original);
@@ -479,6 +489,7 @@ test('#95 Windows refuses all session modes before starting a client and preserv
 });
 
 test('#95 transport refusal during resume never clears the thread or starts a replacement', async () => {
+  const original = Object.getOwnPropertyDescriptor(process, 'platform')!;
   let cleared = 0;
   const agent = agentFor({
     session: createMockSession({ id: SESSION, workspaceRootPath: join(dir, 'workspace'), sdkSessionId: `codex:${THREAD}` }),
@@ -487,14 +498,33 @@ test('#95 transport refusal during resume never clears the thread or starts a re
   const methods: string[] = [];
   const client = { isClosed: false, request: async (method: string) => { methods.push(method); throw new CodexExecutionUnavailableError('darwin'); } };
   try {
+    Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
     (agent as any).client = client;
     (agent as any).craftMcpConfig = async () => ({});
+    // Prompt construction reads startup config defaults; the resume refusal does not depend on it.
+    (agent as any).buildDeveloperInstructions = () => 'test instructions';
     await expect((agent as any).ensureThread(client)).rejects.toBeInstanceOf(CodexExecutionUnavailableError);
     expect(methods).toEqual(['thread/resume']);
     expect((agent as any).threadId).toBe(THREAD);
     expect(cleared).toBe(0);
   } finally {
+    Object.defineProperty(process, 'platform', original);
     (agent as any).client = undefined;
+    agent.destroy();
+  }
+});
+
+test('#95 Windows utility completions refuse before starting a client', async () => {
+  const original = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  const agent = agentFor();
+  try {
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    expect(await agent.runMiniCompletion('title')).toBeNull();
+    await expect(agent.queryLlm({ prompt: 'query' })).rejects.toThrow("ChatGPT Codex isn't available on Windows yet.");
+    expect(nativeCodexUtilityClientIsLive()).toBe(false);
+    expect(existsSync(join(profile, 'log.jsonl'))).toBe(false);
+  } finally {
+    Object.defineProperty(process, 'platform', original);
     agent.destroy();
   }
 });
