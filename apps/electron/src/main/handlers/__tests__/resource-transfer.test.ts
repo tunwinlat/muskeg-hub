@@ -83,6 +83,20 @@ describe('resource transfer', () => {
     expect(calls.at(-1)).toBe(RPC_CHANNELS.transfer.COMMIT)
     expect(calls).not.toContain(RPC_CHANNELS.resources.IMPORT)
   })
+  it('uses direct import for a small bundle when an older server explicitly lacks chunk support', async () => {
+    const h = setup()
+    const calls: string[] = []
+    const large = { version: 1, resources: { skills: [] }, padding: 'x'.repeat(5 * 1024 * 1024) }
+    h.deps.connectLocal = async () => ({ client: { invoke: async () => ({ bundle: large, warnings: [] }), destroy() {} }, error: null })
+    h.deps.connectRemote = async () => ({ client: { invoke: async (channel) => {
+      calls.push(channel)
+      if (channel === RPC_CHANNELS.transfer.START) throw new Error('Channel resources:import does not support chunked transfer')
+      if (channel === RPC_CHANNELS.resources.IMPORT) return result
+      throw new Error('unexpected')
+    }, destroy() {} }, error: null })
+    expect(await h.run()).toEqual({ result, warnings: [] })
+    expect(calls).toEqual([RPC_CHANNELS.transfer.START, RPC_CHANNELS.resources.IMPORT])
+  })
   it('does not contact the target when export fails', async () => {
     const h = setup()
     h.deps.connectLocal = async () => ({ client: { invoke: async () => { throw new Error('synthetic-secret') }, destroy() {} }, error: null })

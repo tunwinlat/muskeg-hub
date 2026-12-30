@@ -156,7 +156,7 @@ export function copyServerToken(deps: RemoteServerOpsDeps, event: IpcEventLike):
   return true
 }
 
-export function registerRemoteServerOps(ipc: TrustedIpc, deps: RemoteServerOpsDeps, transferDeps?: ResourceTransferDeps): void {
+export function registerRemoteServerOps(ipc: TrustedIpc, deps: RemoteServerOpsDeps, transferDeps?: ResourceTransferDeps, transferOperation?: (event: IpcEventLike, ...args: unknown[]) => Promise<unknown>): void {
   // The wrapper refuses a bad sender first; each operation checks again through `deps.checkSender`
   ipc.handle(REMOTE_OPS_IPC.CREATE_REMOTE_WORKSPACE, 'main-window', (event, params: unknown) =>
     createRemoteWorkspace(deps, event, params))
@@ -164,6 +164,7 @@ export function registerRemoteServerOps(ipc: TrustedIpc, deps: RemoteServerOpsDe
     importResourceToWorkspace(deps, event, args[0], args[1], args[2], ...args.slice(3)))
   ipc.handle(REMOTE_OPS_IPC.TRANSFER_RESOURCE_TO_WORKSPACE, 'main-window', (event, ...args: unknown[]) => {
     assertSender(deps, event)
+    if (transferOperation) return transferOperation(event, ...args)
     if (!transferDeps) throw new RemoteOpError('Resource transfer unavailable')
     return transferResourceToWorkspace(transferDeps, event, args[0], args[1], args[2], args[3], args[4], ...args.slice(5))
   })

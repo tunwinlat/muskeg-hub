@@ -37,11 +37,15 @@ export async function testSavedRemoteConnection<T>(
   id: unknown,
   list: () => Array<{ id: string; remoteServer?: { url: string; token: string } | null }>,
   test: (url: string, token: string) => Promise<T>,
+  replacementToken?: unknown,
 ): Promise<T | { ok: false; error: string }> {
   if (typeof id !== 'string' || !id || id.length > 256) return { ok: false, error: 'Invalid workspace ID' }
   const remote = list().find(workspace => workspace.id === id)?.remoteServer
   if (!remote) return { ok: false, error: 'Remote workspace not found' }
-  return test(remote.url, remote.token)
+  let token: string
+  try { token = replacementToken === undefined ? validateToken(remote.token) : validateToken(replacementToken) }
+  catch { return { ok: false, error: 'Invalid token' } }
+  return test(remote.url, token)
 }
 
 /**
@@ -72,6 +76,7 @@ export async function connectToRemote(url: string, token: string, workspaceId?: 
       webSocketFactory: remoteTls ? (target) => remoteTls.createWebSocket(target) : undefined,
     })
 
+    let failure: ReturnType<typeof client.getConnectionState>['lastError']
     const connected = await new Promise<boolean>((resolve) => {
       const timeout = setTimeout(() => resolve(false), 10_000)
       const unsub = client.onConnectionStateChanged((state) => {
@@ -80,6 +85,7 @@ export async function connectToRemote(url: string, token: string, workspaceId?: 
           unsub()
           resolve(true)
         } else if (state.status === 'failed') {
+          failure = state.lastError
           clearTimeout(timeout)
           unsub()
           resolve(false)
@@ -87,10 +93,10 @@ export async function connectToRemote(url: string, token: string, workspaceId?: 
       })
       client.connect()
     })
-    return { client, connected }
+    return { client, connected, failure }
   }
 
-  let { client, connected } = await attempt()
+  let { client, connected, failure } = await attempt()
 
   if (!connected && remoteTls) {
     // A refused certificate is the one failure the user can fix on the spot: ask, then retry once.
@@ -99,7 +105,7 @@ export async function connectToRemote(url: string, token: string, workspaceId?: 
     const refusal = endpoint ? remoteTls.trust.takeRejection(endpoint) : undefined
     if (refusal && (await remoteTls.trust.requestTrust(refusal, { explicit: true }))) {
       client.destroy()
-      ;({ client, connected } = await attempt())
+      ;({ client, connected, failure } = await attempt())
     } else if (refusal) {
       client.destroy()
       return { client: null, error: refusal.message }
@@ -107,8 +113,9 @@ export async function connectToRemote(url: string, token: string, workspaceId?: 
   }
 
   if (!connected) {
+    failure ??= client.getConnectionState().lastError
     client.destroy()
-    return { client: null, error: 'Connection failed' }
+    return { client: null, error: failure?.kind === 'auth' || failure?.code === 'AUTH_FAILED' ? 'Invalid token' : 'Connection failed' }
   }
 
   return { client, error: null }
@@ -131,8 +138,8 @@ export function registerWorkspaceGuiHandlers(server: RpcServer, deps: HandlerDep
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : 'Invalid connection details' }
     }
-    const { client } = await connectToRemote(url, token)
-    if (!client) return { ok: false, error: 'Connection failed' }
+    const { client, error } = await connectToRemote(url, token)
+    if (!client) return { ok: false, error: error === 'Invalid token' ? error : 'Connection failed' }
 
     // Read server version from handshake_ack (null for old servers)
     const serverVersion = client.getServerVersion() ?? undefined
@@ -166,7 +173,10 @@ export function registerWorkspaceGuiHandlers(server: RpcServer, deps: HandlerDep
     }
   }
   server.handle(RPC_CHANNELS.remote.TEST_CONNECTION, async (_ctx, urlArg: unknown, tokenArg: unknown) => testConnection(urlArg, tokenArg))
-  server.handle(RPC_CHANNELS.remote.TEST_SAVED_CONNECTION, async (_ctx, id: unknown) => testSavedRemoteConnection(id, getWorkspaces, testConnection))
+  server.handle(RPC_CHANNELS.remote.TEST_SAVED_CONNECTION, async (_ctx, id: unknown, replacementToken?: unknown, ...extra: unknown[]) => {
+    if (extra.length) return { ok: false, error: 'Invalid connection details' }
+    return testSavedRemoteConnection(id, getWorkspaces, testConnection, replacementToken)
+  })
 
   // Open workspace in new window (or focus existing)
   server.handle(RPC_CHANNELS.window.OPEN_WORKSPACE, async (_ctx, workspaceId: string) => {

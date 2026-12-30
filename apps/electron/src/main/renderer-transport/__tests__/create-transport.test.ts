@@ -33,6 +33,21 @@ function build(overrides: Partial<CreateTransportDeps> & { env?: Record<string, 
 }
 
 describe('createTransport: thin client', () => {
+  it('binds transfer attachment witnesses to the current connection and in-flight workspace switches', async () => {
+    const { deps, made } = build({ env: { CRAFT_SERVER_URL: 'wss://server.example.com' } })
+    const handle = createTransport(5, deps)
+    let active = 'source'
+    let finish!: () => void
+    made[0].invokeImpl = (channel) => channel === RPC_CHANNELS.window.GET_WORKSPACE ? active : new Promise<void>(resolve => { finish = () => { active = 'target'; resolve() } })
+    const initial = await handle.getAttachedWorkspace?.()
+    expect(initial?.workspaceId).toBe('source')
+    const switching = handle.client.invoke(RPC_CHANNELS.window.SWITCH_WORKSPACE, 'target')
+    expect(await handle.getAttachedWorkspace?.()).toBeNull()
+    finish()
+    await switching
+    expect(await handle.getAttachedWorkspace?.()).toEqual({ workspaceId: 'target', revision: initial!.revision + 2 })
+    handle.destroy()
+  })
   it('redacts the saved token and URL query from remote RPC errors', async () => {
     const { deps, made } = build({ env: { CRAFT_SERVER_URL: 'wss://server.example.com/?key=query-secret', CRAFT_SERVER_TOKEN: 'saved-secret' } })
     const handle = createTransport(5, deps)

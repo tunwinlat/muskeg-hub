@@ -384,7 +384,7 @@ export interface ElectronAPI {
     remoteWorkspaceName?: string // auto-set when exactly one workspace
     serverVersion?: string       // server app version from handshake
   }>
-  testSavedRemoteConnection(workspaceId: string): ReturnType<ElectronAPI['testRemoteConnection']>
+  testSavedRemoteConnection(workspaceId: string, replacementToken?: string): ReturnType<ElectronAPI['testRemoteConnection']>
 
   // Window management
   getWindowWorkspace(): Promise<string | null>

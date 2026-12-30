@@ -63,6 +63,14 @@ export function validateRemoteWorkspaceConfig(value: unknown, previous?: RemoteS
     token = boundedString(previous.token, 'token', MAX_TOKEN)
   } else {
     token = boundedString(input.token, 'token', MAX_TOKEN)
+    if (previous) {
+      try {
+        const savedUrl = normalizeRemoteWorkspaceUrl(previous.url)
+        const displayUrl = new URL(savedUrl)
+        displayUrl.search = ''
+        if (url === displayUrl.href) url = savedUrl
+      } catch { /* an invalid legacy endpoint cannot be retained */ }
+    }
   }
   return { url, token, remoteWorkspaceId }
 }

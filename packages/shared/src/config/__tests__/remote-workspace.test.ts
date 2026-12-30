@@ -16,6 +16,8 @@ describe('remote workspace persistence validation', () => {
     expect(() => validateRemoteWorkspaceConfig({ url: 'ws://example.test', remoteWorkspaceId: 'two' }, saved)).toThrow()
     const queried = { ...saved, url: 'wss://example.test/?tenant=one' }
     expect(validateRemoteWorkspaceConfig({ url: 'wss://example.test/', remoteWorkspaceId: 'two' }, queried)).toEqual({ ...queried, remoteWorkspaceId: 'two' })
+    expect(validateRemoteWorkspaceConfig({ url: 'wss://example.test/', token: 'replacement', remoteWorkspaceId: 'two' }, queried)).toEqual({ ...queried, token: 'replacement', remoteWorkspaceId: 'two' })
+    expect(validateRemoteWorkspaceConfig({ url: 'wss://other.test/', token: 'replacement', remoteWorkspaceId: 'two' }, queried).url).toBe('wss://other.test/')
     expect(() => validateRemoteWorkspaceConfig({ url: 'wss://example.test/?tenant=two', remoteWorkspaceId: 'two' }, queried)).toThrow()
   })
 

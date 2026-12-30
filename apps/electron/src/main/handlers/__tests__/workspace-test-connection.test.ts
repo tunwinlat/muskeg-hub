@@ -19,9 +19,11 @@ describe('remote discovery responses', () => {
     const test = async (...args: string[]) => { calls.push(args); return { ok: true } }
     expect(await testSavedRemoteConnection('saved', list, test)).toEqual({ ok: true })
     expect(calls).toEqual([['wss://example.test', 'synthetic-secret']])
+    expect(await testSavedRemoteConnection('saved', list, test, 'replacement')).toEqual({ ok: true })
+    expect(calls[1]).toEqual(['wss://example.test', 'replacement'])
     expect(await testSavedRemoteConnection('SAVED', list, test)).toEqual({ ok: false, error: 'Remote workspace not found' })
     expect(await testSavedRemoteConnection({ id: 'saved', url: 'wss://other.test' }, list, test)).toEqual({ ok: false, error: 'Invalid workspace ID' })
-    expect(calls).toHaveLength(1)
+    expect(calls).toHaveLength(2)
   })
   it('keeps only the fields needed by the picker, including for older servers', () => {
     expect(sanitizeDiscoveredWorkspaces([{ id: 'one', name: 'One', remoteServer: { token: 'synthetic-secret' }, rootPath: '/private' }]))

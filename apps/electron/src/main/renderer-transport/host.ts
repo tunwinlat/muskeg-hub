@@ -96,6 +96,12 @@ export class RendererTransportHost {
     return !this.disposed && this.handle.ownsLocalConnection?.(clientId) === true
   }
 
+  async attachedWorkspace(): Promise<{ workspaceId: string; revision: number; hostId: string } | null> {
+    if (this.disposed) return null
+    const attachment = await this.handle.getAttachedWorkspace?.()
+    return this.disposed || !attachment ? null : { ...attachment, hostId: this.id }
+  }
+
   /** What the preload needs to start. Never contains a token. */
   initInfo(): RendererTransportInit {
     this.announced = true

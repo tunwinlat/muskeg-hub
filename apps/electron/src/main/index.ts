@@ -511,7 +511,7 @@ app.whenReady().then(async () => {
     const isHeadless = !!process.env.CRAFT_HEADLESS
 
     if (isClientOnly) {
-      mainLog.info(`Client-only mode: CRAFT_SERVER_URL=${process.env.CRAFT_SERVER_URL} (server initialization skipped)`)
+      mainLog.info('Client-only mode (server initialization skipped)')
     }
 
     // Initialize notification service (always — triggered by server push events)
@@ -531,6 +531,42 @@ app.whenReady().then(async () => {
       browserPaneManager,
       remoteBrowserAuthorization,
     })
+
+    if (isClientOnly) {
+      const { registerRemoteServerOps, createSenderCheck } = await import('./handlers/remote-server-ops')
+      const { transferThinResources } = await import('./handlers/thin-resource-transfer')
+      const { connectToRemote } = await import('./handlers/workspace')
+      const { normalizeRemoteWorkspaceUrl } = await import('@craft-agent/shared/config')
+      const configuredUrl = normalizeRemoteWorkspaceUrl(process.env.CRAFT_SERVER_URL)
+      const configuredToken = process.env.CRAFT_SERVER_TOKEN ?? ''
+      const endpoint = new URL(configuredUrl)
+      if (endpoint.protocol === 'ws:' && !['localhost', '127.0.0.1', '[::1]'].includes(endpoint.hostname)) throw new Error('Remote server requires TLS')
+      const sender = createSenderCheck((id) => {
+        const win = windowManager?.getWindowByWebContentsId(id)
+        return !!win && !win.isDestroyed()
+      }, (url) => isRendererAppUrl(url))
+      registerRemoteServerOps(ipc, {
+        connectToRemote,
+        getWorkspaces: () => [],
+        getLocalServerToken: () => null,
+        writeClipboardText: (text) => clipboard.writeText(text),
+        checkSender: sender,
+      }, undefined, (event, ...args) => transferThinResources({
+        attachedWorkspace: async (request) => await rendererTransport?.getHost(request.sender.id)?.attachedWorkspace() ?? null,
+        connect: (workspaceId) => connectToRemote(configuredUrl, configuredToken, workspaceId, { requestTimeout: 120_000 }),
+        confirmOverwrite: async (request, target) => {
+          const win = windowManager?.getWindowByWebContentsId(request.sender.id)
+          if (!win || win.isDestroyed()) return false
+          const name = target.name.replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, ' ').slice(0, 200)
+          const choice = await dialog.showMessageBox(win, {
+            type: 'warning', buttons: ['Cancel', 'Overwrite'], defaultId: 0, cancelId: 0,
+            message: 'Overwrite resources in the remote workspace?',
+            detail: `Workspace: ${name}\nServer: ${endpoint.host}\nExisting resources with matching IDs will be replaced.`,
+          })
+          return choice.response === 1
+        },
+      }, event, args[0], args[1], args[2], args[3], args[4], ...args.slice(5)))
+    }
 
     // Linux sandbox status and "revoke Always" for App settings (#117): two fixed channels, no arguments.
     // Registered in thin-client mode too: the preflight ran in this process whatever server it talks to,

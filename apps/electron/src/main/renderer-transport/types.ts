@@ -20,6 +20,8 @@ export interface TransportHandle {
   client: TransportClient
   /** True for a thin client of a remote server (CRAFT_SERVER_URL). */
   isClientOnly: boolean
+  /** Workspace last attached on this physical thin-client connection. */
+  getAttachedWorkspace?(): Promise<{ workspaceId: string; revision: number } | null>
   ownsLocalConnection?(clientId: string): boolean
   /** Current workspace of a managed window attached to the embedded server. */
   localInstallerWorkspace?(attachment: string): string | undefined

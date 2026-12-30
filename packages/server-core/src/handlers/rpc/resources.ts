@@ -24,7 +24,7 @@ export const HANDLED_CHANNELS = [
 /** Main-process transfer uses the same local handlers without a loopback TLS connection. */
 export function createLocalResourceTransferClient(deps: HandlerDeps, workspaceId: string) {
   const handlers = new Map<string, (...args: any[]) => Promise<unknown>>()
-  registerResourcesHandlers({ handle: (channel: string, handler: (...args: any[]) => Promise<unknown>) => { handlers.set(channel, handler) } } as unknown as RpcServer, deps)
+  registerResourcesHandlers({ handle: (channel: string, handler: (...args: any[]) => Promise<unknown>) => { handlers.set(channel, handler) } } as unknown as RpcServer, deps, { registerTransferable: false })
   return {
     async invoke(channel: string, ...args: unknown[]): Promise<unknown> {
       if (!HANDLED_CHANNELS.includes(channel as typeof HANDLED_CHANNELS[number]) || args[0] !== workspaceId) throw new Error('Invalid local resource operation')
@@ -34,7 +34,7 @@ export function createLocalResourceTransferClient(deps: HandlerDeps, workspaceId
   }
 }
 
-export function registerResourcesHandlers(server: RpcServer, deps: HandlerDeps): void {
+export function registerResourcesHandlers(server: RpcServer, deps: HandlerDeps, options: { registerTransferable?: boolean } = {}): void {
   // Export workspace resources to a portable bundle
   server.handle(
     RPC_CHANNELS.resources.EXPORT,
@@ -104,5 +104,5 @@ export function registerResourcesHandlers(server: RpcServer, deps: HandlerDeps):
       return result
   }
   server.handle(RPC_CHANNELS.resources.IMPORT, importHandler)
-  setTransferableHandler(RPC_CHANNELS.resources.IMPORT, importHandler)
+  if (options.registerTransferable !== false) setTransferableHandler(RPC_CHANNELS.resources.IMPORT, importHandler)
 }

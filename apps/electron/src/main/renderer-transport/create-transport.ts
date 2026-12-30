@@ -164,6 +164,8 @@ export function createTransport(webContentsId: number, deps: CreateTransportDeps
 
     // Workspace ID is optional: if missing, the renderer shows a workspace picker
     const workspaceId = deps.env.CRAFT_WORKSPACE_ID || deps.getWorkspaceId(webContentsId) || undefined
+    let attachmentRevision = 0
+    let pendingSwitches = 0
 
     const wsClient = makeClient(serverUrl, {
       token,
@@ -175,6 +177,14 @@ export function createTransport(webContentsId: number, deps: CreateTransportDeps
       // Certificates are verified normally. A self-signed or private-CA server connects once the
       // user has confirmed its fingerprint (remote-tls/cert-trust.ts).
     })
+    const invokeThin = wsClient.invoke.bind(wsClient)
+    wsClient.invoke = async (channel: string, ...args: any[]) => {
+      if (channel !== RPC_CHANNELS.window.SWITCH_WORKSPACE) return invokeThin(channel, ...args)
+      attachmentRevision++; pendingSwitches++
+      try { return await invokeThin(channel, ...args) }
+      finally { pendingSwitches--; attachmentRevision++ }
+    }
+    const stopAttachmentWatch = wsClient.onConnectionStateChanged(() => { attachmentRevision++ })
     registerBaseCapabilities(wsClient, webContentsId, deps.capabilities)
     registerRemoteBrowserInvoke(wsClient, serverUrl, undefined, deps.capabilities)
     wsClient.connect()
@@ -182,8 +192,16 @@ export function createTransport(webContentsId: number, deps: CreateTransportDeps
     return {
       client: wsClient,
       isClientOnly: true,
+      getAttachedWorkspace: async () => {
+        const revision = attachmentRevision
+        if (pendingSwitches) return null
+        try {
+          const id = await invokeThin(RPC_CHANNELS.window.GET_WORKSPACE)
+          return !pendingSwitches && revision === attachmentRevision && typeof id === 'string' && id ? { workspaceId: id, revision } : null
+        } catch { return null }
+      },
       onAvailabilityMayChange: (callback) => wsClient.onConnectionStateChanged(() => callback()),
-      destroy: () => { stopWatchingTrust.forEach(stop => stop()); wsClient.destroy() },
+      destroy: () => { stopAttachmentWatch(); stopWatchingTrust.forEach(stop => stop()); wsClient.destroy() },
     }
   }
 
