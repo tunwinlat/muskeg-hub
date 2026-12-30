@@ -34,6 +34,25 @@ function build(overrides: Partial<CreateTransportDeps> & { env?: Record<string, 
 }
 
 describe('createTransport: thin client', () => {
+  it('normalizes HTTPS and fails closed when the secure socket factory is absent or fails', () => {
+    for (const factory of [undefined, () => undefined, () => { throw new Error('private detail') }]) {
+      const { deps, made } = build({ env: { CRAFT_SERVER_URL: 'https://example.com/service' }, createRemoteWebSocket: factory })
+      const handle = createTransport(5, deps)
+      expect(made[0].url).toBe('wss://example.com/service')
+      expect(() => made[0].options.webSocketFactory!(made[0].url)).toThrow()
+      handle.destroy()
+    }
+    expect(() => createTransport(5, build({ env: { CRAFT_SERVER_URL: 'http://example.com' } }).deps)).toThrow('unencrypted')
+    expect(() => createTransport(5, build({ env: { CRAFT_SERVER_URL: 'ftp://example.com' } }).deps)).toThrow()
+  })
+
+  it('reports synchronous socket factory failure through the client lifecycle', () => {
+    const client = new WsRpcClient('wss://example.com', { autoReconnect: false, webSocketFactory: () => { throw new Error('private detail') } })
+    expect(() => client.connect()).not.toThrow()
+    expect(client.getConnectionState().status).toBe('failed')
+    expect(JSON.stringify(client.getConnectionState())).not.toContain('private detail')
+    client.destroy()
+  })
   it('binds transfer attachment witnesses to the current connection and in-flight workspace switches', async () => {
     const { deps, made } = build({ env: { CRAFT_SERVER_URL: 'wss://server.example.com' } })
     const handle = createTransport(5, deps)
@@ -209,7 +228,7 @@ describe('createTransport: thin client', () => {
     const { deps, made } = build({ env: { CRAFT_SERVER_URL: 'wss://server.example.com', CRAFT_SERVER_TOKEN: 'remote-token', CRAFT_WORKSPACE_ID: 'ws-env' } })
     const handle = createTransport(5, deps)
     expect(made.length).toBe(1)
-    expect(made[0].url).toBe('wss://server.example.com')
+    expect(made[0].url).toBe('wss://server.example.com/')
     expect(made[0].options).toMatchObject({ token: 'remote-token', workspaceId: 'ws-env', webContentsId: 5, mode: 'remote', autoReconnect: true })
     expect(made[0].options.clientCapabilities).toEqual(LOCAL_CLIENT_CAPABILITIES.filter(c => c !== CLIENT_OPEN_PATH && c !== CLIENT_SHOW_IN_FOLDER))
     for (const channel of [CLIENT_OPEN_PATH, CLIENT_SHOW_IN_FOLDER]) expect(made[0].capabilities.has(channel)).toBe(false)

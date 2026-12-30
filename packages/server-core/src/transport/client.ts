@@ -482,7 +482,14 @@ export class WsRpcClient implements RpcClient {
       }
     }, this.connectTimeout)
 
-    const ws = this.createWebSocket(this.url)
+    let ws: WebSocket
+    try {
+      ws = this.createWebSocket(this.url)
+    } catch {
+      this.connectError = this.createConnectionError('network', 'Unable to create connection', 'WS_ERROR')
+      this.onDisconnect()
+      return
+    }
     this.ws = ws
 
     ws.onopen = () => {

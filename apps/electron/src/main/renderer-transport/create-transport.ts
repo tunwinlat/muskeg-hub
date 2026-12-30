@@ -25,6 +25,7 @@ import {
 import { endpointKey } from '../remote-tls/cert-trust'
 import type { TransportHandle } from './types'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
+import { validateRemoteUrl } from '../handlers/remote-validation'
 import { createHash } from 'node:crypto'
 import { normalizeFingerprint, sanitizeCertText } from '../remote-tls/cert-trust'
 import type { CapabilitySource, LinkServerIdentity, LinkSourceSnapshot } from './capabilities'
@@ -53,8 +54,7 @@ export interface CreateTransportDeps {
   createLocalWebSocket?: (url: string) => WebSocket | undefined
   /**
    * A socket for a remote (non-loopback) server: system proxy and certificate pin check, see
-   * `remote-tls/`. Without it a remote URL gets a plain socket with normal certificate
-   * verification, which refuses a self-signed server.
+   * `remote-tls/`. Secure remote connections fail closed without it.
    */
   createRemoteWebSocket?: (url: string, onVerifiedPeer?: (fingerprint: string | undefined) => void) => WebSocket | undefined
   getPinFingerprint?: (endpoint: string) => string | null
@@ -100,14 +100,19 @@ export function createTransport(webContentsId: number, deps: CreateTransportDeps
       const generation = ++context.generation
       context.identity = options.mode === 'local' ? { serverKey: 'local', serverLabel: null } : undefined
       if (options.mode === 'local') return (deps.createLocalWebSocket ?? loopbackWebSocket)(socketUrl)
-      try {
+      {
         const parsed = new URL(socketUrl)
         if (parsed.protocol !== 'wss:' || parsed.username || parsed.password || parsed.href.includes('?') || parsed.href.includes('#')) {
+          if (parsed.protocol === 'wss:') {
+            const socket = deps.createRemoteWebSocket?.(socketUrl)
+            if (!socket) throw new Error('Secure remote transport unavailable')
+            return socket
+          }
           return loopbackWebSocket(socketUrl) ?? deps.createRemoteWebSocket?.(socketUrl)
         }
         const endpoint = endpointKey(socketUrl)
         const service = `wss://${endpoint}${parsed.pathname}`
-        return deps.createRemoteWebSocket?.(socketUrl, fingerprint => {
+        const socket = deps.createRemoteWebSocket?.(socketUrl, fingerprint => {
           const leaf = normalizeFingerprint(fingerprint)
           if (!leaf || context.generation !== generation) return
           context.endpoint = endpoint
@@ -116,7 +121,9 @@ export function createTransport(webContentsId: number, deps: CreateTransportDeps
           const digest = createHash('sha256').update(JSON.stringify([service, leaf])).digest('hex')
           context.identity = { serverKey: `remote:${digest}`, serverLabel: `${sanitizeCertText(endpoint, 230)} · ${digest.slice(0, 12)}` }
         })
-      } catch { return undefined }
+        if (!socket) throw new Error('Secure remote transport unavailable')
+        return socket
+      }
     }
     const client = baseMakeClient(url, { ...options, webSocketFactory })
     sources.set(client, context)
@@ -192,7 +199,7 @@ export function createTransport(webContentsId: number, deps: CreateTransportDeps
       (deps.getLinkGrantsRevision?.() ?? 0) === revision &&
       (!endpoint || ((deps.getPinFingerprint?.(endpoint) ?? null) === pin && (deps.getPinRevision?.(endpoint) ?? 0) === pinRevision)) }
   }
-  const serverUrl = deps.env.CRAFT_SERVER_URL
+  const serverUrl = deps.env.CRAFT_SERVER_URL ? validateRemoteUrl(deps.env.CRAFT_SERVER_URL) : undefined
 
   if (serverUrl) {
     // ── Thin-client mode ────────────────────────────────────────────────

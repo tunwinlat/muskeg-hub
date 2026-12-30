@@ -52,6 +52,14 @@ function install(answer: boolean | 'no-prompter') {
 
 afterEach(() => setRemoteTls(null))
 
+it('fails closed for discovery and transfer when the TLS factory is unavailable or throws', async () => {
+  setRemoteTls(null)
+  expect(await connectToRemote('https://server.example.com', 'token', 'workspace')).toEqual({ client: null, error: 'Connection failed' })
+  const trust = new CertificateTrust({ store: new MemoryPinStore() })
+  setRemoteTls({ trust, createWebSocket: () => { throw new Error('private detail') } })
+  expect(await connectToRemote(URL_, 'token', 'workspace')).toEqual({ client: null, error: 'Connection failed' })
+})
+
 describe('connectToRemote with a refused certificate', () => {
   it('asks the user, and retries once after they trust it', async () => {
     const { asked, sockets, trust } = install(true)

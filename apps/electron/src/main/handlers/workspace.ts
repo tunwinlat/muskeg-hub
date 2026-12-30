@@ -64,6 +64,7 @@ export async function connectToRemote(url: string, token: string, workspaceId?: 
   } catch { return { client: null, error: 'Invalid remote connection details' } }
   const { WsRpcClient } = await import('../../transport/client')
   const remoteTls = getRemoteTls()
+  if (new URL(url).protocol === 'wss:' && !remoteTls) return { client: null, error: 'Connection failed' }
 
   const attempt = async () => {
     const client = new WsRpcClient(url, {
@@ -73,7 +74,11 @@ export async function connectToRemote(url: string, token: string, workspaceId?: 
       requestTimeout: opts?.requestTimeout,
       // System proxy and certificate pinning (remote-tls/). Certificates are verified normally;
       // a self-signed server needs the user's confirmation of its fingerprint.
-      webSocketFactory: remoteTls ? (target) => remoteTls.createWebSocket(target) : undefined,
+      webSocketFactory: remoteTls ? (target) => {
+        const socket = remoteTls.createWebSocket(target)
+        if (!socket && new URL(target).protocol === 'wss:') throw new Error('Secure remote transport unavailable')
+        return socket
+      } : undefined,
     })
 
     let failure: ReturnType<typeof client.getConnectionState>['lastError']
