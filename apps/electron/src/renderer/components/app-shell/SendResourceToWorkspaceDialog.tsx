@@ -112,8 +112,9 @@ export function SendResourceToWorkspaceDialog({
   const handleSend = useCallback(async () => {
     if (!selectedWorkspaceId || !activeWorkspaceId || resourceIds.length === 0) return
 
+    const sourceWorkspace = workspaces.find(w => w.id === activeWorkspaceId)
     const targetWorkspace = workspaces.find(w => w.id === selectedWorkspaceId)
-    if (!targetWorkspace) return
+    if (!sourceWorkspace || !targetWorkspace) return
 
     setIsSending(true)
     const targetName = targetWorkspace.name
@@ -126,7 +127,7 @@ export function SendResourceToWorkspaceDialog({
 
     try {
       const transfer = await sendResourceToTarget(
-        window.electronAPI, activeWorkspaceId, targetWorkspace, resourceType, resourceIds, mode,
+        window.electronAPI, sourceWorkspace, targetWorkspace, resourceType, resourceIds, mode,
       )
 
       if (transfer === null) {
