@@ -3,9 +3,12 @@
 
 import hashlib
 import importlib.util
+import io
 import os
+import subprocess
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 from unittest.mock import patch
 
@@ -26,9 +29,64 @@ class StageTests(unittest.TestCase):
             self.assertGreaterEqual(stage.staging_size(root, {"PATH": "/usr/bin:/bin"}), 1)
             with patch.object(stage, "STAGING_LIMIT", 0), patch.object(stage, "staging_size", return_value=1), \
                  patch.object(stage.subprocess, "Popen") as spawn:
-                with self.assertRaisesRegex(ValueError, "budget"):
+                with self.assertRaisesRegex(ValueError, "dependency staging"):
                     stage.install_dependencies(Path("/usr/bin/false"), root, root, {"PATH": "/usr/bin:/bin"})
                 spawn.assert_not_called()
+
+    def test_size_monitor_failure_is_distinct_and_hides_details(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            error = subprocess.CalledProcessError(1, "private path")
+            output = io.StringIO()
+            with redirect_stderr(output), patch.object(stage, "staging_size", side_effect=error):
+                with self.assertRaises(ValueError):
+                    stage.install_dependencies(Path("/usr/bin/false"), root, root, {})
+            self.assertEqual(output.getvalue(), "qa-dependency: size-monitor\n")
+
+    def test_vanished_sample_still_fails_closed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            output = io.StringIO()
+            with redirect_stderr(output), patch.object(stage, "staging_size", side_effect=stage.SizeMonitorVanished()):
+                with self.assertRaises(ValueError):
+                    stage.install_dependencies(Path("/usr/bin/false"), root, root, {})
+            self.assertEqual(output.getvalue(), "qa-dependency: size-monitor-vanished\n")
+
+    def test_du_vanished_and_other_errors_are_distinct(self):
+        def run_with(error):
+            def fake_run(*args, **kwargs):
+                kwargs["stderr"].write(error)
+                return subprocess.CompletedProcess(args[0], 1, stdout=b"0\tfixture\n")
+            with patch.object(stage.subprocess, "run", side_effect=fake_run):
+                return stage.staging_size(Path("."), {})
+        with self.assertRaises(stage.SizeMonitorVanished):
+            run_with(b"du: cannot access fixture: No such file or directory\n")
+        with self.assertRaises(subprocess.CalledProcessError):
+            run_with(b"du: cannot access fixture: Permission denied\n")
+
+    def test_installer_exit_is_classified_without_raw_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bun = root / "fixture"
+            bun.write_text("#!/bin/sh\nprintf '%s\\n' 'HTTP status 403 private-token'\nexit 7\n")
+            bun.chmod(0o755)
+            output = io.StringIO()
+            with redirect_stderr(output):
+                with self.assertRaises(ValueError):
+                    stage.install_dependencies(bun, root, root, {"PATH": "/usr/bin:/bin"})
+            self.assertEqual(output.getvalue(), "qa-dependency-exit: 7\nqa-dependency: http-403\n")
+
+    def test_installer_failure_categories_are_fixed(self):
+        for sample, status, expected in [
+            (b"frozen lockfile mismatch", 1, "lockfile"),
+            (b"TLS certificate", 1, "tls"),
+            (b"EAI_AGAIN", 1, "dns"),
+            (b"package not found", 1, "package-not-found"),
+            (b"private unknown", 1, "installer-other"),
+            (b"", -4, "illegal-instruction"),
+        ]:
+            with self.subTest(expected=expected):
+                self.assertEqual(stage.classify_install_failure(sample, status), expected)
 
     def test_exact_content_modes_and_links(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import zipfile
 from pathlib import Path
@@ -29,40 +30,107 @@ BUN_ARCHIVE_SHA256 = "41201a8c5ee74a9dcbb1ce25a1104f1f929838b57a845aa78d98379b0c
 STAGING_LIMIT = 6 * 1024**3
 PAYLOAD_LIMIT = 4 * 1024**3
 FILE_LIMIT = 4 * 1024**3
+INSTALL_LOG_LIMIT = 128 * 1024
 
 
 def limit_file(size: int) -> None:
     resource.setrlimit(resource.RLIMIT_FSIZE, (size, size))
 
 
+class SizeMonitorVanished(ValueError):
+    pass
+
+
 def staging_size(path: Path, env: dict[str, str]) -> int:
-    result = subprocess.run(["/usr/bin/du", "--bytes", "--summarize", str(path)], check=True,
-                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.DEVNULL, env=env, timeout=60)
+    with tempfile.TemporaryFile() as errors:
+        result = subprocess.run(["/usr/bin/du", "--bytes", "--summarize", str(path)], check=False,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=errors, env=env, timeout=60,
+                                preexec_fn=lambda: limit_file(64 * 1024))
+        if result.returncode:
+            errors.seek(0)
+            lines = errors.read(64 * 1024).splitlines()
+            if result.returncode == 1 and lines and all(line.endswith(b": No such file or directory") for line in lines):
+                raise SizeMonitorVanished("sampled entry disappeared")
+            raise subprocess.CalledProcessError(result.returncode, "du")
     return int(result.stdout.split()[0])
 
 
 def install_dependencies(bun: Path, tree: Path, temp: Path, env: dict[str, str]) -> None:
-    if staging_size(temp, env) > STAGING_LIMIT:
-        raise ValueError("staging budget exceeded")
+    def fail(category: str) -> None:
+        print("qa-dependency: " + category, file=sys.stderr, flush=True)
+        raise ValueError("dependency staging failed")
+    def check_size() -> None:
+        try:
+            size = staging_size(temp, env)
+        except SizeMonitorVanished:
+            fail("size-monitor-vanished")
+        except (OSError, ValueError, subprocess.SubprocessError):
+            fail("size-monitor")
+        if size > STAGING_LIMIT:
+            fail("budget")
+    check_size()
     argv = [str(bun), "install", "--frozen-lockfile", "--ignore-scripts", "--registry", "https://registry.npmjs.org"]
-    process = subprocess.Popen(argv, cwd=tree, env=env, stdin=subprocess.DEVNULL,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                               start_new_session=True, preexec_fn=lambda: limit_file(FILE_LIMIT))
+    try:
+        process = subprocess.Popen(argv, cwd=tree, env=env, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                   start_new_session=True, preexec_fn=lambda: limit_file(FILE_LIMIT))
+    except OSError:
+        fail("spawn")
+    output = bytearray()
+    drain_failed = threading.Event()
+    def drain() -> None:
+        try:
+            while True:
+                chunk = process.stdout.read(4096)
+                if not chunk:
+                    return
+                output.extend(chunk[:max(0, INSTALL_LOG_LIMIT - len(output))])
+        except OSError:
+            drain_failed.set()
+    reader = threading.Thread(target=drain, daemon=True)
+    reader.start()
     deadline = time.monotonic() + 900
     try:
         while process.poll() is None:
-            if time.monotonic() >= deadline or staging_size(temp, env) > STAGING_LIMIT:
-                raise ValueError("dependency staging budget or deadline exceeded")
+            if time.monotonic() >= deadline:
+                fail("deadline")
+            check_size()
             time.sleep(1)
+        reader.join(timeout=5)
+        if reader.is_alive() or drain_failed.is_set():
+            fail("output-drain")
         if process.returncode != 0:
-            raise ValueError("locked dependency installation failed")
-        if staging_size(temp, env) > STAGING_LIMIT:
-            raise ValueError("staging budget exceeded")
+            if -128 <= process.returncode <= 255:
+                print(f"qa-dependency-exit: {process.returncode}", file=sys.stderr, flush=True)
+            fail(classify_install_failure(bytes(output), process.returncode))
+        check_size()
     finally:
         if process.poll() is None:
             os.killpg(process.pid, signal.SIGKILL)
             process.wait()
+        reader.join(timeout=5)
+        if not reader.is_alive():
+            process.stdout.close()
+
+
+def classify_install_failure(output: bytes, status: int) -> str:
+    """Return fixed categories only; never emit the captured installer output."""
+    if status == -signal.SIGILL:
+        return "illegal-instruction"
+    text = output.lower()
+    if b"lockfile" in text and any(word in text for word in (b"frozen", b"changed", b"mismatch")):
+        return "lockfile"
+    if any(word in text for word in (b"certificate", b"tls", b"ssl")):
+        return "tls"
+    if any(word in text for word in (b"enotfound", b"eai_again", b"dns", b"could not resolve")):
+        return "dns"
+    if any(word in text for word in (b"package not found", b"not found in registry", b"no matching version")):
+        return "package-not-found"
+    for code in (401, 403, 404, 429, 500, 502, 503, 504):
+        if re.search(rb"\b(?:http(?: status)?|status(?: code)?|response)\s*[:= ]\s*" + str(code).encode() + rb"\b", text):
+            return "http-" + str(code)
+    return "installer-other"
 
 
 def sha256(path: Path) -> str:

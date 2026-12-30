@@ -56,6 +56,8 @@ jobs:
               elif line in fixed: print(line)
               elif any(line == "qa-media: " + item or line == "qa-media-failed: " + item for item in media): print(line)
               elif re.fullmatch(r"qa-media-npmrc-removed: (0|[1-9][0-9]{0,3})", line): print(line)
+              elif re.fullmatch(r"qa-dependency: (size-monitor|size-monitor-vanished|budget|spawn|deadline|output-drain|illegal-instruction|lockfile|tls|dns|package-not-found|http-(401|403|404|429|500|502|503|504)|installer-other)", line): print(line)
+              elif re.fullmatch(r"qa-dependency-exit: (-1[0-1][0-9]|-12[0-8]|-[1-9][0-9]?|0|[1-9][0-9]{0,2})", line) and -128 <= int(line.split(": ")[1]) <= 255: print(line)
               elif re.fullmatch(r"verified official cloud image sha256=[0-9a-f]{64}", line): print(line)
               elif re.fullmatch(r"seed sha256=[0-9a-f]{64}", line): print(line)
               elif re.fullmatch(r"offline VM QA failed: guest gate failed at (boot|payload|package|identity|controls|suite|credential-skip|credential-summary)", line): print(line)
