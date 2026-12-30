@@ -23,8 +23,8 @@ jobs:
   verify:
     name: Codex verification
     if: github.event_name != 'schedule' || vars.CODEX_UPDATER_SCHEDULE == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
+    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-24.04' || 'ubuntu-latest' }}
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 35 || 25 }}
     permissions:
       contents: read
     outputs:
@@ -34,24 +34,58 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Select qualified offline VM
+        id: qualified-vm
+        if: github.event_name == 'pull_request'
+        env:
+          PULL_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          node --input-type=module -e '
+          import { git, read } from "./scripts/pi-updater/common.mjs";
+          import { manifestPath, manifestVersion } from "./scripts/codex-updater/common.mjs";
+          import { useQualifiedVM } from "./scripts/codex-updater/vm-selection.mjs";
+          const base = git("rev-parse", process.env.PULL_BASE).trim();
+          const previous = manifestVersion(git("show", `${base}:${manifestPath}`));
+          const current = manifestVersion(read(manifestPath));
+          console.log(`enabled=${useQualifiedVM("pull-request", previous, current)}`);
+          ' >> "$GITHUB_OUTPUT"
+      - name: Checkout qualified offline VM harness
+        if: steps.qualified-vm.outputs.enabled == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: tunwinlat/muskeg-hub
+          ref: ef2118219b69b25a1124021b77437c5620ba4149
+          path: .codex-updater-vm
+          persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        if: steps.qualified-vm.outputs.enabled != 'true'
         with:
           bun-version: '1.3.10'
           no-cache: true
       - name: Install offline test isolation
+        if: steps.qualified-vm.outputs.enabled != 'true'
         run: |
           command -v bwrap || {
             sudo apt-get update -qq
             sudo apt-get install -y --no-install-recommends bubblewrap
           }
+      - name: Install qualified VM tools
+        if: steps.qualified-vm.outputs.enabled == 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils seabios genisoimage ubuntu-keyring gpgv git curl python3
       - name: Updater regression tests
         run: node --test scripts/codex-updater/updater.test.mjs
+      - name: Qualified VM receipt tests
+        if: steps.qualified-vm.outputs.enabled == 'true'
+        run: python3 -I scripts/codex-updater/vm-receipt-test.py
       - name: Verify committed Codex pin or discover an upgrade
         id: verify
         env:
           EVENT: ${{ github.event_name }}
           PULL_BASE: ${{ github.event.pull_request.base.sha }}
           PUBLICATION_ENABLED: ${{ vars.CODEX_UPDATER_PUBLISH }}
+          CODEX_UPDATER_VM_HARNESS: ${{ steps.qualified-vm.outputs.enabled == 'true' && format('{0}/.codex-updater-vm', github.workspace) || '' }}
         run: |
           set -euo pipefail
           mode=dry-run

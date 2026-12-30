@@ -4,6 +4,7 @@ import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { compare, git, parseLock, read, requireThat } from '../pi-updater/common.mjs';
 import { checkLock, checkPinScope, checkStableRelease, latest, manifestPath, manifestVersion, metadata, updateManifest, verifyTarballs } from './common.mjs';
+import { requireHostedVM, useQualifiedVM } from './vm-selection.mjs';
 
 const run = (program, args) => execFileSync(program, args, { stdio: 'inherit' });
 const [mode, destination, pullBase] = process.argv.slice(2);
@@ -14,6 +15,7 @@ checkPinScope(base, baseline);
 const previous = manifestVersion(baseline(manifestPath));
 const committed = manifestVersion(read(manifestPath));
 const version = mode === 'pull-request' ? committed : await latest();
+requireHostedVM(mode, previous, version);
 if (mode === 'dry-run') {
   requireThat(git('status', '--porcelain', '--untracked-files=no') === '', 'Use a clean disposable checkout');
 }
@@ -56,8 +58,13 @@ if (mode === 'dry-run') {
 const lockfile = read('bun.lock');
 checkLock(baseline('bun.lock'), lockfile, previous, version, records);
 await verifyTarballs(records);
-run('bun', ['install', '--frozen-lockfile', '--ignore-scripts', '--registry', 'https://registry.npmjs.org']);
-run('bash', ['scripts/codex-updater/compatibility.sh', version]);
+if (process.env.CODEX_UPDATER_VM_HARNESS) {
+  requireThat(useQualifiedVM(mode, previous, version), 'The qualified VM is not approved for this verification');
+  run('bash', ['scripts/codex-updater/run-qualified-vm.sh', process.env.CODEX_UPDATER_VM_HARNESS]);
+} else {
+  run('bun', ['install', '--frozen-lockfile', '--ignore-scripts', '--registry', 'https://registry.npmjs.org']);
+  run('bash', ['scripts/codex-updater/compatibility.sh', version]);
+}
 console.log(`Verified Codex ${previous} → ${version} on ${base}`);
 if (mode === 'dry-run') {
   const directory = resolve(destination);

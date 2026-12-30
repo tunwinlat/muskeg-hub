@@ -1,8 +1,59 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
 import test from 'node:test';
 import { parseLock, read } from '../pi-updater/common.mjs';
-import { agreedVersion, checkLock, manifestPath, manifestVersion, name, platforms, repo, updateManifest } from './common.mjs';
+import { agreedVersion, checkLock, manifestPath, manifestVersion, name, platforms, repo, updateManifest, verifyTarballs } from './common.mjs';
 import { mayPublish, publicationState, touchesCodex } from './publish.mjs';
+import { requireHostedVM, useQualifiedVM } from './vm-selection.mjs';
+
+test('qualified VM is limited to a pull-request upgrade to the reviewed pin', () => {
+  assert.equal(useQualifiedVM('pull-request', '0.177.1', '0.180.0'), true);
+  for (const [mode, previous, version] of [
+    ['dry-run', '0.177.1', '0.180.0'],
+    ['pull-request', '0.180.0', '0.180.0'],
+    ['pull-request', '0.181.0', '0.180.0'],
+    ['pull-request', '0.177.1', '0.181.0'],
+  ]) assert.equal(useQualifiedVM(mode, previous, version), false);
+  const verify = read('scripts/codex-updater/verify.mjs');
+  assert.ok(verify.indexOf('await verifyTarballs(records)') < verify.indexOf('run-qualified-vm.sh'));
+  assert.ok(verify.indexOf('requireHostedVM(mode, previous, version)') < verify.indexOf('if (process.env.CODEX_UPDATER_VM_HARNESS)'));
+  assert.match(verify, /useQualifiedVM\(mode, previous, version\)/);
+  const hosted = { GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'pull_request' };
+  assert.throws(() => requireHostedVM('pull-request', '0.177.1', '0.180.0', hosted), /harness is required/);
+  assert.doesNotThrow(() => requireHostedVM('pull-request', '0.177.1', '0.180.0', { ...hosted, CODEX_UPDATER_VM_HARNESS: '/fixture' }));
+  assert.doesNotThrow(() => requireHostedVM('pull-request', '0.177.1', '0.180.0', {}));
+  assert.doesNotThrow(() => requireHostedVM('pull-request', '0.177.1', '0.181.0', hosted));
+});
+
+test('all seven tarball digests must match before qualification', async () => {
+  const previousFetch = globalThis.fetch;
+  const data = Buffer.from('synthetic tarball');
+  const integrity = 'sha512-' + createHash('sha512').update(data).digest('base64');
+  const records = Array.from({ length: 7 }, (_, index) => ({ url: `https://example.invalid/${index}`, entry: [null, null, null, integrity] }));
+  let calls = 0;
+  try {
+    globalThis.fetch = async () => { calls++; return new Response(data); };
+    await verifyTarballs(records);
+    assert.equal(calls, 7);
+    const altered = structuredClone(records);
+    altered[6].entry[3] = 'sha512-' + 'A'.repeat(86) + '==';
+    await assert.rejects(verifyTarballs(altered), /Tarball integrity mismatch/);
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
+
+test('qualified VM wrapper rejects untrusted or incomplete contexts before launch', () => {
+  const base = { PATH: '/usr/bin:/bin', GITHUB_WORKSPACE: process.cwd(), RUNNER_TEMP: tmpdir(), GITHUB_SHA: 'a'.repeat(40) };
+  for (const env of [base, { ...base, GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'schedule' },
+    { ...base, GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'pull_request', GITHUB_SHA: 'not-a-sha' },
+    { ...base, GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'pull_request' }]) {
+    const result = spawnSync('/usr/bin/bash', ['scripts/codex-updater/run-qualified-vm.sh', '/nonexistent-qa-harness'], { env, encoding: 'utf8' });
+    assert.notEqual(result.status, 0);
+  }
+});
 
 test('workflow verification opts scheduled runs in without changing PR or manual runs', () => {
   const workflow = read('.github/workflows/codex-updater.yml');
