@@ -15,9 +15,18 @@ function setup(opts: { owned?: number[]; failCreate?: (wc: FakeWebContents) => E
   const log = silentLog()
   const owned = new Set(opts.owned ?? [1, 2])
   const handles = new Map<number, ReturnType<typeof fakeHandle>[]>()
+  let grants: Array<{ serverKey: string; serverLabel: string | null; scheme: string }> = []
+  const store = {
+    list: () => [...grants],
+    revoke: (key: string, scheme: string) => { grants = grants.filter(g => g.serverKey !== key || g.scheme !== scheme); return [...grants] },
+    clear: () => { grants = []; return [] },
+    seed: () => { grants = [{ serverKey: 'local', serverLabel: null, scheme: 'vscode' }, { serverKey: 'local', serverLabel: null, scheme: 'obsidian' }] },
+  }
   const manager = new RendererTransportManager({
     ipcMain,
     isOwnedWebContents: (id) => owned.has(id),
+    isLinkGrantWebContents: (id) => id === 1,
+    linkGrantStore: store,
     isAppUrl: isTestAppUrl,
     createTransport: (wc) => {
       const failure = opts.failCreate?.(wc as FakeWebContents)
@@ -31,7 +40,7 @@ function setup(opts: { owned?: number[]; failCreate?: (wc: FakeWebContents) => E
     log,
   })
   manager.register()
-  return { ipcMain, manager, log, owned, handles }
+  return { ipcMain, manager, log, owned, handles, store }
 }
 
 function init(env: ReturnType<typeof setup>, wc: FakeWebContents, event = eventFrom(wc)) {
@@ -43,6 +52,19 @@ function mustInit(env: ReturnType<typeof setup>, wc: FakeWebContents): RendererT
   if (!result.ok) throw new Error(`init failed: ${result.error}`)
   return result
 }
+
+it('retires the initiating host when the main document begins navigation', () => {
+  const env = setup()
+  const wc = new FakeWebContents(1)
+  mustInit(env, wc)
+  const host = env.manager.getHost(1)
+  wc.emit('did-start-navigation', {}, 'file:///same', true, true)
+  wc.emit('did-start-navigation', {}, 'https://frame.example', false, false)
+  expect(env.manager.getHost(1)).toBe(host)
+  wc.emit('did-start-navigation', {}, 'file:///new', false, true)
+  expect(env.manager.getHost(1)).toBeUndefined()
+  expect(env.handles.get(1)![0].destroyed).toBe(1)
+})
 
 describe('validateRendererSender', () => {
   const owned = (id: number) => id === 1
@@ -74,6 +96,31 @@ describe('validateRendererSender', () => {
     const event = { sender: wc, senderFrame: { parent: null, processId: 7, routingId: 9 } }
     expect(validateRendererSender(event, owned, isTestAppUrl)).toEqual({ ok: false, reason: 'sender is not the main frame' })
   })
+})
+
+it('keeps link grant management on trusted, current main-window IPC', async () => {
+  const env = setup()
+  const main = new FakeWebContents(1)
+  const other = new FakeWebContents(2)
+  const first = mustInit(env, main)
+  const second = mustInit(env, other)
+  const list = (event: ReturnType<typeof eventFrom>, hostId: string) => env.ipcMain.invoke(RENDERER_RPC.LINK_GRANTS_LIST, event, hostId)
+  expect(await list(eventFrom(main), first.hostId)).toMatchObject({ ok: true, value: [] })
+  expect(await list(eventFrom(main, { subFrame: true }), first.hostId)).toMatchObject({ ok: false, error: { code: 'IPC_SENDER_REJECTED' } })
+  expect(await list(eventFrom(other), second.hostId)).toMatchObject({ ok: false, error: { code: 'IPC_SENDER_REJECTED' } })
+  const replacement = mustInit(env, main)
+  expect(await list(eventFrom(main), first.hostId)).toMatchObject({ ok: false, error: { code: 'TRANSPORT_STALE' } })
+  expect(await list(eventFrom(main), replacement.hostId)).toMatchObject({ ok: true })
+  env.store.seed()
+  expect(await env.ipcMain.invoke(RENDERER_RPC.LINK_GRANTS_REVOKE, eventFrom(other), second.hostId, 'local', 'vscode')).toMatchObject({ ok: false, error: { code: 'IPC_SENDER_REJECTED' } })
+  expect(env.store.list()).toHaveLength(2)
+  expect(await env.ipcMain.invoke(RENDERER_RPC.LINK_GRANTS_REVOKE, eventFrom(main), replacement.hostId, 'local', 'vscode')).toMatchObject({ ok: true, value: [{ scheme: 'obsidian' }] })
+  expect(await env.ipcMain.invoke(RENDERER_RPC.LINK_GRANTS_CLEAR, eventFrom(other), second.hostId)).toMatchObject({ ok: false, error: { code: 'IPC_SENDER_REJECTED' } })
+  expect(env.store.list()).toHaveLength(1)
+  expect(await env.ipcMain.invoke(RENDERER_RPC.LINK_GRANTS_CLEAR, eventFrom(main), replacement.hostId)).toMatchObject({ ok: true, value: [] })
+  const handle = env.manager.getHost(1)!
+  expect(await handle.invoke(RENDERER_RPC.LINK_GRANTS_LIST, [])).toMatchObject({ ok: false })
+  await env.manager.dispose()
 })
 
 describe('validateRendererSender: page URL', () => {

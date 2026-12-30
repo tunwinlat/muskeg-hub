@@ -13,6 +13,7 @@ import { beginNativeCodexAuthChange, liveNativeCodexClientCount } from '../backe
 import { closeNativeCodexUtilityClient, nativeCodexUtilityClientIsLive, readNativeCodexUsage } from '../backend/codex/utility-client.ts';
 import { getNativeCodexHost } from '../backend/codex/session-runtime.ts';
 import { CodexTurnEventMapper } from '../backend/codex/event-mapper.ts';
+import { assertWindowsCodexExecutionAvailable, CodexExecutionUnavailableError } from '../backend/codex/app-server-client.ts';
 import { EventQueue } from '../backend/event-queue.ts';
 import { hasMediaModels } from '../../media/service.ts';
 import { getSessionDataPath, getSessionPath, getSessionPlansPath } from '../../sessions/storage.ts';
@@ -61,7 +62,7 @@ createInterface({ input: process.stdin }).on('line', line => {
   // 'legacy-sandbox': as if a config.toml sandbox_mode won over the profile (Codex then reports none).
   // 'legacy-profile-id': a resume reports the pre-rename id (craft-*) of the profile it was asked to apply.
   const reportedId = flag('legacy-profile-id') && method === 'thread/resume' ? String(msg.params?.permissions).replace(/^muskeg-/, 'craft-') : msg.params?.permissions;
-  const profile = { approvalsReviewer: flag('missing-reviewer') ? undefined : flag('wrong-reviewer') ? 'auto_review' : 'user', activePermissionProfile: msg.params?.permissions && !flag('legacy-sandbox') ? { id: reportedId, extends: null } : null };
+  const profile = { approvalsReviewer: flag('missing-reviewer') ? undefined : flag('wrong-reviewer') ? 'auto_review' : 'user', activePermissionProfile: msg.params?.permissions && !flag('legacy-sandbox') ? { id: reportedId, extends: null } : null, isolatedDynamicTools: flag('missing-isolation') ? undefined : flag('false-isolation') ? false : msg.params?.isolatedDynamicTools };
   if ((method === 'thread/start' || method === 'thread/resume') && flag('slow-thread')) return setTimeout(() => send({ id, result: { thread: { id: THREAD }, ...profile } }), 300);
   if (method === 'thread/compact/start') {
     send({ id, result: {} });
@@ -446,6 +447,84 @@ test('resumes the saved thread with the session mode, model, and thinking level'
     expect(turn.sandboxPolicy).toBeUndefined();
     expect(turn.approvalPolicy).toEqual({ granular: { sandbox_approval: false, rules: false, request_permissions: false, skill_approval: false, mcp_elicitations: true } });
   } finally {
+    agent.destroy();
+  }
+});
+
+test('#95 Windows refuses all session modes before starting a client and preserves the saved thread', async () => {
+  const original = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  try {
+    for (const mode of ['safe', 'ask', 'guarded', 'allow-all'] as const) {
+      let cleared = 0;
+      let branchApplied = 0;
+      let summaryApplied = 0;
+      let contextRead = 0;
+      const agent = agentFor({
+        session: createMockSession({ id: SESSION, workspaceRootPath: join(dir, 'workspace'), sdkSessionId: `codex:${THREAD}` }),
+        onSdkSessionIdCleared: () => cleared++,
+        getBranchSeedMessages: () => { contextRead++; return [{ role: 'user', content: 'seed' }]; },
+        markBranchSeedApplied: () => branchApplied++,
+        getTransferredSessionSummary: () => { contextRead++; return 'pending summary'; },
+        markTransferredSessionSummaryApplied: () => summaryApplied++,
+      });
+      agent.setPermissionMode(mode);
+      try {
+        Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+        const events = await collectEvents(agent.chat('again'));
+        expect(events.find(e => e.type === 'error')).toMatchObject({ message: "ChatGPT Codex isn't available on Windows yet." });
+        expect((agent as any).threadId).toBe(THREAD);
+        expect(cleared).toBe(0);
+        expect(contextRead).toBe(0);
+        expect(branchApplied).toBe(0);
+        expect(summaryApplied).toBe(0);
+        expect(existsSync(join(profile, 'log.jsonl'))).toBe(false);
+      } finally {
+        Object.defineProperty(process, 'platform', original);
+        agent.destroy();
+      }
+    }
+  } finally {
+    Object.defineProperty(process, 'platform', original);
+  }
+});
+
+test('#95 transport refusal during resume never clears the thread or starts a replacement', async () => {
+  const original = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  let cleared = 0;
+  const agent = agentFor({
+    session: createMockSession({ id: SESSION, workspaceRootPath: join(dir, 'workspace'), sdkSessionId: `codex:${THREAD}` }),
+    onSdkSessionIdCleared: () => cleared++,
+  });
+  const methods: string[] = [];
+  const client = { isClosed: false, request: async (method: string) => { methods.push(method); throw new CodexExecutionUnavailableError('darwin'); } };
+  try {
+    Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
+    (agent as any).client = client;
+    (agent as any).craftMcpConfig = async () => ({});
+    // Prompt construction reads startup config defaults; the resume refusal does not depend on it.
+    (agent as any).buildDeveloperInstructions = () => 'test instructions';
+    await expect((agent as any).ensureThread(client)).rejects.toBeInstanceOf(CodexExecutionUnavailableError);
+    expect(methods).toEqual(['thread/resume']);
+    expect((agent as any).threadId).toBe(THREAD);
+    expect(cleared).toBe(0);
+  } finally {
+    Object.defineProperty(process, 'platform', original);
+    (agent as any).client = undefined;
+    agent.destroy();
+  }
+});
+
+test('#95 Windows utility completions refuse before starting a client', async () => {
+  const original = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  const agent = agentFor();
+  try {
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    expect(await agent.runMiniCompletion('title')).toBeNull();
+    await expect(agent.queryLlm({ prompt: 'query' })).rejects.toThrow("ChatGPT Codex isn't available on Windows yet.");
+    expect(nativeCodexUtilityClientIsLive()).toBe(false);
+    expect(existsSync(join(profile, 'log.jsonl'))).toBe(false);
+  } finally {
+    Object.defineProperty(process, 'platform', original);
     agent.destroy();
   }
 });
@@ -2507,6 +2586,26 @@ test('#20 R4: a symlink whose target contains other deny entries or a writable r
   expect(fs[join(cfg, 'credentials.enc')]).toBe('deny');
 });
 
+test('#95 platform-specific socket paths do not enter Windows profiles', () => {
+  const agent = agentFor();
+  const original = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  try {
+    for (const platform of ['linux', 'darwin', 'win32'] as const) {
+      Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+      const profiles = (agent as any).permissionProfiles('/workspace');
+      for (const id of ['muskeg-explore', 'muskeg-workspace']) {
+        const fs = profiles[id].filesystem as Record<string, string>;
+        expect(fs['/run/docker.sock']).toBe(platform === 'linux' ? 'deny' : undefined);
+        expect(fs[X11_SOCKET_DIR]).toBe(platform === 'linux' && id === 'muskeg-workspace' ? 'deny' : undefined);
+        expect(Object.values(fs)).toContain('deny'); // protected credentials remain denied
+      }
+    }
+  } finally {
+    Object.defineProperty(process, 'platform', original);
+    agent.destroy();
+  }
+});
+
 test('#20 X11: X11/ICE cookies are denied in both profiles; the X11 socket dir in Ask/Guarded only', async () => {
   expect(desktopCredentialDenyPaths('/h', {})).toEqual(['/h/.Xauthority', '/h/.ICEauthority']);
   expect(desktopCredentialDenyPaths('/h', { XAUTHORITY: '/run/user/1/gdm/Xauthority' })).toEqual(['/h/.Xauthority', '/h/.ICEauthority', '/run/user/1/gdm/Xauthority']);
@@ -2524,7 +2623,7 @@ test('#20 X11: X11/ICE cookies are denied in both profiles; the X11 socket dir i
       expect(fs[xauth] ?? (existsSync(xauth) ? fs[realpathSync(xauth)] : undefined)).toBe('deny');
       expect(fs[join(home, '.ICEauthority')] ?? fs[realpathSync(join(home, '.ICEauthority'))]).toBe('deny');
     }
-    expect(config['muskeg-workspace'].filesystem[X11_SOCKET_DIR]).toBe('deny');
+    expect(config['muskeg-workspace'].filesystem[X11_SOCKET_DIR]).toBe(process.platform === 'linux' ? 'deny' : undefined);
     expect(config['muskeg-explore'].filesystem[X11_SOCKET_DIR]).toBeUndefined();
     expect(config['muskeg-explore'].filesystem['/tmp']).toBeUndefined(); // /tmp itself untouched
   } finally {
@@ -2676,7 +2775,8 @@ test('#38 O1: titles and call_llm share one utility app-server instead of starti
     expect(threads).toHaveLength(3);
     // Every call is still its own read-only ephemeral thread whose approvals are refused.
     for (const thread of threads) {
-      expect(thread.params).toMatchObject({ ephemeral: true, approvalPolicy: 'untrusted', permissions: 'muskeg-explore' });
+      expect(thread.params).toMatchObject({ ephemeral: true, approvalPolicy: 'untrusted', permissions: 'muskeg-explore', isolatedDynamicTools: true, environments: [], dynamicTools: [], developerInstructions: '' });
+      expect(typeof thread.params.baseInstructions).toBe('string');
     }
     // Finished threads are unloaded so the long-lived process does not keep them.
     await waitFor(() => messages().filter(m => m.method === 'thread/unsubscribe').length === 3);
@@ -2687,6 +2787,30 @@ test('#38 O1: titles and call_llm share one utility app-server instead of starti
     a.destroy();
     b.destroy();
   }
+});
+
+test('utility isolation acknowledgement fails closed and unloads the thread', async () => {
+  for (const flag of ['missing-isolation', 'false-isolation']) {
+    writeFileSync(join(profile, flag), '');
+    const agent = agentFor();
+    try {
+      const before = existsSync(join(profile, 'log.jsonl')) ? messages().filter(m => m.method === 'turn/start').length : 0;
+      const unsubscribed = existsSync(join(profile, 'log.jsonl')) ? messages().filter(m => m.method === 'thread/unsubscribe').length : 0;
+      await expect(agent.queryLlm({ prompt: 'QUICK' })).rejects.toThrow('did not confirm isolated utility tools');
+      await waitFor(() => messages().filter(m => m.method === 'thread/unsubscribe').length === unsubscribed + 1);
+      expect(messages().filter(m => m.method === 'thread/unsubscribe')).toHaveLength(unsubscribed + 1);
+      expect(messages().filter(m => m.method === 'turn/start')).toHaveLength(before);
+    } finally {
+      agent.destroy();
+      rmSync(join(profile, flag));
+    }
+  }
+});
+
+test('Windows utility completions are refused before starting a process', () => {
+  expect(() => assertWindowsCodexExecutionAvailable('win32')).toThrow(CodexExecutionUnavailableError);
+  expect(() => assertWindowsCodexExecutionAvailable('win32')).toThrow("ChatGPT Codex isn't available on Windows yet.");
+  expect(() => assertWindowsCodexExecutionAvailable('linux')).not.toThrow();
 });
 
 test('#36/#38: the on-demand usage read runs on the shared utility app-server, not on a process of its own', async () => {

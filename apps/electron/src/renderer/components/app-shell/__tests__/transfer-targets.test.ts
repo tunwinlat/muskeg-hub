@@ -6,7 +6,7 @@ function ws(id: string, remote = false): Workspace {
   return {
     id,
     name: id,
-    ...(remote ? { remoteServer: { url: 'wss://example.test:9100', token: 't' } } : {}),
+    ...(remote ? { remoteServer: { url: 'wss://example.test:9100', hasToken: true, remoteWorkspaceId: 'remote' } } : {}),
   } as unknown as Workspace
 }
 

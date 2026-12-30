@@ -35,6 +35,9 @@ export const RENDERER_RPC = {
   OAUTH_CHATGPT: '__rpc:oauth:chatgpt',
   /** invoke, preload → main: `(hostId)` → `{ success, authUrl?, error? }`. */
   OAUTH_CLAUDE: '__rpc:oauth:claude',
+  LINK_GRANTS_LIST: '__rpc:link-grants:list',
+  LINK_GRANTS_REVOKE: '__rpc:link-grants:revoke',
+  LINK_GRANTS_CLEAR: '__rpc:link-grants:clear',
 } as const
 
 /** What the preload learns when its transport host is created. Never contains a token. */

@@ -5,9 +5,10 @@
  */
 
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
-import { getWorkspaceByNameOrId } from '@craft-agent/shared/config'
+import { getWorkspaceByNameOrId, getWorkspaces } from '@craft-agent/shared/config'
 import { getCredentialManager, SOURCE_CREDENTIAL_TYPES } from '@craft-agent/shared/credentials'
-import type { RpcServer } from '@craft-agent/server-core/transport'
+import type { RpcServer, HandlerFn } from '@craft-agent/server-core/transport'
+import { setTransferableHandler } from './transfer'
 import type { HandlerDeps } from '../handler-deps'
 import type {
   ResourceBundle,
@@ -20,12 +21,25 @@ export const HANDLED_CHANNELS = [
   RPC_CHANNELS.resources.IMPORT,
 ] as const
 
-export function registerResourcesHandlers(server: RpcServer, deps: HandlerDeps): void {
+/** Main-process transfer uses the same local handlers without a loopback TLS connection. */
+export function createLocalResourceTransferClient(deps: HandlerDeps, workspaceId: string) {
+  const handlers = new Map<string, (...args: any[]) => Promise<unknown>>()
+  registerResourcesHandlers({ handle: (channel: string, handler: (...args: any[]) => Promise<unknown>) => { handlers.set(channel, handler) } } as unknown as RpcServer, deps, { registerTransferable: false, resolveWorkspace: id => getWorkspaces().find(w => w.id === id) ?? null })
+  return {
+    async invoke(channel: string, ...args: unknown[]): Promise<unknown> {
+      if (!HANDLED_CHANNELS.includes(channel as typeof HANDLED_CHANNELS[number]) || args[0] !== workspaceId) throw new Error('Invalid local resource operation')
+      return handlers.get(channel)!({ workspaceId }, ...args)
+    },
+    destroy() {},
+  }
+}
+
+export function registerResourcesHandlers(server: RpcServer, deps: HandlerDeps, handlerOptions: { registerTransferable?: boolean; resolveWorkspace?: typeof getWorkspaceByNameOrId } = {}): void {
   // Export workspace resources to a portable bundle
   server.handle(
     RPC_CHANNELS.resources.EXPORT,
     async (_ctx, workspaceId: string, options: ExportResourcesOptions) => {
-      const workspace = getWorkspaceByNameOrId(workspaceId)
+      const workspace = (handlerOptions.resolveWorkspace ?? getWorkspaceByNameOrId)(workspaceId)
       if (!workspace) throw new Error(`Workspace not found: ${workspaceId}`)
 
       const { exportResources } = await import('@craft-agent/shared/resources')
@@ -44,10 +58,8 @@ export function registerResourcesHandlers(server: RpcServer, deps: HandlerDeps):
   )
 
   // Import a resource bundle into a workspace
-  server.handle(
-    RPC_CHANNELS.resources.IMPORT,
-    async (_ctx, workspaceId: string, bundle: ResourceBundle, mode: ResourceImportMode) => {
-      const workspace = getWorkspaceByNameOrId(workspaceId)
+  const importHandler: HandlerFn = async (_ctx, workspaceId: string, bundle: ResourceBundle, mode: ResourceImportMode) => {
+      const workspace = (handlerOptions.resolveWorkspace ?? getWorkspaceByNameOrId)(workspaceId)
       if (!workspace) throw new Error(`Workspace not found: ${workspaceId}`)
 
       const { importResources } = await import('@craft-agent/shared/resources')
@@ -90,6 +102,7 @@ export function registerResourcesHandlers(server: RpcServer, deps: HandlerDeps):
       }
 
       return result
-    },
-  )
+  }
+  server.handle(RPC_CHANNELS.resources.IMPORT, importHandler)
+  if (handlerOptions.registerTransferable !== false) setTransferableHandler(RPC_CHANNELS.resources.IMPORT, importHandler)
 }

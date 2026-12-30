@@ -33,6 +33,7 @@ import {
 import { useUpdateChecker } from '@/hooks/useUpdateChecker'
 import { CraftySettingsSection } from './CraftySettingsSection'
 import { SharingSettingsSection } from './SharingSettingsSection'
+import { LinkPermissionsSettingsSection } from './LinkPermissionsSettingsSection'
 import { LinuxSandboxSettingsSection } from './LinuxSandboxSettingsSection'
 import { AboutAutoCheckToggle, AboutUpdatesRow } from './AboutUpdatesRow'
 
@@ -296,6 +297,8 @@ export default function AppSettingsPage() {
 
       {/* Sharing: session sharing and Pages publishing opt-in (#71) */}
       <SharingSettingsSection />
+
+      <LinkPermissionsSettingsSection />
 
       {/* About */}
       <SettingsSection title={t("settings.about.title")}>

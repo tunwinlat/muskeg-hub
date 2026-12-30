@@ -90,6 +90,9 @@ export function connectedState(overrides: Partial<TransportConnectionState> = {}
 }
 
 export class FakeClient implements TransportClient {
+  capabilityAttachment: object | null = {}
+  getCapabilityAttachment() { return this.capabilityAttachment }
+  isCapabilityAttachmentCurrent(attachment: object | null) { return attachment !== null && attachment === this.capabilityAttachment && this.state.status === 'connected' }
   state: TransportConnectionState = connectedState()
   invokes: Array<{ channel: string; args: unknown[] }> = []
   invokeImpl: (channel: string, args: unknown[]) => unknown = () => 'ok'

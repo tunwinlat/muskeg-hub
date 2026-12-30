@@ -6,7 +6,7 @@ import { slugify } from "@/lib/slugify"
 import { Input } from "../ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select"
 import { AddWorkspaceContainer, AddWorkspaceStepHeader, AddWorkspacePrimaryButton, AddWorkspaceSecondaryButton } from "./primitives"
-import { createWorkspaceOnRemoteServer, testRemoteWorkspaceConnection, remoteDiscoveryError } from "./remote-workspace-actions"
+import { createWorkspaceOnRemoteServer, testConnectionForForm, remoteDiscoveryError, normalizeRemoteUrl, sameRemoteDestination } from "./remote-workspace-actions"
 
 const CREATE_NEW_VALUE = '__create_new__'
 
@@ -16,12 +16,10 @@ interface AddWorkspaceStep_ConnectRemoteProps {
   isCreating: boolean
   /** Pre-fill the server URL (for reconnect flow) */
   initialUrl?: string
-  /** Pre-fill the token (for reconnect flow) */
-  initialToken?: string
   /** When set, updating an existing workspace's remote config instead of creating */
-  reconnectWorkspace?: { id: string; name: string; remoteWorkspaceId: string }
+  reconnectWorkspace?: { id: string; name: string; remoteWorkspaceId: string; hasToken: boolean }
   /** Called when reconnect updates the remote server config */
-  onUpdate?: (workspaceId: string, remoteServer: { url: string; token: string; remoteWorkspaceId: string }) => Promise<void>
+  onUpdate?: (workspaceId: string, remoteServer: { url: string; token?: string; remoteWorkspaceId: string }) => Promise<void>
 }
 
 /**
@@ -62,14 +60,13 @@ export function AddWorkspaceStep_ConnectRemote({
   onCreate,
   isCreating,
   initialUrl,
-  initialToken,
   reconnectWorkspace,
   onUpdate,
 }: AddWorkspaceStep_ConnectRemoteProps) {
   const { t } = useTranslation()
   const isReconnectMode = !!reconnectWorkspace
   const [serverUrl, setServerUrl] = useState(initialUrl ?? '')
-  const [token, setToken] = useState(initialToken ?? '')
+  const [token, setToken] = useState('')
   const [homeDir, setHomeDir] = useState('')
   const [testState, setTestState] = useState<'idle' | 'testing' | 'ok' | 'error'>('idle')
   const [testError, setTestError] = useState<string | null>(null)
@@ -103,12 +100,14 @@ export function AddWorkspaceStep_ConnectRemote({
   }, [serverUrl, token])
 
   const handleTestConnection = useCallback(async () => {
-    if (!serverUrl || !token) return
+    const useSavedToken = isReconnectMode && !token && reconnectWorkspace?.hasToken && !!initialUrl && sameRemoteDestination(serverUrl, initialUrl)
+    if (!serverUrl || (!token && !useSavedToken)) return
     const revision = ++inputRevision.current
     setTestState('testing')
     setTestError(null)
     try {
-      const { result, token: testedToken } = await testRemoteWorkspaceConnection(window.electronAPI, serverUrl, token)
+      const { result, token: testedToken } = await testConnectionForForm(window.electronAPI, serverUrl, token,
+        reconnectWorkspace && initialUrl ? { id: reconnectWorkspace.id, url: initialUrl, hasToken: reconnectWorkspace.hasToken } : undefined)
       if (inputRevision.current !== revision || currentInput.current.url !== serverUrl || currentInput.current.token !== token) return
       if (result.ok) {
         setTested({ url: serverUrl, enteredToken: token, token: testedToken })
@@ -134,7 +133,7 @@ export function AddWorkspaceStep_ConnectRemote({
       setTestState('error')
       setTestError(err instanceof Error ? err.message : 'Connection failed')
     }
-  }, [serverUrl, token, isReconnectMode, t])
+  }, [serverUrl, token, isReconnectMode, reconnectWorkspace, initialUrl, t])
 
   const handleConnect = useCallback(async () => {
     if (!tested || tested.url !== serverUrl || tested.enteredToken !== token) return
@@ -144,8 +143,8 @@ export function AddWorkspaceStep_ConnectRemote({
     if (isReconnectMode && onUpdate) {
       try {
         await onUpdate(reconnectWorkspace!.id, {
-          url: serverUrl,
-          token: verifiedToken,
+          url: normalizeRemoteUrl(serverUrl),
+          ...(verifiedToken ? { token: verifiedToken } : {}),
           remoteWorkspaceId: reconnectWorkspace!.remoteWorkspaceId,
         })
         return
@@ -165,11 +164,11 @@ export function AddWorkspaceStep_ConnectRemote({
       if (!name) return
 
       try {
-        const created = await createWorkspaceOnRemoteServer(window.electronAPI, serverUrl, verifiedToken, name)
+        const created = await createWorkspaceOnRemoteServer(window.electronAPI, normalizeRemoteUrl(serverUrl), verifiedToken, name)
 
         const { slug, path } = await resolveUniqueSlug(name)
         const finalPath = path || `${defaultBasePath}/${slug}`
-        await onCreate(finalPath, name, { url: serverUrl, token: verifiedToken, remoteWorkspaceId: created.id })
+        await onCreate(finalPath, name, { url: normalizeRemoteUrl(serverUrl), token: verifiedToken, remoteWorkspaceId: created.id })
       } catch (err) {
         setTestState('error')
         setTestError(err instanceof Error ? err.message : 'Failed to create workspace on remote server')
@@ -179,7 +178,7 @@ export function AddWorkspaceStep_ConnectRemote({
       // Connect to existing workspace — auto-resolve local slug
       const { slug, path } = await resolveUniqueSlug(selectedWorkspace.name)
       const finalPath = path || `${defaultBasePath}/${slug}`
-      await onCreate(finalPath, selectedWorkspace.name, { url: serverUrl, token: verifiedToken, remoteWorkspaceId: selectedWorkspace.id })
+      await onCreate(finalPath, selectedWorkspace.name, { url: normalizeRemoteUrl(serverUrl), token: verifiedToken, remoteWorkspaceId: selectedWorkspace.id })
     }
   }, [serverUrl, token, tested, homeDir, isCreateNew, isFreshServer, newWorkspaceName, selectedWorkspace, onCreate, isReconnectMode, onUpdate, reconnectWorkspace])
 
@@ -218,11 +217,12 @@ export function AddWorkspaceStep_ConnectRemote({
       <div className="mt-6 w-full space-y-5">
         {/* Server URL */}
         <div className="space-y-2">
-          <label className="block text-sm font-medium text-foreground">
+          <label htmlFor="remote-server-url" className="block text-sm font-medium text-foreground">
             Server URL
           </label>
           <div className="bg-background shadow-minimal rounded-lg">
             <Input
+              id="remote-server-url"
               value={serverUrl}
               onChange={(e) => { inputRevision.current++; setServerUrl(e.target.value) }}
               placeholder="ws://192.168.1.100:9100"
@@ -235,15 +235,16 @@ export function AddWorkspaceStep_ConnectRemote({
 
         {/* Token */}
         <div className="space-y-2">
-          <label className="block text-sm font-medium text-foreground">
+          <label htmlFor="remote-server-token" className="block text-sm font-medium text-foreground">
             Token
           </label>
           <div className="bg-background shadow-minimal rounded-lg">
             <Input
+              id="remote-server-token"
               type="password"
               value={token}
               onChange={(e) => { inputRevision.current++; setToken(e.target.value) }}
-              placeholder={t("workspace.serverAuthToken")}
+              placeholder={isReconnectMode && reconnectWorkspace?.hasToken ? t("workspace.keepSavedToken") : t("workspace.serverAuthToken")}
               disabled={isCreating}
               className="border-0 bg-transparent shadow-none"
             />
@@ -254,7 +255,7 @@ export function AddWorkspaceStep_ConnectRemote({
         <div className="flex items-center gap-3">
           <AddWorkspaceSecondaryButton
             onClick={handleTestConnection}
-            disabled={!serverUrl || !token || testState === 'testing' || isCreating}
+            disabled={!serverUrl || (!token && !(isReconnectMode && reconnectWorkspace?.hasToken && !!initialUrl && sameRemoteDestination(serverUrl, initialUrl))) || testState === 'testing' || isCreating}
           >
             {testState === 'testing' ? 'Testing...' : 'Test Connection'}
           </AddWorkspaceSecondaryButton>

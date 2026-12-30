@@ -17,6 +17,7 @@ import { RPC_CHANNELS } from './channels'
 export const LOCAL_ONLY_CHANNELS = new Set<string>([
   // remote — local connectivity management (reaches out to remote server from local app)
   RPC_CHANNELS.remote.TEST_CONNECTION,
+  RPC_CHANNELS.remote.TEST_SAVED_CONNECTION,
 
   // workspaces — local workspace CRUD (workspace list is local config)
   RPC_CHANNELS.workspaces.GET,
@@ -209,7 +210,6 @@ export const LOCAL_ONLY_CHANNELS = new Set<string>([
 
   // server config — local embedded server settings
   RPC_CHANNELS.settings.GET_SERVER_CONFIG,
-  RPC_CHANNELS.settings.SET_SERVER_CONFIG,
   RPC_CHANNELS.settings.GET_SERVER_STATUS,
 ])
 

@@ -5,7 +5,7 @@
  * the path is spelled (#124). Workspaces, docs and ordinary files stay readable.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
@@ -224,8 +224,17 @@ describe('file read RPCs refuse the app config secrets', () => {
     hasClientCapability() { return false },
     findClientsWithCapability() { return [] },
   }
+  const thumbnailInputs: unknown[] = []
   const deps = {
-    platform: { logger: { debug() {}, info() {}, warn() {}, error() {} } },
+    platform: {
+      logger: { debug() {}, info() {}, warn() {}, error() {} },
+      imageProcessor: {
+        async process(input: unknown) {
+          thumbnailInputs.push(input)
+          return Buffer.from('synthetic-thumbnail')
+        },
+      },
+    },
     sessionManager: {
       async waitForSessionsLoaded() {},
       async waitForInit() {},
@@ -312,6 +321,24 @@ describe('file read RPCs refuse the app config secrets', () => {
     const result = await call(RPC_CHANNELS.file.READ_USER_ATTACHMENT, join(root, 'attachment.txt')) as { name?: string; text?: string } | null
     expect(result).not.toBeNull()
     expect(JSON.stringify(result)).toContain('attachment outside home')
+  })
+
+  it('file:read and file:readUserAttachment apply the opened identity policy across directories', async () => {
+    const attachmentRoot = join(root, 'attachments')
+    mkdirSync(attachmentRoot)
+    const hardlink = join(attachmentRoot, 'fixture-copy.json')
+    linkSync(join(configDir, 'config.json'), hardlink)
+    await expect(call(RPC_CHANNELS.file.READ, hardlink)).rejects.toThrow('hard link to a protected file')
+    expect(await call(RPC_CHANNELS.file.READ_USER_ATTACHMENT, hardlink)).toBeNull()
+  })
+
+  it('file:readUserAttachment hands a buffer of approved image bytes to the thumbnail processor', async () => {
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAADElEQVQImWP4//8/AAX+Av5Y8msOAAAAAElFTkSuQmCC', 'base64')
+    const path = join(root, 'attachment.png')
+    writeFileSync(path, png)
+    const attachment = await call(RPC_CHANNELS.file.READ_USER_ATTACHMENT, path) as { thumbnailBase64?: string }
+    expect(attachment.thumbnailBase64).toBe(Buffer.from('synthetic-thumbnail').toString('base64'))
+    expect(thumbnailInputs).toEqual([png])
   })
 
   it('file:readAttachment still reads an ordinary attachment', async () => {

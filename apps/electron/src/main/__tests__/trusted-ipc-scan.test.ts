@@ -72,6 +72,14 @@ function sourceFiles(dir: string): string[] {
   })
 }
 
+/** Only the three fixed link-grant channels may use the stricter main-window helper. */
+function transportHandlerHasGuard(handler: string): boolean {
+  if (/^\s*RENDERER_RPC\.LINK_GRANTS_(?:LIST|REVOKE|CLEAR)\s*,/.test(handler)) {
+    return /this\.runLinkGrants\(event,\s*hostId,/.test(handler)
+  }
+  return /this\.(handleInit|hostFor|runOAuth)\(/.test(handler)
+}
+
 /** Registers channels itself, so it must run the sender check in every handler. */
 const REGISTERS_OWN_CHANNELS = ['trusted-ipc.ts', 'renderer-transport/manager.ts']
 /** Mentions `ipcMain` to pass it on, never to register. */
@@ -107,6 +115,11 @@ describe('ipcMain use in src/main', () => {
     }
   })
 
+  it('app:relaunch requires a main-window sender', () => {
+    const { text } = files.find(({ name }) => name === 'index.ts')!
+    expect(text.match(/ipc\.handle\(\s*'app:relaunch'\s*,\s*'main-window'\s*,/g)).toHaveLength(1)
+  })
+
   it('trusted-ipc.ts registers only inside the sender check', () => {
     const text = files.find(f => f.name === 'trusted-ipc.ts')!.text
     const registrations = text.split(/\bdeps\.ipcMain\.(?:handle|on)\(/).slice(1)
@@ -123,14 +136,31 @@ describe('ipcMain use in src/main', () => {
     expect(registrations.length).toBeGreaterThanOrEqual(8)
     for (const body of registrations) {
       const handler = body.slice(0, body.indexOf('\n\n') === -1 ? undefined : body.indexOf('\n\n'))
-      expect(handler).toMatch(/this\.(handleInit|hostFor|runOAuth)\(/)
+      expect(transportHandlerHasGuard(handler)).toBe(true)
     }
-    // ...and those three all end in validateRendererSender
+    // ...and the common sender paths end in validateRendererSender.
     expect(text.match(/validateRendererSender\(/g)!.length).toBeGreaterThanOrEqual(2)
+    const helper = text.split('private async runLinkGrants<T>')[1]?.split('private hostFor(')[0] ?? ''
+    expect(helper).toMatch(/const host = this\.hostFor\(event, hostId\)/)
+    expect(helper).toMatch(/if \(host === 'untrusted'\) return UNTRUSTED/)
+    expect(helper).toMatch(/if \(!host\) return NO_HOST/)
+    expect(helper).toMatch(/if \(!this\.deps\.isLinkGrantWebContents\?\.\(event\.sender\.id\)\) return UNTRUSTED/)
+    expect(helper.indexOf('this.hostFor(event, hostId)')).toBeLessThan(helper.indexOf('value: run()'))
+    expect(helper.indexOf("if (host === 'untrusted')")).toBeLessThan(helper.indexOf('value: run()'))
+    expect(helper.indexOf('if (!host)')).toBeLessThan(helper.indexOf('value: run()'))
+    expect(helper.indexOf('isLinkGrantWebContents')).toBeLessThan(helper.indexOf('value: run()'))
+    expect(helper.indexOf('value: run()')).toBeGreaterThan(-1)
   })
 })
 
 describe('the scan itself', () => {
+  it('allows the dedicated link helper only on the three fixed channels', () => {
+    for (const channel of ['LIST', 'REVOKE', 'CLEAR']) {
+      expect(transportHandlerHasGuard(`RENDERER_RPC.LINK_GRANTS_${channel}, (event, hostId) => this.runLinkGrants(event, hostId, () => value)`)).toBe(true)
+      expect(transportHandlerHasGuard(`RENDERER_RPC.LINK_GRANTS_${channel}, () => value`)).toBe(false)
+    }
+    expect(transportHandlerHasGuard('RENDERER_RPC.UNRELATED, (event, hostId) => this.runLinkGrants(event, hostId, () => value)')).toBe(false)
+  })
   it('flags bare registrations in any spelling', () => {
     for (const code of [
       `ipcMain.handle('x:y', () => 1)`,

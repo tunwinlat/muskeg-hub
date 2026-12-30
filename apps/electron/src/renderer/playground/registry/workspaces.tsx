@@ -17,7 +17,7 @@ const remoteWorkspace: Workspace = {
   name: 'Team server',
   slug: 'team',
   rootPath: '/Users/you/.craft-agent/workspaces/team',
-  remoteServer: { url: 'wss://agents.example.com:9100', token: 'playground', remoteWorkspaceId: 'w1' },
+  remoteServer: { url: 'wss://agents.example.com:9100', hasToken: true, remoteWorkspaceId: 'w1' },
 }
 
 const noop = () => console.log('[Playground] RemoveWorkspaceDialog closed')

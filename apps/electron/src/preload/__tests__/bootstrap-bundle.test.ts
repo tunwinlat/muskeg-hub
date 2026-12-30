@@ -66,6 +66,13 @@ describe('bootstrap preload bundle', () => {
     expect(output).toContain('exposeInMainWorld("electronAPI"')
   })
 
+  it('uses direct IPC for server settings changes', async () => {
+    const output = await bundle(ENTRY, 'browser')
+    expect(output).toContain('ipcRenderer.invoke("server:setConfig"')
+    expect(output).toContain('ipcRenderer.invoke("server:regenerateToken"')
+    expect(output).not.toContain('settings:setServerConfig')
+  })
+
   it('the browser platform refuses a Node built-in anywhere in the import graph', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'preload-bundle-'))
     try {

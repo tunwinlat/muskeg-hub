@@ -6,7 +6,9 @@
 export type {
   WorkspaceInfo,
   Workspace,
+  PublicWorkspace,
   RemoteServerConfig,
+  PublicRemoteServerConfig,
   McpAuthType,
   AuthType,
   OAuthCredentials,

@@ -16,6 +16,7 @@ import { expandPath, toPortablePath, getBundledAssetsDir } from '../utils/paths.
 import { debug } from '../utils/debug.ts';
 import { atomicWriteFileSync, readJsonFileSync } from '../utils/files.ts';
 import { CONFIG_DIR } from './paths.ts';
+import { validateRemoteWorkspaceConfig } from './remote-workspace.ts';
 import type { StoredAttachment, StoredMessage } from '@craft-agent/core/types';
 import type { Plan } from '../agent/plan-types.ts';
 import type { PermissionMode } from '../agent/mode-manager.ts';
@@ -879,21 +880,20 @@ export function getActiveWorkspace(): Workspace | null {
  */
 export function getWorkspaceByNameOrId(nameOrId: string): Workspace | null {
   const workspaces = getWorkspaces();
-  return workspaces.find(w =>
-    w.id === nameOrId ||
-    w.name.toLowerCase() === nameOrId.toLowerCase()
-  ) || null;
+  return workspaces.find(w => w.id === nameOrId)
+    || workspaces.find(w => w.name.toLowerCase() === nameOrId.toLowerCase())
+    || null;
 }
 
 export function updateWorkspaceRemoteServer(
   workspaceId: string,
-  remoteServer: { url: string; token: string; remoteWorkspaceId: string },
+  remoteServer: { url: string; token?: string; remoteWorkspaceId: string },
 ): void {
   const config = loadStoredConfig();
-  if (!config) return;
+  if (!config) throw new Error('No config found');
   const ws = config.workspaces.find(w => w.id === workspaceId);
   if (!ws) throw new Error('Workspace not found');
-  ws.remoteServer = remoteServer;
+  ws.remoteServer = validateRemoteWorkspaceConfig(remoteServer, ws.remoteServer);
   saveConfig(config);
 }
 
@@ -938,6 +938,9 @@ export async function switchWorkspaceAtomic(workspaceId: string): Promise<{ work
  * @param workspace - Workspace data (must include rootPath)
  */
 export function addWorkspace(workspace: Omit<Workspace, 'id' | 'createdAt' | 'slug'>): Workspace {
+  if (workspace.remoteServer) {
+    workspace = { ...workspace, remoteServer: validateRemoteWorkspaceConfig(workspace.remoteServer) };
+  }
   const config = loadStoredConfig();
   if (!config) {
     throw new Error('No config found');
@@ -3377,7 +3380,7 @@ export function getServerConfig(): ServerConfig {
  */
 export function setServerConfig(serverConfig: ServerConfig): void {
   const config = loadStoredConfig();
-  if (!config) return;
+  if (!config) throw new Error('Server settings could not be saved because the app config is unavailable');
 
   // Generate a stable token when first enabled (or if token is missing)
   if (serverConfig.enabled && !serverConfig.token) {

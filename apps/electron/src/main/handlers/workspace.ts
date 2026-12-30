@@ -1,4 +1,5 @@
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
+import { getWorkspaces } from '@craft-agent/shared/config'
 import { getPrimaryDeepLinkScheme } from '@craft-agent/shared/branding'
 import type { RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from './handler-deps'
@@ -9,6 +10,7 @@ import { windowCaptureClip, type WindowRegionCapture } from '../../shared/window
 
 export const GUI_HANDLED_CHANNELS = [
   RPC_CHANNELS.remote.TEST_CONNECTION,
+  RPC_CHANNELS.remote.TEST_SAVED_CONNECTION,
   RPC_CHANNELS.window.OPEN_WORKSPACE,
   RPC_CHANNELS.window.OPEN_SESSION_IN_NEW_WINDOW,
   RPC_CHANNELS.window.CLOSE,
@@ -17,6 +19,34 @@ export const GUI_HANDLED_CHANNELS = [
   RPC_CHANNELS.window.SET_TRAFFIC_LIGHTS,
   RPC_CHANNELS.window.CAPTURE_REGION,
 ] as const
+
+/** Remote discovery is an untrusted response, including from older servers. */
+export function sanitizeDiscoveredWorkspaces(discovered: unknown): Array<{ id: string; name: string }> {
+  if (!Array.isArray(discovered)) throw new Error('Invalid workspace discovery response')
+  return discovered.map((item: unknown) => {
+    if (!item || typeof item !== 'object') throw new Error('Invalid workspace discovery response')
+    const { id, name } = item as Record<string, unknown>
+    if (typeof id !== 'string' || !id || id.length > 256 || typeof name !== 'string' || name.length > 200) {
+      throw new Error('Invalid workspace discovery response')
+    }
+    return { id, name }
+  })
+}
+
+export async function testSavedRemoteConnection<T>(
+  id: unknown,
+  list: () => Array<{ id: string; remoteServer?: { url: string; token: string } | null }>,
+  test: (url: string, token: string) => Promise<T>,
+  replacementToken?: unknown,
+): Promise<T | { ok: false; error: string }> {
+  if (typeof id !== 'string' || !id || id.length > 256) return { ok: false, error: 'Invalid workspace ID' }
+  const remote = list().find(workspace => workspace.id === id)?.remoteServer
+  if (!remote) return { ok: false, error: 'Remote workspace not found' }
+  let token: string
+  try { token = replacementToken === undefined ? validateToken(remote.token) : validateToken(replacementToken) }
+  catch { return { ok: false, error: 'Invalid token' } }
+  return test(remote.url, token)
+}
 
 /**
  * Connect to a remote server and wait for handshake.
@@ -27,8 +57,14 @@ export const GUI_HANDLED_CHANNELS = [
  * Returns the connected client or null + error message.
  */
 export async function connectToRemote(url: string, token: string, workspaceId?: string, opts?: { requestTimeout?: number }) {
+  try {
+    url = validateRemoteUrl(url)
+    token = validateToken(token)
+    if (workspaceId !== undefined && (typeof workspaceId !== 'string' || !workspaceId || workspaceId.length > 256)) throw new Error()
+  } catch { return { client: null, error: 'Invalid remote connection details' } }
   const { WsRpcClient } = await import('../../transport/client')
   const remoteTls = getRemoteTls()
+  if (new URL(url).protocol === 'wss:' && !remoteTls) return { client: null, error: 'Connection failed' }
 
   const attempt = async () => {
     const client = new WsRpcClient(url, {
@@ -38,9 +74,14 @@ export async function connectToRemote(url: string, token: string, workspaceId?: 
       requestTimeout: opts?.requestTimeout,
       // System proxy and certificate pinning (remote-tls/). Certificates are verified normally;
       // a self-signed server needs the user's confirmation of its fingerprint.
-      webSocketFactory: remoteTls ? (target) => remoteTls.createWebSocket(target) : undefined,
+      webSocketFactory: remoteTls ? (target) => {
+        const socket = remoteTls.createWebSocket(target)
+        if (!socket && new URL(target).protocol === 'wss:') throw new Error('Secure remote transport unavailable')
+        return socket
+      } : undefined,
     })
 
+    let failure: ReturnType<typeof client.getConnectionState>['lastError']
     const connected = await new Promise<boolean>((resolve) => {
       const timeout = setTimeout(() => resolve(false), 10_000)
       const unsub = client.onConnectionStateChanged((state) => {
@@ -49,6 +90,7 @@ export async function connectToRemote(url: string, token: string, workspaceId?: 
           unsub()
           resolve(true)
         } else if (state.status === 'failed') {
+          failure = state.lastError
           clearTimeout(timeout)
           unsub()
           resolve(false)
@@ -56,10 +98,10 @@ export async function connectToRemote(url: string, token: string, workspaceId?: 
       })
       client.connect()
     })
-    return { client, connected }
+    return { client, connected, failure }
   }
 
-  let { client, connected } = await attempt()
+  let { client, connected, failure } = await attempt()
 
   if (!connected && remoteTls) {
     // A refused certificate is the one failure the user can fix on the spot: ask, then retry once.
@@ -68,7 +110,7 @@ export async function connectToRemote(url: string, token: string, workspaceId?: 
     const refusal = endpoint ? remoteTls.trust.takeRejection(endpoint) : undefined
     if (refusal && (await remoteTls.trust.requestTrust(refusal, { explicit: true }))) {
       client.destroy()
-      ;({ client, connected } = await attempt())
+      ;({ client, connected, failure } = await attempt())
     } else if (refusal) {
       client.destroy()
       return { client: null, error: refusal.message }
@@ -76,9 +118,9 @@ export async function connectToRemote(url: string, token: string, workspaceId?: 
   }
 
   if (!connected) {
-    const error = client.getConnectionState().lastError?.message ?? 'Connection failed'
+    failure ??= client.getConnectionState().lastError
     client.destroy()
-    return { client: null, error }
+    return { client: null, error: failure?.kind === 'auth' || failure?.code === 'AUTH_FAILED' ? 'Invalid token' : 'Connection failed' }
   }
 
   return { client, error: null }
@@ -92,7 +134,7 @@ export function registerWorkspaceGuiHandlers(server: RpcServer, deps: HandlerDep
   // Workspace creation is handled separately via the createRemoteWorkspace IPC → server:createWorkspace.
   // The renderer supplies the URL and token, so both are validated here (ws:/wss: only, no URL
   // credentials or fragment) before main opens a connection. A bad argument is a failed test.
-  server.handle(RPC_CHANNELS.remote.TEST_CONNECTION, async (_ctx, urlArg: unknown, tokenArg: unknown) => {
+  const testConnection = async (urlArg: unknown, tokenArg: unknown) => {
     let url: string
     let token: string
     try {
@@ -102,14 +144,16 @@ export function registerWorkspaceGuiHandlers(server: RpcServer, deps: HandlerDep
       return { ok: false, error: err instanceof Error ? err.message : 'Invalid connection details' }
     }
     const { client, error } = await connectToRemote(url, token)
-    if (!client) return { ok: false, error }
+    if (!client) return { ok: false, error: error === 'Invalid token' ? error : 'Connection failed' }
 
     // Read server version from handshake_ack (null for old servers)
     const serverVersion = client.getServerVersion() ?? undefined
 
     try {
       console.log(`[TEST_CONNECTION] invoking ${RPC_CHANNELS.server.GET_WORKSPACES} on remote server...`)
-      const workspaces = await client.invoke(RPC_CHANNELS.server.GET_WORKSPACES) as Array<{ id: string; name: string }>
+      // Older servers may include internal workspace fields and saved credentials.
+      // Discovery needs only the identifier and display name.
+      const workspaces = sanitizeDiscoveredWorkspaces(await client.invoke(RPC_CHANNELS.server.GET_WORKSPACES))
       console.log(`[TEST_CONNECTION] remote returned ${workspaces?.length ?? 'null'} workspaces:`, JSON.stringify(workspaces?.map(w => ({ id: w.id, name: w.name }))))
 
       if (workspaces.length === 0) {
@@ -127,12 +171,16 @@ export function registerWorkspaceGuiHandlers(server: RpcServer, deps: HandlerDep
       }
       console.log(`[TEST_CONNECTION] → returning ${workspaces.length} workspaces`)
       return result
-    } catch (err) {
-      console.error('[TEST_CONNECTION] error:', err)
-      return { ok: false, error: err instanceof Error ? err.message : 'Unknown error' }
+    } catch {
+      return { ok: false, error: 'Unable to retrieve remote workspaces' }
     } finally {
       client.destroy()
     }
+  }
+  server.handle(RPC_CHANNELS.remote.TEST_CONNECTION, async (_ctx, urlArg: unknown, tokenArg: unknown) => testConnection(urlArg, tokenArg))
+  server.handle(RPC_CHANNELS.remote.TEST_SAVED_CONNECTION, async (_ctx, id: unknown, replacementToken?: unknown, ...extra: unknown[]) => {
+    if (extra.length) return { ok: false, error: 'Invalid connection details' }
+    return testSavedRemoteConnection(id, getWorkspaces, testConnection, replacementToken)
   })
 
   // Open workspace in new window (or focus existing)

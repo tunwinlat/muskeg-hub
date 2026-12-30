@@ -6,6 +6,7 @@
 export const RPC_CHANNELS = {
   remote: {
     TEST_CONNECTION: 'remote:testConnection',
+    TEST_SAVED_CONNECTION: 'remote:testSavedConnection',
   },
   server: {
     GET_WORKSPACES: 'server:getWorkspaces',
@@ -267,7 +268,6 @@ export const RPC_CHANNELS = {
     GET_NETWORK_PROXY: 'settings:getNetworkProxy',
     SET_NETWORK_PROXY: 'settings:setNetworkProxy',
     GET_SERVER_CONFIG: 'settings:getServerConfig',
-    SET_SERVER_CONFIG: 'settings:setServerConfig',
     GET_SERVER_STATUS: 'settings:getServerStatus',
   },
   pi: {

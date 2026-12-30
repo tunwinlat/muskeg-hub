@@ -6,6 +6,7 @@
  * clipboard (`copyServerToken`). There is deliberately no reveal toggle.
  */
 import { Copy } from 'lucide-react'
+import type { ReactNode } from 'react'
 import { IconButton } from '@/components/ui/button'
 import { SettingsRow } from '@/components/settings'
 import type { ElectronAPI } from '../../../shared/types'
@@ -32,9 +33,10 @@ interface ServerTokenRowProps {
   copyLabel: string
   tokenHint?: string
   onCopy: () => void
+  action?: ReactNode
 }
 
-export function ServerTokenRow({ label, copyLabel, tokenHint, onCopy }: ServerTokenRowProps) {
+export function ServerTokenRow({ label, copyLabel, tokenHint, onCopy, action }: ServerTokenRowProps) {
   return (
     <SettingsRow label={label}>
       <div className="flex items-center gap-1">
@@ -50,6 +52,7 @@ export function ServerTokenRow({ label, copyLabel, tokenHint, onCopy }: ServerTo
           icon={<Copy className="size-3.5" />}
           onClick={onCopy}
         />
+        {action}
       </div>
     </SettingsRow>
   )

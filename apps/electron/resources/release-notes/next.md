@@ -13,6 +13,8 @@ This file accumulates release notes for the next unreleased version. PRs that ad
 
 ## Improvements
 
+- **Link permissions** — Review and remove saved link scheme permissions in desktop App settings. Permissions are scoped to each server; older saved choices will ask again. — [#175](https://github.com/tunwinlat/muskeg-hub/issues/175)
+
 - **Bundled Codex** — Updated the bundled Codex CLI to 0.180.0.
 
 - **Queued prompt delivery** — Queued prompts run in order after the active turn finishes. Pressing Stop returns pending prompts to the composer and keeps them out of the queue after a restart. — `f70cf6ff3`
@@ -30,3 +32,4 @@ This file accumulates release notes for the next unreleased version. PRs that ad
 ## Breaking Changes
 
 - **Native Codex on macOS** — Macs can manage the local Codex account and list models. Local Codex sessions cannot run while Private session isolation is being verified. — [#258](https://github.com/tunwinlat/muskeg-hub/pull/258)
+- **Native Codex on Windows** — ChatGPT Codex sessions are unavailable in workspaces hosted on Windows. Existing chats remain readable, and Windows clients can use Codex in workspaces on supported remote hosts. — [#95](https://github.com/tunwinlat/muskeg-hub/issues/95) — `f571cac22`

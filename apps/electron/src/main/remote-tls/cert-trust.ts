@@ -247,6 +247,7 @@ export class CertificateTrust {
   /** Endpoints a background reconnect has already asked about in this run. */
   private readonly backgroundAsked = new Set<string>()
   private readonly trustedListeners = new Set<(endpoint: string) => void>()
+  private readonly pinRevisions = new Map<string, number>()
   private queue: Promise<unknown> = Promise.resolve()
 
   constructor(options: CertificateTrustOptions) {
@@ -261,20 +262,9 @@ export class CertificateTrust {
    * throws a `ServerCertificateError` to refuse. A refusal is remembered for `takeRejection`.
    */
   check(endpoint: string, cert: PeerCertificateInfo): void {
-    if (cert.authorized) {
-      this.rejections.delete(endpoint)
-      // A certificate that verifies normally wins over a pin (a server may move to a real
-      // certificate), but a pinned server that does so is worth a line in the log.
-      const pin = this.store.get(endpoint)
-      const seen = normalizeFingerprint(cert.fingerprint256)
-      if (pin && seen && pin.fingerprint256 !== seen) {
-        this.log(`${endpoint} presents a normally valid certificate (${seen}) that differs from the pinned one (${pin.fingerprint256}); accepting it`)
-      }
-      return
-    }
     const fingerprint = normalizeFingerprint(cert.fingerprint256)
     const pin = this.store.get(endpoint)
-    if (fingerprint && pin && pin.fingerprint256 === fingerprint) {
+    if ((pin && fingerprint && pin.fingerprint256 === fingerprint) || (!pin && cert.authorized)) {
       this.rejections.delete(endpoint)
       return
     }
@@ -287,6 +277,13 @@ export class CertificateTrust {
   isPinned(endpoint: string, fingerprint: string | null): boolean {
     return fingerprint !== null && this.store.get(endpoint)?.fingerprint256 === fingerprint
   }
+
+  /** Snapshot the current explicit trust decision for connection-bound permissions. */
+  pinFingerprint(endpoint: string): string | null {
+    return this.store.get(endpoint)?.fingerprint256 ?? null
+  }
+
+  pinRevision(endpoint: string): number { return this.pinRevisions.get(endpoint) ?? 0 }
 
   /** The most recent refusal for this endpoint, cleared by the call. */
   takeRejection(endpoint: string): ServerCertificateError | undefined {
@@ -304,6 +301,7 @@ export class CertificateTrust {
   /** Remove the pin for an endpoint (the next connection needs normal verification or a new confirmation). */
   forget(endpoint: string): void {
     this.store.delete(endpoint)
+    this.pinRevisions.set(endpoint, this.pinRevision(endpoint) + 1)
   }
 
   /**
@@ -353,6 +351,7 @@ export class CertificateTrust {
           trustedAt: this.now().toISOString(),
           ...(error.cert.subject ? { subject: error.cert.subject } : {}),
         })
+        this.pinRevisions.set(endpoint, this.pinRevision(endpoint) + 1)
         this.rejections.delete(endpoint)
         for (const listener of this.trustedListeners) {
           try { listener(endpoint) } catch { /* a listener must not break the others */ }

@@ -159,6 +159,7 @@ export class WsRpcClient implements RpcClient {
   private workspaceId: string | undefined
   private nativeSetupAttachment: string | undefined
   private workspaceSwitches = 0
+  private capabilityAttachment: object = {}
   private readonly webContentsId: number | undefined
   private readonly token: string | undefined
   private readonly clientCapabilities: string[]
@@ -223,6 +224,7 @@ export class WsRpcClient implements RpcClient {
   private async switchWorkspace(args: unknown[]): Promise<unknown> {
     const channel = RPC_CHANNELS.window.SWITCH_WORKSPACE
     this.workspaceSwitches++
+    this.capabilityAttachment = {}
     this.nativeSetupAttachment = undefined
     this.setConnectionState({})
     try {
@@ -240,6 +242,7 @@ export class WsRpcClient implements RpcClient {
       throw error
     } finally {
       this.workspaceSwitches--
+      this.capabilityAttachment = {}
       this.setConnectionState({})
     }
   }
@@ -319,6 +322,16 @@ export class WsRpcClient implements RpcClient {
       lastError: this.connectionState.lastError ? { ...this.connectionState.lastError } : undefined,
       lastClose: this.connectionState.lastClose ? { ...this.connectionState.lastClose } : undefined,
     }
+  }
+
+  /** Opaque socket attachment for main-owned capability work; never sent over RPC. */
+  getCapabilityAttachment(): object | null {
+    return this.connected && !this.destroyed && this.workspaceSwitches === 0 && this.ws?.readyState === WebSocket.OPEN
+      ? this.capabilityAttachment : null
+  }
+
+  isCapabilityAttachmentCurrent(attachment: object | null): boolean {
+    return attachment !== null && this.getCapabilityAttachment() === attachment
   }
 
   onConnectionStateChanged(callback: (state: TransportConnectionState) => void): () => void {
@@ -423,6 +436,8 @@ export class WsRpcClient implements RpcClient {
   connect(): void {
     if (this.destroyed) return
 
+    this.capabilityAttachment = {}
+
     this.connectStarted = true
     this.connectError = null
     this.createReadyPromise()
@@ -467,7 +482,14 @@ export class WsRpcClient implements RpcClient {
       }
     }, this.connectTimeout)
 
-    const ws = this.createWebSocket(this.url)
+    let ws: WebSocket
+    try {
+      ws = this.createWebSocket(this.url)
+    } catch {
+      this.connectError = this.createConnectionError('network', 'Unable to create connection', 'WS_ERROR')
+      this.onDisconnect()
+      return
+    }
     this.ws = ws
 
     ws.onopen = () => {
@@ -735,6 +757,7 @@ export class WsRpcClient implements RpcClient {
   }
 
   private async onServerRequest(envelope: MessageEnvelope): Promise<void> {
+    const issuingSocket = this.ws
     const handler = this.capabilityHandlers.get(envelope.channel!)
     if (!handler) {
       const response: MessageEnvelope = {
@@ -743,7 +766,7 @@ export class WsRpcClient implements RpcClient {
         channel: envelope.channel,
         error: { code: 'CHANNEL_NOT_FOUND', message: `No handler for: ${envelope.channel}` },
       }
-      this.trySendEnvelope(this.ws, response)
+      if (this.ws === issuingSocket) this.trySendEnvelope(issuingSocket, response)
       return
     }
 
@@ -755,7 +778,7 @@ export class WsRpcClient implements RpcClient {
         channel: envelope.channel,
         result,
       }
-      this.trySendEnvelope(this.ws, response)
+      if (this.ws === issuingSocket) this.trySendEnvelope(issuingSocket, response)
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       const rawCode = (err as { code?: unknown } | null)?.code
@@ -766,7 +789,7 @@ export class WsRpcClient implements RpcClient {
         channel: envelope.channel,
         error: { code, message },
       }
-      this.trySendEnvelope(this.ws, response)
+      if (this.ws === issuingSocket) this.trySendEnvelope(issuingSocket, response)
     }
   }
 

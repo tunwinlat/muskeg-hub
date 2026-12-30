@@ -46,7 +46,7 @@ function configToForm(config: PublicServerConfig): ServerFormState {
   }
 }
 
-function formToConfig(form: ServerFormState): ServerConfig {
+function formToConfig(form: ServerFormState): Omit<ServerConfig, 'token'> {
   return {
     enabled: form.enabled,
     port: parseInt(form.port, 10) || 9100,
@@ -64,12 +64,13 @@ export default function ServerSettingsPage() {
     tlsCertPath: '',
     tlsKeyPath: '',
   })
-  const [savedForm, setSavedForm] = useState<ServerFormState>(form)
+  const [savedConfig, setSavedConfig] = useState<PublicServerConfig | null>(null)
   const [status, setStatus] = useState<ServerStatus | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [isSaving, setIsSaving] = useState(false)
   const [error, setError] = useState<string>()
 
+  const savedForm = savedConfig ? configToForm(savedConfig) : form
   const isDirty = JSON.stringify(form) !== JSON.stringify(savedForm)
 
   const loadSettings = useCallback(async () => {
@@ -80,7 +81,7 @@ export default function ServerSettingsPage() {
       ])
       const formState = configToForm(config)
       setForm(formState)
-      setSavedForm(formState)
+      setSavedConfig(config)
       setStatus(serverStatus)
     } catch (err) {
       console.error('Failed to load server settings:', err)
@@ -94,6 +95,7 @@ export default function ServerSettingsPage() {
   }, [loadSettings])
 
   const handleSave = async () => {
+    if (!savedConfig || isSaving) return
     setError(undefined)
     const port = parseInt(form.port, 10)
     if (isNaN(port) || port < 1024 || port > 65535) {
@@ -111,8 +113,11 @@ export default function ServerSettingsPage() {
 
     setIsSaving(true)
     try {
-      await window.electronAPI.setServerConfig(formToConfig(form))
-      setSavedForm(form)
+      const saved = await window.electronAPI.setServerConfig(formToConfig(form), savedConfig)
+      if (!saved) return
+      const nextForm = configToForm(saved)
+      setSavedConfig(saved)
+      setForm(current => current === form ? nextForm : current)
       const newStatus = await window.electronAPI.getServerStatus()
       setStatus(newStatus)
       toast.success(t('settings.server.saved'))
@@ -142,6 +147,23 @@ export default function ServerSettingsPage() {
       toast.success(t('settings.server.copiedToClipboard', { label: 'Token' }))
     } else {
       toast.error(t('settings.server.failedToCopyToken'))
+    }
+  }
+
+  const handleRegenerateToken = async () => {
+    if (isSaving) return
+    setIsSaving(true)
+    setError(undefined)
+    try {
+      if (await window.electronAPI.regenerateServerToken()) {
+        setStatus(await window.electronAPI.getServerStatus())
+        toast.success(t('settings.server.restartRequired'))
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      toast.error(t('settings.server.failedToSave', { message }))
+    } finally {
+      setIsSaving(false)
     }
   }
 
@@ -192,6 +214,7 @@ export default function ServerSettingsPage() {
             <Button
               variant="secondary"
               size="sm"
+              disabled={isSaving}
               onClick={() => window.electronAPI.relaunchApp()}
             >
               {t("settings.server.restartNow")}
@@ -232,6 +255,11 @@ export default function ServerSettingsPage() {
                     label={t("settings.server.token")}
                     copyLabel={t("settings.server.copyToken")}
                     onCopy={handleCopyToken}
+                    action={savedForm.enabled && (
+                      <Button variant="secondary" size="sm" disabled={isSaving} onClick={handleRegenerateToken}>
+                        {t('settings.server.regenerateToken')}
+                      </Button>
+                    )}
                   />
                 )}
               </>
@@ -282,7 +310,7 @@ export default function ServerSettingsPage() {
           <Button variant="ghost" size="md" onClick={handleReset} disabled={isSaving}>
             {t("common.reset")}
           </Button>
-          <Button variant="primary" size="md" onClick={handleSave} disabled={isSaving}>
+          <Button variant="primary" size="md" onClick={handleSave} disabled={isSaving || !savedConfig}>
             {isSaving ? <Spinner /> : null}
             {t("common.save")}
           </Button>

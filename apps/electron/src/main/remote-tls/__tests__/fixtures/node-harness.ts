@@ -178,11 +178,13 @@ async function main() {
 
   // ── Attempts ──────────────────────────────────────────────────────────
   const attempts: Attempt[] = []
+  const verifiedPeers: Array<string | undefined> = []
   for (let i = 0; i < scenario.attempts; i++) {
     const url = `wss://${scenario.host}:${serverPort}/`
     const ws = createRemoteWebSocket(url, {
       trust,
       resolveProxy,
+      onVerifiedPeer: (fingerprint) => verifiedPeers.push(fingerprint),
       ca: scenario.trustCa ? pem('ca', 'crt') : undefined,
     })
     const attempt = await new Promise<Attempt>((resolve) => {
@@ -232,6 +234,7 @@ async function main() {
     tokenReceived,
     proxyConnects,
     prompts,
+    verifiedPeers,
     pin: pin?.fingerprint256 ?? null,
     expected: {
       leaf: fingerprintOf('leaf'),

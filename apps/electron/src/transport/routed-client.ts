@@ -13,7 +13,7 @@
 import { randomUUID } from 'node:crypto'
 import { staleWorkspaceAttachment, type WsRpcClient, type TransportConnectionState } from './client'
 import type { RpcClient } from '@craft-agent/server-core/transport'
-import type { RemoteServerConfig } from '@craft-agent/core/types'
+import type { PublicRemoteServerConfig } from '@craft-agent/core/types'
 import { isLocalOnly, RPC_CHANNELS } from '@craft-agent/shared/protocol'
 
 // ---------------------------------------------------------------------------
@@ -28,11 +28,11 @@ interface ListenerEntry {
 /** Returned by the enhanced SWITCH_WORKSPACE handler. */
 export interface WorkspaceSwitchResult {
   workspaceId: string
-  remoteServer?: RemoteServerConfig | null
+  remoteServer?: PublicRemoteServerConfig | null
 }
 
 /** Factory to create a new WsRpcClient for a remote workspace. */
-export type WorkspaceClientFactory = (remoteServer: RemoteServerConfig) => WsRpcClient
+export type WorkspaceClientFactory = (remoteServer: PublicRemoteServerConfig, localWorkspaceId: string) => WsRpcClient
 
 interface PrivateUnlockGrant {
   id: string
@@ -110,6 +110,15 @@ export class RoutedClient implements RpcClient {
   getRemoteWorkspaceConnection(): { client: WsRpcClient; workspaceId: string } | null {
     if (!this.workspaceIdMapping || this.workspaceClient === this.localClient) return null
     return { client: this.workspaceClient, workspaceId: this.workspaceIdMapping.remoteId }
+  }
+
+  getCapabilityRouteGeneration(): number | null {
+    return this.workspaceSwitches === 0 && this.nativeRouteKnown ? this.nativeRouteGeneration : null
+  }
+
+  isCapabilityRouteCurrent(client: WsRpcClient, generation: number | null): boolean {
+    return generation !== null && this.getCapabilityRouteGeneration() === generation &&
+      (client === this.localClient || client === this.workspaceClient) && !this.retiredWorkspaceClients.has(client)
   }
 
   // -------------------------------------------------------------------------
@@ -342,8 +351,8 @@ export class RoutedClient implements RpcClient {
 
     if (result.remoteServer && this.clientFactory) {
       // Remote workspace — set up ID mapping and create + connect new client
+      const newClient = this.clientFactory(result.remoteServer, result.workspaceId)
       this.setWorkspaceMapping(result.workspaceId, result.remoteServer.remoteWorkspaceId)
-      const newClient = this.clientFactory(result.remoteServer)
       newClient.connect()
       this.swapWorkspaceClient(newClient)
     } else if (!result.remoteServer && this.workspaceClient !== this.localClient) {

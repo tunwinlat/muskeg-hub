@@ -79,6 +79,7 @@ export const CHANNEL_MAP = {
   checkWorkspaceSlug: invoke(RPC_CHANNELS.workspaces.CHECK_SLUG),
   updateWorkspaceRemoteServer: invoke(RPC_CHANNELS.workspaces.UPDATE_REMOTE),
   testRemoteConnection: invoke(RPC_CHANNELS.remote.TEST_CONNECTION),
+  testSavedRemoteConnection: invoke(RPC_CHANNELS.remote.TEST_SAVED_CONNECTION),
 
   // Server-level workspace operations (REMOTE_ELIGIBLE)
   getServerWorkspaces: invoke(RPC_CHANNELS.server.GET_WORKSPACES),
@@ -115,6 +116,8 @@ export const CHANNEL_MAP = {
 
   // System
   getVersions: invoke(RPC_CHANNELS.system.VERSIONS),
+  getWorkspaceHostVersions: invoke(RPC_CHANNELS.system.VERSIONS),
+  getInitialHostVersions: invoke(RPC_CHANNELS.system.VERSIONS),
   getHomeDir: invoke(RPC_CHANNELS.system.HOME_DIR),
   isDebugMode: invoke(RPC_CHANNELS.system.IS_DEBUG_MODE),
 
@@ -182,7 +185,6 @@ export const CHANNEL_MAP = {
 
   // Server mode configuration
   getServerConfig: invoke(RPC_CHANNELS.settings.GET_SERVER_CONFIG),
-  setServerConfig: invoke(RPC_CHANNELS.settings.SET_SERVER_CONFIG),
   getServerStatus: invoke(RPC_CHANNELS.settings.GET_SERVER_STATUS),
 
   // Settings - API Setup

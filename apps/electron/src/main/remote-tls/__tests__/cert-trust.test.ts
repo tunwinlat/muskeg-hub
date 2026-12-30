@@ -61,9 +61,8 @@ describe('fingerprints and endpoint keys', () => {
 })
 
 describe('CertificateTrust.check', () => {
-  it('accepts a certificate that verified normally, whatever pins exist', () => {
+  it('accepts a normally verified certificate without a pin', () => {
     const store = new MemoryPinStore()
-    store.set(ENDPOINT, { fingerprint256: FP_B, trustedAt: '' })
     const trust = new CertificateTrust({ store })
     expect(() => trust.check(ENDPOINT, cert({ authorized: true, authorizationError: undefined }))).not.toThrow()
   })
@@ -291,20 +290,14 @@ describe('CertificateTrust: stale and repeated prompts', () => {
 })
 
 describe('CertificateTrust: a normally valid certificate over a pin', () => {
-  it('is accepted, and logged', () => {
+  it('refuses a changed or unreadable fingerprint and accepts a matching pin', () => {
     const store = new MemoryPinStore()
     store.set(ENDPOINT, { fingerprint256: FP_A, trustedAt: '' })
-    const logs: string[] = []
-    const trust = new CertificateTrust({ store, log: (m) => logs.push(m) })
-    expect(() => trust.check(ENDPOINT, cert({ authorized: true, fingerprint256: FP_B }))).not.toThrow()
-    expect(logs).toHaveLength(1)
-    expect(logs[0]).toContain(ENDPOINT)
-    expect(logs[0]).toContain(FP_B)
-    expect(logs[0]).toContain(FP_A)
-    // Same certificate as the pin, or no pin: nothing to say.
+    const trust = new CertificateTrust({ store })
+    expect(refusal(trust, cert({ authorized: true, fingerprint256: FP_B })).code).toBe('CERT_CHANGED')
+    expect(refusal(trust, cert({ authorized: true, fingerprint256: undefined })).code).toBe('CERT_CHANGED')
     expect(() => trust.check(ENDPOINT, cert({ authorized: true, fingerprint256: FP_A }))).not.toThrow()
     expect(() => trust.check('other.example.com:443', cert({ authorized: true, fingerprint256: FP_B }))).not.toThrow()
-    expect(logs).toHaveLength(1)
   })
 })
 

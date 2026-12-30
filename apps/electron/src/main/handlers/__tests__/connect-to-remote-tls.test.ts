@@ -7,7 +7,8 @@
 import { afterEach, describe, expect, it } from 'bun:test'
 import { CertificateTrust, MemoryPinStore, type PeerCertificateInfo, type TrustPromptRequest } from '../../remote-tls/cert-trust'
 import { setRemoteTls } from '../../remote-tls/registry'
-import { connectToRemote } from '../workspace'
+import { connectToRemote, registerWorkspaceGuiHandlers } from '../workspace'
+import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 
 const FP = 'AA:'.repeat(31) + 'AA'
 const URL_ = 'wss://server.example.com:9100'
@@ -51,6 +52,14 @@ function install(answer: boolean | 'no-prompter') {
 
 afterEach(() => setRemoteTls(null))
 
+it('fails closed for discovery and transfer when the TLS factory is unavailable or throws', async () => {
+  setRemoteTls(null)
+  expect(await connectToRemote('https://server.example.com', 'token', 'workspace')).toEqual({ client: null, error: 'Connection failed' })
+  const trust = new CertificateTrust({ store: new MemoryPinStore() })
+  setRemoteTls({ trust, createWebSocket: () => { throw new Error('private detail') } })
+  expect(await connectToRemote(URL_, 'token', 'workspace')).toEqual({ client: null, error: 'Connection failed' })
+})
+
 describe('connectToRemote with a refused certificate', () => {
   it('asks the user, and retries once after they trust it', async () => {
     const { asked, sockets, trust } = install(true)
@@ -82,4 +91,20 @@ describe('connectToRemote with a refused certificate', () => {
     expect(result.client).toBeNull()
     expect(result.error).toContain('is not trusted')
   })
+})
+
+it('reports an authentication refusal as the fixed Invalid token result without peer text', async () => {
+  const trust = new CertificateTrust({ store: new MemoryPinStore() })
+  setRemoteTls({ trust, createWebSocket: () => {
+    const socket: Record<string, any> = { OPEN: 1, readyState: 1, close() {}, send() {
+      queueMicrotask(() => socket.onmessage?.({ data: JSON.stringify({ type: 'error', id: 'fixture', error: { code: 'AUTH_FAILED', message: 'synthetic-secret from peer' } }) }))
+    } }
+    setTimeout(() => socket.onopen?.(), 0)
+    return socket as unknown as WebSocket
+  } })
+  const handlers = new Map<string, (...args: any[]) => Promise<any>>()
+  registerWorkspaceGuiHandlers({ handle: (channel: string, handler: (...args: any[]) => Promise<any>) => { handlers.set(channel, handler) } } as never, { windowManager: undefined } as never)
+  const result = await handlers.get(RPC_CHANNELS.remote.TEST_CONNECTION)!(null, URL_, 'token')
+  expect(result).toEqual({ ok: false, error: 'Invalid token' })
+  expect(JSON.stringify(result)).not.toContain('synthetic-secret')
 })

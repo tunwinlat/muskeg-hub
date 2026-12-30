@@ -72,6 +72,8 @@ import { getPersistedUiLanguage, setPersistedUiLanguage } from '@craft-agent/sha
 import { CONFIG_DIR } from '@craft-agent/shared/config/paths'
 import { registerDefaultZoomIpc } from './zoom'
 import { createTrustedIpc } from './trusted-ipc'
+import { isEmbeddedServerLoopback, resolveEmbeddedServerTls } from './embedded-server-tls'
+import { registerServerSettingsIpc } from './handlers/server-settings'
 import { isRendererAppUrl } from './renderer-url'
 setupI18n()
 const persistedUiLanguage = getPersistedUiLanguage()
@@ -86,7 +88,7 @@ const machineId = createHash('sha256').update(hostname() + homedir()).digest('he
 Sentry.setUser({ id: machineId })
 
 import { join, delimiter } from 'path'
-import { existsSync, readFileSync } from 'fs'
+import { existsSync } from 'fs'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import { SessionManager, setSessionPlatform, setSessionRuntimeHooks } from '@craft-agent/server-core/sessions'
 import { PageThumbnailer } from './page-thumbnailer'
@@ -399,6 +401,7 @@ async function createInitialWindows(): Promise<void> {
 }
 
 app.whenReady().then(async () => {
+  if (!gotTheLock) return
   // Linux AppImage on a host that blocks Chromium's sandbox: ask before anything opens (#89).
   if (!runLinuxSandboxPreflight()) return
 
@@ -443,8 +446,12 @@ app.whenReady().then(async () => {
 
   // Deny-by-default web permissions for every app window (they all use the default session);
   // blocks navigator.clipboard.readText() from a compromised renderer. See session-permissions.ts.
-  installAppSessionPermissions(electronSession.defaultSession, (kind, permission, origin) => {
-    mainLog.info(`[permissions] denied ${kind} ${permission} for ${origin}`)
+  installAppSessionPermissions(electronSession.defaultSession, {
+    ownsWebContents: (id) => !!windowManager?.getWindowByWebContentsId(id)
+      || (craftyController?.isCraftyWebContents(id) ?? false),
+    isAppUrl: isRendererAppUrl,
+  }, (kind, permission) => {
+    mainLog.info(`[permissions] denied ${kind} ${permission}`)
   })
 
   // Note: electron-updater handles pending updates internally via autoInstallOnAppQuit
@@ -505,7 +512,7 @@ app.whenReady().then(async () => {
     const isHeadless = !!process.env.CRAFT_HEADLESS
 
     if (isClientOnly) {
-      mainLog.info(`Client-only mode: CRAFT_SERVER_URL=${process.env.CRAFT_SERVER_URL} (server initialization skipped)`)
+      mainLog.info('Client-only mode (server initialization skipped)')
     }
 
     // Initialize notification service (always — triggered by server push events)
@@ -525,6 +532,47 @@ app.whenReady().then(async () => {
       browserPaneManager,
       remoteBrowserAuthorization,
     })
+
+    if (isClientOnly) {
+      const { registerRemoteServerOps, createSenderCheck } = await import('./handlers/remote-server-ops')
+      const { transferThinResources } = await import('./handlers/thin-resource-transfer')
+      const { connectToRemote } = await import('./handlers/workspace')
+      const { normalizeRemoteWorkspaceUrl } = await import('@craft-agent/shared/config')
+      const configuredUrl = normalizeRemoteWorkspaceUrl(process.env.CRAFT_SERVER_URL)
+      const configuredToken = process.env.CRAFT_SERVER_TOKEN ?? ''
+      const endpoint = new URL(configuredUrl)
+      if (endpoint.protocol === 'ws:' && !['localhost', '127.0.0.1', '[::1]'].includes(endpoint.hostname)) throw new Error('Remote server requires TLS')
+      const sender = createSenderCheck((id) => {
+        const win = windowManager?.getWindowByWebContentsId(id)
+        return !!win && !win.isDestroyed()
+      }, (url) => isRendererAppUrl(url))
+      registerRemoteServerOps(ipc, {
+        connectToRemote,
+        getWorkspaces: () => [],
+        getLocalServerToken: () => null,
+        writeClipboardText: (text) => clipboard.writeText(text),
+        checkSender: sender,
+      }, undefined, (event, ...args) => transferThinResources({
+        attachedWorkspace: async (request) => {
+          if (!sender(request).ok) return null
+          const host = rendererTransport?.getHost(request.sender.id)
+          const witness = await host?.attachedWorkspace()
+          return sender(request).ok && rendererTransport?.getHost(request.sender.id) === host ? witness ?? null : null
+        },
+        connect: (workspaceId) => connectToRemote(configuredUrl, configuredToken, workspaceId, { requestTimeout: 120_000 }),
+        confirmOverwrite: async (request, target) => {
+          const win = windowManager?.getWindowByWebContentsId(request.sender.id)
+          if (!win || win.isDestroyed()) return false
+          const name = target.name.replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, ' ').slice(0, 200)
+          const choice = await dialog.showMessageBox(win, {
+            type: 'warning', buttons: ['Cancel', 'Overwrite'], defaultId: 0, cancelId: 0,
+            message: 'Overwrite resources in the remote workspace?',
+            detail: `Workspace: ${name}\nServer: ${endpoint.host}\nExisting resources with matching IDs will be replaced.`,
+          })
+          return choice.response === 1
+        },
+      }, event, args[0], args[1], args[2], args[3], args[4], ...args.slice(5)))
+    }
 
     // Linux sandbox status and "revoke Always" for App settings (#117): two fixed channels, no arguments.
     // Registered in thin-client mode too: the preflight ran in this process whatever server it talks to,
@@ -599,7 +647,7 @@ app.whenReady().then(async () => {
       const resolveClientId = (wcId: number) => clientMap.get(wcId)
 
       // Read embedded server config (Server settings page)
-      const { getServerConfig } = await import('@craft-agent/shared/config')
+      const { getServerConfig, setServerConfig } = await import('@craft-agent/shared/config')
       const embeddedServerConfig = getServerConfig()
       const serverModeEnabled = embeddedServerConfig.enabled && !isClientOnly
 
@@ -607,24 +655,17 @@ app.whenReady().then(async () => {
       const serverToken = serverModeEnabled && embeddedServerConfig.token
         ? embeddedServerConfig.token
         : randomUUID()
-      const rpcHost = process.env.CRAFT_RPC_HOST
-        ?? (serverModeEnabled ? '0.0.0.0' : '127.0.0.1')
-      const rpcPort = process.env.CRAFT_RPC_PORT
-        ? parseInt(process.env.CRAFT_RPC_PORT, 10)
-        : (serverModeEnabled ? embeddedServerConfig.port : 0)
-
-      // Load TLS certificates if configured
-      let tls: import('@craft-agent/server-core/transport').WsRpcTlsOptions | undefined
-      if (serverModeEnabled && embeddedServerConfig.tlsCertPath && embeddedServerConfig.tlsKeyPath) {
-        try {
-          tls = {
-            cert: readFileSync(embeddedServerConfig.tlsCertPath),
-            key: readFileSync(embeddedServerConfig.tlsKeyPath),
-          }
-          mainLog.info('[server-mode] TLS enabled')
-        } catch (err) {
-          mainLog.error('[server-mode] Failed to load TLS certificates:', err)
-        }
+      const hostOverride = process.env.CRAFT_RPC_HOST
+      const portOverride = process.env.CRAFT_RPC_PORT ? parseInt(process.env.CRAFT_RPC_PORT, 10) : undefined
+      const rpcPort = portOverride ?? (serverModeEnabled ? embeddedServerConfig.port : 0)
+      const { host: rpcHost, tls, loopbackTlsFailure } = resolveEmbeddedServerTls(
+        hostOverride ?? (serverModeEnabled ? '0.0.0.0' : '127.0.0.1'),
+        serverModeEnabled ? embeddedServerConfig : undefined,
+      )
+      if (loopbackTlsFailure) {
+        mainLog.error('[server-mode] TLS failed. Only the loopback listener will start.', loopbackTlsFailure)
+      } else if (tls) {
+        mainLog.info('[server-mode] TLS enabled')
       }
 
       if (serverModeEnabled) {
@@ -852,8 +893,8 @@ app.whenReady().then(async () => {
                 ;(bundle.session.header as any).transferredSessionSummaryApplied = false
                 console.log(`[Transfer] Summary generated: ${transferPayload.summary.length} chars`)
               }
-            } catch (err) {
-              console.warn('[Transfer] Source-server summary generation failed:', err)
+            } catch {
+              console.warn('[Transfer] Source-server summary generation failed')
             }
           } finally {
             sourceClient.destroy()
@@ -894,7 +935,7 @@ app.whenReady().then(async () => {
         }
 
         const { url, token, remoteWorkspaceId } = targetWorkspace.remoteServer
-        console.log(`[Transfer] Connecting to target remote server: ${url}`)
+        console.log('[Transfer] Connecting to target remote server')
         const { client, error } = await connectToRemote(url, token, remoteWorkspaceId, { requestTimeout: TRANSFER_REQUEST_TIMEOUT_MS })
         if (!client) throw new Error(error ?? 'Connection failed to target remote server')
         console.log('[Transfer] Connected to target remote server')
@@ -974,19 +1015,48 @@ app.whenReady().then(async () => {
         const { registerRemoteServerOps, createSenderCheck } = await import('./handlers/remote-server-ops')
         const { connectToRemote } = await import('./handlers/workspace')
         const { getWorkspaces: getSavedWorkspaces } = await import('@craft-agent/shared/config')
+        const { createLocalResourceTransferClient } = await import('@craft-agent/server-core/handlers/rpc/resources')
+        const sender = createSenderCheck((id) => {
+          const win = windowManager?.getWindowByWebContentsId(id)
+          return !!win && !win.isDestroyed()
+        }, (url) => isRendererAppUrl(url))
         registerRemoteServerOps(ipc, {
           connectToRemote,
           getWorkspaces: () => getSavedWorkspaces(),
           getLocalServerToken: () => runningServerState.token || null,
           writeClipboardText: (text) => clipboard.writeText(text),
           // Main app windows only: not the Crafty window, a Pages iframe or a navigated-away page
-          checkSender: createSenderCheck(
-            (id) => {
-              const win = windowManager?.getWindowByWebContentsId(id)
-              return !!win && !win.isDestroyed()
-            },
-            (url) => isRendererAppUrl(url),
-          ),
+          checkSender: sender,
+        }, {
+          getWorkspaces: () => getSavedWorkspaces(),
+          getSourceWorkspaceId: (event) => windowManager?.getWorkspaceForWindow(event.sender.id) ?? null,
+          attachedWorkspace: async (request) => {
+            if (!sender(request).ok) return null
+            const host = rendererTransport?.getHost(request.sender.id)
+            const witness = await host?.attachedWorkspace()
+            return sender(request).ok && rendererTransport?.getHost(request.sender.id) === host ? witness ?? null : null
+          },
+          registrationVersion: () => {
+            try {
+              const info = lstatSync(join(CONFIG_DIR, 'config.json'), { bigint: true })
+              return info.isFile() ? `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}` : null
+            } catch { return null }
+          },
+          connectLocal: async (workspaceId) => ({ client: createLocalResourceTransferClient({ sessionManager: instance.sessionManager, platform: instance.platform, oauthFlowStore: instance.oauthFlowStore }, workspaceId), error: null }),
+          connectRemote: (url, token, workspaceId) => connectToRemote(url, token, workspaceId, { requestTimeout: 120_000 }),
+          confirmOverwrite: async (event, target) => {
+            const win = windowManager?.getWindowByWebContentsId(event.sender.id)
+            if (!win || win.isDestroyed()) return false
+            const targetName = (target.name ?? target.id).replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, ' ').slice(0, 200)
+            let host = ''
+            try { host = new URL(target.remoteServer!.url).host } catch { return false }
+            const choice = await dialog.showMessageBox(win, {
+              type: 'warning', buttons: ['Cancel', 'Overwrite'], defaultId: 0, cancelId: 0,
+              message: 'Overwrite resources in the remote workspace?',
+              detail: `Workspace: ${targetName}\nServer: ${host}\nExisting resources with matching IDs will be replaced.`,
+            })
+            return choice.response === 1
+          },
         })
       }
 
@@ -997,26 +1067,38 @@ app.whenReady().then(async () => {
         return toPublicServerConfig(getConfig())
       })
 
-      instance.wsServer.handle(RPC_CHANNELS.settings.SET_SERVER_CONFIG, async (_ctx: unknown, config: unknown) => {
-        const { getServerConfig: getConfig, setServerConfig: setConfig, mergeServerConfigForSave } = await import('@craft-agent/shared/config')
-        if (typeof config !== 'object' || config === null) throw new Error('Invalid server config')
-        // The renderer holds no token: a save without one keeps the stored token
-        const cfg = mergeServerConfigForSave(
-          config as import('@craft-agent/shared/config/server-config').ServerConfig,
-          getConfig(),
-        )
-        // Validate port range
-        if (!Number.isInteger(cfg.port) || cfg.port < 1024 || cfg.port > 65535) {
-          throw new Error(`Port must be between 1024 and 65535, got ${cfg.port}`)
-        }
-        // Validate cert/key files exist if provided
-        if (cfg.tlsCertPath && !existsSync(cfg.tlsCertPath)) {
-          throw new Error(`Certificate file not found: ${cfg.tlsCertPath}`)
-        }
-        if (cfg.tlsKeyPath && !existsSync(cfg.tlsKeyPath)) {
-          throw new Error(`Private key file not found: ${cfg.tlsKeyPath}`)
-        }
-        setConfig(cfg)
+      registerServerSettingsIpc(ipc, {
+        getConfig: getServerConfig,
+        setConfig: setServerConfig,
+        getWindow: (id) => windows.getWindowByWebContentsId(id),
+        isAppUrl: isRendererAppUrl,
+        hostOverride,
+        portOverride,
+        async showConfirmation(owner, confirmation) {
+          const rotating = confirmation.kind === 'rotate-token'
+          const message = rotating
+            ? i18n.t('settings.server.regenerateToken')
+            : i18n.t('settings.server.confirmChanges')
+          const detail = rotating
+            ? i18n.t('settings.server.confirmRotateTokenDetail')
+            : [
+                confirmation.network
+                  ? i18n.t('settings.server.confirmNetworkDetail', { port: confirmation.port })
+                  : i18n.t('settings.server.confirmLocalDetail', { port: confirmation.port }),
+                confirmation.network && !confirmation.tlsConfigured ? i18n.t('settings.server.noTlsWarning') : '',
+              ].filter(Boolean).join('\n')
+          const { response } = await dialog.showMessageBox(owner, {
+            type: 'warning',
+            title: PRODUCT_NAME,
+            message,
+            detail,
+            buttons: [i18n.t('common.cancel'), message],
+            defaultId: 0,
+            cancelId: 0,
+            noLink: true,
+          })
+          return response
+        },
       })
 
       instance.wsServer.handle(RPC_CHANNELS.settings.GET_SERVER_STATUS, async () => {
@@ -1045,8 +1127,10 @@ app.whenReady().then(async () => {
         // saved default (9100) would always produce a false "restart required" banner.
         const needsRestart = saved.enabled !== runningServerState.enabled
           || ((saved.enabled || runningServerState.enabled) && (
-            saved.port !== runningServerState.port
+            (portOverride === undefined && saved.port !== runningServerState.port)
             || (!!saved.tlsCertPath) !== runningServerState.tls
+            || saved.tlsCertPath !== embeddedServerConfig.tlsCertPath
+            || saved.tlsKeyPath !== embeddedServerConfig.tlsKeyPath
             || (saved.token ?? '') !== runningServerState.token
           ))
 
@@ -1067,7 +1151,7 @@ app.whenReady().then(async () => {
       // Mirrors the hard guard in packages/server/src/index.ts but warns instead of blocking,
       // since the user explicitly enabled server mode via UI (may be on a trusted LAN).
       const isInsecureBind = serverModeEnabled && !tls
-        && !['127.0.0.1', 'localhost', '::1'].includes(rpcHost)
+        && !isEmbeddedServerLoopback(rpcHost)
       if (isInsecureBind) {
         mainLog.warn(
           '[server-mode] WARNING: Listening on a network address without TLS. ' +

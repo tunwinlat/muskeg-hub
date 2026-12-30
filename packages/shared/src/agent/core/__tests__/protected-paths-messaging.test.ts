@@ -4,11 +4,11 @@
  * workspace outside the config dir. Agent reads must be refused there; the rest of a workspace stays readable.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getProtectedReadPaths, isProtectedReadPath } from '../protected-paths.ts';
-import { isAgentReadOfProtectedPath } from '../current-protected-paths.ts';
+import { isAgentReadOfProtectedPath, registeredWorkspaceRoots } from '../current-protected-paths.ts';
 
 let dir: string;
 let config: string;
@@ -87,9 +87,64 @@ describe('WhatsApp auth state is protected', () => {
     expect(isAgentReadOfProtectedPath(join(legacyRoot, 'notes.md'))).toBe(false);
   });
 
-  it('a missing or malformed config.json only drops the legacy locations', () => {
-    writeFileSync(join(config, 'config.json'), '{not json');
-    expect(isAgentReadOfProtectedPath(join(config, 'workspaces', 'ws1', 'messaging', 'whatsapp-auth', 'creds.json'))).toBe(true);
+  it.each(['malformed', 'missing', 'unregistered'])('reserves legacy auth with %s registration data on the first check', state => {
+    const filename = join(config, 'config.json');
+    if (state === 'missing') rmSync(filename);
+    else writeFileSync(filename, state === 'malformed' ? '{not json' : '{"workspaces":[]}');
+    const standard = join(config, 'workspaces', 'ws1', 'messaging', 'whatsapp-auth', 'creds.json');
+    const legacy = join(legacyRoot, 'messaging', 'whatsapp-auth', 'creds.json');
+    expect(isAgentReadOfProtectedPath(standard)).toBe(true);
+    expect(isAgentReadOfProtectedPath(legacy)).toBe(true);
+    expect(isAgentReadOfProtectedPath(join(config, 'workspaces', 'unlisted', 'messaging', 'whatsapp-auth'))).toBe(true);
+    expect(isAgentReadOfProtectedPath(join(legacyRoot, 'messaging', 'whatsapp-auth-notes', 'note.txt'))).toBe(false);
+    expect(isAgentReadOfProtectedPath(join(legacyRoot, 'docs', 'whatsapp-auth', 'note.txt'))).toBe(false);
     expect(isAgentReadOfProtectedPath(join(legacyRoot, 'notes.md'))).toBe(false);
+  });
+
+  it.skipIf(process.platform === 'win32')('denies auth when the workspace directory permits traversal but denies listing', () => {
+    writeFileSync(join(config, 'config.json'), '{"workspaces":[]}');
+    const workspaces = join(config, 'workspaces');
+    chmodSync(workspaces, 0o311);
+    try {
+      if (process.getuid?.() !== 0) expect(() => readdirSync(workspaces)).toThrow();
+      expect(isAgentReadOfProtectedPath(join(workspaces, 'ws1', 'messaging', 'whatsapp-auth', 'creds.json'))).toBe(true);
+      expect(isAgentReadOfProtectedPath(join(workspaces, 'ws1', 'messaging', 'bindings.json'))).toBe(false);
+    } finally {
+      chmodSync(workspaces, 0o700);
+    }
+  });
+
+  it('refreshes cached registration on replacement even with the same modification time and size', () => {
+    const file = join(config, 'config.json');
+    const replacement = join(config, 'config.next');
+    const nextRoot = join(dir, 'newest-ws');
+    const contents = (rootPath: string) => JSON.stringify({ workspaces: [{ rootPath }] });
+    writeFileSync(file, contents(legacyRoot));
+    const timestamp = new Date('2000-01-01T00:00:00Z');
+    utimesSync(file, timestamp, timestamp);
+    expect(registeredWorkspaceRoots(config)).toEqual([legacyRoot]);
+    writeFileSync(replacement, contents(nextRoot));
+    utimesSync(replacement, timestamp, timestamp);
+    expect(statSync(replacement).mtimeMs).toBe(statSync(file).mtimeMs);
+    expect(statSync(replacement).size).toBe(statSync(file).size);
+    renameSync(replacement, file);
+    expect(registeredWorkspaceRoots(config)).toEqual([nextRoot]);
+    writeFileSync(file, contents(legacyRoot));
+    utimesSync(file, timestamp, timestamp);
+    expect(registeredWorkspaceRoots(config)).toEqual([legacyRoot]);
+    writeFileSync(file, contents(nextRoot));
+    expect(isAgentReadOfProtectedPath(join(legacyRoot, 'messaging', 'whatsapp-auth', 'creds.json'))).toBe(true);
+  });
+
+  it('discovers a new canonical auth target without a config update', () => {
+    const rootedAuth = join(config, 'workspaces', 'ws2', 'messaging', 'whatsapp-auth');
+    const authTarget = join(dir, 'linked-state');
+    mkdirSync(authTarget);
+    mkdirSync(join(rootedAuth, '..'), { recursive: true });
+    const fixture = join(authTarget, 'fixture');
+    writeFileSync(fixture, 'synthetic');
+    expect(isAgentReadOfProtectedPath(fixture)).toBe(false);
+    symlinkSync(authTarget, rootedAuth, 'junction');
+    expect(isAgentReadOfProtectedPath(fixture)).toBe(true);
   });
 });

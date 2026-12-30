@@ -22,8 +22,8 @@ import { codexRateLimitsToUsage, type ProviderUsage } from '../../provider-usage
 /** How long the shared client stays up after its last completion. */
 export const NATIVE_CODEX_UTILITY_IDLE_MS = 60_000;
 
-// Codex 0.177.1 resolves these features again at thread start. Set explicit
-// utility-thread overrides for the feature values inherited from the profile.
+// Verified against bundled Codex 0.180.0: thread overrides take precedence over
+// inherited profile settings for these supported controls.
 export const NATIVE_CODEX_UTILITY_THREAD_CONFIG = {
   ...NATIVE_CODEX_THREAD_CONFIG,
   features: {
@@ -32,7 +32,9 @@ export const NATIVE_CODEX_UTILITY_THREAD_CONFIG = {
     image_generation: false,
     multi_agent: false,
     multi_agent_v2: false,
+    goals: false,
   },
+  tools: { update_plan: { enabled: false }, experimental_request_user_input: { enabled: false } },
   web_search: 'disabled',
 } as const;
 

@@ -44,10 +44,13 @@ export interface CapabilityDeps {
   /** Translate a string for a native dialog (the main process's i18n). */
   t(key: string, vars?: Record<string, string>): string
   /** Whether the user chose to always open links with this scheme (lower-case, no `:`). */
-  isLinkSchemeAllowed(scheme: string): boolean
+  isLinkSchemeAllowed(scheme: string, identity?: LinkServerIdentity): boolean
   /** Remember that choice on this device. */
-  allowLinkScheme(scheme: string): void
+  allowLinkScheme(scheme: string, identity?: LinkServerIdentity): void
 }
+
+export interface LinkServerIdentity { serverKey: string; serverLabel: string | null }
+export interface LinkSourceSnapshot { identity?: LinkServerIdentity; isCurrent(): boolean }
 
 /**
  * Links a server may open without asking: web pages, mail and the app's own deep links. The
@@ -61,7 +64,9 @@ function opensWithoutAsking(protocol: string): boolean {
 
 /** The connection a request came in on: all the confirmation needs from it is its URL. */
 export interface CapabilitySource {
-  getConnectionState?(): { url?: string }
+  getConnectionState?(): { url?: string; status?: string }
+  getCapabilityAttachment?(): object | null
+  isCapabilityAttachmentCurrent?(attachment: object | null): boolean
 }
 
 /** A host to name in the confirmation: the server that sent the request, or a generic label. */
@@ -129,18 +134,18 @@ async function confirmOpenLink(
   server: string,
   webContentsId: number,
   deps: CapabilityDeps,
-): Promise<boolean> {
+  canRemember: boolean,
+): Promise<number> {
   const { response } = await deps.showMessageBox(webContentsId, {
     type: 'warning',
     title: deps.t('linkConfirm.title'),
     message: deps.t('linkConfirm.message', { server, scheme }),
     detail: `${shortenForDialog(target)}\n\n${deps.t('linkConfirm.detail', { scheme })}`,
-    buttons: [deps.t('common.cancel'), deps.t('common.open'), deps.t('linkConfirm.always', { scheme })],
+    buttons: [deps.t('common.cancel'), deps.t('common.open'), ...(canRemember ? [deps.t('linkConfirm.always', { scheme })] : [])],
     defaultId: 0,
     cancelId: 0,
   })
-  if (response === 2) deps.allowLinkScheme(scheme)
-  return response === 1 || response === 2
+  return response
 }
 
 function requireString(value: unknown, what: string): string {
@@ -168,6 +173,7 @@ export function registerBaseCapabilities(
   } & CapabilitySource,
   webContentsId: number,
   deps: CapabilityDeps,
+  snapshotSource?: (source: CapabilitySource) => LinkSourceSnapshot,
 ): void {
   // One confirmation at a time: a server that asks in a loop must not stack dialogs
   let confirmingLink = false
@@ -196,20 +202,23 @@ export function registerBaseCapabilities(
       return
     }
     const scheme = protocol.slice(0, -1)
-    if (!deps.isLinkSchemeAllowed(scheme)) {
+    const snapshot = snapshotSource?.(source) ?? { isCurrent: () => true, identity: undefined }
+    if (!snapshot.isCurrent()) throw new Error('The server connection changed.')
+    if (!snapshot.identity || !deps.isLinkSchemeAllowed(scheme, snapshot.identity)) {
       const state = declines.get(source)
       if (state && Date.now() < state.blockedUntil) {
         throw new Error(`The ${scheme}: link was not opened (links from this server were declined recently).`)
       }
       if (confirmingLink) throw new Error('Another link confirmation is already open.')
       confirmingLink = true
-      let approved: boolean
+      let response: number
       try {
-        approved = await confirmOpenLink(href, scheme, serverLabel(source, deps), webContentsId, deps)
+        response = await confirmOpenLink(href, scheme, snapshot.identity?.serverLabel ?? serverLabel(source, deps), webContentsId, deps, !!snapshot.identity)
       } finally {
         confirmingLink = false
       }
-      if (!approved) {
+      if (!snapshot.isCurrent()) throw new Error('The server connection changed.')
+      if (response !== 1 && !(response === 2 && snapshot.identity)) {
         deps.warn(`[capability] ${CLIENT_OPEN_EXTERNAL}: the user declined a ${scheme}: link`)
         const now = Date.now()
         const current = declines.get(source) ?? { at: [], blockedUntil: 0 }
@@ -218,6 +227,7 @@ export function registerBaseCapabilities(
         declines.set(source, { at: recent, blockedUntil: now + wait })
         throw new Error(`The ${scheme}: link was not opened (declined).`)
       }
+      if (response === 2 && snapshot.identity) deps.allowLinkScheme(scheme, snapshot.identity)
     }
     await deps.openExternal(href)
   }

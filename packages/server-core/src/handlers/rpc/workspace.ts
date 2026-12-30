@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs'
 import { join } from 'path'
 import { CONFIG_DIR } from '@craft-agent/shared/config/paths'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
-import { getWorkspaceByNameOrId, addWorkspace, setActiveWorkspace, updateWorkspaceRemoteServer } from '@craft-agent/shared/config'
+import { getWorkspaceByNameOrId, getWorkspaces, addWorkspace, setActiveWorkspace, updateWorkspaceRemoteServer, publicWorkspace, publicRemoteServer } from '@craft-agent/shared/config'
 import { perf } from '@craft-agent/shared/utils'
 import { pushTyped, type RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handler-deps'
@@ -41,7 +41,7 @@ export function registerWorkspaceCoreHandlers(server: RpcServer, deps: HandlerDe
 
   // Get workspaces (LOCAL_ONLY — includes rootPath for local Electron renderer)
   server.handle(RPC_CHANNELS.workspaces.GET, async () => {
-    return sessionManager.getWorkspaces()
+    return sessionManager.getWorkspaces().map(publicWorkspace)
   })
 
   // Create a new workspace at a folder path (Obsidian-style: folder IS the workspace)
@@ -56,8 +56,8 @@ export function registerWorkspaceCoreHandlers(server: RpcServer, deps: HandlerDe
     const workspace = addWorkspace({ name, rootPath, ...(remoteServer && { remoteServer }) })
     // Make it active
     setActiveWorkspace(workspace.id)
-    deps.platform.logger.info(`Created workspace "${name}" at ${rootPath}${remoteServer ? ` (remote: ${remoteServer.url})` : ''}`)
-    return workspace
+    deps.platform.logger.info(`Created workspace "${name}" at ${rootPath}`)
+    return publicWorkspace(workspace)
   })
 
   // Check if a workspace slug already exists (for validation before creation)
@@ -69,9 +69,9 @@ export function registerWorkspaceCoreHandlers(server: RpcServer, deps: HandlerDe
   })
 
   // Update remote server config for an existing workspace (reconnect flow)
-  server.handle(RPC_CHANNELS.workspaces.UPDATE_REMOTE, async (_ctx, workspaceId: string, remoteServer: { url: string; token: string; remoteWorkspaceId: string }) => {
+  server.handle(RPC_CHANNELS.workspaces.UPDATE_REMOTE, async (_ctx, workspaceId: string, remoteServer: { url: string; token?: string; remoteWorkspaceId: string }) => {
     updateWorkspaceRemoteServer(workspaceId, remoteServer)
-    deps.platform.logger.info(`Updated remote server for workspace ${workspaceId}: ${remoteServer.url}`)
+    deps.platform.logger.info(`Updated remote server for workspace ${workspaceId}`)
     return { success: true }
   })
 
@@ -95,6 +95,7 @@ export function registerWorkspaceCoreHandlers(server: RpcServer, deps: HandlerDe
 
   // Switch workspace in current window (in-window switching)
   server.handle(RPC_CHANNELS.window.SWITCH_WORKSPACE, async (ctx, workspaceId: string) => {
+    if (typeof workspaceId !== 'string' || !getWorkspaces().some(workspace => workspace.id === workspaceId)) throw new Error('Workspace not found')
     const end = perf.start('ipc.switchWorkspace', { workspaceId })
 
     // Keep WS push routing in sync (works for both GUI and headless)
@@ -130,7 +131,7 @@ export function registerWorkspaceCoreHandlers(server: RpcServer, deps: HandlerDe
     }
 
     // Set up ConfigWatcher for the new workspace
-    const workspace = getWorkspaceByNameOrId(workspaceId)
+    const workspace = getWorkspaces().find(w => w.id === workspaceId)
     if (workspace) {
       sessionManager.setupConfigWatcher(workspace.rootPath, workspaceId)
     }
@@ -140,7 +141,7 @@ export function registerWorkspaceCoreHandlers(server: RpcServer, deps: HandlerDe
     // whether to connect directly to a remote server for this workspace.
     return {
       workspaceId,
-      remoteServer: workspace?.remoteServer ?? null,
+      remoteServer: publicRemoteServer(workspace?.remoteServer) ?? null,
     }
   })
 
@@ -153,39 +154,51 @@ export function registerWorkspaceCoreHandlers(server: RpcServer, deps: HandlerDe
     const workspace = getWorkspaceByNameOrId(workspaceId)
     if (!workspace) throw new Error('Workspace not found')
 
-    const { readFileSync, existsSync } = await import('fs')
-    const { join, normalize } = await import('path')
+    const { realpathSync } = await import('node:fs')
+    const { isAbsolute, relative, sep, win32 } = await import('node:path')
+    const { assertLocalReadPath, withValidatedFile } = await import('../file-access')
 
-    // Security: validate path
-    // - Must not contain .. (path traversal)
-    // - Must be a valid image extension
+    if (typeof relativePath !== 'string' || !relativePath || win32.parse(relativePath).root
+      || relativePath.split(/[\\/]/).includes('..')) {
+      throw new Error('Invalid workspace image path')
+    }
+
     const ALLOWED_EXTENSIONS = ['.svg', '.png', '.jpg', '.jpeg', '.webp', '.ico', '.gif']
-
-    if (relativePath.includes('..')) {
-      throw new Error('Invalid path: directory traversal not allowed')
-    }
-
-    const ext = relativePath.toLowerCase().slice(relativePath.lastIndexOf('.'))
+    const ext = relativePath.slice(relativePath.lastIndexOf('.')).toLowerCase()
     if (!ALLOWED_EXTENSIONS.includes(ext)) {
-      throw new Error(`Invalid file type: ${ext}. Allowed: ${ALLOWED_EXTENSIONS.join(', ')}`)
+      throw new Error(`Invalid file type. Allowed: ${ALLOWED_EXTENSIONS.join(', ')}`)
     }
 
-    // Resolve path relative to workspace root
-    const absolutePath = normalize(join(workspace.rootPath, relativePath))
+    assertLocalReadPath(workspace.rootPath)
+    const absolutePath = join(workspace.rootPath, relativePath)
+    const guardPath = (path: string) =>
+      assertPathReadable(ctx, path, deps.sessionManager, deps.privateUnlocks ?? defaultPrivateUnlocks)
+    // Retain the Private check on the requested path, including optional icons.
+    await guardPath(absolutePath)
 
-    // Double-check the resolved path is still within workspace
-    if (!absolutePath.startsWith(workspace.rootPath)) {
-      throw new Error('Invalid path: outside workspace directory')
+    let image: { buffer: Buffer; path: string }
+    try {
+      const root = realpathSync.native(workspace.rootPath)
+      image = await withValidatedFile(absolutePath, [root], async ({ handle, path }) => ({
+        buffer: await handle.readFile(),
+        path,
+      }), async target => {
+        const within = relative(root, target)
+        if (!within || within === '..' || within.startsWith(`..${sep}`) || isAbsolute(within)) {
+          throw new Error('Invalid path: outside workspace directory')
+        }
+        await guardPath(target)
+      })
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'ENOENT' || code === 'ENOTDIR') return null
+      throw error
     }
-    // Images inside a private session's folder need Private unlocked on this connection
-    await assertPathReadable(ctx, absolutePath, deps.sessionManager, deps.privateUnlocks ?? defaultPrivateUnlocks)
 
-    if (!existsSync(absolutePath)) {
-      return null  // Missing optional files - silent fallback to default icons
-    }
-
-    // Read file as buffer
-    const buffer = readFileSync(absolutePath)
+    // Private can relock while the verified handle is being read or closed.
+    if (image.path !== absolutePath) await guardPath(absolutePath)
+    await guardPath(image.path)
+    const { buffer } = image
 
     // If SVG, return as UTF-8 string (caller will use as innerHTML)
     if (ext === '.svg') {

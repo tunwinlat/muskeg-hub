@@ -67,6 +67,7 @@ export async function invokeChunked(
   largeArgIndex: number,
   onProgress?: (sent: number, total: number) => void,
   prepared?: PreparedChunkedPayload,
+  assertCurrent?: () => Promise<void>,
 ): Promise<any> {
   const payload = prepared ?? prepareChunkedPayload(args[largeArgIndex])
 
@@ -79,6 +80,7 @@ export async function invokeChunked(
 
   let transferId: string | null = null
   try {
+    await assertCurrent?.()
     const startResult = await client.invoke(RPC_CHANNELS.transfer.START, {
       totalBytes: payload.bytes.length,
       chunkCount: payload.chunkCount,
@@ -98,6 +100,7 @@ export async function invokeChunked(
 
       let lastError: Error | null = null
       for (let attempt = 1; attempt <= MAX_CHUNK_RETRIES; attempt++) {
+        await assertCurrent?.()
         try {
           await client.invoke(RPC_CHANNELS.transfer.CHUNK, {
             transferId,
@@ -127,6 +130,7 @@ export async function invokeChunked(
     }
 
     console.log('[ChunkedRPC] All chunks sent, committing...')
+    await assertCurrent?.()
     const result = await client.invoke(RPC_CHANNELS.transfer.COMMIT, { transferId })
     console.log('[ChunkedRPC] Transfer committed successfully')
     transferId = null

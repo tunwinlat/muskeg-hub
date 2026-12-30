@@ -11,6 +11,8 @@ describe('chat diagnostics counters', () => {
     snapshot.input = 0
     expect(counts.snapshot().input).toBe(9999)
     expect(counts.snapshot().pointerdown).toBe(0)
+    counts.clear()
+    expect(counts.snapshot().input).toBe(0)
   })
 })
 

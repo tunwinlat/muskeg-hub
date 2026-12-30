@@ -54,6 +54,7 @@ import {
 import { settingsUI } from '@/components/settings/SettingsUIConstants'
 import { useOnboarding } from '@/hooks/useOnboarding'
 import { useTransportConnectionState } from '@/hooks/useTransportConnectionState'
+import { useNativeCodexAvailability } from '@/hooks/useNativeCodexAvailability'
 import { RtkUpdateDialog, type RtkStatusInfo } from '@/components/RtkUpdateDialog'
 import { useWorkspaceIcon } from '@/hooks/useWorkspaceIcon'
 import { OnboardingWizard, type ApiSetupMethod } from '@/components/onboarding'
@@ -951,6 +952,7 @@ function ChatStartersSection({ workspaceId, onSettingsChange }: ChatStartersSect
 export default function AiSettingsPage() {
   const { t } = useTranslation()
   const { llmConnections, refreshLlmConnections, activeWorkspaceId } = useAppShellContext()
+  const nativeCodexAvailability = useNativeCodexAvailability(activeWorkspaceId)
   const transport = useTransportConnectionState()
   const attachment = nativeSetupAttachment(activeWorkspaceId, transport)
   const nativeSetupAvailable = !!attachment &&
@@ -2187,6 +2189,7 @@ export default function AiSettingsPage() {
         className="z-splash flex flex-col bg-navigator"
       >
         <OnboardingWizard
+          nativeCodexAvailability={nativeCodexAvailability}
           state={apiSetupOnboarding.state}
           onContinue={apiSetupOnboarding.handleContinue}
           onBack={isDirectEdit ? handleCloseApiSetup : apiSetupOnboarding.handleBack}

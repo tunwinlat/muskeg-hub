@@ -25,12 +25,15 @@ import type { PickerMode } from './picker-mode'
 import type { ToggleModelVision } from './useModelVisionToggle'
 import type { getContextDisplay, getContextDisplayLabels } from './context-display'
 import { COMPOSER_CHIP } from './composer-styles'
+import { useOptionalAppShellContext } from '@/context/AppShellContext'
+import { useNativeCodexAvailability } from '@/hooks/useNativeCodexAvailability'
 
 const MENU_GROUP_LABEL = 'px-2 pt-2 pb-1 text-label-sm font-medium text-tertiary select-none'
 const ITEM_NAME = 'text-label font-medium'
 const ITEM_DESCRIPTION = 'text-label-sm text-tertiary'
 
 export interface ComposerModelMenuProps {
+  workspaceId?: string | null
   open: boolean
   onOpenChange: (open: boolean) => void
   connectionUnavailable: boolean
@@ -108,6 +111,7 @@ function VisionToggle({ visionOn, onToggle }: { visionOn: boolean; onToggle: () 
  * same; only the trigger and menu rows use the toolbar-chip and menu materials.
  */
 export function ComposerModelMenu({
+  workspaceId: workspaceIdProp,
   open,
   onOpenChange,
   connectionUnavailable,
@@ -138,6 +142,10 @@ export function ComposerModelMenu({
   triggerClassName,
 }: ComposerModelMenuProps) {
   const { t } = useTranslation()
+  const appShellWorkspaceId = useOptionalAppShellContext()?.activeWorkspaceId
+  const workspaceId = workspaceIdProp ?? appShellWorkspaceId
+  const nativeCodexAvailability = useNativeCodexAvailability(workspaceId)
+  const effectiveCodexBlocked = effectiveConnectionDetails?.providerType === 'codex' && nativeCodexAvailability !== 'available'
   const availableThinkingLevels = getThinkingLevelsForModel(ultraThinkingAvailable)
 
   return (
@@ -177,6 +185,9 @@ export function ComposerModelMenu({
         </TooltipContent>
       </Tooltip>
       <StyledDropdownMenuContent side="top" align="end" sideOffset={8} className="min-w-[260px]">
+        {effectiveCodexBlocked && (nativeCodexAvailability === 'unavailable-windows' || nativeCodexAvailability === 'unknown') && (
+          <div className="px-2 py-1.5 text-label-sm text-tertiary whitespace-normal">{t(nativeCodexAvailability === 'unavailable-windows' ? 'onboarding.providerSelect.codexUnavailableWindows' : 'common.unavailable')}</div>
+        )}
         {/* Connection unavailable message */}
         {pickerMode === 'unavailable' ? (
           <div className="flex flex-col items-center justify-center px-4 py-6 text-center whitespace-normal">
@@ -227,10 +238,11 @@ export function ComposerModelMenu({
               {connections.map((conn) => {
                 const isCurrentConnection = effectiveConnection === conn.slug
                 const isAuthenticated = conn.isAuthenticated
+                const codexBlocked = conn.providerType === 'codex' && nativeCodexAvailability !== 'available'
                 return (
                   <DropdownMenuSub key={conn.slug}>
                     <StyledDropdownMenuSubTrigger
-                      disabled={!isAuthenticated}
+                      disabled={!isAuthenticated || codexBlocked}
                       className={cn(
                         'flex items-center justify-between py-1.5',
                         isCurrentConnection && 'bg-fill-selected',
@@ -246,9 +258,12 @@ export function ComposerModelMenu({
                         {!isAuthenticated && (
                           <div className={ITEM_DESCRIPTION}>{t('settings.ai.notAuthenticated')}</div>
                         )}
+                        {codexBlocked && (nativeCodexAvailability === 'unavailable-windows' || nativeCodexAvailability === 'unknown') && (
+                          <div className={ITEM_DESCRIPTION}>{t(nativeCodexAvailability === 'unavailable-windows' ? 'onboarding.providerSelect.codexUnavailableWindows' : 'common.unavailable')}</div>
+                        )}
                       </div>
                     </StyledDropdownMenuSubTrigger>
-                    {isAuthenticated && (
+                    {isAuthenticated && !codexBlocked && (
                       <StyledDropdownMenuSubContent className="min-w-[220px]">
                         {/* Show models for this connection - use provider-specific models as fallback */}
                         {(conn.models?.length ? conn.models : conn.providerType === 'codex' ? NATIVE_CODEX_MODELS : ANTHROPIC_MODELS).map((model) => {
@@ -339,6 +354,7 @@ export function ComposerModelMenu({
               return (
                 <StyledDropdownMenuItem
                   key={modelId}
+                  disabled={effectiveCodexBlocked}
                   onSelect={() => onModelChange(modelId, effectiveConnection)}
                   className="flex cursor-pointer items-center justify-between py-1.5"
                 >

@@ -14,7 +14,7 @@ import type {
   TypedError,
   TokenUsage as CoreTokenUsage,
   WorkspaceInfo as CoreWorkspaceInfo,
-  Workspace as CoreWorkspace,
+  PublicWorkspace as CoreWorkspace,
   SessionMetadata as CoreSessionMetadata,
   StoredAttachment as CoreStoredAttachment,
   ContentBadge,
@@ -192,7 +192,7 @@ export interface TransportConnectionState {
 // =============================================================================
 
 // Re-import types for ElectronAPI
-import type { WorkspaceInfo, Workspace, SessionMetadata, StoredAttachment as StoredAttachmentType } from '@craft-agent/core/types';
+import type { WorkspaceInfo, PublicWorkspace as Workspace, SessionMetadata, StoredAttachment as StoredAttachmentType } from '@craft-agent/core/types';
 
 // Import protocol types used by ElectronAPI (they come through the `export *` above,
 // but we need them in scope for the interface definition)
@@ -253,6 +253,9 @@ import type {
 export type WindowVibrancy = 'under-window' | 'mica'
 
 export interface ElectronAPI {
+  listAllowedLinkSchemes?(): Promise<Array<{ serverKey: string; serverLabel: string | null; scheme: string }>>
+  revokeAllowedLinkScheme?(serverKey: string, scheme: string): Promise<Array<{ serverKey: string; serverLabel: string | null; scheme: string }>>
+  clearAllowedLinkSchemes?(): Promise<Array<{ serverKey: string; serverLabel: string | null; scheme: string }>>
   // Session management
   getSessions(): Promise<Session[]>
   listSdkRecovery(): Promise<{ id: string }[]>
@@ -311,8 +314,11 @@ export interface ElectronAPI {
   // Server mode configuration
   /** The saved config without the token (`hasToken` instead). */
   getServerConfig(): Promise<import('@craft-agent/shared/config/server-config').PublicServerConfig>
-  /** Any `config.token` is ignored: main keeps the stored token, or generates one when server mode is first enabled. */
-  setServerConfig(config: import('@craft-agent/shared/config/server-config').ServerConfig): Promise<void>
+  /** Saves against the settings snapshot shown to the user. Null means native confirmation was cancelled. */
+  setServerConfig(
+    config: Omit<import('@craft-agent/shared/config/server-config').ServerConfig, 'token'>,
+    expected: import('@craft-agent/shared/config/server-config').PublicServerConfig,
+  ): Promise<import('@craft-agent/shared/config/server-config').PublicServerConfig | null>
   getServerStatus(): Promise<import('@craft-agent/shared/config/server-config').ServerStatus>
 
   // App lifecycle
@@ -334,8 +340,11 @@ export interface ElectronAPI {
    * saved config by `targetWorkspaceId`; the renderer supplies neither.
    */
   importResourceToWorkspace(targetWorkspaceId: string, bundle: ResourceBundle, mode: ResourceImportMode): Promise<ResourceImportResult>
+  transferResourceToWorkspace(sourceWorkspaceId: string, targetWorkspaceId: string, resourceType: 'source' | 'skill' | 'automation', ids: string[], mode: ResourceImportMode): Promise<{ result: ResourceImportResult; warnings: string[] } | null>
   /** Copies the local server token to the system clipboard from main. False when there is none. */
   copyServerToken(): Promise<boolean>
+  /** Generates a new saved token after native confirmation. Applies on restart. */
+  regenerateServerToken(): Promise<boolean>
   /**
    * Linux sandbox status for App settings (#117): how this process started and whether "Always continue
    * without the sandbox" is saved. `applicable: false` off Linux and in an unpackaged run.
@@ -363,7 +372,7 @@ export interface ElectronAPI {
   getWorkspaces(): Promise<Workspace[]>
   createWorkspace(folderPath: string, name: string, remoteServer?: { url: string; token: string; remoteWorkspaceId: string }): Promise<Workspace>
   checkWorkspaceSlug(slug: string): Promise<{ exists: boolean; path: string }>
-  updateWorkspaceRemoteServer(workspaceId: string, remoteServer: { url: string; token: string; remoteWorkspaceId: string }): Promise<{ success: boolean }>
+  updateWorkspaceRemoteServer(workspaceId: string, remoteServer: { url: string; token?: string; remoteWorkspaceId: string }): Promise<{ success: boolean }>
 
   // Server-level workspace operations (for thin client / remote workspace discovery)
   getServerWorkspaces(): Promise<WorkspaceInfo[]>
@@ -378,6 +387,7 @@ export interface ElectronAPI {
     remoteWorkspaceName?: string // auto-set when exactly one workspace
     serverVersion?: string       // server app version from handshake
   }>
+  testSavedRemoteConnection(workspaceId: string, replacementToken?: string): ReturnType<ElectronAPI['testRemoteConnection']>
 
   // Window management
   getWindowWorkspace(): Promise<string | null>
@@ -439,6 +449,10 @@ export interface ElectronAPI {
 
   // System
   getVersions(): { node: string; chrome: string; electron: string }
+  /** Versions reported by the host of the specified workspace attachment. */
+  getWorkspaceHostVersions(attachment: string): Promise<{ node: string; chrome?: string; electron?: string; nativeCodexExecution?: 'unavailable-windows' }>
+  /** Host versions before a workspace has been selected. */
+  getInitialHostVersions(): Promise<{ node: string; chrome?: string; electron?: string; nativeCodexExecution?: 'unavailable-windows' }>
   /** Returns the renderer host environment without going through RPC. */
   getRuntimeEnvironment(): 'electron' | 'web'
   getHomeDir(): Promise<string>

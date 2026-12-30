@@ -45,12 +45,50 @@ function deps(overrides: Partial<CapabilityDeps> = {}) {
 
 function base(d = deps(), webContentsId = 7) {
   const client = new FakeClient()
-  registerBaseCapabilities(client, webContentsId, d)
+  registerBaseCapabilities(client, webContentsId, d, () => ({ identity: { serverKey: 'local', serverLabel: null }, isCurrent: () => true }))
   const call = (channel: string, ...args: unknown[]) => client.capabilities.get(channel)!(...args)
   return { client, d, call }
 }
 
 describe('base capabilities', () => {
+  it('binds approval to a server and refuses a stale prompt', async () => {
+    const client = new FakeClient()
+    const grants = new Set<string>()
+    let finish!: (value: { response: number }) => void
+    const d = deps({
+      showMessageBox: mock(() => new Promise<{ response: number }>(resolve => { finish = resolve })),
+      isLinkSchemeAllowed: (scheme, identity) => grants.has(`${identity?.serverKey}:${scheme}`),
+      allowLinkScheme: (scheme, identity) => { grants.add(`${identity?.serverKey}:${scheme}`) },
+    })
+    let generation = 1
+    let serverKey = 'remote:a'
+    registerBaseCapabilities(client, 7, d, () => {
+      const captured = generation
+      return { identity: { serverKey, serverLabel: 'example.com' }, isCurrent: () => generation === captured }
+    })
+    const call = client.capabilities.get(CLIENT_OPEN_EXTERNAL)!
+    const first = call('vscode://open')
+    finish({ response: 2 })
+    await first
+    serverKey = 'remote:b'
+    const pending = call('vscode://open')
+    expect(d.showMessageBox).toHaveBeenCalledTimes(2)
+    generation++
+    finish({ response: 2 })
+    await expect(pending).rejects.toThrow('connection changed')
+    expect(grants.has('remote:b:vscode')).toBe(false)
+    expect(d.openExternal).toHaveBeenCalledTimes(1)
+  })
+
+  it('offers only Open once when the connection has no authenticated identity', async () => {
+    const client = new FakeClient()
+    const d = deps()
+    registerBaseCapabilities(client, 7, d, () => ({ isCurrent: () => true }))
+    await client.capabilities.get(CLIENT_OPEN_EXTERNAL)!('vscode://open')
+    expect((d.showMessageBox as any).mock.calls[0][1].buttons).toHaveLength(2)
+    expect(d.allowLinkScheme).not.toHaveBeenCalled()
+  })
+
   it('registers every capability a local client advertises, except the browser one', () => {
     const { client } = base()
     expect([...client.capabilities.keys()].sort()).toEqual([
@@ -143,7 +181,7 @@ describe('base capabilities', () => {
       })
       const { call } = base(d)
       await call(CLIENT_OPEN_EXTERNAL, vscodeUrl)
-      expect(d.allowLinkScheme).toHaveBeenCalledWith('vscode')
+      expect(d.allowLinkScheme).toHaveBeenCalledWith('vscode', { serverKey: 'local', serverLabel: null })
       expect(d.openExternal).toHaveBeenCalledTimes(1)
 
       await call(CLIENT_OPEN_EXTERNAL, 'VSCode://file/other')

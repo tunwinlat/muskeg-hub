@@ -96,6 +96,12 @@ export class RendererTransportHost {
     return !this.disposed && this.handle.ownsLocalConnection?.(clientId) === true
   }
 
+  async attachedWorkspace(): Promise<{ workspaceId: string; revision: string | number; hostId: string } | null> {
+    if (this.disposed) return null
+    const attachment = await this.handle.getAttachedWorkspace?.()
+    return this.disposed || !attachment ? null : { ...attachment, hostId: this.id }
+  }
+
   /** What the preload needs to start. Never contains a token. */
   initInfo(): RendererTransportInit {
     this.announced = true
@@ -104,7 +110,7 @@ export class RendererTransportHost {
       ok: true,
       hostId: this.id,
       isClientOnly: this.handle.isClientOnly,
-      state: this.handle.client.getConnectionState(),
+      state: publicConnectionState(this.handle.client.getConnectionState()),
       unavailableChannels: this.unavailableChannels(),
       vcredist: this.vcredist(),
     }
@@ -178,6 +184,7 @@ export class RendererTransportHost {
   dispose(): Promise<void> {
     if (this.disposal) return this.disposal
     this.disposed = true
+    this.handle.retireLinkCapabilities?.()
     this.abort.abort()
     this.windowsInstaller?.close()
     for (const off of this.subscriptions.values()) {
@@ -235,7 +242,7 @@ export class RendererTransportHost {
     if (!always && key === this.lastUnavailable) return
     this.lastUnavailable = key
     const update: RendererTransportStateUpdate = {
-      state: this.handle.client.getConnectionState(),
+      state: publicConnectionState(this.handle.client.getConnectionState()),
       unavailableChannels: unavailable,
     }
     this.send(RENDERER_RPC.STATE, this.id, update)
@@ -254,6 +261,7 @@ export class RendererTransportHost {
 
   private logTransition(state: ReturnType<TransportHandle['client']['getConnectionState']>): void {
     if (state.mode !== 'remote') return
+    state = publicConnectionState(state)
     const context = {
       status: state.status,
       attempt: state.attempt,
@@ -270,6 +278,21 @@ export class RendererTransportHost {
     } else if (state.status === 'failed' || state.status === 'disconnected') {
       this.log.error(`[transport] ${state.status} — ${describe(state)}`, context)
     }
+  }
+}
+
+function publicConnectionState(state: ReturnType<TransportHandle['client']['getConnectionState']>): ReturnType<TransportHandle['client']['getConnectionState']> {
+  if (state.mode !== 'remote') return state
+  let url = ''
+  try {
+    const parsed = new URL(state.url)
+    parsed.username = ''; parsed.password = ''; parsed.search = ''; parsed.hash = ''
+    url = parsed.href
+  } catch { /* omit unusable URLs */ }
+  return {
+    ...state, url,
+    lastError: state.lastError ? { kind: state.lastError.kind, message: 'Remote connection failed' } : undefined,
+    lastClose: state.lastClose ? { code: state.lastClose.code, wasClean: state.lastClose.wasClean } : undefined,
   }
 }
 

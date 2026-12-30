@@ -19,7 +19,7 @@ test.skipIf(!available)('capture reports actual composer state in WebKit', async
   const child = Bun.spawn(['xvfb-run', '-a', browser, `http://127.0.0.1:${server.port}/`], { stdout: 'ignore', stderr: 'ignore' })
   try {
     const outcome = await Promise.race([result, Bun.sleep(15000).then(() => { throw new Error('WebKit fixture timed out') })])
-    expect(outcome.count).toBe(9)
+    expect(outcome.count).toBe(10)
     expect(outcome.failures).toEqual([])
   } finally {
     child.kill()

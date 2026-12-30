@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs'
 import { join } from 'path'
 import { homedir } from 'os'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
-import { addWorkspace, setActiveWorkspace } from '@craft-agent/shared/config'
+import { addWorkspace, setActiveWorkspace, publicWorkspace } from '@craft-agent/shared/config'
 import { getDefaultWorkspacesDir, ensureDefaultWorkspacesDir } from '@craft-agent/shared/workspaces'
 import type { ServerStatus, ServerHealth } from '@craft-agent/core/types'
 import type { RpcServer } from '@craft-agent/server-core/transport'
@@ -39,7 +39,7 @@ export function registerServerHandlers(
   server.handle(RPC_CHANNELS.server.GET_WORKSPACES, async () => {
     const workspaces = sessionManager.getWorkspacesInfo()
     deps.platform.logger.info(`[server:getWorkspaces] returning ${workspaces.length} workspaces: ${JSON.stringify(workspaces.map(w => ({ id: w.id, name: w.name })))}`)
-    return workspaces
+    return workspaces.map(publicWorkspace)
   })
 
   server.handle(RPC_CHANNELS.server.CREATE_WORKSPACE, async (_ctx, name: string) => {
@@ -68,7 +68,7 @@ export function registerServerHandlers(
     deps.platform.logger.info(`Created workspace "${trimmed}" at ${rootPath} (server:createWorkspace)`)
 
     const { rootPath: _rp, createdAt: _ca, ...info } = workspace
-    return info
+    return publicWorkspace(info)
   })
 
   // -----------------------------------------------------------------------

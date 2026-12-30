@@ -153,7 +153,7 @@ describe('createRemoteWorkspace: failure paths', () => {
   it('surfaces a connection failure and invokes nothing', async () => {
     const h = harness()
     h.failConnect = 'ECONNREFUSED'
-    await expect(createRemoteWorkspace(h.deps, h.trustedEvent(), validCreate)).rejects.toThrow('ECONNREFUSED')
+    await expect(createRemoteWorkspace(h.deps, h.trustedEvent(), validCreate)).rejects.toThrow('Connection failed')
     expect(h.invokes).toEqual([])
   })
 
@@ -165,7 +165,7 @@ describe('createRemoteWorkspace: failure paths', () => {
       r.client!.invoke = async () => { throw new Error('server said no') }
       return r
     }
-    await expect(createRemoteWorkspace(h.deps, h.trustedEvent(), validCreate)).rejects.toThrow('server said no')
+    await expect(createRemoteWorkspace(h.deps, h.trustedEvent(), validCreate)).rejects.toThrow('Remote operation failed')
     expect(h.destroyed).toBe(1)
   })
 })
@@ -219,95 +219,11 @@ describe('validateRemoteUrl: canonical form', () => {
   })
 })
 
-describe('importResourceToWorkspace: failure paths', () => {
-  it('refuses an unknown workspace id', async () => {
+describe('legacy resource bundle IPC', () => {
+  it('refuses renderer-supplied bundles without connecting', async () => {
     const h = harness()
-    await expect(importResourceToWorkspace(h.deps, h.trustedEvent(), 'nope', BUNDLE, 'skip')).rejects.toThrow('Unknown workspace')
+    await expect(importResourceToWorkspace(h.deps, h.trustedEvent(), 'ws-remote', BUNDLE, 'overwrite')).rejects.toThrow('Renderer-supplied resource bundles')
     expect(h.connects).toEqual([])
-  })
-
-  it('refuses a local workspace', async () => {
-    const h = harness()
-    await expect(importResourceToWorkspace(h.deps, h.trustedEvent(), 'ws-local', BUNDLE, 'skip')).rejects.toThrow('not a remote workspace')
-    expect(h.connects).toEqual([])
-  })
-
-  it('does not resolve a workspace by display name, only by exact id', async () => {
-    const h = harness({ workspaces: [{ id: 'ws-remote', remoteServer: { url: 'wss://a.example.ts.net', token: 't', remoteWorkspaceId: 'r' } }] })
-    await expect(importResourceToWorkspace(h.deps, h.trustedEvent(), 'WS-REMOTE', BUNDLE, 'skip')).rejects.toThrow('Unknown workspace')
-  })
-
-  it('refuses a stored remote with an empty token', async () => {
-    const h = harness({ workspaces: [{ id: 'w', remoteServer: { url: 'wss://a.example.ts.net', token: '', remoteWorkspaceId: 'r' } }] })
-    await expect(importResourceToWorkspace(h.deps, h.trustedEvent(), 'w', BUNDLE, 'skip')).rejects.toThrow('not a remote workspace')
-  })
-
-  it('refuses a stored url with a bad scheme (hand-edited config)', async () => {
-    const h = harness({ workspaces: [{ id: 'w', remoteServer: { url: 'ftp://a.example.ts.net', token: 't', remoteWorkspaceId: 'r' } }] })
-    await expect(importResourceToWorkspace(h.deps, h.trustedEvent(), 'w', BUNDLE, 'skip')).rejects.toThrow('ws:// or wss://')
-    expect(h.connects).toEqual([])
-  })
-
-  it('refuses renderer-supplied url/token/channel: extra arguments are rejected, not used', async () => {
-    const h = harness()
-    await expect(
-      importResourceToWorkspace(h.deps, h.trustedEvent(), 'ws-remote', BUNDLE, 'skip', 'wss://evil.example.ts.net', 'evil-token', 'sessions:delete'),
-    ).rejects.toThrow('Unexpected extra arguments')
-    expect(h.connects).toEqual([])
-  })
-
-  it('does not read url/token off the bundle or the mode either', async () => {
-    const h = harness()
-    await importResourceToWorkspace(h.deps, h.trustedEvent(), 'ws-remote', { ...BUNDLE, url: 'wss://evil.example.ts.net', token: 'evil' }, 'skip')
-    expect(h.connects).toEqual([{ url: 'wss://remote.example.ts.net:9100/', token: 'stored-token' }])
-  })
-
-  for (const [label, id] of [['empty', ''], ['number', 5], ['oversize', 'x'.repeat(300)], ['object', {}]] as const) {
-    it(`refuses targetWorkspaceId: ${label}`, async () => {
-      const h = harness()
-      await expect(importResourceToWorkspace(h.deps, h.trustedEvent(), id, BUNDLE, 'skip')).rejects.toThrow()
-      expect(h.connects).toEqual([])
-    })
-  }
-
-  for (const [label, bundle] of [
-    ['null', null],
-    ['string', 'bundle'],
-    ['array', []],
-    ['wrong version', { version: 2, resources: {} }],
-    ['no resources', { version: 1 }],
-  ] as const) {
-    it(`refuses bundle: ${label}`, async () => {
-      const h = harness()
-      await expect(importResourceToWorkspace(h.deps, h.trustedEvent(), 'ws-remote', bundle, 'skip')).rejects.toThrow()
-      expect(h.connects).toEqual([])
-    })
-  }
-
-  it('refuses an unserializable bundle (circular)', async () => {
-    const h = harness()
-    const bundle: Record<string, unknown> = { version: 1, resources: {} }
-    bundle.self = bundle
-    await expect(importResourceToWorkspace(h.deps, h.trustedEvent(), 'ws-remote', bundle, 'skip')).rejects.toThrow('not serializable')
-  })
-
-  for (const mode of ['merge', '', 1, null, undefined]) {
-    it(`refuses mode: ${String(mode)}`, async () => {
-      const h = harness()
-      await expect(importResourceToWorkspace(h.deps, h.trustedEvent(), 'ws-remote', BUNDLE, mode)).rejects.toThrow('mode must be')
-      expect(h.connects).toEqual([])
-    })
-  }
-})
-
-describe('importResourceToWorkspace: happy path', () => {
-  it('uses the stored url, token and remote workspace id with the fixed import channel', async () => {
-    const h = harness()
-    await importResourceToWorkspace(h.deps, h.trustedEvent(), 'ws-remote', BUNDLE, 'overwrite')
-    expect(h.connects).toEqual([{ url: 'wss://remote.example.ts.net:9100/', token: 'stored-token' }])
-    expect(h.invokes).toEqual([{ channel: RPC_CHANNELS.resources.IMPORT, args: ['remote-1', BUNDLE, 'overwrite'] }])
-    expect(IMPORT_RESOURCES_RPC_CHANNEL).toBe('resources:import')
-    expect(h.destroyed).toBe(1)
   })
 })
 
@@ -371,12 +287,14 @@ describe('sender validation on every operation', () => {
       REMOTE_OPS_IPC.COPY_SERVER_TOKEN,
       REMOTE_OPS_IPC.CREATE_REMOTE_WORKSPACE,
       REMOTE_OPS_IPC.IMPORT_RESOURCE_TO_WORKSPACE,
+      REMOTE_OPS_IPC.TRANSFER_RESOURCE_TO_WORKSPACE,
     ].sort())
 
     const evil = eventFrom(new FakeWebContents(99))
     // The wrapper refuses first; the operations' own check (above) is a second line of defence
     expect(() => ipc.invoke(REMOTE_OPS_IPC.CREATE_REMOTE_WORKSPACE, evil, validCreate)).toThrow('Untrusted IPC sender')
     expect(() => ipc.invoke(REMOTE_OPS_IPC.IMPORT_RESOURCE_TO_WORKSPACE, evil, 'ws-remote', BUNDLE, 'skip')).toThrow('Untrusted IPC sender')
+    expect(() => ipc.invoke(REMOTE_OPS_IPC.TRANSFER_RESOURCE_TO_WORKSPACE, evil, 'source', 'target', 'skill', ['id'], 'skip')).toThrow('Untrusted IPC sender')
     expect(() => ipc.invoke(REMOTE_OPS_IPC.COPY_SERVER_TOKEN, evil)).toThrow('Untrusted IPC sender')
     expect(h.connects).toEqual([])
     expect(h.clipboard).toEqual([])
@@ -385,7 +303,7 @@ describe('sender validation on every operation', () => {
     expect(await ipc.invoke(REMOTE_OPS_IPC.CREATE_REMOTE_WORKSPACE, ok, validCreate)).toEqual({ id: 'new-id', name: 'Team' })
     await (ipc.invoke(REMOTE_OPS_IPC.IMPORT_RESOURCE_TO_WORKSPACE, ok, 'ws-remote', BUNDLE, 'skip', 'extra') as Promise<unknown>).then(
       () => { throw new Error('should have rejected') },
-      (err: Error) => expect(err.message).toContain('Unexpected extra arguments'),
+      (err: Error) => expect(err.message).toContain('Renderer-supplied resource bundles'),
     )
     expect(ipc.invoke(REMOTE_OPS_IPC.COPY_SERVER_TOKEN, ok)).toBe(true)
   })

@@ -20,6 +20,7 @@ import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import { validateRendererSender, type SenderCheck } from '../renderer-transport/sender-validation'
 import type { IpcEventLike } from '../renderer-transport/types'
 import type { TrustedIpc } from '../trusted-ipc'
+import { transferResourceToWorkspace, type ResourceTransferDeps } from './resource-transfer'
 import {
   MAX_TOKEN_LENGTH,
   MAX_URL_LENGTH,
@@ -37,6 +38,7 @@ export { MAX_TOKEN_LENGTH, MAX_URL_LENGTH, RemoteOpError, validateRemoteUrl, val
 export const REMOTE_OPS_IPC = {
   CREATE_REMOTE_WORKSPACE: 'server:createRemoteWorkspace',
   IMPORT_RESOURCE_TO_WORKSPACE: 'server:importResourceToWorkspace',
+  TRANSFER_RESOURCE_TO_WORKSPACE: 'server:transferResourceToWorkspace',
   COPY_SERVER_TOKEN: 'server:copyServerToken',
 } as const
 
@@ -46,18 +48,17 @@ export const IMPORT_RESOURCES_RPC_CHANNEL = RPC_CHANNELS.resources.IMPORT
 
 export const MAX_WORKSPACE_NAME_LENGTH = 200
 export const MAX_WORKSPACE_ID_LENGTH = 256
-/** Same cap the server applies to an exported bundle (`MAX_BUNDLE_SIZE_BYTES`). */
-export const MAX_IMPORT_BUNDLE_BYTES = 100 * 1024 * 1024
-
-const IMPORT_MODES = new Set(['skip', 'overwrite'])
 
 export interface RemoteClientLike {
   invoke(channel: string, ...args: unknown[]): Promise<unknown>
+  getConnectionState?(): { maxMessageBytes?: number }
   destroy(): void
 }
 
 export interface RemoteWorkspaceLike {
   id: string
+  name?: string
+  rootPath?: string
   remoteServer?: { url: string; token: string; remoteWorkspaceId: string } | null
 }
 
@@ -102,21 +103,6 @@ export function validateCreateRemoteWorkspaceParams(params: unknown): CreateRemo
   return { url, token, name }
 }
 
-/** Shallow shape check; the receiving server validates the bundle's contents. */
-function validateResourceBundle(bundle: unknown): Record<string, unknown> {
-  if (!isPlainObject(bundle)) throw new RemoteOpError('bundle must be an object')
-  if (bundle.version !== 1) throw new RemoteOpError('bundle version is not supported')
-  if (!isPlainObject(bundle.resources)) throw new RemoteOpError('bundle has no resources')
-  let size: number
-  try {
-    size = Buffer.byteLength(JSON.stringify(bundle))
-  } catch {
-    throw new RemoteOpError('bundle is not serializable')
-  }
-  if (size > MAX_IMPORT_BUNDLE_BYTES) throw new RemoteOpError('bundle is too large')
-  return bundle
-}
-
 async function invokeFixedChannel(
   deps: RemoteServerOpsDeps,
   url: string,
@@ -124,10 +110,13 @@ async function invokeFixedChannel(
   channel: string,
   ...args: unknown[]
 ): Promise<unknown> {
-  const { client, error } = await deps.connectToRemote(url, token)
-  if (!client) throw new Error(error ?? 'Connection failed')
+  let client: RemoteClientLike | null
+  try { ({ client } = await deps.connectToRemote(url, token)) } catch { throw new Error('Connection failed') }
+  if (!client) throw new Error('Connection failed')
   try {
     return await client.invoke(channel, ...args)
+  } catch {
+    throw new Error('Remote operation failed')
   } finally {
     client.destroy()
   }
@@ -141,10 +130,12 @@ export async function createRemoteWorkspace(
 ): Promise<{ id: string; name: string }> {
   assertSender(deps, event)
   const { url, token, name } = validateCreateRemoteWorkspaceParams(params)
-  return (await invokeFixedChannel(deps, url, token, CREATE_WORKSPACE_RPC_CHANNEL, name)) as { id: string; name: string }
+  const result = await invokeFixedChannel(deps, url, token, CREATE_WORKSPACE_RPC_CHANNEL, name)
+  if (!isPlainObject(result)) throw new RemoteOpError('Invalid remote workspace response')
+  return { id: requireString(result.id, 'id', MAX_WORKSPACE_ID_LENGTH), name: requireString(result.name, 'name', MAX_WORKSPACE_NAME_LENGTH) }
 }
 
-/** Import a resource bundle into a saved remote workspace; URL and token come from config. */
+/** The former renderer-bundle IPC is retained only to refuse legacy calls safely. */
 export async function importResourceToWorkspace(
   deps: RemoteServerOpsDeps,
   event: IpcEventLike,
@@ -154,23 +145,7 @@ export async function importResourceToWorkspace(
   ...extra: unknown[]
 ): Promise<unknown> {
   assertSender(deps, event)
-  if (extra.length > 0) throw new RemoteOpError('Unexpected extra arguments')
-  const id = requireString(targetWorkspaceId, 'targetWorkspaceId', MAX_WORKSPACE_ID_LENGTH)
-  const validBundle = validateResourceBundle(bundle)
-  if (typeof mode !== 'string' || !IMPORT_MODES.has(mode)) throw new RemoteOpError('mode must be "skip" or "overwrite"')
-
-  // Exact id match only: no lookup by display name
-  const workspace = deps.getWorkspaces().find((w) => w.id === id)
-  if (!workspace) throw new RemoteOpError('Unknown workspace')
-  const remote = workspace.remoteServer
-  if (!remote || typeof remote.url !== 'string' || typeof remote.token !== 'string' || !remote.token) {
-    throw new RemoteOpError('Workspace is not a remote workspace')
-  }
-  // Re-validate what's stored: config is user-editable on disk
-  const url = validateRemoteUrl(remote.url)
-  const remoteWorkspaceId = requireString(remote.remoteWorkspaceId, 'remoteWorkspaceId', MAX_WORKSPACE_ID_LENGTH)
-
-  return invokeFixedChannel(deps, url, remote.token, IMPORT_RESOURCES_RPC_CHANNEL, remoteWorkspaceId, validBundle, mode)
+  throw new RemoteOpError('Renderer-supplied resource bundles are not accepted')
 }
 
 /** Copy the local server token to the clipboard from main. False when there is no token. */
@@ -182,12 +157,18 @@ export function copyServerToken(deps: RemoteServerOpsDeps, event: IpcEventLike):
   return true
 }
 
-export function registerRemoteServerOps(ipc: TrustedIpc, deps: RemoteServerOpsDeps): void {
+export function registerRemoteServerOps(ipc: TrustedIpc, deps: RemoteServerOpsDeps, transferDeps?: ResourceTransferDeps, transferOperation?: (event: IpcEventLike, ...args: unknown[]) => Promise<unknown>): void {
   // The wrapper refuses a bad sender first; each operation checks again through `deps.checkSender`
   ipc.handle(REMOTE_OPS_IPC.CREATE_REMOTE_WORKSPACE, 'main-window', (event, params: unknown) =>
     createRemoteWorkspace(deps, event, params))
   ipc.handle(REMOTE_OPS_IPC.IMPORT_RESOURCE_TO_WORKSPACE, 'main-window', (event, ...args: unknown[]) =>
     importResourceToWorkspace(deps, event, args[0], args[1], args[2], ...args.slice(3)))
+  ipc.handle(REMOTE_OPS_IPC.TRANSFER_RESOURCE_TO_WORKSPACE, 'main-window', (event, ...args: unknown[]) => {
+    assertSender(deps, event)
+    if (transferOperation) return transferOperation(event, ...args)
+    if (!transferDeps) throw new RemoteOpError('Resource transfer unavailable')
+    return transferResourceToWorkspace(transferDeps, event, args[0], args[1], args[2], args[3], args[4], ...args.slice(5))
+  })
   ipc.handle(REMOTE_OPS_IPC.COPY_SERVER_TOKEN, 'main-window', (event) => copyServerToken(deps, event))
 }
 

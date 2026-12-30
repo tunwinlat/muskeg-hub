@@ -1,16 +1,14 @@
 /**
  * SendResourceToWorkspaceDialog — Copy a source, skill, or automation to another workspace.
  *
- * Uses the resources:export → resources:import RPC pipeline.
- * Supports both local and remote target workspaces:
- * - Local: both RPC calls go to the same server
- * - Remote: export runs locally, import runs on the target via the main process (importResourceToWorkspace, resolved by workspace id)
+ * Local transfers use export/import; remote transfers are built in the trusted process.
  *
  * Adapted from SendToWorkspaceDialog (session transfer).
  */
 
 import * as React from 'react'
 import { useState, useCallback, useEffect, useRef } from 'react'
+import { useTranslation } from 'react-i18next'
 import { Send } from 'lucide-react'
 import { toast } from 'sonner'
 import {
@@ -24,8 +22,9 @@ import {
 import { Button } from '@/components/ui/button'
 import { useWorkspaceIcons } from '@/hooks/useWorkspaceIcon'
 import { WorkspaceTargetList, type RemoteHealth } from './WorkspaceTargetList'
-import { importResourceIntoTarget } from './send-resource-import'
-import type { Workspace, ExportResourcesOptions, ResourceImportMode } from '../../../shared/types'
+import { sendResourceToTarget } from './send-resource-import'
+import { isWebUI } from '@/lib/platform'
+import type { Workspace, ResourceImportMode } from '../../../shared/types'
 
 export type SendResourceType = 'source' | 'skill' | 'automation'
 
@@ -62,6 +61,7 @@ export function SendResourceToWorkspaceDialog({
   activeWorkspaceId,
   onTransferComplete,
 }: SendResourceToWorkspaceDialogProps) {
+  const { t } = useTranslation()
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string | null>(null)
   const [isSending, setIsSending] = useState(false)
   const workspaceIconMap = useWorkspaceIcons(workspaces)
@@ -96,7 +96,7 @@ export function SendResourceToWorkspaceDialog({
 
     // Fire parallel checks
     for (const ws of remoteTargets) {
-      window.electronAPI.testRemoteConnection(ws.remoteServer!.url, ws.remoteServer!.token)
+      window.electronAPI.testSavedRemoteConnection(ws.id)
         .then(result => {
           if (abort.signal.aborted) return
           setRemoteHealthMap(prev => new Map(prev).set(ws.id, result.ok ? 'ok' : 'error'))
@@ -113,8 +113,9 @@ export function SendResourceToWorkspaceDialog({
   const handleSend = useCallback(async () => {
     if (!selectedWorkspaceId || !activeWorkspaceId || resourceIds.length === 0) return
 
+    const sourceWorkspace = workspaces.find(w => w.id === activeWorkspaceId)
     const targetWorkspace = workspaces.find(w => w.id === selectedWorkspaceId)
-    if (!targetWorkspace) return
+    if (!sourceWorkspace || !targetWorkspace) return
 
     setIsSending(true)
     const targetName = targetWorkspace.name
@@ -126,26 +127,17 @@ export function SendResourceToWorkspaceDialog({
     const toastId = toast.loading(`Sending ${resourceLabel} to ${targetName}...`)
 
     try {
-      // 1. Export the selected resource(s) from current workspace
-      const exportOptions: ExportResourcesOptions = {}
-      if (resourceType === 'source') exportOptions.sources = resourceIds
-      else if (resourceType === 'skill') exportOptions.skills = resourceIds
-      else if (resourceType === 'automation') exportOptions.automations = resourceIds
-
-      const { bundle, warnings: exportWarnings } = await window.electronAPI.exportResources(
-        activeWorkspaceId,
-        exportOptions,
+      const transfer = await sendResourceToTarget(
+        window.electronAPI, sourceWorkspace, targetWorkspace, resourceType, resourceIds, mode, isWebUI,
       )
 
-      // 2. Import into target workspace
-      const importResult = await importResourceIntoTarget(
-        window.electronAPI,
-        targetWorkspace,
-        bundle,
-        mode,
-      )
+      if (transfer === null) {
+        toast.info(t('workspace.transferCancelled'), { id: toastId })
+        return
+      }
+      const { result: importResult, warnings: exportWarnings } = transfer
 
-      // 3. Report result
+      // Report result
       const bucket = importResult[`${resourceType}s` as 'sources' | 'skills' | 'automations']
       const imported = bucket?.imported?.length ?? 0
       const skipped = bucket?.skipped?.length ?? 0
@@ -168,6 +160,10 @@ export function SendResourceToWorkspaceDialog({
       setSelectedWorkspaceId(null)
       onTransferComplete?.()
     } catch (error: any) {
+      if (error?.code === 'USER_CANCELLED' || error?.name === 'AbortError') {
+        toast.info(t('workspace.transferCancelled'), { id: toastId })
+        return
+      }
       const isUnsupported = error?.code === 'CHANNEL_NOT_FOUND' ||
         (error?.message ?? '').includes('No handler for')
       const message = isUnsupported
@@ -177,7 +173,7 @@ export function SendResourceToWorkspaceDialog({
     } finally {
       setIsSending(false)
     }
-  }, [selectedWorkspaceId, activeWorkspaceId, resourceIds, resourceType, resourceLabel, workspaces, onOpenChange, onTransferComplete])
+  }, [selectedWorkspaceId, activeWorkspaceId, resourceIds, resourceType, resourceLabel, workspaces, onOpenChange, onTransferComplete, t])
 
   const { singular, plural } = RESOURCE_TYPE_LABELS[resourceType]
 

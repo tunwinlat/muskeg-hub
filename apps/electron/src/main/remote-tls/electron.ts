@@ -37,9 +37,10 @@ export function installRemoteTls(): RemoteTls {
   }
   const service: RemoteTls = {
     trust,
-    createWebSocket: (url) => createRemoteWebSocket(url, {
+    createWebSocket: (url, onVerifiedPeer) => createRemoteWebSocket(url, {
       trust,
       resolveProxy,
+      onVerifiedPeer,
       log: (message) => mainLog.info(`[remote-tls] ${message}`),
     }),
   }
