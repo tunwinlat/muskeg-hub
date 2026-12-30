@@ -12,6 +12,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import secrets
 import selectors
 import signal
@@ -106,7 +107,9 @@ def command(overlay: Path, seed: Path, payload: Path) -> list[str]:
     ]
 
 
-def bounded_run(argv: list[str], env: dict[str, str]) -> bytes:
+def bounded_run(argv: list[str], env: dict[str, str], progress_nonce: str | None = None) -> bytes:
+    if progress_nonce is not None and not re.fullmatch(r"[0-9a-f]{64}", progress_nonce):
+        raise ValueError("invalid progress nonce")
     try:
         proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, env=env, start_new_session=True)
@@ -117,7 +120,12 @@ def bounded_run(argv: list[str], env: dict[str, str]) -> bytes:
     output = bytearray()
     selector = selectors.DefaultSelector()
     selector.register(proc.stdout, selectors.EVENT_READ)
-    deadline = time.monotonic() + TIMEOUT
+    started = time.monotonic()
+    deadline = started + TIMEOUT
+    progress_prefix = b"MUSKEG_CODEX_QA_PROGRESS_V1 " + progress_nonce.encode() + b" " if progress_nonce else None
+    progress_names = (b"supervisor-entered", b"suite-started", b"suite-returned")
+    progress_index = 0
+    line_start = 0
     try:
         while selector.get_map():
             remaining = deadline - time.monotonic()
@@ -131,6 +139,14 @@ def bounded_run(argv: list[str], env: dict[str, str]) -> bytes:
                 output.extend(chunk)
                 if len(output) > LIMIT:
                     raise RuntimeError("VM serial output exceeded limit")
+                while (line_end := output.find(b"\n", line_start)) >= 0:
+                    line = bytes(output[line_start:line_end]).rstrip(b"\r")
+                    line_start = line_end + 1
+                    if (progress_prefix and progress_index < len(progress_names) and
+                            line == progress_prefix + progress_names[progress_index]):
+                        elapsed = max(0, int(time.monotonic() - started))
+                        print(f"vm-progress: {progress_names[progress_index].decode()} elapsed-seconds={elapsed}", flush=True)
+                        progress_index += 1
         try:
             status = proc.wait(timeout=max(0.01, deadline - time.monotonic()))
         except subprocess.TimeoutExpired as exc:
@@ -193,7 +209,7 @@ def main() -> int:
             subprocess.run([QEMU_IMG, "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b",
                             str(args.image.resolve(strict=True)), str(overlay), GUEST_VIRTUAL_SIZE], check=True, env=env,
                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            data = bounded_run(command(overlay, seed_file, args.payload), env)
+            data = bounded_run(command(overlay, seed_file, args.payload), env, nonce)
             serial = temp / "serial.log"
             serial.write_bytes(data)
             try:

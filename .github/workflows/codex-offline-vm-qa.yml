@@ -61,6 +61,7 @@ jobs:
               elif re.fullmatch(r"verified official cloud image sha256=[0-9a-f]{64}", line): print(line)
               elif re.fullmatch(r"seed sha256=[0-9a-f]{64}", line): print(line)
               elif line in {"offline VM QA failed: vm-timeout", "offline VM QA failed: vm-process-failure", "offline VM QA failed: vm-no-receipt"}: print(line)
+              elif re.fullmatch(r"vm-progress: (supervisor-entered|suite-started|suite-returned) elapsed-seconds=(0|[1-9][0-9]{0,4})", line): print(line)
               elif re.fullmatch(r"offline VM QA failed: guest gate failed at (boot|payload|package|identity|identity-(devices|setup|drop|(serial|console|kernel|disk|supervisor|secret|cloud|seed)-(read|write))|controls|vendor-bwrap|suite|credential-skip(-((unknown|runtime-absent)|(start|control)-(execvp|loopback|userns|uid|egress|syscall|permission|other)))?|credential-summary)", line): print(line)
               elif line.startswith("offline VM input manifest: "):
                   obj = json.loads(line.split(": ", 1)[1])

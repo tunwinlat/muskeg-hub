@@ -122,6 +122,8 @@ UID/GID, exactly the scoped KVM supplementary group, zero capabilities, no-new-p
 a fresh host network namespace. It generates its own private seed and nonce, selects q35
 and KVM only, disables the default NIC and host sharing, and bounds serial output. The
 host reports only fixed categories for VM timeout, process failure, and a missing receipt.
+The host also records nonce-bound supervisor and suite progress names with monotonic
+elapsed seconds; these are diagnostic only and never replace the terminal receipt.
 The guest root supervisor runs the existing `--offline` test branch as an unprivileged user;
 the VM replaces the old outer host Bubblewrap wrapper, which is **not** exercised by
 this direct guest QA. Reviewers must assess equivalence of the new VM boundary before

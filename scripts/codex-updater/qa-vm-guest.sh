@@ -21,6 +21,10 @@ finish() {
   poweroff -f
 }
 trap finish EXIT
+progress() {
+  printf 'MUSKEG_CODEX_QA_PROGRESS_V1 %s %s\n' "$nonce" "$1"
+}
+progress supervisor-entered
 
 # The fixed virtio device order is guest, seed, payload. Verify the entire payload
 # before mounting it and do not allow tests to mutate the mounted tree.
@@ -217,10 +221,13 @@ mark_credential_skip() {
   done
 }
 stage=suite
+progress suite-started
 if ! /usr/bin/python3 -I /root/codex-qa/executor.py; then
+  progress suite-returned
   if grep -Fq '[credential-sandbox.test] skipped:' /root/codex-qa/test.log; then mark_credential_skip; fi
   exit 1
 fi
+progress suite-returned
 if grep -Eq '\[credential-sandbox\.test\] skipped:|[1-9][0-9]* skip' \
   <(sed -n '/credential-sandbox.test.ts:/,$p' /root/codex-qa/test.log); then
   mark_credential_skip

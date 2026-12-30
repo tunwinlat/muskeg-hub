@@ -36,7 +36,7 @@ class ReceiptTests(unittest.TestCase):
     def test_missing_receipt_is_distinct_from_invalid_receipt(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "serial"
-            for data in (b"", b"boot\n"):
+            for data in (b"", b"boot\n", f"MUSKEG_CODEX_QA_PROGRESS_V1 {NONCE} suite-returned\n".encode()):
                 path.write_bytes(data)
                 with self.assertRaises(receipt.NoReceiptError):
                     receipt.verify(path, NONCE, COMMIT, PAYLOAD)

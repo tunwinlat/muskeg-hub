@@ -5,6 +5,7 @@ import importlib.util
 import io
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -90,6 +91,33 @@ class VMTests(unittest.TestCase):
                 vm.bounded_run(["/usr/bin/bash", "-c", "exec 1>&- 2>&-; exec /usr/bin/sleep 2"], {"PATH": "/usr/bin:/bin"})
         finally:
             vm.TIMEOUT = timeout
+
+    def test_progress_is_nonce_bound_ordered_and_never_prints_serial(self):
+        nonce = "a" * 64
+        prefix = "MUSKEG_CODEX_QA_PROGRESS_V1 " + nonce + " "
+        raw = ("private serial\n" + prefix + "suite-started\n" +
+               "MUSKEG_CODEX_QA_PROGRESS_V1 " + "b" * 64 + " supervisor-entered\n" +
+               prefix + "supervisor-entered\n" + prefix + "supervisor-entered\n" +
+               prefix + "suite-started\n" + prefix + "suite-returned\n")
+        visible = io.StringIO()
+        with redirect_stdout(visible):
+            self.assertEqual(vm.bounded_run(["/usr/bin/printf", "%s", raw], {"PATH": "/usr/bin:/bin"}, nonce), raw.encode())
+        lines = visible.getvalue().splitlines()
+        self.assertEqual(len(lines), 3)
+        for line, name in zip(lines, ("supervisor-entered", "suite-started", "suite-returned")):
+            self.assertRegex(line, rf"^vm-progress: {name} elapsed-seconds=[0-9]+$")
+        self.assertNotIn(nonce, visible.getvalue())
+        self.assertNotIn("private", visible.getvalue())
+
+    def test_progress_survives_timeout_without_authenticating_completion(self):
+        nonce = "a" * 64
+        marker = "MUSKEG_CODEX_QA_PROGRESS_V1 " + nonce + " supervisor-entered"
+        visible = io.StringIO()
+        with patch.object(vm, "TIMEOUT", 0.05), redirect_stdout(visible):
+            with self.assertRaises(vm.VMTimeout):
+                vm.bounded_run(["/usr/bin/bash", "-c", 'printf "%s\\n" "$1"; exec /usr/bin/sleep 2', "fixture", marker],
+                               {"PATH": "/usr/bin:/bin"}, nonce)
+        self.assertRegex(visible.getvalue(), r"^vm-progress: supervisor-entered elapsed-seconds=[0-9]+\n$")
 
 
 if __name__ == "__main__":
