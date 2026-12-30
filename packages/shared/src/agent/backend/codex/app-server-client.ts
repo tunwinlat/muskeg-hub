@@ -70,8 +70,8 @@ export class CodexExecutionUnavailableError extends Error {
 }
 
 /** Refuse Windows session execution before starting the app-server or touching saved threads. */
-export function assertWindowsCodexExecutionAvailable(): void {
-  if (process.platform === 'win32') throw new CodexExecutionUnavailableError('win32');
+export function assertWindowsCodexExecutionAvailable(platform: NodeJS.Platform = process.platform): void {
+  if (platform === 'win32') throw new CodexExecutionUnavailableError('win32');
 }
 
 /** Private stdio transport for the Codex app-server; does not expose a listener. */

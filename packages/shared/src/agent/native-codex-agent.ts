@@ -2398,8 +2398,9 @@ export class NativeCodexAgent extends BaseAgent {
       const started = object(await client.request('thread/start', {
         cwd: tmpdir(), ephemeral: true, approvalsReviewer: 'user', approvalPolicy: 'untrusted', permissions: CODEX_EXPLORE_PROFILE,
         ...(model && { model }),
-        ...(request.systemPrompt && { developerInstructions: request.systemPrompt }),
-        dynamicTools: [],
+        baseInstructions: 'You are a helpful assistant. Respond to the user request.',
+        developerInstructions: request.systemPrompt ?? '',
+        isolatedDynamicTools: true, environments: [], dynamicTools: [],
         // Read-only, no network, no writable roots, Craft's secrets denied.
         config: {
           ...NATIVE_CODEX_UTILITY_THREAD_CONFIG,
@@ -2407,11 +2408,12 @@ export class NativeCodexAgent extends BaseAgent {
           permissions: { [CODEX_EXPLORE_PROFILE]: codexPermissionProfiles({ protectedPaths: codexProtectedPaths(), protectedConfigDirs: codexProtectedConfigDirs() })[CODEX_EXPLORE_PROFILE] },
         },
       }, 60_000));
-      checkActiveProfile(started, CODEX_EXPLORE_PROFILE);
       const startedThread = object(started?.thread)?.id;
       if (typeof startedThread !== 'string') throw new Error('Codex did not start a completion thread.');
       const completionThread = startedThread;
       threadId = completionThread;
+      checkActiveProfile(started, CODEX_EXPLORE_PROFILE);
+      if (started?.isolatedDynamicTools !== true) throw new Error('Codex did not confirm isolated utility tools.');
       let text = '';
       let usage: CodexTokenTotals | undefined;
       const completed = new Promise<void>((resolve, reject) => {

@@ -13,7 +13,7 @@ import { beginNativeCodexAuthChange, liveNativeCodexClientCount } from '../backe
 import { closeNativeCodexUtilityClient, nativeCodexUtilityClientIsLive, readNativeCodexUsage } from '../backend/codex/utility-client.ts';
 import { getNativeCodexHost } from '../backend/codex/session-runtime.ts';
 import { CodexTurnEventMapper } from '../backend/codex/event-mapper.ts';
-import { CodexExecutionUnavailableError } from '../backend/codex/app-server-client.ts';
+import { assertWindowsCodexExecutionAvailable, CodexExecutionUnavailableError } from '../backend/codex/app-server-client.ts';
 import { EventQueue } from '../backend/event-queue.ts';
 import { hasMediaModels } from '../../media/service.ts';
 import { getSessionDataPath, getSessionPath, getSessionPlansPath } from '../../sessions/storage.ts';
@@ -62,7 +62,7 @@ createInterface({ input: process.stdin }).on('line', line => {
   // 'legacy-sandbox': as if a config.toml sandbox_mode won over the profile (Codex then reports none).
   // 'legacy-profile-id': a resume reports the pre-rename id (craft-*) of the profile it was asked to apply.
   const reportedId = flag('legacy-profile-id') && method === 'thread/resume' ? String(msg.params?.permissions).replace(/^muskeg-/, 'craft-') : msg.params?.permissions;
-  const profile = { approvalsReviewer: flag('missing-reviewer') ? undefined : flag('wrong-reviewer') ? 'auto_review' : 'user', activePermissionProfile: msg.params?.permissions && !flag('legacy-sandbox') ? { id: reportedId, extends: null } : null };
+  const profile = { approvalsReviewer: flag('missing-reviewer') ? undefined : flag('wrong-reviewer') ? 'auto_review' : 'user', activePermissionProfile: msg.params?.permissions && !flag('legacy-sandbox') ? { id: reportedId, extends: null } : null, isolatedDynamicTools: flag('missing-isolation') ? undefined : flag('false-isolation') ? false : msg.params?.isolatedDynamicTools };
   if ((method === 'thread/start' || method === 'thread/resume') && flag('slow-thread')) return setTimeout(() => send({ id, result: { thread: { id: THREAD }, ...profile } }), 300);
   if (method === 'thread/compact/start') {
     send({ id, result: {} });
@@ -2775,7 +2775,8 @@ test('#38 O1: titles and call_llm share one utility app-server instead of starti
     expect(threads).toHaveLength(3);
     // Every call is still its own read-only ephemeral thread whose approvals are refused.
     for (const thread of threads) {
-      expect(thread.params).toMatchObject({ ephemeral: true, approvalPolicy: 'untrusted', permissions: 'muskeg-explore' });
+      expect(thread.params).toMatchObject({ ephemeral: true, approvalPolicy: 'untrusted', permissions: 'muskeg-explore', isolatedDynamicTools: true, environments: [], dynamicTools: [], developerInstructions: '' });
+      expect(typeof thread.params.baseInstructions).toBe('string');
     }
     // Finished threads are unloaded so the long-lived process does not keep them.
     await waitFor(() => messages().filter(m => m.method === 'thread/unsubscribe').length === 3);
@@ -2786,6 +2787,30 @@ test('#38 O1: titles and call_llm share one utility app-server instead of starti
     a.destroy();
     b.destroy();
   }
+});
+
+test('utility isolation acknowledgement fails closed and unloads the thread', async () => {
+  for (const flag of ['missing-isolation', 'false-isolation']) {
+    writeFileSync(join(profile, flag), '');
+    const agent = agentFor();
+    try {
+      const before = existsSync(join(profile, 'log.jsonl')) ? messages().filter(m => m.method === 'turn/start').length : 0;
+      const unsubscribed = existsSync(join(profile, 'log.jsonl')) ? messages().filter(m => m.method === 'thread/unsubscribe').length : 0;
+      await expect(agent.queryLlm({ prompt: 'QUICK' })).rejects.toThrow('did not confirm isolated utility tools');
+      await waitFor(() => messages().filter(m => m.method === 'thread/unsubscribe').length === unsubscribed + 1);
+      expect(messages().filter(m => m.method === 'thread/unsubscribe')).toHaveLength(unsubscribed + 1);
+      expect(messages().filter(m => m.method === 'turn/start')).toHaveLength(before);
+    } finally {
+      agent.destroy();
+      rmSync(join(profile, flag));
+    }
+  }
+});
+
+test('Windows utility completions are refused before starting a process', () => {
+  expect(() => assertWindowsCodexExecutionAvailable('win32')).toThrow(CodexExecutionUnavailableError);
+  expect(() => assertWindowsCodexExecutionAvailable('win32')).toThrow("ChatGPT Codex isn't available on Windows yet.");
+  expect(() => assertWindowsCodexExecutionAvailable('linux')).not.toThrow();
 });
 
 test('#36/#38: the on-demand usage read runs on the shared utility app-server, not on a process of its own', async () => {
