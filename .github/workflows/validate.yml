@@ -233,6 +233,16 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Run Windows Pi idle and resume regression
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f packages/shared/src/agent/__tests__/pi-idle-resume.test.ts
+          profile="$(cygpath -w "$(mktemp -d)")"
+          export HOME="$profile" CRAFT_CONFIG_DIR="$profile" XDG_CONFIG_HOME="$profile"
+          bun --no-env-file test packages/shared/src/agent/__tests__/pi-idle-resume.test.ts
+
       - name: Run macOS startup and Codex transport regressions
         if: runner.os == 'macOS'
         run: |
