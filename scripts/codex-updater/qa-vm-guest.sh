@@ -60,7 +60,19 @@ useradd --uid 19874 --gid 19874 --no-create-home --shell /usr/sbin/nologin codex
 mkdir -p /tmp/codex-qa-home /tmp/codex-qa-tmp
 chown 19874:19874 /tmp/codex-qa-home /tmp/codex-qa-tmp
 chmod 0700 /tmp/codex-qa-home /tmp/codex-qa-tmp
-chmod 0600 /dev/ttyS0 /dev/console
+stage=identity-devices
+shopt -s nullglob
+devices=(/dev/ttyS0 /dev/console /dev/tty0 /dev/tty1 /dev/ttyprintk /dev/kmsg
+  /dev/vda /dev/vdb /dev/vdc /dev/vda[0-9]* /dev/vdb[0-9]* /dev/vdc[0-9]*)
+for path in "${devices[@]}"; do
+  if [[ -L "$path" ]]; then exit 1; fi
+  if [[ -e "$path" ]]; then
+    if [[ ! -c "$path" && ! -b "$path" ]]; then exit 1; fi
+    chown 0:0 -- "$path"
+    chmod 0600 -- "$path"
+  fi
+done
+stage=identity-setup
 chmod 0700 /var/lib/cloud
 if test -d /run/cloud-init; then chmod 0700 /run/cloud-init; fi
 for path in /var/log/cloud-init.log /var/log/cloud-init-output.log; do
@@ -69,14 +81,41 @@ done
 drop=(/usr/bin/setpriv --reuid 19874 --regid 19874 --clear-groups
   --inh-caps=-all --ambient-caps=-all --bounding-set=-all --no-new-privs)
 
+# Refusal to launch the test user must never count as a denial of access.
+stage=identity-drop
+"${drop[@]}" /usr/bin/python3 -I -c '
+import os
+s = dict(line.split(":", 1) for line in open("/proc/self/status") if ":" in line)
+if os.getresuid() != (19874,)*3 or os.getresgid() != (19874,)*3 or os.getgroups(): raise SystemExit(1)
+if any(int(x) != 19874 for x in s["Uid"].split() + s["Gid"].split()): raise SystemExit(1)
+if any(int(s[k], 16) for k in ("CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb")): raise SystemExit(1)
+if s["NoNewPrivs"].strip() != "1": raise SystemExit(1)
+'
+
 # Serial, seed, secrets and cloud-init copies must be inaccessible to the test user.
-stage=identity
-for path in /dev/ttyS0 /dev/console /dev/tty0 /dev/tty1 /dev/ttyprintk /dev/kmsg /dev/vda /dev/vdb /dev/vdc \
-  /proc/1/fd/1 /proc/1/fd/2 /root/codex-qa/nonce /var/lib/cloud/instance/user-data.txt \
-  /var/log/cloud-init.log /var/log/cloud-init-output.log; do
-  if "${drop[@]}" /usr/bin/test -r "$path" || "${drop[@]}" /usr/bin/test -w "$path"; then
-    exit 1
-  fi
+stage=identity-setup
+checks=(serial:/dev/ttyS0 serial:/dev/console console:/dev/tty0 console:/dev/tty1
+  console:/dev/ttyprintk kernel:/dev/kmsg disk:/dev/vda disk:/dev/vdb disk:/dev/vdc
+  supervisor:/proc/1/fd/1 supervisor:/proc/1/fd/2 secret:/root/codex-qa/nonce
+  cloud:/var/lib/cloud/instance/user-data.txt cloud:/var/lib/cloud/instance/user-data.txt.i
+  cloud:/var/lib/cloud/seed cloud:/run/cloud-init
+  cloud:/var/log/cloud-init.log cloud:/var/log/cloud-init-output.log)
+for path in /dev/vda[0-9]* /dev/vdb[0-9]* /dev/vdc[0-9]* \
+  /dev/disk/by-id/* /dev/disk/by-label/* /dev/disk/by-uuid/* /dev/disk/by-partuuid/* /dev/disk/by-path/*; do
+  checks+=("disk:$path")
+done
+for path in /proc/1/fd/* /proc/$$/fd/*; do checks+=("supervisor:$path"); done
+mounts=$(findmnt -ern -o SOURCE,TARGET)
+while read -r source mountpoint; do
+  if [[ "$source" == /dev/vdb || "$source" == /dev/vdb[0-9]* ]]; then checks+=("seed:$mountpoint"); fi
+done <<< "$mounts"
+for check in "${checks[@]}"; do
+  boundary=${check%%:*}
+  path=${check#*:}
+  stage="identity-${boundary}-read"
+  if "${drop[@]}" /usr/bin/test -r "$path"; then exit 1; fi
+  stage="identity-${boundary}-write"
+  if "${drop[@]}" /usr/bin/test -w "$path"; then exit 1; fi
 done
 
 # Validate IDs and capability sets under the same fixed drop used for the suite.

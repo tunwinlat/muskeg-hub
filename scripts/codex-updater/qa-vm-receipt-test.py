@@ -49,6 +49,19 @@ class ReceiptTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "invalid receipt result"):
                 receipt.verify(path, NONCE, COMMIT, PAYLOAD)
 
+    def test_identity_failure_categories_are_fixed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "serial"
+            for category in ("identity-devices", "identity-setup", "identity-drop",
+                             "identity-kernel-read", "identity-seed-write", "identity-supervisor-read"):
+                with self.subTest(category=category):
+                    path.write_bytes(GOOD.replace(b"PASS complete credential-11-live8-skip0", f"FAIL {category} none".encode()))
+                    with self.assertRaisesRegex(ValueError, f"guest gate failed at {category}"):
+                        receipt.verify(path, NONCE, COMMIT, PAYLOAD)
+            path.write_bytes(GOOD.replace(b"PASS complete credential-11-live8-skip0", b"FAIL identity-kernel-read-private none"))
+            with self.assertRaisesRegex(ValueError, "invalid receipt result"):
+                receipt.verify(path, NONCE, COMMIT, PAYLOAD)
+
     def test_bad_size_encoding_and_expected_fields(self):
         self.check(b"x" * receipt.LIMIT + GOOD)
         self.check(b"\xff\n" + GOOD)

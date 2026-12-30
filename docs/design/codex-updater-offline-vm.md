@@ -123,6 +123,12 @@ the VM replaces the old outer host Bubblewrap wrapper, which is **not** exercise
 this direct guest QA. Reviewers must assess equivalence of the new VM boundary before
 any production wiring.
 
+Before the guest denial checks, the supervisor restricts the fixed present console,
+kernel-log and raw disk nodes to root, rejects links or unexpected file types, and
+verifies the dropped user's IDs, groups, capabilities and no-new-privs. Denial checks
+include disk partitions and aliases, seed mounts, cloud-init copies and supervisor file
+descriptors. Only fixed boundary and access categories enter failure receipts.
+
 The branch-only workflow checks for at least 12 GiB free after installing runner tools.
 Downloaded inputs have individual size caps; the temporary staging tree has a 6 GiB
 monitored budget and 4 GiB per-file cap; payload ISO size is capped at 4 GiB. The stage

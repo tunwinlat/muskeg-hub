@@ -15,6 +15,10 @@ MAGIC = "MUSKEG_CODEX_QA_V1"
 HEX64 = re.compile(r"[0-9a-f]{64}\Z")
 HEX40 = re.compile(r"[0-9a-f]{40}\Z")
 FAIL_STAGES = {"boot", "payload", "package", "identity", "controls", "suite", "credential-skip", "credential-summary"}
+FAIL_STAGES |= {"identity-devices", "identity-setup", "identity-drop"}
+FAIL_STAGES |= {f"identity-{boundary}-{access}" for boundary in
+                ("serial", "console", "kernel", "disk", "supervisor", "secret", "cloud", "seed")
+                for access in ("read", "write")}
 SUMMARY = "credential-11-live8-skip0"
 
 
