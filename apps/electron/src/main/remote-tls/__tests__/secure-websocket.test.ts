@@ -172,6 +172,15 @@ describe('remote socket: certificate verification is never disabled', () => {
     expect(r.rpcError).toContain(r.expected.selfB)
   })
 
+  t('refuses a CA-valid certificate when it differs from the saved pin', async () => {
+    const r = await run({ serverCert: 'leaf', trustCa: true, pin: 'selfA', prompt: 'decline', rpc: true })
+    expect(r.attempts[0].opened).toBe(false)
+    expect(r.attempts[0].error).toContain('has changed since you trusted it')
+    expect(r.tokenReceived).toBe(false)
+    expect(r.prompts[0]).toMatchObject({ changed: true, previousFingerprint256: r.expected.selfA })
+    expect(r.pin).toBe(r.expected.selfA)
+  })
+
   t('re-trusts a changed certificate only after the user confirms it', async () => {
     const r = await run({ serverCert: 'selfB', pin: 'selfA', prompt: 'trust', attempts: 2 })
     expect(r.attempts[0].opened).toBe(false)

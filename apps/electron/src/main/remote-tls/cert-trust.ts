@@ -261,20 +261,9 @@ export class CertificateTrust {
    * throws a `ServerCertificateError` to refuse. A refusal is remembered for `takeRejection`.
    */
   check(endpoint: string, cert: PeerCertificateInfo): void {
-    if (cert.authorized) {
-      this.rejections.delete(endpoint)
-      // A certificate that verifies normally wins over a pin (a server may move to a real
-      // certificate), but a pinned server that does so is worth a line in the log.
-      const pin = this.store.get(endpoint)
-      const seen = normalizeFingerprint(cert.fingerprint256)
-      if (pin && seen && pin.fingerprint256 !== seen) {
-        this.log(`${endpoint} presents a normally valid certificate (${seen}) that differs from the pinned one (${pin.fingerprint256}); accepting it`)
-      }
-      return
-    }
     const fingerprint = normalizeFingerprint(cert.fingerprint256)
     const pin = this.store.get(endpoint)
-    if (fingerprint && pin && pin.fingerprint256 === fingerprint) {
+    if ((pin && fingerprint && pin.fingerprint256 === fingerprint) || (!pin && cert.authorized)) {
       this.rejections.delete(endpoint)
       return
     }
