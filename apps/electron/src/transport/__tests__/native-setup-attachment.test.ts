@@ -30,6 +30,30 @@ async function startServer(serverId: string) {
   return { server, url: `ws://127.0.0.1:${server.port}` }
 }
 
+test('a legacy handshake without a channel list still receives a client-generated workspace witness', async () => {
+  const server = Bun.serve({
+    port: 0,
+    fetch(req, instance) { if (instance.upgrade(req)) return; return new Response(null, { status: 400 }) },
+    websocket: {
+      message(ws, message) {
+        const frame = JSON.parse(String(message))
+        if (frame.type === 'handshake') ws.send(JSON.stringify({ id: frame.id, type: 'handshake_ack', clientId: 'legacy-client' }))
+        if (frame.type === 'request') ws.send(JSON.stringify({ id: frame.id, type: 'response', result: { node: 'legacy' } }))
+      },
+    },
+  })
+  const client = new WsRpcClient(`ws://127.0.0.1:${server.port}`, { workspaceId: 'workspace' })
+  client.connect()
+  try {
+    const attached = await waitAttachment(client)
+    expect(attached.workspace).toBe('workspace')
+    expect(await invokeAttachedNativeSetup(client, RPC_CHANNELS.system.VERSIONS, [attached.attachment])).toEqual({ node: 'legacy' })
+  } finally {
+    client.destroy()
+    server.stop(true)
+  }
+})
+
 test('one socket fences native setup and save during a workspace change and reconnect', async () => {
   const { server, url } = await startServer('fixture')
   const client = new WsRpcClient(url, { workspaceId: 'before' })

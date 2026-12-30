@@ -1137,6 +1137,7 @@
   "onboarding.providerSelect.codexChatGPTDesc": "使用 ChatGPT 订阅驱动 Muskeg Hub。",
   "onboarding.providerSelect.codexNative": "ChatGPT Codex（原生）",
   "onboarding.providerSelect.codexNativeDesc": "使用你的 ChatGPT 方案运行 OpenAI 的 Codex 代理",
+  "onboarding.providerSelect.codexUnavailableWindows": "Windows 主机无法运行原生 Codex。请选择其他提供商。",
   "onboarding.providerSelect.description": "选择连接方式",
   "onboarding.providerSelect.githubCopilot": "GitHub Copilot",
   "onboarding.providerSelect.githubCopilotDesc": "使用 GitHub Copilot 订阅驱动 Muskeg Hub。",

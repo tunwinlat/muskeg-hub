@@ -1137,6 +1137,7 @@
   "onboarding.providerSelect.codexChatGPTDesc": "Használd a ChatGPT előfizetésedet a Muskeg Hub működtetéséhez.",
   "onboarding.providerSelect.codexNative": "ChatGPT Codex (natív)",
   "onboarding.providerSelect.codexNativeDesc": "Az OpenAI Codex ügynöke a ChatGPT-előfizetéseddel",
+  "onboarding.providerSelect.codexUnavailableWindows": "A natív Codex-futtatás nem érhető el Windows-gazdagépeken. Válassz másik szolgáltatót.",
   "onboarding.providerSelect.description": "Hogyan szeretnél csatlakozni?",
   "onboarding.providerSelect.githubCopilot": "GitHub Copilot",
   "onboarding.providerSelect.githubCopilotDesc": "Használd a GitHub Copilot előfizetésedet a Muskeg Hub működtetéséhez.",

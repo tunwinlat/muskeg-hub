@@ -1,0 +1,86 @@
+import { describe, expect, test } from 'bun:test'
+import { watchNativeCodexAvailability } from './useNativeCodexAvailability'
+
+const connected = (workspace: string | undefined, attachment?: string) => ({ status: 'connected', url: 'ws://example.test', nativeSetupWorkspaceId: workspace, nativeSetupAttachment: attachment } as const)
+const tick = () => new Promise<void>(resolve => setTimeout(resolve, 0))
+
+describe('workspace host Codex availability', () => {
+  test('ignores an initial state overtaken by a connection event and rejects retired replies', async () => {
+    const initial = Promise.withResolvers<any>()
+    const first = Promise.withResolvers<any>()
+    const second = Promise.withResolvers<any>()
+    let event: (s: any) => void = () => {}
+    const calls: string[] = []
+    const seen: string[] = []
+    const stop = watchNativeCodexAvailability({
+      getTransportConnectionState: () => initial.promise,
+      onTransportConnectionStateChanged: (cb: (s: any) => void) => { event = cb; return () => {} },
+      getWorkspaceHostVersions: (token: string) => { calls.push(token); return token === 'one' ? first.promise : second.promise },
+      getInitialHostVersions: async () => ({} as any),
+    } as any, 'a', false, s => seen.push(s))
+    event(connected('a', 'one')); await tick()
+    event(connected('a', 'two')); await tick()
+    initial.resolve(connected('a', 'old'))
+    second.resolve({ nativeCodexExecution: 'unavailable-windows' }); await tick()
+    first.resolve({}); await tick()
+    expect(calls).toEqual(['one', 'two'])
+    expect(seen.at(-1)).toBe('unavailable-windows')
+    stop()
+  })
+
+  test('requires matching workspace attachment; pre-workspace lookup needs explicit confirmation', async () => {
+    let event: (s: any) => void = () => {}
+    const calls: string[] = [], seen: string[] = []
+    const api = {
+      getTransportConnectionState: () => new Promise<any>(() => {}),
+      onTransportConnectionStateChanged: (cb: any) => { event = cb; return () => {} },
+      getWorkspaceHostVersions: async (token: string) => { calls.push(token); return {} },
+      getInitialHostVersions: async () => { calls.push('initial'); return { nativeCodexExecution: 'unavailable-windows' } },
+    }
+    let stop = watchNativeCodexAvailability(api as any, 'a', false, s => seen.push(s))
+    event(connected('b', 'wrong')); await tick()
+    expect(calls).toEqual([]); expect(seen.at(-1)).toBe('pending')
+    stop()
+    stop = watchNativeCodexAvailability(api as any, null, false, s => seen.push(s))
+    event(connected(undefined)); await tick(); expect(calls).toEqual([]); stop()
+    stop = watchNativeCodexAvailability(api as any, null, true, s => seen.push(s))
+    event(connected(undefined)); await tick(); expect(calls).toEqual(['initial']); expect(seen.at(-1)).toBe('unavailable-windows'); stop()
+  })
+
+  test('old hosts and failed queries retain prior behavior, and disconnect retires in-flight replies', async () => {
+    const pending = Promise.withResolvers<any>()
+    let event: (s: any) => void = () => {}
+    let attempt = 0
+    const seen: string[] = []
+    const stop = watchNativeCodexAvailability({
+      getTransportConnectionState: () => new Promise<any>(() => {}),
+      onTransportConnectionStateChanged: (cb: (s: any) => void) => { event = cb; return () => {} },
+      getWorkspaceHostVersions: async () => ++attempt === 1 ? {} : attempt === 2 ? Promise.reject(new Error('unsupported')) : pending.promise,
+      getInitialHostVersions: async () => ({} as any),
+    } as any, 'a', false, s => seen.push(s))
+    event(connected('a', '1')); await tick(); expect(seen.at(-1)).toBe('available')
+    event(connected('a', '2')); await tick(); expect(seen.at(-1)).toBe('available')
+    event(connected('a', '3')); await tick(); event({ status: 'disconnected' }); pending.resolve({ nativeCodexExecution: 'unavailable-windows' }); await tick()
+    expect(seen.at(-1)).toBe('pending'); stop()
+  })
+
+  test('retains a confirmed Windows refusal for repeated notifications on the same attachment', async () => {
+    let event: (s: any) => void = () => {}
+    let attempts = 0
+    const seen: string[] = []
+    const stop = watchNativeCodexAvailability({
+      getTransportConnectionState: () => new Promise<any>(() => {}),
+      onTransportConnectionStateChanged: (cb: (s: any) => void) => { event = cb; return () => {} },
+      getWorkspaceHostVersions: async () => { if (++attempts === 1) return { nativeCodexExecution: 'unavailable-windows' }; throw Error('failed') },
+      getInitialHostVersions: async () => ({} as any),
+    } as any, 'a', false, s => seen.push(s))
+    event(connected('a', 'one')); await tick()
+    event(connected('a', 'one')); await tick()
+    expect(attempts).toBe(1)
+    expect(seen.at(-1)).toBe('unavailable-windows')
+    event(connected('a', 'two')); await tick()
+    expect(attempts).toBe(2)
+    expect(seen.at(-1)).toBe('available')
+    stop()
+  })
+})

@@ -4,6 +4,7 @@ import { Key, Monitor } from "lucide-react"
 import { CraftAgentsSymbol } from "@/components/icons/CraftAgentsSymbol"
 import { StepFormLayout } from "./primitives"
 import { ProviderMark } from "./ProviderMark"
+import type { NativeCodexAvailability } from '@/hooks/useNativeCodexAvailability'
 
 import claudeIcon from "@/assets/provider-icons/claude.svg"
 import openaiIcon from "@/assets/provider-icons/openai.svg"
@@ -37,6 +38,7 @@ interface ProviderSelectStepProps {
   onSelect: (choice: ProviderChoice) => void
   /** Called when the user chooses to skip setup */
   onSkip?: () => void
+  nativeCodexAvailability?: NativeCodexAvailability
 }
 
 /**
@@ -45,7 +47,7 @@ interface ProviderSelectStepProps {
  * Welcomes the user and asks them to pick their subscription / auth method.
  * Selecting a card immediately advances to the next step.
  */
-export function ProviderSelectStep({ onSelect, onSkip }: ProviderSelectStepProps) {
+export function ProviderSelectStep({ onSelect, onSkip, nativeCodexAvailability = 'available' }: ProviderSelectStepProps) {
   const { t } = useTranslation()
 
   const PROVIDER_OPTIONS: ProviderOption[] = [
@@ -100,10 +102,11 @@ export function ProviderSelectStep({ onSelect, onSkip }: ProviderSelectStepProps
           <button
             key={option.id}
             type="button"
+            disabled={option.id === 'codex_native' && nativeCodexAvailability !== 'available'}
             onClick={() => onSelect(option.id)}
             className={cn(
               "motion-press flex w-full min-h-[52px] items-center gap-3 rounded-md px-3 py-2 text-left",
-              "ring-1 ring-inset ring-border hover:bg-fill-hover active:bg-fill-pressed",
+              "ring-1 ring-inset ring-border hover:bg-fill-hover active:bg-fill-pressed disabled:opacity-60 disabled:cursor-not-allowed",
             )}
           >
             <span className="flex size-6 shrink-0 items-center justify-center text-foreground">
@@ -112,7 +115,7 @@ export function ProviderSelectStep({ onSelect, onSkip }: ProviderSelectStepProps
             <span className="flex-1 min-w-0">
               <span className="block text-label font-medium text-foreground">{option.name}</span>
               <span className="block text-label-sm text-secondary">
-                {option.description}
+                {option.id === 'codex_native' && nativeCodexAvailability === 'unavailable-windows' ? t('onboarding.providerSelect.codexUnavailableWindows') : option.description}
               </span>
             </span>
           </button>

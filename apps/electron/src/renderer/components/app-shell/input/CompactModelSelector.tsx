@@ -43,6 +43,7 @@ import { useModelPickerState } from './useModelPickerState'
 import { getContextDisplay, getContextDisplayLabels, type ContextStatus } from './context-display'
 import { useModelVisionToggle } from './useModelVisionToggle'
 import { COMPOSER_CHIP } from './composer-styles'
+import { useNativeCodexAvailability } from '@/hooks/useNativeCodexAvailability'
 
 // Bottom-sheet rows (spec §7.16): 44px touch rows, 15px names, tertiary details.
 // shrink-0: the list is height-capped (scrolls), so rows must never compress below their content
@@ -80,8 +81,10 @@ export function CompactModelSelector({
   const [expandedConnection, setExpandedConnection] = React.useState<string | null>(null)
 
   const appShellCtx = useOptionalAppShellContext()
+  const nativeCodexAvailability = useNativeCodexAvailability(appShellCtx?.activeWorkspaceId)
   const llmConnections = appShellCtx?.llmConnections ?? []
   const workspaceDefaultConnection = appShellCtx?.workspaceDefaultLlmConnection
+  const codexBlocked = (provider: string | undefined) => provider === 'codex' && nativeCodexAvailability !== 'available'
 
   const toggleVision = useModelVisionToggle()
 
@@ -220,7 +223,7 @@ export function CompactModelSelector({
                     <React.Fragment key={conn.slug}>
                       <button
                         type="button"
-                        disabled={!isAuthenticated}
+                        disabled={!isAuthenticated || codexBlocked(conn.providerType)}
                         onClick={() =>
                           setExpandedConnection(prev => (prev === conn.slug ? null : conn.slug))
                         }
@@ -240,6 +243,9 @@ export function CompactModelSelector({
                               {t('settings.ai.notAuthenticated')}
                             </div>
                           )}
+                          {codexBlocked(conn.providerType) && nativeCodexAvailability === 'unavailable-windows' && (
+                            <div className="text-label text-tertiary">{t('onboarding.providerSelect.codexUnavailableWindows')}</div>
+                          )}
                         </div>
                         {isCurrentConnection && (
                           <Check className="size-4 text-secondary shrink-0" />
@@ -253,7 +259,7 @@ export function CompactModelSelector({
                           />
                         )}
                       </button>
-                      {isAuthenticated && isExpanded && (
+                      {isAuthenticated && !codexBlocked(conn.providerType) && isExpanded && (
                         <div className="pl-6 flex flex-col gap-0.5">
                           {(conn.models?.length ? conn.models : conn.providerType === 'codex' ? NATIVE_CODEX_MODELS : ANTHROPIC_MODELS).map(model => {
                             const modelId = typeof model === 'string' ? model : model.id
@@ -326,6 +332,7 @@ export function CompactModelSelector({
                 <DrawerClose asChild key={modelId}>
                   <button
                     type="button"
+                    disabled={codexBlocked(effectiveConnectionDetails?.providerType)}
                     onClick={() => handlePickFlatModel(modelId)}
                     className={cn(
                       SHEET_ROW,
@@ -339,6 +346,9 @@ export function CompactModelSelector({
                         <div className="text-label text-tertiary truncate">
                           {description}
                         </div>
+                      )}
+                      {codexBlocked(effectiveConnectionDetails?.providerType) && nativeCodexAvailability === 'unavailable-windows' && (
+                        <div className="text-label text-tertiary">{t('onboarding.providerSelect.codexUnavailableWindows')}</div>
                       )}
                     </div>
                     <div className="flex items-center gap-1 ml-3 shrink-0">

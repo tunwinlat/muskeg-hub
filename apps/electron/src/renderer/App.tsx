@@ -30,6 +30,7 @@ import { ModalProvider } from '@/context/ModalContext'
 import { DismissibleLayerProvider } from '@/context/DismissibleLayerContext'
 import { useWindowCloseHandler } from '@/hooks/useWindowCloseHandler'
 import { useOnboarding } from '@/hooks/useOnboarding'
+import { useNativeCodexAvailability } from '@/hooks/useNativeCodexAvailability'
 import { useNotifications } from '@/hooks/useNotifications'
 import { useSession } from '@/hooks/useSession'
 import { useUpdateChecker } from '@/hooks/useUpdateChecker'
@@ -386,6 +387,8 @@ export default function App() {
   const [workspaces, setWorkspaces] = useState<Workspace[]>([])
   // Window's workspace ID — shared atom so Root/ThemeProvider stays in sync on switch
   const [windowWorkspaceId, setWindowWorkspaceId] = useAtom(windowWorkspaceIdAtom)
+  const [initialWorkspaceKnown, setInitialWorkspaceKnown] = useState(false)
+  const nativeCodexAvailability = useNativeCodexAvailability(windowWorkspaceId, appState === 'onboarding' && initialWorkspaceKnown && !windowWorkspaceId)
 
   // Derive workspace slug for SDK skill qualification
   const windowWorkspaceSlug = useMemo(() => {
@@ -924,6 +927,7 @@ export default function App() {
         // Get this window's workspace ID (passed via URL query param from main process)
         const wsId = await window.electronAPI.getWindowWorkspace()
         setWindowWorkspaceId(wsId)
+        setInitialWorkspaceKnown(true)
 
         const needs = await window.electronAPI.getSetupNeeds()
         setSetupNeeds(needs)
@@ -2340,6 +2344,7 @@ export default function App() {
         <ModalProvider>
           <WindowCloseHandler />
           <OnboardingWizard
+            nativeCodexAvailability={nativeCodexAvailability}
             state={onboarding.state}
             onContinue={onboarding.handleContinue}
             onBack={onboarding.handleBack}
