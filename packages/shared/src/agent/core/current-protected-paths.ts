@@ -3,7 +3,8 @@
  * secrets, the Native Codex profile and the systemd credentials directory. For checks on what an
  * agent asks Craft to read (tool calls, call_llm attachments); Craft's own reads never use this.
  */
-import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { resolveConfigDir } from '../../config/paths.ts';
@@ -11,18 +12,39 @@ import { expandPath } from '../../utils/paths.ts';
 import { nativeCodexProfileDir } from '../backend/codex/setup.ts';
 import { getProtectedReadPaths, isProtectedReadPath, resolveThroughExistingAncestor } from './protected-paths.ts';
 
+// Cache workspace paths without keeping raw config bytes, which can contain secrets.
+const MAX_CACHED_CONFIGS = 4;
+const registeredRootsCache = new Map<string, { digest: string; roots: string[] }>();
+
 /**
- * Registered workspace roots, read straight from the config file. Not `getWorkspaces()`: this runs
- * on every protected-path check and must not load workspace configs or create folders.
+ * Read registration metadata without initializing workspaces. Hash the bytes from
+ * the opened file so even a same-size update with identical timestamps invalidates
+ * the cached parse. Filesystem paths and protected entries are discovered separately.
  */
 export function registeredWorkspaceRoots(configDir: string): string[] {
+  let fd: number | undefined;
   try {
-    const parsed = JSON.parse(readFileSync(join(configDir, 'config.json'), 'utf-8')) as { workspaces?: Array<{ rootPath?: unknown }> };
-    return (Array.isArray(parsed.workspaces) ? parsed.workspaces : [])
-      .map(w => (typeof w?.rootPath === 'string' ? expandPath(w.rootPath) : ''))
-      .filter(Boolean);
+    fd = openSync(join(configDir, 'config.json'), constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+    if (!fstatSync(fd).isFile()) return [];
+    const contents = readFileSync(fd);
+    const digest = createHash('sha256').update(contents).digest('hex');
+    const cached = registeredRootsCache.get(configDir);
+    if (cached?.digest === digest) return cached.roots.map(root => expandPath(root));
+
+    const parsed = JSON.parse(contents.toString('utf-8')) as { workspaces?: Array<{ rootPath?: unknown }> } | null;
+    const roots = (Array.isArray(parsed?.workspaces) ? parsed.workspaces : [])
+      .flatMap(w => typeof w?.rootPath === 'string' && w.rootPath ? [w.rootPath] : []);
+    registeredRootsCache.delete(configDir);
+    if (registeredRootsCache.size >= MAX_CACHED_CONFIGS) {
+      const oldest = registeredRootsCache.keys().next().value;
+      if (oldest !== undefined) registeredRootsCache.delete(oldest);
+    }
+    registeredRootsCache.set(configDir, { digest, roots });
+    return roots.map(root => expandPath(root));
   } catch {
     return [];
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
 }
 
@@ -41,7 +63,7 @@ export function additionalProtectedConfigDirs(configDir: string, home: string = 
   return same ? [] : [defaultDir];
 }
 
-/** Recomputed per call (one directory listing), so new entries and env changes apply at once. */
+/** Discover protected entries and aliases live, independently of cached registration metadata. */
 export function currentProtectedReadPaths(
   env: NodeJS.ProcessEnv = process.env,
   home = homedir(),

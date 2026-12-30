@@ -270,7 +270,7 @@ describe('runPreToolUseChecks: protected reads per mode', () => {
 
   it('classifies a protected hardlink through the same Read permission flow', () => {
     const alias = join(project, 'alias');
-    linkSync(secret(), alias);
+    linkSync(join(configDir, 'config.json'), alias);
     expect(runPreToolUseChecks(input('safe', 'Read', { file_path: alias })).type).toBe('block');
     expect(runPreToolUseChecks(input('ask', 'Read', { path: alias })).type).toBe('prompt');
     setGuardedModeActiveResolver(() => true);
@@ -287,7 +287,7 @@ describe('runPreToolUseChecks: protected reads per mode', () => {
 
   it('checks Pi Read aliases against the protected identity', () => {
     const alias = join(project, 'alias');
-    linkSync(secret(), alias);
+    linkSync(join(configDir, 'config.json'), alias);
     expect(runPreToolUseChecks({
       ...input('safe', 'Read', { path: '@alias' }),
       piReadPaths: true,

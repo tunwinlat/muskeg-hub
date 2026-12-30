@@ -14,7 +14,7 @@ import { lstatSync, opendirSync, readdirSync } from 'node:fs';
 import pathModule, { isAbsolute, join, resolve, win32 } from 'node:path';
 import { BROWSER_UPLOAD_STAGING_DIRECTORY, CONFIG_DIR, DELEGATION_RECOVERY_DIRECTORY, DELEGATION_RECOVERY_FENCE } from '../../config/paths.ts';
 import { PROTECTED_IDENTITY_DIRECTORY } from '../../utils/protected-identities.ts';
-import { resolvePhysical, resolvePhysicalPath, type PathCache } from './physical-path.ts';
+import { createPathCache, resolvePhysical, resolvePhysicalPath, type PathCache } from './physical-path.ts';
 
 /** Top-level config-dir entries agents may read: workspaces (sessions, skills, sources), docs, UI config. */
 export const CONFIG_DIR_READABLE_ENTRIES: readonly string[] = Object.freeze([
@@ -101,11 +101,13 @@ export function getProtectedReadPaths(
     }
   }
   const out = new Set<string>();
+  const cache = createPathCache();
+  const physicalForm = (path: string) => resolvePhysicalPath(path, { cache });
   const add = (path: string | undefined) => {
     if (!path || !isAbsolute(path)) return;
     const literal = resolve(path);
     out.add(literal);
-    out.add(resolveThroughExistingAncestor(literal));
+    out.add(physicalForm(literal));
   };
 
   // An entry of an extra config dir can contain the active config dir (`CRAFT_CONFIG_DIR` set to
@@ -116,9 +118,9 @@ export function getProtectedReadPaths(
   const caseInsensitive = process.platform === 'darwin' || process.platform === 'win32';
   const activeForms =
     input.configDir && isAbsolute(input.configDir)
-      ? [resolve(input.configDir), resolveThroughExistingAncestor(resolve(input.configDir))]
+      ? [resolve(input.configDir), physicalForm(resolve(input.configDir))]
       : [];
-  const formsOf = (path: string) => [resolve(path), resolveThroughExistingAncestor(resolve(path))];
+  const formsOf = (path: string) => [resolve(path), physicalForm(resolve(path))];
   const holdsActive = (path: string) =>
     formsOf(path).some(form => activeForms.some(active => isWithin(active, form, caseInsensitive)));
   const isActive = (path: string) =>
@@ -246,7 +248,20 @@ export function isProtectedReadPath(
   if (physical.opaque || (windows && (isAmbiguousWindowsReadPath(physical.path) || hasWindowsShortName(physical.path)))) return true;
 
   return [literal, physical.path].some(candidate =>
-    protectedPaths.some(root => isWithin(candidate, root, caseInsensitive, pathOps))
+    hasWhatsAppAuthComponents(candidate, pathOps.sep, caseInsensitive)
+    || protectedPaths.some(root => isWithin(candidate, root, caseInsensitive, pathOps))
     || isWithinProtectedNamePrefix(candidate, protectedPaths, caseInsensitive, pathOps),
+  );
+}
+
+/**
+ * Reserve the auth directory at any workspace root. Its location must stay protected even
+ * when the workspace listing is unreadable or the root is no longer registered. This also
+ * covers an external root left by an older installation, with no discovery or migration.
+ */
+function hasWhatsAppAuthComponents(path: string, separator: string, caseInsensitive: boolean): boolean {
+  const components = (caseInsensitive ? path.toLowerCase() : path).split(separator);
+  return components.some((component, index) =>
+    component === MESSAGING_PROTECTED_SUBPATH[0] && components[index + 1] === MESSAGING_PROTECTED_SUBPATH[1],
   );
 }

@@ -1,8 +1,8 @@
 import { basename, normalize, isAbsolute, relative, sep, win32 } from 'path'
 import { homedir, tmpdir } from 'os'
 import { lstatSync, readdirSync, realpathSync } from 'node:fs'
-import { isAgentReadOfProtectedPath } from '@craft-agent/shared/agent/core/current-protected-paths'
-import { isAmbiguousWindowsReadPath, resolveThroughExistingAncestor } from '@craft-agent/shared/agent/core/protected-paths'
+import { currentProtectedReadPaths } from '@craft-agent/shared/agent/core/current-protected-paths'
+import { isAmbiguousWindowsReadPath, isProtectedReadPath, resolveThroughExistingAncestor } from '@craft-agent/shared/agent/core/protected-paths'
 import { PROTECTED_READ_DENIED, withVerifiedReadFile, type VerifiedReadFile } from '@craft-agent/shared/agent/core/verified-read'
 import { isSessionRecoverySidecar, isSessionTeamWaitSidecar, readSessionHeader } from '@craft-agent/shared/sessions'
 
@@ -87,7 +87,10 @@ function checkAllowedFilePath(path: string, additionalAllowedDirs?: string[]): v
 export async function validateFilePath(filePath: string, additionalAllowedDirs?: string[]): Promise<string> {
   const absolute = absoluteReadPath(filePath)
   const real = nativePathOrLiteral(absolute)
-  if (isAgentReadOfProtectedPath(absolute) || isAgentReadOfProtectedPath(real)) throw new Error(PROTECTED_READ_DENIED)
+  const protectedPaths = currentProtectedReadPaths()
+  if (isProtectedReadPath(absolute, protectedPaths) || (real !== absolute && isProtectedReadPath(real, protectedPaths))) {
+    throw new Error(PROTECTED_READ_DENIED)
+  }
   checkAllowedFilePath(real, additionalAllowedDirs)
   assertSessionArtifactReadable(absolute)
   if (real !== absolute) assertSessionArtifactReadable(real)

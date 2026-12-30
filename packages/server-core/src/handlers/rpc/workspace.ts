@@ -153,39 +153,51 @@ export function registerWorkspaceCoreHandlers(server: RpcServer, deps: HandlerDe
     const workspace = getWorkspaceByNameOrId(workspaceId)
     if (!workspace) throw new Error('Workspace not found')
 
-    const { readFileSync, existsSync } = await import('fs')
-    const { join, normalize } = await import('path')
+    const { realpathSync } = await import('node:fs')
+    const { isAbsolute, relative, sep, win32 } = await import('node:path')
+    const { assertLocalReadPath, withValidatedFile } = await import('../file-access')
 
-    // Security: validate path
-    // - Must not contain .. (path traversal)
-    // - Must be a valid image extension
+    if (typeof relativePath !== 'string' || !relativePath || win32.parse(relativePath).root
+      || relativePath.split(/[\\/]/).includes('..')) {
+      throw new Error('Invalid workspace image path')
+    }
+
     const ALLOWED_EXTENSIONS = ['.svg', '.png', '.jpg', '.jpeg', '.webp', '.ico', '.gif']
-
-    if (relativePath.includes('..')) {
-      throw new Error('Invalid path: directory traversal not allowed')
-    }
-
-    const ext = relativePath.toLowerCase().slice(relativePath.lastIndexOf('.'))
+    const ext = relativePath.slice(relativePath.lastIndexOf('.')).toLowerCase()
     if (!ALLOWED_EXTENSIONS.includes(ext)) {
-      throw new Error(`Invalid file type: ${ext}. Allowed: ${ALLOWED_EXTENSIONS.join(', ')}`)
+      throw new Error(`Invalid file type. Allowed: ${ALLOWED_EXTENSIONS.join(', ')}`)
     }
 
-    // Resolve path relative to workspace root
-    const absolutePath = normalize(join(workspace.rootPath, relativePath))
+    assertLocalReadPath(workspace.rootPath)
+    const absolutePath = join(workspace.rootPath, relativePath)
+    const guardPath = (path: string) =>
+      assertPathReadable(ctx, path, deps.sessionManager, deps.privateUnlocks ?? defaultPrivateUnlocks)
+    // Retain the Private check on the requested path, including optional icons.
+    await guardPath(absolutePath)
 
-    // Double-check the resolved path is still within workspace
-    if (!absolutePath.startsWith(workspace.rootPath)) {
-      throw new Error('Invalid path: outside workspace directory')
+    let image: { buffer: Buffer; path: string }
+    try {
+      const root = realpathSync.native(workspace.rootPath)
+      image = await withValidatedFile(absolutePath, [root], async ({ handle, path }) => ({
+        buffer: await handle.readFile(),
+        path,
+      }), async target => {
+        const within = relative(root, target)
+        if (!within || within === '..' || within.startsWith(`..${sep}`) || isAbsolute(within)) {
+          throw new Error('Invalid path: outside workspace directory')
+        }
+        await guardPath(target)
+      })
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'ENOENT' || code === 'ENOTDIR') return null
+      throw error
     }
-    // Images inside a private session's folder need Private unlocked on this connection
-    await assertPathReadable(ctx, absolutePath, deps.sessionManager, deps.privateUnlocks ?? defaultPrivateUnlocks)
 
-    if (!existsSync(absolutePath)) {
-      return null  // Missing optional files - silent fallback to default icons
-    }
-
-    // Read file as buffer
-    const buffer = readFileSync(absolutePath)
+    // Private can relock while the verified handle is being read or closed.
+    if (image.path !== absolutePath) await guardPath(absolutePath)
+    await guardPath(image.path)
+    const { buffer } = image
 
     // If SVG, return as UTF-8 string (caller will use as innerHTML)
     if (ext === '.svg') {
