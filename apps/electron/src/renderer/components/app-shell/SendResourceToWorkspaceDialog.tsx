@@ -23,6 +23,7 @@ import { Button } from '@/components/ui/button'
 import { useWorkspaceIcons } from '@/hooks/useWorkspaceIcon'
 import { WorkspaceTargetList, type RemoteHealth } from './WorkspaceTargetList'
 import { sendResourceToTarget } from './send-resource-import'
+import { isWebUI } from '@/lib/platform'
 import type { Workspace, ResourceImportMode } from '../../../shared/types'
 
 export type SendResourceType = 'source' | 'skill' | 'automation'
@@ -127,7 +128,7 @@ export function SendResourceToWorkspaceDialog({
 
     try {
       const transfer = await sendResourceToTarget(
-        window.electronAPI, sourceWorkspace, targetWorkspace, resourceType, resourceIds, mode,
+        window.electronAPI, sourceWorkspace, targetWorkspace, resourceType, resourceIds, mode, isWebUI,
       )
 
       if (transfer === null) {
