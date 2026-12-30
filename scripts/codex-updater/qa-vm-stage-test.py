@@ -55,6 +55,8 @@ class StageTests(unittest.TestCase):
     def test_du_vanished_and_other_errors_are_distinct(self):
         def run_with(error):
             def fake_run(*args, **kwargs):
+                self.assertEqual(args[0][:4], ["/usr/bin/prlimit", "--fsize=65536:65536", "--", "/usr/bin/du"])
+                self.assertNotIn("preexec_fn", kwargs)
                 kwargs["stderr"].write(error)
                 return subprocess.CompletedProcess(args[0], 1, stdout=b"0\tfixture\n")
             with patch.object(stage.subprocess, "run", side_effect=fake_run):

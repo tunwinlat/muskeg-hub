@@ -43,10 +43,10 @@ class SizeMonitorVanished(ValueError):
 
 def staging_size(path: Path, env: dict[str, str]) -> int:
     with tempfile.TemporaryFile() as errors:
-        result = subprocess.run(["/usr/bin/du", "--bytes", "--summarize", str(path)], check=False,
+        result = subprocess.run(["/usr/bin/prlimit", "--fsize=65536:65536", "--",
+                                 "/usr/bin/du", "--bytes", "--summarize", str(path)], check=False,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=errors, env=env, timeout=60,
-                                preexec_fn=lambda: limit_file(64 * 1024))
+                                stderr=errors, env=env, timeout=60)
         if result.returncode:
             errors.seek(0)
             lines = errors.read(64 * 1024).splitlines()
