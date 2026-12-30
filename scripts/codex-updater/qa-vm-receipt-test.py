@@ -12,7 +12,7 @@ spec.loader.exec_module(receipt)
 NONCE = "a" * 64
 COMMIT = "b" * 40
 PAYLOAD = "c" * 64
-GOOD = f"{receipt.MAGIC} {NONCE} {COMMIT} {PAYLOAD} PASS complete\n".encode()
+GOOD = f"{receipt.MAGIC} {NONCE} {COMMIT} {PAYLOAD} PASS complete {receipt.SUMMARY}\n".encode()
 
 
 class ReceiptTests(unittest.TestCase):
@@ -34,7 +34,7 @@ class ReceiptTests(unittest.TestCase):
             self.check(data)
 
     def test_wrong_fields_failure_and_malformed(self):
-        for data in (GOOD.replace(b"PASS complete", b"FAIL package"), GOOD.replace(b"a" * 64, b"d" * 64),
+        for data in (GOOD.replace(b"PASS complete credential-11-live8-skip0", b"FAIL package none"), GOOD.replace(b"a" * 64, b"d" * 64),
                      GOOD.replace(b"b" * 40, b"e" * 40), GOOD.replace(b"c" * 64, b"f" * 64),
                      GOOD + f"{receipt.MAGIC} malformed\n".encode()):
             self.check(data)
@@ -42,10 +42,10 @@ class ReceiptTests(unittest.TestCase):
     def test_failure_stage_is_allowlisted(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "serial"
-            path.write_bytes(GOOD.replace(b"PASS complete", b"FAIL credential-skip"))
+            path.write_bytes(GOOD.replace(b"PASS complete credential-11-live8-skip0", b"FAIL credential-skip none"))
             with self.assertRaisesRegex(ValueError, "credential-skip"):
                 receipt.verify(path, NONCE, COMMIT, PAYLOAD)
-            path.write_bytes(GOOD.replace(b"PASS complete", b"FAIL arbitrary-output"))
+            path.write_bytes(GOOD.replace(b"PASS complete credential-11-live8-skip0", b"FAIL arbitrary-output none"))
             with self.assertRaisesRegex(ValueError, "invalid receipt result"):
                 receipt.verify(path, NONCE, COMMIT, PAYLOAD)
 

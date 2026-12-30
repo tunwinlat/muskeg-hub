@@ -14,7 +14,7 @@ spec.loader.exec_module(seed)
 
 class SeedTests(unittest.TestCase):
     def test_fixed_offline_config(self):
-        raw = seed.cloud_config(b"#!/bin/sh\n", b"executor", "a" * 64, "b" * 40, "c" * 64)
+        raw = seed.cloud_config(b"#!/bin/sh\n", b"executor", b"fixture", "a" * 64, "b" * 40, "c" * 64)
         self.assertTrue(raw.startswith("#cloud-config\n"))
         data = json.loads(raw.split("\n", 1)[1])
         self.assertEqual(data["users"], [])
@@ -27,7 +27,7 @@ class SeedTests(unittest.TestCase):
 
     def test_reject_invalid_input(self):
         with self.assertRaises(ValueError):
-            seed.cloud_config(b"x", b"executor", "not-a-nonce", "b" * 40, "c" * 64)
+            seed.cloud_config(b"x", b"executor", b"fixture", "not-a-nonce", "b" * 40, "c" * 64)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,73 @@
+name: Codex pinned offline VM QA
+on:
+  push:
+    branches: [test/codex-261-offline-vm]
+permissions: {}
+jobs:
+  qualification:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout reviewed QA harness
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: harness
+          persist-credentials: false
+      - name: Checkout exact application input
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: aaf5e2f50a771487543f72a2d4d22d70d4f6bf4b
+          path: app
+          persist-credentials: false
+      - name: Install stock runner tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils seabios genisoimage ubuntu-keyring gpgv git curl python3
+          /usr/bin/dpkg-query -W -f='${binary:Package} ${Version}\n' qemu-system-x86 qemu-utils seabios genisoimage ubuntu-keyring gpgv
+          /usr/bin/sha256sum /usr/bin/qemu-system-x86_64 /usr/bin/qemu-img /usr/bin/genisoimage
+          test "$(git -C "$GITHUB_WORKSPACE/app" rev-parse HEAD)" = aaf5e2f50a771487543f72a2d4d22d70d4f6bf4b
+          test "$(git -C "$GITHUB_WORKSPACE/harness" rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Run isolated pinned gate
+        run: |
+          set -euo pipefail
+          receipt="$RUNNER_TEMP/codex-qa-host.log"
+          status=0
+          /usr/bin/env -i HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PATH=/usr/bin:/bin LANG=C.UTF-8 \
+            /usr/bin/bash "$GITHUB_WORKSPACE/harness/scripts/codex-updater/qa-vm-run.sh" \
+            "$GITHUB_WORKSPACE/app" aaf5e2f50a771487543f72a2d4d22d70d4f6bf4b > "$receipt" 2>&1 || status=$?
+          /usr/bin/python3 -I -c '
+          import json, re, sys
+          from pathlib import Path
+          path = Path(sys.argv[1])
+          with path.open("rb") as stream: data = stream.read(4 * 1024 * 1024 + 1)
+          if len(data) > 4 * 1024 * 1024: raise SystemExit("host receipt exceeds limit")
+          lines = data.decode("utf-8", errors="replace").splitlines()
+          stages = ["qa-stage: host-preflight", "qa-stage: input-download", "qa-stage: image-verification", "qa-stage: media-staging", "qa-stage: vm-launch"]
+          fixed = {"host free-space budget: >=12 GiB", "host boundary verified: runner IDs, sole KVM group, zero caps, no-new-privs, isolated netns", "offline VM QA passed: credential cases=11 live=8 skips=0"}
+          observed_stages = []
+          manifests = 0
+          for line in lines:
+              if line in stages:
+                  observed_stages.append(line); print(line)
+              elif line in fixed: print(line)
+              elif re.fullmatch(r"verified official cloud image sha256=[0-9a-f]{64}", line): print(line)
+              elif re.fullmatch(r"seed sha256=[0-9a-f]{64}", line): print(line)
+              elif re.fullmatch(r"offline VM QA failed: guest gate failed at (boot|payload|package|identity|controls|suite|credential-skip|credential-summary)", line): print(line)
+              elif line.startswith("offline VM input manifest: "):
+                  obj = json.loads(line.split(": ", 1)[1])
+                  keys = ("commit", "payload_sha256", "bun_archive_sha256", "bun_sha256", "lock_sha256", "bubblewrap_sha256")
+                  if obj.get("commit") != "aaf5e2f50a771487543f72a2d4d22d70d4f6bf4b" or any(not re.fullmatch(r"[0-9a-f]{64}", str(obj.get(k, ""))) for k in keys[1:]): raise SystemExit("invalid input manifest")
+                  if obj.get("bun_version") != "1.3.10" or obj.get("bun_archive_sha256") != "f57bc0187e39623de716ba3a389fda5486b2d7be7131a980ba54dc7b733d2e08" or obj.get("bubblewrap_version") != "0.6.1-1ubuntu0.3" or obj.get("bubblewrap_sha256") != "706763714e5d19fc7ab2572a6418506e3a4a5d5960e99309707b58117e6b40cb": raise SystemExit("unexpected pinned inputs")
+                  manifests += 1
+                  print("input receipt:", " ".join(k + "=" + obj[k] for k in keys))
+          if int(sys.argv[2]) == 0:
+              image = "verified official cloud image sha256=c6a20ae560937359db570f9cd8e2be69671c3344eba122796ef769e78fbadd58"
+              if observed_stages != stages or manifests != 1 or lines.count(image) != 1 or any(lines.count(item) != 1 for item in fixed) or len([line for line in lines if re.fullmatch(r"seed sha256=[0-9a-f]{64}", line)]) != 1: raise SystemExit("incomplete success receipt")
+          ' "$receipt" "$status"
+          if test "$status" -ne 0; then
+            echo 'Offline VM QA failed; see the last sanitized stage or failure category.'
+            exit "$status"
+          fi

@@ -16,7 +16,7 @@ HEX40 = re.compile(r"[0-9a-f]{40}\Z")
 GENISOIMAGE = "/usr/bin/genisoimage"
 
 
-def cloud_config(supervisor: bytes, executor: bytes, nonce: str, commit: str, payload: str) -> str:
+def cloud_config(supervisor: bytes, executor: bytes, fixture: bytes, nonce: str, commit: str, payload: str) -> str:
     if not HEX64.fullmatch(nonce) or not HEX40.fullmatch(commit) or not HEX64.fullmatch(payload):
         raise ValueError("invalid seed fields")
     def root_file(name: str, data: bytes, mode: str) -> dict[str, str]:
@@ -28,6 +28,7 @@ def cloud_config(supervisor: bytes, executor: bytes, nonce: str, commit: str, pa
         "package_update": False, "package_upgrade": False,
         "write_files": [root_file("supervisor.sh", supervisor, "0700"),
                         root_file("executor.py", executor, "0700"),
+                        root_file("fixture.py", fixture, "0700"),
                         root_file("nonce", (nonce + "\n").encode(), "0400"),
                         root_file("commit", (commit + "\n").encode(), "0400"),
                         root_file("payload-sha256", (payload + "\n").encode(), "0400")],
@@ -41,7 +42,8 @@ def build(output: Path, nonce: str, commit: str, payload_sha256: str) -> str:
         raise ValueError("seed output already exists")
     supervisor = Path(__file__).with_name("qa-vm-guest.sh").read_bytes()
     executor = Path(__file__).with_name("qa-vm-guest-exec.py").read_bytes()
-    data = cloud_config(supervisor, executor, nonce, commit, payload_sha256)
+    fixture = Path(__file__).with_name("qa-vm-fixture.py").read_bytes()
+    data = cloud_config(supervisor, executor, fixture, nonce, commit, payload_sha256)
     with tempfile.TemporaryDirectory(prefix="codex-qa-seed-") as directory:
         root = Path(directory)
         (root / "user-data").write_text(data, encoding="utf-8")

@@ -7,6 +7,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location("stage", Path(__file__).with_name("qa-vm-stage.py"))
 stage = importlib.util.module_from_spec(spec)
@@ -18,6 +19,17 @@ def blob(data):
 
 
 class StageTests(unittest.TestCase):
+    def test_install_does_not_start_when_staging_is_over_budget(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "one-byte").write_bytes(b"x")
+            self.assertGreaterEqual(stage.staging_size(root, {"PATH": "/usr/bin:/bin"}), 1)
+            with patch.object(stage, "STAGING_LIMIT", 0), patch.object(stage, "staging_size", return_value=1), \
+                 patch.object(stage.subprocess, "Popen") as spawn:
+                with self.assertRaisesRegex(ValueError, "budget"):
+                    stage.install_dependencies(Path("/usr/bin/false"), root, root, {"PATH": "/usr/bin:/bin"})
+                spawn.assert_not_called()
+
     def test_exact_content_modes_and_links(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

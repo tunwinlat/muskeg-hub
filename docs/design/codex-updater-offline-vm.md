@@ -116,6 +116,23 @@ the VM replaces the old outer host Bubblewrap wrapper, which is **not** exercise
 this direct guest QA. Reviewers must assess equivalence of the new VM boundary before
 any production wiring.
 
+The branch-only workflow checks for at least 12 GiB free after installing runner tools.
+Downloaded inputs have individual size caps; the temporary staging tree has a 6 GiB
+monitored budget and 4 GiB per-file cap; payload ISO size is capped at 4 GiB. The stage
+directory is removed before boot. The disposable guest overlay has a 4 GiB virtual-size
+cap; serial is capped at 1 MiB and the guest test log at 2 MiB. Staging usage is sampled
+while Bun runs, not enforced by a filesystem quota, so short-lived overshoot between
+samples remains possible. The pinned source image's reported virtual size is
+2,361,393,152 bytes, below the overlay cap. The actual frozen dependency tree and peak
+CI disk usage have not yet been measured by this harness.
+
+The root-only supervisor parses the captured credential fixture output for exactly the
+11 pinned case names, including all eight Linux live cases, no fixture skips and a clean
+summary. Only that fixed count is included in the versioned completion receipt. Bun
+output remains an untrusted textual input to the parser: Security must assess whether
+the reviewed exact source and locked package inputs are sufficient for the intended
+test-integrity claim; the parser alone cannot authenticate a hostile process's text.
+
 Only local unit/syntax checks and image-manifest verification have been performed. No
 guest boot, end-to-end media build, KVM-host launch, original-wrapper equivalence or
 candidate suite result is established. In particular, the seed's confidentiality,

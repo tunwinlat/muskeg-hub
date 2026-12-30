@@ -11,17 +11,57 @@ import importlib.util
 import json
 import os
 import re
+import resource
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import zipfile
 from pathlib import Path
 
 HEX40 = re.compile(r"[0-9a-f]{40}\Z")
 BLOCKED_NAMES = {".git", ".npmrc", ".netrc", ".git-credentials", "credentials.enc", "auth.json"}
 BUN_ARCHIVE_SHA256 = "f57bc0187e39623de716ba3a389fda5486b2d7be7131a980ba54dc7b733d2e08"
+STAGING_LIMIT = 6 * 1024**3
+PAYLOAD_LIMIT = 4 * 1024**3
+FILE_LIMIT = 4 * 1024**3
+
+
+def limit_file(size: int) -> None:
+    resource.setrlimit(resource.RLIMIT_FSIZE, (size, size))
+
+
+def staging_size(path: Path, env: dict[str, str]) -> int:
+    result = subprocess.run(["/usr/bin/du", "--bytes", "--summarize", str(path)], check=True,
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, env=env, timeout=60)
+    return int(result.stdout.split()[0])
+
+
+def install_dependencies(bun: Path, tree: Path, temp: Path, env: dict[str, str]) -> None:
+    if staging_size(temp, env) > STAGING_LIMIT:
+        raise ValueError("staging budget exceeded")
+    argv = [str(bun), "install", "--frozen-lockfile", "--ignore-scripts", "--registry", "https://registry.npmjs.org"]
+    process = subprocess.Popen(argv, cwd=tree, env=env, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               start_new_session=True, preexec_fn=lambda: limit_file(FILE_LIMIT))
+    deadline = time.monotonic() + 900
+    try:
+        while process.poll() is None:
+            if time.monotonic() >= deadline or staging_size(temp, env) > STAGING_LIMIT:
+                raise ValueError("dependency staging budget or deadline exceeded")
+            time.sleep(1)
+        if process.returncode != 0:
+            raise ValueError("locked dependency installation failed")
+        if staging_size(temp, env) > STAGING_LIMIT:
+            raise ValueError("staging budget exceeded")
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
 
 
 def sha256(path: Path) -> str:
@@ -130,14 +170,19 @@ def main() -> int:
             tree.mkdir(parents=True)
             archive = temp / "tracked.tar"
             with archive.open("wb") as out:
-                run([*git, "archive", "--format=tar", args.commit], stdout=out)
+                run([*git, "archive", "--format=tar", args.commit], stdout=out,
+                    preexec_fn=lambda: limit_file(FILE_LIMIT))
+            if archive.stat().st_size * 2 > STAGING_LIMIT:
+                raise ValueError("tracked archive exceeds staging budget")
             with tarfile.open(archive, "r:") as tar:
                 if any(not (member.isfile() or member.isdir() or member.issym()) for member in tar.getmembers()):
                     raise ValueError("unexpected tracked archive entry")
                 tar.extractall(tree, filter="data")
             validate_tree(tree)
             verify_tracked(tree, entries, object_format)
-            run([str(bun), "install", "--frozen-lockfile", "--ignore-scripts", "--registry", "https://registry.npmjs.org"], cwd=tree)
+            if staging_size(temp, env) > STAGING_LIMIT:
+                raise ValueError("staging budget exceeded")
+            install_dependencies(bun, tree, temp, env)
             validate_tree(tree)
             verify_tracked(tree, entries, object_format)
             (root / "bin").mkdir()
@@ -153,7 +198,9 @@ def main() -> int:
             (root / "input-manifest.json").write_text(json.dumps(manifest, sort_keys=True) + "\n", encoding="utf-8")
             run(["/usr/bin/genisoimage", "-quiet", "-iso-level", "3", "-rock", "-uid", "19874", "-gid", "19874",
                  "-output", str(args.output.resolve()), "-volid", "CODEXQA", str(root)],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, preexec_fn=lambda: limit_file(PAYLOAD_LIMIT))
+            if args.output.stat().st_size > PAYLOAD_LIMIT:
+                raise ValueError("payload budget exceeded")
         print(json.dumps({"commit": args.commit, "payload_sha256": sha256(args.output), **manifest}, sort_keys=True))
     except (OSError, ValueError, UnicodeError, tarfile.TarError, zipfile.BadZipFile, subprocess.SubprocessError) as exc:
         print(f"offline VM staging failed: {exc}", file=sys.stderr)

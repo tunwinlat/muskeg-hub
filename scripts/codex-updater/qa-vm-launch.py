@@ -28,6 +28,7 @@ QEMU = "/usr/bin/qemu-system-x86_64"
 QEMU_IMG = "/usr/bin/qemu-img"
 LIMIT = 1024 * 1024
 TIMEOUT = 1200
+GUEST_VIRTUAL_SIZE = "4G"
 
 
 def require_host_boundary(uid: int, gid: int, kvm_gid: int, original_netns: int) -> None:
@@ -171,7 +172,7 @@ def main() -> int:
             print(f"seed sha256={seed_sha}", flush=True)
             overlay = temp / "guest.qcow2"
             subprocess.run([QEMU_IMG, "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b",
-                            str(args.image.resolve(strict=True)), str(overlay)], check=True, env=env,
+                            str(args.image.resolve(strict=True)), str(overlay), GUEST_VIRTUAL_SIZE], check=True, env=env,
                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             data = bounded_run(command(overlay, seed_file, args.payload), env)
             serial = temp / "serial.log"
@@ -180,7 +181,7 @@ def main() -> int:
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         print(f"offline VM QA failed: {exc}", file=sys.stderr)
         return 1
-    print("offline VM QA passed")
+    print("offline VM QA passed: credential cases=11 live=8 skips=0")
     return 0
 
 

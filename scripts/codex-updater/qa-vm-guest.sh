@@ -14,7 +14,9 @@ payload_sha=$(cat /root/codex-qa/payload-sha256)
 result=FAIL
 stage=boot
 finish() {
-  printf 'MUSKEG_CODEX_QA_V1 %s %s %s %s %s\n' "$nonce" "$commit" "$payload_sha" "$result" "$stage"
+  summary=none
+  if [[ "$result" == PASS ]]; then summary=credential-11-live8-skip0; fi
+  printf 'MUSKEG_CODEX_QA_V1 %s %s %s %s %s %s\n' "$nonce" "$commit" "$payload_sha" "$result" "$stage" "$summary"
   sync
   poweroff -f
 }
@@ -121,5 +123,7 @@ if grep -Eq '\[credential-sandbox\.test\] skipped:|[1-9][0-9]* skip' \
   stage=credential-skip
   exit 1
 fi
+stage=credential-summary
+/usr/bin/python3 -I /root/codex-qa/fixture.py /root/codex-qa/test.log
 result=PASS
 stage=complete

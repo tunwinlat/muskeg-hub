@@ -14,7 +14,8 @@ LIMIT = 1024 * 1024
 MAGIC = "MUSKEG_CODEX_QA_V1"
 HEX64 = re.compile(r"[0-9a-f]{64}\Z")
 HEX40 = re.compile(r"[0-9a-f]{40}\Z")
-FAIL_STAGES = {"boot", "payload", "package", "identity", "controls", "suite", "credential-skip"}
+FAIL_STAGES = {"boot", "payload", "package", "identity", "controls", "suite", "credential-skip", "credential-summary"}
+SUMMARY = "credential-11-live8-skip0"
 
 
 def verify(path: Path, nonce: str, commit: str, payload: str) -> None:
@@ -34,11 +35,11 @@ def verify(path: Path, nonce: str, commit: str, payload: str) -> None:
     if len(lines) != 1:
         raise ValueError("missing or duplicate receipt")
     fields = lines[0].split(" ")
-    if len(fields) != 6 or fields[:4] != [MAGIC, nonce, commit, payload]:
+    if len(fields) != 7 or fields[:4] != [MAGIC, nonce, commit, payload]:
         raise ValueError("receipt mismatch")
-    if fields[4:] == ["PASS", "complete"]:
+    if fields[4:] == ["PASS", "complete", SUMMARY]:
         return
-    if fields[4] == "FAIL" and fields[5] in FAIL_STAGES:
+    if fields[4] == "FAIL" and fields[5] in FAIL_STAGES and fields[6] == "none":
         raise ValueError("guest gate failed at " + fields[5])
     raise ValueError("invalid receipt result")
 
