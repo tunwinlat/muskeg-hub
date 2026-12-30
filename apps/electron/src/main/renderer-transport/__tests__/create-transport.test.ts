@@ -34,15 +34,16 @@ function build(overrides: Partial<CreateTransportDeps> & { env?: Record<string, 
 }
 
 describe('createTransport: thin client', () => {
-  it('normalizes HTTPS and fails closed when the secure socket factory is absent or fails', () => {
+  it('requires a secure socket factory and rejects HTTP aliases in thin mode', () => {
     for (const factory of [undefined, () => undefined, () => { throw new Error('private detail') }]) {
-      const { deps, made } = build({ env: { CRAFT_SERVER_URL: 'https://example.com/service' }, createRemoteWebSocket: factory })
+      const { deps, made } = build({ env: { CRAFT_SERVER_URL: 'wss://example.com/service' }, createRemoteWebSocket: factory })
       const handle = createTransport(5, deps)
       expect(made[0].url).toBe('wss://example.com/service')
       expect(() => made[0].options.webSocketFactory!(made[0].url)).toThrow()
       handle.destroy()
     }
-    expect(() => createTransport(5, build({ env: { CRAFT_SERVER_URL: 'http://example.com' } }).deps)).toThrow('unencrypted')
+    expect(() => createTransport(5, build({ env: { CRAFT_SERVER_URL: 'https://example.com' } }).deps)).toThrow('Invalid remote URL')
+    expect(() => createTransport(5, build({ env: { CRAFT_SERVER_URL: 'http://example.com' } }).deps)).toThrow('Invalid remote URL')
     expect(() => createTransport(5, build({ env: { CRAFT_SERVER_URL: 'ftp://example.com' } }).deps)).toThrow()
   })
 

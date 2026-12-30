@@ -11,7 +11,7 @@
 
 import { LOCAL_CLIENT_CAPABILITIES, CLIENT_BROWSER_INVOKE, CLIENT_OPEN_PATH, CLIENT_SHOW_IN_FOLDER } from '@craft-agent/server-core/transport'
 import type { RemoteServerConfig } from '@craft-agent/core/types'
-import { publicWorkspace, publicRemoteServer, validateRemoteWorkspaceConfig } from '@craft-agent/shared/config'
+import { publicWorkspace, publicRemoteServer, validateRemoteWorkspaceConfig, normalizeRemoteWorkspaceUrl } from '@craft-agent/shared/config'
 import { WsRpcClient, type WsRpcClientOptions } from '../../transport/client'
 import { RoutedClient } from '../../transport/routed-client'
 import { AUTHORIZE_REMOTE_BROWSER } from '../../shared/remote-browser'
@@ -25,7 +25,6 @@ import {
 import { endpointKey } from '../remote-tls/cert-trust'
 import type { TransportHandle } from './types'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
-import { validateRemoteUrl } from '../handlers/remote-validation'
 import { createHash } from 'node:crypto'
 import { normalizeFingerprint, sanitizeCertText } from '../remote-tls/cert-trust'
 import type { CapabilitySource, LinkServerIdentity, LinkSourceSnapshot } from './capabilities'
@@ -199,7 +198,7 @@ export function createTransport(webContentsId: number, deps: CreateTransportDeps
       (deps.getLinkGrantsRevision?.() ?? 0) === revision &&
       (!endpoint || ((deps.getPinFingerprint?.(endpoint) ?? null) === pin && (deps.getPinRevision?.(endpoint) ?? 0) === pinRevision)) }
   }
-  const serverUrl = deps.env.CRAFT_SERVER_URL ? validateRemoteUrl(deps.env.CRAFT_SERVER_URL) : undefined
+  const serverUrl = deps.env.CRAFT_SERVER_URL ? normalizeRemoteWorkspaceUrl(deps.env.CRAFT_SERVER_URL) : undefined
 
   if (serverUrl) {
     // ── Thin-client mode ────────────────────────────────────────────────
