@@ -1,7 +1,12 @@
-import { describe, expect, it, mock } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, it, mock } from 'bun:test'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { DEFAULT_SERVER_CONFIG, type ServerConfig } from '@craft-agent/shared/config/server-config'
 import type { BrowserWindow } from 'electron'
 import { MAIN_WINDOW_ID, trustedIpcHarness } from '../../__tests__/trusted-ipc-fakes'
+import { resolveEmbeddedServerTls } from '../../embedded-server-tls'
 import { eventFrom, FakeWebContents, isTestAppUrl } from '../../renderer-transport/__tests__/fakes'
 import { UNTRUSTED_IPC_SENDER } from '../../trusted-ipc'
 import { registerServerSettingsIpc, type ServerSettingsConfirmation } from '../server-settings'
@@ -11,6 +16,31 @@ const off = { ...DEFAULT_SERVER_CONFIG }
 const on = { ...off, enabled: true }
 const SAVE = 'server:setConfig'
 const ROTATE = 'server:regenerateToken'
+
+const opensslAvailable = spawnSync('openssl', ['version'], { stdio: 'ignore' }).status === 0
+let tlsDir: string
+
+function tlsFiles(stem: string) {
+  return { tlsCertPath: join(tlsDir, `${stem}.crt`), tlsKeyPath: join(tlsDir, `${stem}.key`) }
+}
+
+beforeAll(() => {
+  tlsDir = mkdtempSync(join(tmpdir(), 'embedded-server-tls-'))
+  const malformed = tlsFiles('malformed')
+  writeFileSync(malformed.tlsCertPath, 'synthetic invalid certificate')
+  writeFileSync(malformed.tlsKeyPath, 'synthetic invalid key')
+  if (opensslAvailable) {
+    for (const stem of ['original', 'other', 'changed-during-dialog']) {
+      const { tlsCertPath, tlsKeyPath } = tlsFiles(stem)
+      execFileSync('openssl', [
+        'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes',
+        '-keyout', tlsKeyPath, '-out', tlsCertPath, '-days', '1', '-subj', '/CN=embedded-test.invalid',
+      ], { stdio: 'pipe' })
+    }
+  }
+})
+
+afterAll(() => rmSync(tlsDir, { recursive: true, force: true }))
 
 function harness(config: ServerConfig = off, override?: { hostOverride?: string; portOverride?: number }) {
   let current = { ...config }
@@ -91,6 +121,45 @@ describe('server settings through trusted IPC', () => {
     expect(h.current()).toEqual(secured)
   })
 
+  it('refuses malformed and unreadable TLS pairs before any prompt or save', async () => {
+    const h = harness()
+    const malformed = tlsFiles('malformed')
+    await expect(h.save({ ...on, ...malformed })).rejects.toThrow('secure context')
+    await expect(h.save({ ...on, ...malformed, tlsKeyPath: tlsDir })).rejects.toThrow('Could not read the TLS private key file')
+    await expect(h.save({ ...on, ...tlsFiles('missing') })).rejects.toThrow('Could not read the TLS certificate file')
+    expect(h.confirm).not.toHaveBeenCalled()
+    expect(h.setConfig).not.toHaveBeenCalled()
+  })
+
+  it.skipIf(!opensslAvailable)('cancels even with a validated TLS pair and leaves the saved settings intact', async () => {
+    const initial = { ...off, token: savedToken }
+    const h = harness(initial)
+    expect(await h.save({ ...on, ...tlsFiles('original') })).toBeNull()
+    expect(h.confirm.mock.calls[0]?.[1]).toEqual({ kind: 'exposure', port: on.port, network: true, tlsConfigured: true })
+    expect(h.setConfig).not.toHaveBeenCalled()
+    expect(h.current()).toEqual(initial)
+  })
+
+  it.skipIf(!opensslAvailable)('revalidates the TLS pair after approval and before persisting', async () => {
+    const h = harness()
+    const { tlsCertPath, tlsKeyPath } = tlsFiles('changed-during-dialog')
+    h.confirm.mockImplementationOnce(async () => {
+      writeFileSync(tlsCertPath, 'synthetic invalid replacement')
+      return 1
+    })
+    await expect(h.save({ ...on, tlsCertPath, tlsKeyPath })).rejects.toThrow('secure context')
+    expect(h.confirm.mock.calls[0]?.[1]).toEqual({ kind: 'exposure', port: on.port, network: true, tlsConfigured: true })
+    expect(h.setConfig).not.toHaveBeenCalled()
+  })
+
+  it.skipIf(!opensslAvailable)('saves a valid TLS pair after confirmation', async () => {
+    const h = harness({ ...off, token: savedToken })
+    const paths = tlsFiles('original')
+    h.confirm.mockResolvedValueOnce(1)
+    expect(await h.save({ ...on, ...paths })).toEqual({ ...on, ...paths, hasToken: true })
+    expect(h.current()).toEqual({ ...on, ...paths, token: savedToken })
+  })
+
   it('refuses malformed input and stale forms before prompting', async () => {
     const h = harness()
     await expect(h.save({ ...on, enabled: 'false' })).rejects.toThrow('Invalid server mode')
@@ -142,5 +211,38 @@ describe('server settings through trusted IPC', () => {
     expect(h.current().token).not.toBe(savedToken)
     expect(h.current()).toMatchObject(on)
     expect(h.setConfig).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('embedded startup TLS before binding', () => {
+  it('allows deliberate cleartext and the private transport when TLS is unconfigured', () => {
+    expect(resolveEmbeddedServerTls('0.0.0.0', {})).toEqual({ host: '0.0.0.0', tls: undefined })
+    expect(resolveEmbeddedServerTls('127.0.0.1')).toEqual({ host: '127.0.0.1', tls: undefined })
+  })
+
+  it('refuses a network bind for malformed, unreadable or partial TLS settings', () => {
+    for (const host of ['0.0.0.0', '::', '192.0.2.40', 'server.example.test']) {
+      for (const tls of [tlsFiles('malformed'), tlsFiles('missing'), { tlsKeyPath: tlsFiles('malformed').tlsKeyPath }]) {
+        expect(() => resolveEmbeddedServerTls(host, tls)).toThrow('Cannot start the network server with the configured TLS pair')
+      }
+    }
+  })
+
+  it('falls back to literal loopback addresses when a configured pair is unusable there', () => {
+    const malformed = tlsFiles('malformed')
+    for (const [requested, host] of [['localhost', '127.0.0.1'], ['127.0.0.2', '127.0.0.2'], ['::1', '::1']]) {
+      expect(resolveEmbeddedServerTls(requested, malformed)).toEqual({ host, loopbackTlsFailure: expect.stringContaining('secure context') })
+    }
+  })
+
+  it.skipIf(!opensslAvailable)('retains the network bind with the validated bytes and rejects mismatched keys', () => {
+    const valid = resolveEmbeddedServerTls('192.0.2.40', tlsFiles('original'))
+    expect(valid.host).toBe('192.0.2.40')
+    expect(valid.tls?.cert.byteLength).toBeGreaterThan(0)
+    expect(valid.tls?.key.byteLength).toBeGreaterThan(0)
+    expect(valid.loopbackTlsFailure).toBeUndefined()
+    expect(() => resolveEmbeddedServerTls('192.0.2.40', {
+      ...tlsFiles('original'), tlsKeyPath: tlsFiles('other').tlsKeyPath,
+    })).toThrow('secure context')
   })
 })

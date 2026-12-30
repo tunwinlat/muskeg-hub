@@ -72,6 +72,7 @@ import { getPersistedUiLanguage, setPersistedUiLanguage } from '@craft-agent/sha
 import { CONFIG_DIR } from '@craft-agent/shared/config/paths'
 import { registerDefaultZoomIpc } from './zoom'
 import { createTrustedIpc } from './trusted-ipc'
+import { isEmbeddedServerLoopback, resolveEmbeddedServerTls } from './embedded-server-tls'
 import { registerServerSettingsIpc } from './handlers/server-settings'
 import { isRendererAppUrl } from './renderer-url'
 setupI18n()
@@ -87,7 +88,7 @@ const machineId = createHash('sha256').update(hostname() + homedir()).digest('he
 Sentry.setUser({ id: machineId })
 
 import { join, delimiter } from 'path'
-import { existsSync, readFileSync } from 'fs'
+import { existsSync } from 'fs'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import { SessionManager, setSessionPlatform, setSessionRuntimeHooks } from '@craft-agent/server-core/sessions'
 import { PageThumbnailer } from './page-thumbnailer'
@@ -614,22 +615,15 @@ app.whenReady().then(async () => {
         : randomUUID()
       const hostOverride = process.env.CRAFT_RPC_HOST
       const portOverride = process.env.CRAFT_RPC_PORT ? parseInt(process.env.CRAFT_RPC_PORT, 10) : undefined
-      const rpcHost = hostOverride
-        ?? (serverModeEnabled ? '0.0.0.0' : '127.0.0.1')
       const rpcPort = portOverride ?? (serverModeEnabled ? embeddedServerConfig.port : 0)
-
-      // Load TLS certificates if configured
-      let tls: import('@craft-agent/server-core/transport').WsRpcTlsOptions | undefined
-      if (serverModeEnabled && embeddedServerConfig.tlsCertPath && embeddedServerConfig.tlsKeyPath) {
-        try {
-          tls = {
-            cert: readFileSync(embeddedServerConfig.tlsCertPath),
-            key: readFileSync(embeddedServerConfig.tlsKeyPath),
-          }
-          mainLog.info('[server-mode] TLS enabled')
-        } catch (err) {
-          mainLog.error('[server-mode] Failed to load TLS certificates:', err)
-        }
+      const { host: rpcHost, tls, loopbackTlsFailure } = resolveEmbeddedServerTls(
+        hostOverride ?? (serverModeEnabled ? '0.0.0.0' : '127.0.0.1'),
+        serverModeEnabled ? embeddedServerConfig : undefined,
+      )
+      if (loopbackTlsFailure) {
+        mainLog.error('[server-mode] TLS failed. Only the loopback listener will start.', loopbackTlsFailure)
+      } else if (tls) {
+        mainLog.info('[server-mode] TLS enabled')
       }
 
       if (serverModeEnabled) {
@@ -1086,7 +1080,7 @@ app.whenReady().then(async () => {
       // Mirrors the hard guard in packages/server/src/index.ts but warns instead of blocking,
       // since the user explicitly enabled server mode via UI (may be on a trusted LAN).
       const isInsecureBind = serverModeEnabled && !tls
-        && !['127.0.0.1', 'localhost', '::1'].includes(rpcHost)
+        && !isEmbeddedServerLoopback(rpcHost)
       if (isInsecureBind) {
         mainLog.warn(
           '[server-mode] WARNING: Listening on a network address without TLS. ' +

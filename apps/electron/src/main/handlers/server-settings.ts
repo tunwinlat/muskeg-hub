@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync } from 'node:fs'
 import {
   mergeServerConfigForSave,
   toPublicServerConfig,
   type ServerConfig,
 } from '@craft-agent/shared/config/server-config'
 import type { BrowserWindow, IpcMainInvokeEvent } from 'electron'
+import { isEmbeddedServerLoopback, loadEmbeddedServerTls } from '../embedded-server-tls'
 import { validateRendererSender } from '../renderer-transport/sender-validation'
 import type { TrustedIpc } from '../trusted-ipc'
 
@@ -44,12 +44,6 @@ function sameSettings(left: ServerSettings, right: ServerSettings): boolean {
     && left.port === right.port
     && (left.tlsCertPath || undefined) === (right.tlsCertPath || undefined)
     && (left.tlsKeyPath || undefined) === (right.tlsKeyPath || undefined)
-}
-
-function validateTlsFiles(config: ServerSettings): void {
-  if (!!config.tlsCertPath !== !!config.tlsKeyPath) throw new Error('TLS requires a certificate and private key')
-  if (config.tlsCertPath && !existsSync(config.tlsCertPath)) throw new Error('Certificate file not found')
-  if (config.tlsKeyPath && !existsSync(config.tlsKeyPath)) throw new Error('Private key file not found')
 }
 
 export function registerServerSettingsIpc(ipc: TrustedIpc, deps: ServerSettingsDeps): void {
@@ -100,9 +94,9 @@ export function registerServerSettingsIpc(ipc: TrustedIpc, deps: ServerSettingsD
       throw new Error('Server settings changed. Reload Settings and try again.')
     }
     const next = mergeServerConfigForSave(parseSettings(input), before)
-    validateTlsFiles(next)
+    const tlsConfigured = !!loadEmbeddedServerTls(next)
 
-    const network = !['127.0.0.1', 'localhost', '::1'].includes(deps.hostOverride ?? '0.0.0.0')
+    const network = !isEmbeddedServerLoopback(deps.hostOverride ?? '0.0.0.0')
     const changedPort = deps.portOverride === undefined && before.port !== next.port
     const changedTls = before.tlsCertPath !== next.tlsCertPath || before.tlsKeyPath !== next.tlsKeyPath
     if (next.enabled && (!before.enabled || (network && (changedPort || changedTls)))) {
@@ -110,9 +104,9 @@ export function registerServerSettingsIpc(ipc: TrustedIpc, deps: ServerSettingsD
         kind: 'exposure',
         port: deps.portOverride ?? next.port,
         network,
-        tlsConfigured: !!next.tlsCertPath,
+        tlsConfigured,
       }, () => {
-        validateTlsFiles(next)
+        loadEmbeddedServerTls(next)
         deps.setConfig(next)
       })
       if (!approved) return null
