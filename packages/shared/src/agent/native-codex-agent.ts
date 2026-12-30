@@ -55,7 +55,7 @@ import { getCraftMcpBridgePath, MUSKEG_MCP_SECRET_ENV, MUSKEG_MCP_SERVER_NAME, C
 import { unwrapShellCommand } from './backend/codex/command-unwrap.ts';
 import { NATIVE_CODEX_MODEL_PREFIX, NATIVE_CODEX_THREAD_CONFIG, startCodexSessionClient } from './backend/codex/session-client.ts';
 import { enforceCraftRules } from './backend/codex/setup.ts';
-import { NATIVE_CODEX_UTILITY_THREAD_CONFIG, nativeCodexUtilityLeaseCount, withNativeCodexUtilityClient } from './backend/codex/utility-client.ts';
+import { assertNativeCodexUtilityPlatform, NATIVE_CODEX_UTILITY_THREAD_CONFIG, nativeCodexUtilityLeaseCount, withNativeCodexUtilityClient } from './backend/codex/utility-client.ts';
 import { CODEX_USAGE_TTL_MS, codexRateLimitsToUsage, sameProviderUsage, type ProviderUsage } from './provider-usage.ts';
 import { hasMediaModels } from '../media/service.ts';
 import { codexRuntimeStale, shouldRestartCodexRuntime, type CodexRuntimeShape } from './backend/codex/runtime-restart.ts';
@@ -2366,6 +2366,7 @@ export class NativeCodexAgent extends BaseAgent {
   // ============================================================
 
   private async ephemeralCompletion(request: LLMQueryRequest): Promise<LLMQueryResult> {
+    assertNativeCodexUtilityPlatform();
     const host = getNativeCodexHost();
     if (!host) throw new Error('Native Codex runtime is not configured on this host.');
     // A shared utility app-server (utility-client.ts), not one process per call (#38 O1): each call is
@@ -2385,8 +2386,9 @@ export class NativeCodexAgent extends BaseAgent {
       const started = object(await client.request('thread/start', {
         cwd: tmpdir(), ephemeral: true, approvalsReviewer: 'user', approvalPolicy: 'untrusted', permissions: CODEX_EXPLORE_PROFILE,
         ...(model && { model }),
-        ...(request.systemPrompt && { developerInstructions: request.systemPrompt }),
-        dynamicTools: [],
+        baseInstructions: 'You are a helpful assistant. Respond to the user request.',
+        developerInstructions: request.systemPrompt ?? '',
+        isolatedDynamicTools: true, environments: [], dynamicTools: [],
         // Read-only, no network, no writable roots, Craft's secrets denied.
         config: {
           ...NATIVE_CODEX_UTILITY_THREAD_CONFIG,
@@ -2394,11 +2396,12 @@ export class NativeCodexAgent extends BaseAgent {
           permissions: { [CODEX_EXPLORE_PROFILE]: codexPermissionProfiles({ protectedPaths: codexProtectedPaths(), protectedConfigDirs: codexProtectedConfigDirs() })[CODEX_EXPLORE_PROFILE] },
         },
       }, 60_000));
-      checkActiveProfile(started, CODEX_EXPLORE_PROFILE);
       const startedThread = object(started?.thread)?.id;
       if (typeof startedThread !== 'string') throw new Error('Codex did not start a completion thread.');
       const completionThread = startedThread;
       threadId = completionThread;
+      checkActiveProfile(started, CODEX_EXPLORE_PROFILE);
+      if (started?.isolatedDynamicTools !== true) throw new Error('Codex did not confirm isolated utility tools.');
       let text = '';
       let usage: CodexTokenTotals | undefined;
       const completed = new Promise<void>((resolve, reject) => {

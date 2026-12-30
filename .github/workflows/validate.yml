@@ -68,6 +68,18 @@ jobs:
       - name: Seed default config for tests that read ~/.craft-agent
         run: bun -e "import { ensureConfigDir } from './packages/shared/src/config/storage.ts'; ensureConfigDir()"
 
+      - name: Verify bundled Codex utility tool controls
+        env:
+          REQUIRE_BUNDLED_CODEX_UTILITY_TEST: '1'
+        run: |
+          set -o pipefail
+          test -f packages/shared/src/agent/backend/codex/utility-tools.test.ts
+          log=$(mktemp)
+          trap 'rm -f "$log"' EXIT
+          bun test ./packages/shared/src/agent/backend/codex/utility-tools.test.ts 2>&1 | tee "$log"
+          grep -F '(pass) bundled Codex applies utility thread tool settings over profile settings' "$log"
+          grep -F '(pass) real utility completions isolate profile MCP and skills' "$log"
+
       - name: All unit tests (one process per file)
         timeout-minutes: 25
         run: bash scripts/ci/run-tests.sh
