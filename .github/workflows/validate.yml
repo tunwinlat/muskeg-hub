@@ -155,6 +155,14 @@ jobs:
             apps/electron/src/main/__tests__/shell-env-command.test.ts \
             packages/shared/src/agent/backend/codex/app-server-client.test.ts
 
+      - name: Run Windows Codex transport and profile regressions
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun test packages/shared/src/agent/backend/codex/app-server-client.test.ts --test-name-pattern "Windows refuses"
+          bun test packages/shared/src/agent/__tests__/native-codex-agent.test.ts --test-name-pattern "#95 platform-specific socket paths"
+
       # These tests create real links in the runner's temp directory. Setup failures fail the job.
       - name: Run verified read and route regressions
         shell: bash
