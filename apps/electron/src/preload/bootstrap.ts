@@ -45,6 +45,10 @@ const client = new IpcTransportClient(ipcRenderer, init)
 
 const api = buildClientApi(client, CHANNEL_MAP, (ch) => client.isChannelAvailable(ch))
 
+;(api as ElectronAPI).listAllowedLinkSchemes = () => client.request(RENDERER_RPC.LINK_GRANTS_LIST)
+;(api as ElectronAPI).revokeAllowedLinkScheme = (serverKey, scheme) => client.request(RENDERER_RPC.LINK_GRANTS_REVOKE, serverKey, scheme)
+;(api as ElectronAPI).clearAllowedLinkSchemes = () => client.request(RENDERER_RPC.LINK_GRANTS_CLEAR)
+
 ;(api as any).getRuntimeEnvironment = (): 'electron' | 'web' => 'electron'
 
 // ---------------------------------------------------------------------------

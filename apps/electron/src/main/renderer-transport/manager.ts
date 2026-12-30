@@ -14,12 +14,16 @@
 import { RENDERER_RPC, type RendererRpcReply, type RendererTransportInit, type RendererTransportInitFailure } from '../../shared/renderer-transport'
 import { RendererTransportHost } from './host'
 import { validateRendererSender } from './sender-validation'
+import type { LinkGrant } from './link-grants'
 import type { IpcEventLike, IpcMainLike, TransportHandle, TransportLogger, WebContentsLike } from './types'
 
 export interface RendererTransportManagerDeps {
   ipcMain: IpcMainLike
   /** True for the webContents of a main window or the Crafty window. */
   isOwnedWebContents(webContentsId: number): boolean
+  /** Only ordinary main windows may manage device-wide link grants. */
+  isLinkGrantWebContents?(webContentsId: number): boolean
+  linkGrantStore?: { list(): LinkGrant[]; revoke(key: string, scheme: string): LinkGrant[]; clear(): LinkGrant[] }
   /** True for the app's own renderer pages (see `main/renderer-url.ts`). */
   isAppUrl(url: string): boolean
   /** Build the connection for a window. May throw (bad configuration, no local server). */
@@ -49,6 +53,8 @@ export class RendererTransportManager {
     if (this.registered) return
     this.registered = true
     const { ipcMain } = this.deps
+    const unavailable = (): never => { throw new Error('Link grant store is unavailable') }
+    const grants = this.deps.linkGrantStore ?? { list: unavailable, revoke: unavailable, clear: unavailable }
 
     ipcMain.on(RENDERER_RPC.INIT, (event: IpcEventLike) => {
       // Must always answer: the preload is blocked on this
@@ -88,6 +94,16 @@ export class RendererTransportManager {
 
     ipcMain.handle(RENDERER_RPC.OAUTH_CLAUDE, (event: IpcEventLike, hostId: unknown) =>
       this.runOAuth(event, hostId, host => host.oauth.startClaude()))
+
+    ipcMain.handle(RENDERER_RPC.LINK_GRANTS_LIST, (event: IpcEventLike, hostId: unknown) =>
+      this.runLinkGrants(event, hostId, () => grants.list()))
+    ipcMain.handle(RENDERER_RPC.LINK_GRANTS_REVOKE, (event: IpcEventLike, hostId: unknown, key: unknown, scheme: unknown) =>
+      this.runLinkGrants(event, hostId, () => {
+        if (typeof key !== 'string' || typeof scheme !== 'string') throw new Error('Invalid link grant')
+        return grants.revoke(key, scheme)
+      }))
+    ipcMain.handle(RENDERER_RPC.LINK_GRANTS_CLEAR, (event: IpcEventLike, hostId: unknown) =>
+      this.runLinkGrants(event, hostId, () => grants.clear()))
   }
 
   /** Close every host (app quit). Resolves once their connections are closed. */
@@ -152,6 +168,15 @@ export class RendererTransportManager {
       const error = err instanceof Error ? err : new Error(String(err))
       return { ok: false, error: { message: error.message } }
     }
+  }
+
+  private async runLinkGrants<T>(event: IpcEventLike, hostId: unknown, run: () => T): Promise<RendererRpcReply<T>> {
+    const host = this.hostFor(event, hostId)
+    if (host === 'untrusted') return UNTRUSTED
+    if (!host) return NO_HOST
+    if (!this.deps.isLinkGrantWebContents?.(event.sender.id)) return UNTRUSTED
+    try { return { ok: true, value: run() } }
+    catch (error) { return { ok: false, error: { message: error instanceof Error ? error.message : String(error) } } }
   }
 
   /** The host this message is for, 'untrusted' if the sender is refused, null if the id is stale. */

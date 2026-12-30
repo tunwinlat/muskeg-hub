@@ -112,6 +112,15 @@ export class RoutedClient implements RpcClient {
     return { client: this.workspaceClient, workspaceId: this.workspaceIdMapping.remoteId }
   }
 
+  getCapabilityRouteGeneration(): number | null {
+    return this.workspaceSwitches === 0 && this.nativeRouteKnown ? this.nativeRouteGeneration : null
+  }
+
+  isCapabilityRouteCurrent(client: WsRpcClient, generation: number | null): boolean {
+    return generation !== null && this.getCapabilityRouteGeneration() === generation &&
+      (client === this.localClient || client === this.workspaceClient) && !this.retiredWorkspaceClients.has(client)
+  }
+
   // -------------------------------------------------------------------------
   // RpcClient interface
   // -------------------------------------------------------------------------

@@ -9,7 +9,7 @@
  * 3. `hasClientCapability` / `findClientsWithCapability` reflect the handshake.
  */
 
-import { describe, it, expect, afterEach } from 'bun:test'
+import { describe, it, expect, afterEach, mock } from 'bun:test'
 import { WsRpcServer } from '../server'
 import { WsRpcClient } from '../client'
 import { CLIENT_BROWSER_INVOKE } from '../capabilities'
@@ -61,6 +61,20 @@ async function startPair(opts?: { clientCapabilities?: string[]; workspaceId?: s
 }
 
 describe('Transport — error code preservation', () => {
+  it('never sends a delayed capability response on a replacement socket', async () => {
+    const client = new WsRpcClient('ws://127.0.0.1:1', { autoReconnect: false })
+    let finish!: (value: string) => void
+    client.handleCapability('test:delayed', () => new Promise<string>(resolve => { finish = resolve }))
+    const oldSocket = { readyState: WebSocket.OPEN, send: mock(() => {}) }
+    const newSocket = { readyState: WebSocket.OPEN, send: mock(() => {}) }
+    ;(client as any).ws = oldSocket
+    const pending = (client as any).onServerRequest({ id: 'request-1', type: 'request', channel: 'test:delayed' })
+    ;(client as any).ws = newSocket
+    finish('ok')
+    await pending
+    expect(oldSocket.send).not.toHaveBeenCalled()
+    expect(newSocket.send).not.toHaveBeenCalled()
+  })
   it('preserves `err.code` from server handler → client invoke', async () => {
     const { server, client } = await startPair()
     server.handle('explode', async () => {

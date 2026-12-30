@@ -31,6 +31,9 @@ type ApiToChannelMapKeys = Exclude<
   | 'copyServerToken' // direct IPC to main process — clipboard write from main
   | 'getLinuxSandboxStatus' // direct IPC to main process — fixed, argument-free (#117)
   | 'revokeLinuxSandboxAlways' // direct IPC to main process — fixed, argument-free (#117)
+  | 'listAllowedLinkSchemes' // host-bound IPC to main; never forwarded to a server
+  | 'revokeAllowedLinkScheme'
+  | 'clearAllowedLinkSchemes'
   | 'transferSessionToWorkspace' // direct IPC to main process — orchestrated remote transfer
   | 'onTransferProgress' // direct IPC listener — chunk upload progress
   | 'changeLanguage' // direct IPC to main process — syncs i18n language

@@ -25,6 +25,8 @@ export interface TransportHandle {
   localInstallerWorkspace?(attachment: string): string | undefined
   /** Fires whenever a connection that can change `isChannelAvailable` changes state. */
   onAvailabilityMayChange(callback: () => void): () => void
+  /** Immediately retire link capability snapshots while other flows drain. */
+  retireLinkCapabilities?(): void
   /** Disconnect every socket and drop every handler. */
   destroy(): void
 }

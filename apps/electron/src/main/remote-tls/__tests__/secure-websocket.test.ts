@@ -97,6 +97,7 @@ interface Result {
   proxyConnects: string[]
   prompts: Array<{ endpoint: string; changed: boolean; fingerprint256: string; previousFingerprint256?: string }>
   pin: string | null
+  verifiedPeers: string[]
   expected: { leaf: string; selfA: string; selfB: string }
   harnessError?: string
   rpcError: string | null
@@ -132,6 +133,7 @@ describe('remote socket: certificate verification is never disabled', () => {
     expect(r.attempts[0].error).toContain(r.expected.selfA) // the user can see the fingerprint to check
     expect(r.tokenReceived).toBe(false)
     expect(r.pin).toBeNull()
+    expect(r.verifiedPeers).toEqual([])
   })
 
   t('refuses a certificate signed by a CA the system does not trust', async () => {
@@ -147,6 +149,7 @@ describe('remote socket: certificate verification is never disabled', () => {
     expect(r.tokenReceived).toBe(true)
     expect(r.prompts).toHaveLength(0)
     expect(r.pin).toBeNull()
+    expect(r.verifiedPeers).toEqual([r.expected.leaf])
   })
 
   t('accepts a pinned self-signed certificate', async () => {

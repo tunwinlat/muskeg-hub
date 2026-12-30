@@ -3,9 +3,10 @@
  * Everything with logic is in the sibling modules, which take these as plain dependencies.
  */
 
-import { BrowserWindow, dialog, ipcMain, shell, webContents as electronWebContents } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, shell, webContents as electronWebContents } from 'electron'
 import type { MessageBoxOptions, OpenDialogOptions } from 'electron'
-import { addPersistedAllowedLinkScheme, getPersistedAllowedLinkSchemes, getWorkspaceByNameOrId } from '@craft-agent/shared/config'
+import { getWorkspaceByNameOrId } from '@craft-agent/shared/config'
+import { LinkGrantStore } from './link-grants'
 import { i18n } from '@craft-agent/shared/i18n'
 import { mainLog } from '../logger'
 import { isRendererAppUrl } from '../renderer-url'
@@ -41,6 +42,8 @@ function dialogParent(webContentsId: number): BrowserWindow | undefined {
 }
 
 export function initRendererTransport(options: RendererTransportOptions): RendererTransportManager {
+  // Called after app identity and the single-instance lock have been established.
+  const linkGrants = new LinkGrantStore(app.getPath('userData'))
   const workspaceOf = (webContentsId: number): string | null =>
     options.getWindowManager()?.getWorkspaceForWindow(webContentsId) ??
     // The Crafty window isn't a managed window; its controller names its target workspace
@@ -71,13 +74,18 @@ export function initRendererTransport(options: RendererTransportOptions): Render
     warn: (message, ...context) => mainLog.warn(message, ...context),
     t: (key, vars) => i18n.t(key, vars) as string,
     // "Always allow" for a link scheme a server asked to open: kept in this device's preferences.json
-    isLinkSchemeAllowed: (scheme) => getPersistedAllowedLinkSchemes().includes(scheme),
-    allowLinkScheme: (scheme) => { addPersistedAllowedLinkScheme(scheme) },
+    isLinkSchemeAllowed: (scheme, identity) => !!identity && linkGrants.list().some(g => g.serverKey === identity.serverKey && g.scheme === scheme),
+    allowLinkScheme: (scheme, identity) => { if (identity) linkGrants.add({ ...identity, scheme }) },
   }
 
   const manager = new RendererTransportManager({
     ipcMain,
     isAppUrl: (url) => isRendererAppUrl(url),
+    linkGrantStore: linkGrants,
+    isLinkGrantWebContents: (id) => {
+      const window = options.getWindowManager()?.getWindowByWebContentsId(id)
+      return !!window && !window.isDestroyed()
+    },
     isOwnedWebContents: (id) => {
       const window = options.getWindowManager()?.getWindowByWebContentsId(id)
       if (window && !window.isDestroyed()) return true
@@ -94,7 +102,10 @@ export function initRendererTransport(options: RendererTransportOptions): Render
         return getWorkspaceByNameOrId(workspaceId)?.remoteServer ?? null
       },
       capabilities,
-      createRemoteWebSocket: (url) => getRemoteTls()?.createWebSocket(url),
+      createRemoteWebSocket: (url, onVerifiedPeer) => getRemoteTls()?.createWebSocket(url, onVerifiedPeer),
+      getPinFingerprint: (endpoint) => getRemoteTls()?.trust.pinFingerprint(endpoint) ?? null,
+      getPinRevision: (endpoint) => getRemoteTls()?.trust.pinRevision(endpoint) ?? 0,
+      getLinkGrantsRevision: () => linkGrants.revision(),
       onCertificateTrusted: (listener) => getRemoteTls()?.trust.onTrusted(listener) ?? (() => {}),
     }),
     openExternal: (url) => shell.openExternal(url),

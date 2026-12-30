@@ -247,6 +247,7 @@ export class CertificateTrust {
   /** Endpoints a background reconnect has already asked about in this run. */
   private readonly backgroundAsked = new Set<string>()
   private readonly trustedListeners = new Set<(endpoint: string) => void>()
+  private readonly pinRevisions = new Map<string, number>()
   private queue: Promise<unknown> = Promise.resolve()
 
   constructor(options: CertificateTrustOptions) {
@@ -288,6 +289,13 @@ export class CertificateTrust {
     return fingerprint !== null && this.store.get(endpoint)?.fingerprint256 === fingerprint
   }
 
+  /** Snapshot the current explicit trust decision for connection-bound permissions. */
+  pinFingerprint(endpoint: string): string | null {
+    return this.store.get(endpoint)?.fingerprint256 ?? null
+  }
+
+  pinRevision(endpoint: string): number { return this.pinRevisions.get(endpoint) ?? 0 }
+
   /** The most recent refusal for this endpoint, cleared by the call. */
   takeRejection(endpoint: string): ServerCertificateError | undefined {
     const rejection = this.rejections.get(endpoint)
@@ -304,6 +312,7 @@ export class CertificateTrust {
   /** Remove the pin for an endpoint (the next connection needs normal verification or a new confirmation). */
   forget(endpoint: string): void {
     this.store.delete(endpoint)
+    this.pinRevisions.set(endpoint, this.pinRevision(endpoint) + 1)
   }
 
   /**
@@ -353,6 +362,7 @@ export class CertificateTrust {
           trustedAt: this.now().toISOString(),
           ...(error.cert.subject ? { subject: error.cert.subject } : {}),
         })
+        this.pinRevisions.set(endpoint, this.pinRevision(endpoint) + 1)
         this.rejections.delete(endpoint)
         for (const listener of this.trustedListeners) {
           try { listener(endpoint) } catch { /* a listener must not break the others */ }
