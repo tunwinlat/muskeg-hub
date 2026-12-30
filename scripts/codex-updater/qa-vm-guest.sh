@@ -67,7 +67,15 @@ devices=(/dev/ttyS0 /dev/console /dev/tty0 /dev/tty1 /dev/ttyprintk /dev/kmsg
 for path in "${devices[@]}"; do
   if [[ -L "$path" ]]; then exit 1; fi
   if [[ -e "$path" ]]; then
-    if [[ ! -c "$path" && ! -b "$path" ]]; then exit 1; fi
+    case "$path" in
+      /dev/ttyS0|/dev/console|/dev/tty0|/dev/tty1|/dev/ttyprintk|/dev/kmsg)
+        [[ -c "$path" ]] || exit 1 ;;
+      /dev/vda|/dev/vdb|/dev/vdc)
+        [[ -b "$path" ]] || exit 1 ;;
+      /dev/vda[0-9]*|/dev/vdb[0-9]*|/dev/vdc[0-9]*)
+        [[ "$path" =~ ^/dev/vd[abc][0-9]+$ && -b "$path" ]] || exit 1 ;;
+      *) exit 1 ;;
+    esac
     chown 0:0 -- "$path"
     chmod 0600 -- "$path"
   fi
@@ -80,17 +88,6 @@ for path in /var/log/cloud-init.log /var/log/cloud-init-output.log; do
 done
 drop=(/usr/bin/setpriv --reuid 19874 --regid 19874 --clear-groups
   --inh-caps=-all --ambient-caps=-all --bounding-set=-all --no-new-privs)
-
-# Refusal to launch the test user must never count as a denial of access.
-stage=identity-drop
-"${drop[@]}" /usr/bin/python3 -I -c '
-import os
-s = dict(line.split(":", 1) for line in open("/proc/self/status") if ":" in line)
-if os.getresuid() != (19874,)*3 or os.getresgid() != (19874,)*3 or os.getgroups(): raise SystemExit(1)
-if any(int(x) != 19874 for x in s["Uid"].split() + s["Gid"].split()): raise SystemExit(1)
-if any(int(s[k], 16) for k in ("CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb")): raise SystemExit(1)
-if s["NoNewPrivs"].strip() != "1": raise SystemExit(1)
-'
 
 # Serial, seed, secrets and cloud-init copies must be inaccessible to the test user.
 stage=identity-setup
@@ -109,14 +106,37 @@ mounts=$(findmnt -ern -o SOURCE,TARGET)
 while read -r source mountpoint; do
   if [[ "$source" == /dev/vdb || "$source" == /dev/vdb[0-9]* ]]; then checks+=("seed:$mountpoint"); fi
 done <<< "$mounts"
-for check in "${checks[@]}"; do
-  boundary=${check%%:*}
-  path=${check#*:}
-  stage="identity-${boundary}-read"
-  if "${drop[@]}" /usr/bin/test -r "$path"; then exit 1; fi
-  stage="identity-${boundary}-write"
-  if "${drop[@]}" /usr/bin/test -w "$path"; then exit 1; fi
-done
+# The same dropped child proves its identity and performs every access check.
+stage=identity-drop
+if outcome=$("${drop[@]}" /usr/bin/python3 -I -c '
+# IDENTITY_CHILD_BEGIN
+import os, sys
+s = dict(line.split(":", 1) for line in open("/proc/self/status") if ":" in line)
+if os.getresuid() != (19874,)*3 or os.getresgid() != (19874,)*3 or os.getgroups(): raise SystemExit(1)
+if s["Uid"].split() != ["19874"]*4 or s["Gid"].split() != ["19874"]*4: raise SystemExit(1)
+if any(int(s[k], 16) for k in ("CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb")): raise SystemExit(1)
+if s["NoNewPrivs"].strip() != "1": raise SystemExit(1)
+allowed = {"serial", "console", "kernel", "disk", "supervisor", "secret", "cloud", "seed"}
+if len(sys.argv) < 2: raise SystemExit(1)
+for check in sys.argv[1:]:
+    boundary, path = check.split(":", 1)
+    if boundary not in allowed or not path.startswith("/"): raise SystemExit(1)
+    for access, flag in (("read", os.R_OK), ("write", os.W_OK)):
+        if os.access(path, flag, effective_ids=True):
+            print("identity-" + boundary + "-" + access)
+            raise SystemExit(1)
+print("identity-pass")
+# IDENTITY_CHILD_END
+' "${checks[@]}" 2>/dev/null); then
+  [[ "$outcome" == identity-pass ]] || exit 1
+else
+  for boundary in serial console kernel disk supervisor secret cloud seed; do
+    for access in read write; do
+      if [[ "$outcome" == "identity-${boundary}-${access}" ]]; then stage="$outcome"; fi
+    done
+  done
+  exit 1
+fi
 
 # Validate IDs and capability sets under the same fixed drop used for the suite.
 stage=controls
