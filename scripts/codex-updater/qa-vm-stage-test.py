@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 spec = importlib.util.spec_from_file_location("stage", Path(__file__).with_name("qa-vm-stage.py"))
 stage = importlib.util.module_from_spec(spec)
@@ -47,24 +47,48 @@ class StageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             output = io.StringIO()
-            with redirect_stderr(output), patch.object(stage, "staging_size", side_effect=stage.SizeMonitorVanished()):
+            with redirect_stderr(output), patch.object(stage, "staging_size", side_effect=stage.SizeMonitorVanished(1)):
                 with self.assertRaises(ValueError):
                     stage.install_dependencies(Path("/usr/bin/false"), root, root, {})
             self.assertEqual(output.getvalue(), "qa-dependency: size-monitor-vanished\n")
 
     def test_du_vanished_and_other_errors_are_distinct(self):
-        def run_with(error):
+        def run_with(error, summary=b"0\t.\n"):
             def fake_run(*args, **kwargs):
                 self.assertEqual(args[0][:4], ["/usr/bin/prlimit", "--fsize=65536:65536", "--", "/usr/bin/du"])
                 self.assertNotIn("preexec_fn", kwargs)
                 kwargs["stderr"].write(error)
-                return subprocess.CompletedProcess(args[0], 1, stdout=b"0\tfixture\n")
+                return subprocess.CompletedProcess(args[0], 1, stdout=summary)
             with patch.object(stage.subprocess, "run", side_effect=fake_run):
                 return stage.staging_size(Path("."), {})
         with self.assertRaises(stage.SizeMonitorVanished):
             run_with(b"du: cannot access fixture: No such file or directory\n")
         with self.assertRaises(subprocess.CalledProcessError):
             run_with(b"du: cannot access fixture: Permission denied\n")
+        with self.assertRaises(ValueError):
+            run_with(b"du: cannot access fixture: No such file or directory\n", b"0\t.\n1\t.\n")
+        with self.assertRaises(subprocess.CalledProcessError):
+            run_with(b"du: cannot access fixture: No such file or directory\nother error\n")
+
+    def test_partial_sample_only_while_running_final_is_strict(self):
+        def attempt(samples, polls=(None, None, 0, 0, 0)):
+            process = Mock()
+            process.stdout = io.BytesIO(b"")
+            process.poll.side_effect = polls
+            process.returncode = 0
+            with tempfile.TemporaryDirectory() as directory, \
+                 patch.object(stage, "staging_size", side_effect=samples), \
+                 patch.object(stage.subprocess, "Popen", return_value=process), \
+                 patch.object(stage.time, "sleep"), redirect_stderr(io.StringIO()):
+                root = Path(directory)
+                stage.install_dependencies(Path("/bin/true"), root, root, {})
+        attempt([0, stage.SizeMonitorVanished(10), 11])
+        with self.assertRaises(ValueError):
+            attempt([0, stage.SizeMonitorVanished(10), stage.SizeMonitorVanished(11)])
+        with self.assertRaises(ValueError):
+            attempt([0, stage.SizeMonitorVanished(stage.STAGING_LIMIT + 1)])
+        with self.assertRaises(ValueError):
+            attempt([0, stage.SizeMonitorVanished(10)], (None, 0, 0, 0))
 
     def test_installer_exit_is_classified_without_raw_output(self):
         with tempfile.TemporaryDirectory() as directory:

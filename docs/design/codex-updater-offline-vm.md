@@ -111,8 +111,9 @@ disabled, and creates read-only payload media. Before validation it removes only
 `.npmrc` files in dependency subtrees, reports their count, and rechecks all tracked files;
 other credential-like paths and unsafe symlinks still fail closed. Staging diagnostics are
 limited to allowlisted phases and bounded installer failure categories; raw installer and
-size-monitor output is never emitted. A disappeared entry during a size sample remains a
-failure and is distinguished from other monitor errors. The final launcher requires the original
+size-monitor output is never emitted. While installation is running, a partial size summary
+is accepted only for vanished-entry errors and is still checked against the cap. The final
+size scan is strict. The final launcher requires the original
 UID/GID, exactly the scoped KVM supplementary group, zero capabilities, no-new-privs and
 a fresh host network namespace. It generates its own private seed and nonce, selects q35
 and KVM only, disables the default NIC and host sharing, and bounds serial output. The

@@ -38,7 +38,9 @@ def limit_file(size: int) -> None:
 
 
 class SizeMonitorVanished(ValueError):
-    pass
+    def __init__(self, size: int):
+        super().__init__("sampled entry disappeared")
+        self.size = size
 
 
 def staging_size(path: Path, env: dict[str, str]) -> int:
@@ -47,24 +49,32 @@ def staging_size(path: Path, env: dict[str, str]) -> int:
                                  "/usr/bin/du", "--bytes", "--summarize", str(path)], check=False,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=errors, env=env, timeout=60)
+        summary = re.fullmatch(rb"([0-9]+)\t" + re.escape(os.fsencode(path)) + rb"\n", result.stdout)
+        if summary is None:
+            raise ValueError("invalid size summary")
+        size = int(summary.group(1))
         if result.returncode:
             errors.seek(0)
-            lines = errors.read(64 * 1024).splitlines()
-            if result.returncode == 1 and lines and all(line.endswith(b": No such file or directory") for line in lines):
-                raise SizeMonitorVanished("sampled entry disappeared")
+            data = errors.read(64 * 1024)
+            lines = data.splitlines()
+            vanished = rb"(?:/usr/bin/)?du: (?:cannot access|cannot read directory) .+: No such file or directory"
+            if result.returncode == 1 and data.endswith(b"\n") and lines and all(re.fullmatch(vanished, line) for line in lines):
+                raise SizeMonitorVanished(size)
             raise subprocess.CalledProcessError(result.returncode, "du")
-    return int(result.stdout.split()[0])
+    return size
 
 
 def install_dependencies(bun: Path, tree: Path, temp: Path, env: dict[str, str]) -> None:
     def fail(category: str) -> None:
         print("qa-dependency: " + category, file=sys.stderr, flush=True)
         raise ValueError("dependency staging failed")
-    def check_size() -> None:
+    def check_size(running: subprocess.Popen | None = None) -> None:
         try:
             size = staging_size(temp, env)
-        except SizeMonitorVanished:
-            fail("size-monitor-vanished")
+        except SizeMonitorVanished as exc:
+            if running is None or running.poll() is not None:
+                fail("size-monitor-vanished")
+            size = exc.size
         except (OSError, ValueError, subprocess.SubprocessError):
             fail("size-monitor")
         if size > STAGING_LIMIT:
@@ -95,7 +105,7 @@ def install_dependencies(bun: Path, tree: Path, temp: Path, env: dict[str, str])
         while process.poll() is None:
             if time.monotonic() >= deadline:
                 fail("deadline")
-            check_size()
+            check_size(process)
             time.sleep(1)
         reader.join(timeout=5)
         if reader.is_alive() or drain_failed.is_set():
