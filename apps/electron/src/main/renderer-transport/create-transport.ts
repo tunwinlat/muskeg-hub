@@ -25,6 +25,9 @@ import {
 import { endpointKey } from '../remote-tls/cert-trust'
 import type { TransportHandle } from './types'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
+import { createHash } from 'node:crypto'
+import { normalizeFingerprint, sanitizeCertText } from '../remote-tls/cert-trust'
+import type { CapabilitySource, LinkServerIdentity, LinkSourceSnapshot } from './capabilities'
 
 const REMOTE_CLIENT_CAPABILITIES = LOCAL_CLIENT_CAPABILITIES.filter(
   capability => capability !== CLIENT_OPEN_PATH && capability !== CLIENT_SHOW_IN_FOLDER,
@@ -46,12 +49,17 @@ export interface CreateTransportDeps {
   capabilities: CapabilityDeps
   /** Override in tests; defaults to `new WsRpcClient`. */
   createWsClient?: (url: string, options: WsRpcClientOptions) => WsRpcClient
+  /** Override the embedded loopback socket in tests. */
+  createLocalWebSocket?: (url: string) => WebSocket | undefined
   /**
    * A socket for a remote (non-loopback) server: system proxy and certificate pin check, see
    * `remote-tls/`. Without it a remote URL gets a plain socket with normal certificate
    * verification, which refuses a self-signed server.
    */
-  createRemoteWebSocket?: (url: string) => WebSocket | undefined
+  createRemoteWebSocket?: (url: string, onVerifiedPeer?: (fingerprint: string | undefined) => void) => WebSocket | undefined
+  getPinFingerprint?: (endpoint: string) => string | null
+  getPinRevision?: (endpoint: string) => number
+  getLinkGrantsRevision?: () => number
   /** Called when the user trusts a server certificate, so a client that was refused retries at once. */
   onCertificateTrusted?: (listener: (endpoint: string) => void) => () => void
 }
@@ -79,14 +87,39 @@ export function loopbackWebSocket(url: string): WebSocket | undefined {
 
 /** Throws with a user-readable message when the configuration is unusable. */
 export function createTransport(webContentsId: number, deps: CreateTransportDeps): TransportHandle {
-  const webSocketFactory = (url: string): WebSocket | undefined =>
-    loopbackWebSocket(url) ?? deps.createRemoteWebSocket?.(url)
   const stopWatchingTrust: Array<() => void> = []
+  let active = true
+  let routedClient: RoutedClient | undefined
+  const sources = new WeakMap<object, { generation: number; identity?: LinkServerIdentity; pin?: string | null; pinRevision?: number; endpoint?: string }>()
   const baseMakeClient = deps.createWsClient ??
-    ((url, options) => new WsRpcClient(url, { webSocketFactory, ...options }))
+    ((url, options) => new WsRpcClient(url, options))
   // A client the user has just trusted a certificate for stops waiting out its reconnect backoff.
   const makeClient = (url: string, options: WsRpcClientOptions): WsRpcClient => {
-    const client = baseMakeClient(url, options)
+    const context: { generation: number; identity?: LinkServerIdentity; pin?: string | null; pinRevision?: number; endpoint?: string } = { generation: 0 }
+    const webSocketFactory = (socketUrl: string): WebSocket | undefined => {
+      const generation = ++context.generation
+      context.identity = options.mode === 'local' ? { serverKey: 'local', serverLabel: null } : undefined
+      if (options.mode === 'local') return (deps.createLocalWebSocket ?? loopbackWebSocket)(socketUrl)
+      try {
+        const parsed = new URL(socketUrl)
+        if (parsed.protocol !== 'wss:' || parsed.username || parsed.password || parsed.href.includes('?') || parsed.href.includes('#')) {
+          return loopbackWebSocket(socketUrl) ?? deps.createRemoteWebSocket?.(socketUrl)
+        }
+        const endpoint = endpointKey(socketUrl)
+        const service = `wss://${endpoint}${parsed.pathname}`
+        return deps.createRemoteWebSocket?.(socketUrl, fingerprint => {
+          const leaf = normalizeFingerprint(fingerprint)
+          if (!leaf || context.generation !== generation) return
+          context.endpoint = endpoint
+          context.pin = deps.getPinFingerprint?.(endpoint) ?? null
+          context.pinRevision = deps.getPinRevision?.(endpoint) ?? 0
+          const digest = createHash('sha256').update(JSON.stringify([service, leaf])).digest('hex')
+          context.identity = { serverKey: `remote:${digest}`, serverLabel: `${sanitizeCertText(endpoint, 230)} · ${digest.slice(0, 12)}` }
+        })
+      } catch { return undefined }
+    }
+    const client = baseMakeClient(url, { ...options, webSocketFactory })
+    sources.set(client, context)
     {
       // Bind filtering to this connection, not the workspace active when the reply arrives.
       const invoke = client.invoke.bind(client)
@@ -143,6 +176,22 @@ export function createTransport(webContentsId: number, deps: CreateTransportDeps
     }
     return client
   }
+  const snapshotSource = (source: CapabilitySource): LinkSourceSnapshot => {
+    const context = sources.get(source)
+    const generation = context?.generation
+    const identity = context?.identity
+    const pin = context?.pin
+    const endpoint = context?.endpoint
+    const pinRevision = context?.pinRevision
+    const revision = deps.getLinkGrantsRevision?.() ?? 0
+    const attachment = source.getCapabilityAttachment?.() ?? null
+    const route = routedClient?.getCapabilityRouteGeneration()
+    return { identity, isCurrent: () => active && !!context && context.generation === generation &&
+      source.isCapabilityAttachmentCurrent?.(attachment) === true &&
+      (!routedClient || routedClient.isCapabilityRouteCurrent(source as WsRpcClient, route ?? null)) &&
+      (deps.getLinkGrantsRevision?.() ?? 0) === revision &&
+      (!endpoint || ((deps.getPinFingerprint?.(endpoint) ?? null) === pin && (deps.getPinRevision?.(endpoint) ?? 0) === pinRevision)) }
+  }
   const serverUrl = deps.env.CRAFT_SERVER_URL
 
   if (serverUrl) {
@@ -185,7 +234,7 @@ export function createTransport(webContentsId: number, deps: CreateTransportDeps
       finally { pendingSwitches--; attachmentRevision++ }
     }
     const stopAttachmentWatch = wsClient.onConnectionStateChanged(() => { attachmentRevision++ })
-    registerBaseCapabilities(wsClient, webContentsId, deps.capabilities)
+    registerBaseCapabilities(wsClient, webContentsId, deps.capabilities, snapshotSource)
     registerRemoteBrowserInvoke(wsClient, serverUrl, undefined, deps.capabilities)
     wsClient.connect()
 
@@ -201,7 +250,8 @@ export function createTransport(webContentsId: number, deps: CreateTransportDeps
         } catch { return null }
       },
       onAvailabilityMayChange: (callback) => wsClient.onConnectionStateChanged(() => callback()),
-      destroy: () => { stopAttachmentWatch(); stopWatchingTrust.forEach(stop => stop()); wsClient.destroy() },
+      retireLinkCapabilities: () => { active = false },
+      destroy: () => { active = false; stopAttachmentWatch(); stopWatchingTrust.forEach(stop => stop()); wsClient.destroy() },
     }
   }
 
@@ -245,13 +295,14 @@ export function createTransport(webContentsId: number, deps: CreateTransportDeps
     initialWorkspaceClient = localClient
   }
 
-  const routedClient = new RoutedClient(localClient, initialWorkspaceClient)
+  const routed = new RoutedClient(localClient, initialWorkspaceClient)
+  routedClient = routed
   if (remoteConfig) {
-    routedClient.setWorkspaceMapping(workspaceId, remoteConfig.remoteWorkspaceId)
+    routed.setWorkspaceMapping(workspaceId, remoteConfig.remoteWorkspaceId)
   }
 
   // Factory for the remote workspace clients that workspace switches create
-  routedClient.setClientFactory((_publicServer, localWorkspaceId) => {
+  routed.setClientFactory((_publicServer, localWorkspaceId) => {
     const saved = deps.getRemoteServerForWorkspace?.(localWorkspaceId)
     if (!saved) throw new Error('Remote workspace configuration is unavailable')
     const remoteServer = validateRemoteWorkspaceConfig(saved)
@@ -270,32 +321,33 @@ export function createTransport(webContentsId: number, deps: CreateTransportDeps
   })
 
   registerLocalPathCapabilities(localClient, deps.capabilities)
-  registerRemoteBrowserAuthorization(localClient, routedClient, webContentsId, deps.capabilities)
+  registerRemoteBrowserAuthorization(localClient, routed, webContentsId, deps.capabilities)
   // Registered on the routed client so a workspace swap carries them to the new client
-  registerBaseCapabilities(routedClient, webContentsId, deps.capabilities)
+  registerBaseCapabilities(routed, webContentsId, deps.capabilities, snapshotSource)
 
   localClient.connect()
 
   return {
-    client: routedClient,
+    client: routed,
     isClientOnly: false,
     getAttachedWorkspace: async () => {
-      const state = routedClient.getConnectionState()
+      const state = routed.getConnectionState()
       return state.status === 'connected' && state.nativeSetupAttachment && state.nativeSetupWorkspaceId
         ? { workspaceId: state.nativeSetupWorkspaceId, revision: state.nativeSetupAttachment } : null
     },
+    retireLinkCapabilities: () => { active = false },
     ownsLocalConnection: clientId => localClient.ownsConnection(clientId),
     localInstallerWorkspace: attachment => {
-      const workspace = routedClient.localInstallerWorkspace(attachment)
+      const workspace = routed.localInstallerWorkspace(attachment)
       return workspace && deps.getInstallerWorkspace?.(webContentsId) === workspace ? workspace : undefined
     },
     onAvailabilityMayChange: (callback) => {
       // The workspace client's state comes through the routed client; LOCAL_ONLY channels
       // depend on the local client, which a remote workspace's state does not cover.
-      const offRouted = routedClient.onConnectionStateChanged(() => callback())
+      const offRouted = routed.onConnectionStateChanged(() => callback())
       const offLocal = localClient.onConnectionStateChanged(() => callback())
       return () => { offRouted(); offLocal() }
     },
-    destroy: () => { stopWatchingTrust.forEach(stop => stop()); routedClient.destroy() },
+    destroy: () => { active = false; stopWatchingTrust.forEach(stop => stop()); routed.destroy() },
   }
 }

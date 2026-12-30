@@ -9,7 +9,7 @@ import type { CertificateTrust } from './cert-trust'
 export interface RemoteTls {
   trust: CertificateTrust
   /** A socket for a remote server URL: system proxy, certificate pin check. */
-  createWebSocket(url: string): WebSocket
+  createWebSocket(url: string, onVerifiedPeer?: (fingerprint: string | undefined) => void): WebSocket
 }
 
 let installed: RemoteTls | null = null

@@ -31,6 +31,7 @@ export interface RemoteWebSocketDeps {
   log?: (message: string) => void
   /** Extra trust anchors for Node's own verification (tests use it for a private CA). Not wired to any user setting. */
   ca?: string | Buffer | Array<string | Buffer>
+  onVerifiedPeer?: (fingerprint: string | undefined) => void
 }
 
 export function isLoopbackHost(hostname: string): boolean {
@@ -108,7 +109,9 @@ export function createRemoteWebSocket(url: string, deps: RemoteWebSocketDeps): W
           return false
         }
         try {
-          deps.trust.check(endpoint, describePeer(tlsSocket))
+          const peer = describePeer(tlsSocket)
+          deps.trust.check(endpoint, peer)
+          deps.onVerifiedPeer?.(peer.fingerprint256)
           checked = true
           return true
         } catch (err) {

@@ -253,6 +253,9 @@ import type {
 export type WindowVibrancy = 'under-window' | 'mica'
 
 export interface ElectronAPI {
+  listAllowedLinkSchemes?(): Promise<Array<{ serverKey: string; serverLabel: string | null; scheme: string }>>
+  revokeAllowedLinkScheme?(serverKey: string, scheme: string): Promise<Array<{ serverKey: string; serverLabel: string | null; scheme: string }>>
+  clearAllowedLinkSchemes?(): Promise<Array<{ serverKey: string; serverLabel: string | null; scheme: string }>>
   // Session management
   getSessions(): Promise<Session[]>
   listSdkRecovery(): Promise<{ id: string }[]>

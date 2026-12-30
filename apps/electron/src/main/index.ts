@@ -401,6 +401,7 @@ async function createInitialWindows(): Promise<void> {
 }
 
 app.whenReady().then(async () => {
+  if (!gotTheLock) return
   // Linux AppImage on a host that blocks Chromium's sandbox: ask before anything opens (#89).
   if (!runLinuxSandboxPreflight()) return
 

@@ -184,6 +184,7 @@ export class RendererTransportHost {
   dispose(): Promise<void> {
     if (this.disposal) return this.disposal
     this.disposed = true
+    this.handle.retireLinkCapabilities?.()
     this.abort.abort()
     this.windowsInstaller?.close()
     for (const off of this.subscriptions.values()) {
