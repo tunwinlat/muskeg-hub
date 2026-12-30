@@ -1,7 +1,7 @@
 name: Codex pinned offline VM QA
 on:
   push:
-    branches: [test/codex-261-offline-vm]
+    branches: [test/codex-261-vendor-bwrap]
 permissions: {}
 jobs:
   qualification:
