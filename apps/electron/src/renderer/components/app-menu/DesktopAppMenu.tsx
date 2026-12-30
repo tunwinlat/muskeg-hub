@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react"
+import { createPortal } from "react-dom"
 import { useTranslation } from "react-i18next"
 import * as Icons from "lucide-react"
 import { isMac } from "@/lib/platform"
@@ -148,6 +149,7 @@ export function DesktopAppMenu({
 }: AppMenuProps) {
   const { t } = useTranslation()
   const [isDebugMode, setIsDebugMode] = useState(false)
+  const [menuOpen, setMenuOpen] = useState(false)
 
   const newChatHotkey = useActionLabel('app.newChat').hotkey
   const newWindowHotkey = useActionLabel('app.newWindow').hotkey
@@ -165,12 +167,18 @@ export function DesktopAppMenu({
   }
 
   return (
-    <DropdownMenu>
+    <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
       <DropdownMenuTrigger asChild>
         <TopBarButton aria-label={t("menu.craftMenu")}>
           <CraftAgentsSymbol className="h-4 text-accent" />
         </TopBarButton>
       </DropdownMenuTrigger>
+      {/* Give modal outside taps a hit target so touch WebKit can synthesize
+          the click Radix uses to dismiss. The menu portal is above this layer. */}
+      {menuOpen && createPortal(
+        <div aria-hidden="true" data-logo-menu-dismiss-layer="" className="fixed inset-0 z-panel" style={{ pointerEvents: 'auto' }} />,
+        document.body,
+      )}
       <StyledDropdownMenuContent align="start" minWidth="min-w-48">
         <StyledDropdownMenuItem onClick={onNewChat}>
           <SquarePenRounded className="h-3.5 w-3.5" />
