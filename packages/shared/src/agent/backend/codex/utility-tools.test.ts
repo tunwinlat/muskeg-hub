@@ -1,13 +1,11 @@
 import { expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CodexAppServerClient } from './app-server-client.ts';
 import { resolveCodexRuntime } from './runtime-resolver.ts';
 import { NATIVE_CODEX_SESSION_DISABLED_FEATURES } from './session-runtime.ts';
-import { closeNativeCodexUtilityClient, NATIVE_CODEX_UTILITY_THREAD_CONFIG } from './utility-client.ts';
-import { NativeCodexAgent, setNativeCodexHost } from '../../native-codex-agent.ts';
-import { createMockBackendConfig, createMockSession, createMockWorkspace } from '../../__tests__/test-utils.ts';
+import { NATIVE_CODEX_UTILITY_THREAD_CONFIG } from './utility-client.ts';
 
 const runtime = process.platform === 'linux' ? resolveCodexRuntime({}) : undefined;
 const required = process.env.REQUIRE_BUNDLED_CODEX_UTILITY_TEST === '1';
@@ -131,74 +129,35 @@ experimental_request_user_input = { enabled = true }
 
 test.skipIf(!runtime && !required)('real utility completions isolate profile MCP and skills', async () => {
   expect(runtime).toBeDefined();
-  const root = mkdtempSync(join(tmpdir(), 'codex-utility-production-'));
-  const marker = join(root, 'mcp-started');
-  const requests: unknown[] = [];
-  let mcpContacts = 0;
-  const server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
-    if (new URL(request.url).pathname === '/mcp') { mcpContacts++; return new Response(null, { status: 404 }); }
-    if (new URL(request.url).pathname !== '/v1/responses') return new Response(null, { status: 404 });
-    requests.push(await request.json());
-    const events = [
-      { type: 'response.output_item.done', item: { type: 'message', id: 'msg_fixture', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: 'Fixture title', annotations: [] }] } },
-      { type: 'response.completed', response: { id: 'resp_fixture', status: 'completed', usage: { input_tokens: 10, output_tokens: 3, total_tokens: 13 } } },
-    ];
-    return new Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''), { headers: { 'Content-Type': 'text/event-stream' } });
-  } });
-  const skillDir = join(root, '.agents', 'skills', 'fixture');
-  mkdirSync(skillDir, { recursive: true });
-  writeFileSync(join(skillDir, 'SKILL.md'), '---\nname: fixture\ndescription: PRIVATE_SKILL_MARKER\n---\nPRIVATE_SKILL_MARKER\n');
-  mkdirSync(join(root, 'skills', 'fixture'), { recursive: true });
-  writeFileSync(join(root, 'skills', 'fixture', 'SKILL.md'), '---\nname: fixture-profile\ndescription: PRIVATE_SKILL_MARKER\n---\nPRIVATE_SKILL_MARKER\n');
-  writeFileSync(join(root, 'AGENTS.md'), 'PRIVATE_INSTRUCTION_MARKER');
-  writeFileSync(join(root, 'config.toml'), `model_provider = "fixture"
-[model_providers.fixture]
-name = "fixture"
-base_url = "http://127.0.0.1:${server.port}/v1"
-wire_api = "responses"
-[mcp_servers.fixture]
-command = "/usr/bin/touch"
-args = [${JSON.stringify(marker)}]
-[mcp_servers.http_fixture]
-url = "http://127.0.0.1:${server.port}/mcp"
-`);
-  setNativeCodexHost({ ...runtime!, profileDir: root, disabledFeatures: NATIVE_CODEX_SESSION_DISABLED_FEATURES });
-  const workspace = createMockWorkspace({ rootPath: root });
-  const agent = new NativeCodexAgent(createMockBackendConfig({ provider: 'codex', model: 'codex/gpt-5.4', workspace, session: createMockSession({ workspaceRootPath: root, workingDirectory: root }) }));
+  // Bun caches homedir at startup. Never import the production agent in this process.
+  const root = mkdtempSync(join(tmpdir(), 'codex-utility-env-'));
+  const home = join(root, 'home');
+  const temp = join(root, 'tmp');
+  mkdirSync(home, { recursive: true });
+  mkdirSync(temp, { recursive: true });
   try {
-    expect(await agent.runMiniCompletion('Use $fixture-profile, read a file and run a command; return a title.')).toBe('Fixture title');
-    expect((await agent.queryLlm({ prompt: 'Use $fixture-profile, read a file and run a command.', systemPrompt: 'Return a short answer.' })).text).toBe('Fixture title');
-    expect(requests).toHaveLength(2);
-    for (const body of requests) {
-      expect((body as { tools: unknown[] }).tools).toEqual([]);
-      expect(JSON.stringify(body)).not.toContain('PRIVATE_SKILL_MARKER');
-      expect(JSON.stringify(body)).not.toContain('PRIVATE_INSTRUCTION_MARKER');
-    }
-    expect(existsSync(marker)).toBe(false);
-    expect(mcpContacts).toBe(0);
-    // A normal thread must exercise both fixture servers, validating the negative controls.
-    const control = await CodexAppServerClient.start({ executable: runtime!.executable, cwd: root,
-      env: { HOME: root, CODEX_HOME: root, PATH: [...runtime!.pathDirs, '/usr/bin', '/bin'].join(':') },
-      experimentalApi: true, disabledFeatures: NATIVE_CODEX_SESSION_DISABLED_FEATURES });
-    try {
-      const started = await control.request('thread/start', { cwd: root, ephemeral: true, approvalPolicy: 'untrusted', sandbox: 'read-only', model: 'gpt-5.4' }, 15000) as { thread: { id: string } };
-      for (let i = 0; i < 100 && (!existsSync(marker) || mcpContacts === 0); i++) await Bun.sleep(50);
-      expect(existsSync(marker)).toBe(true);
-      expect(mcpContacts).toBeGreaterThan(0);
-      const skills = await control.request('skills/list', { cwds: [root], forceReload: true }, 15000);
-      expect(JSON.stringify(skills)).toContain('PRIVATE_SKILL_MARKER');
-      await control.request('turn/start', { threadId: started.thread.id, input: [{ type: 'text', text: 'Use $fixture-profile and return a title.', text_elements: [] }] }, 15000);
-      for (let i = 0; i < 200 && requests.length < 3; i++) await Bun.sleep(50);
-      expect(requests).toHaveLength(3);
-      expect(JSON.stringify(requests[2])).toContain('PRIVATE_INSTRUCTION_MARKER');
-    } finally {
-      await control.closeAndWait();
-    }
+    const child = Bun.spawn([process.execPath, 'test', '--no-env-file', join(import.meta.dir, 'utility-production.fixture.ts')], {
+      cwd: root,
+      env: {
+        CODEX_UTILITY_FIXTURE_ISOLATED: '1',
+        HOME: home,
+        CRAFT_CONFIG_DIR: join(root, 'app-config'),
+        XDG_CONFIG_HOME: join(root, 'xdg-config'),
+        XDG_CACHE_HOME: join(root, 'xdg-cache'),
+        XDG_DATA_HOME: join(root, 'xdg-data'),
+        XDG_STATE_HOME: join(root, 'xdg-state'),
+        TMPDIR: temp,
+        PATH: '/usr/bin:/bin',
+      },
+      stdout: 'pipe',
+      stderr: 'pipe',
+    });
+    const [exitCode, stdout, stderr] = await Promise.all([
+      child.exited, new Response(child.stdout).text(), new Response(child.stderr).text(),
+    ]);
+    if (exitCode !== 0) throw new Error(`Isolated utility fixture failed (${exitCode}):\n${stdout}\n${stderr}`);
+    expect((stdout + stderr).includes('(pass) real utility completions isolate profile MCP and skills')).toBe(true);
   } finally {
-    agent.destroy();
-    await closeNativeCodexUtilityClient();
-    setNativeCodexHost(undefined);
-    server.stop(true);
     rmSync(root, { recursive: true, force: true });
   }
 }, 120_000);
