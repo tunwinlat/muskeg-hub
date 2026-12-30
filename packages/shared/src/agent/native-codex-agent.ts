@@ -49,7 +49,7 @@ import type { FileAttachment } from '../utils/files.ts';
 import { extractWorkspaceSlug } from '../utils/workspace.ts';
 import { EventQueue } from './backend/event-queue.ts';
 import type { CodexAppServerClient } from './backend/codex/app-server-client.ts';
-import { CodexRpcError } from './backend/codex/app-server-client.ts';
+import { assertWindowsCodexExecutionAvailable, CodexExecutionUnavailableError, CodexRpcError } from './backend/codex/app-server-client.ts';
 import { CRAFT_CALL_TOOL, CodexTurnEventMapper, fromCodexToolName, tokenTotals, type CodexTokenTotals } from './backend/codex/event-mapper.ts';
 import { getCraftMcpBridgePath, MUSKEG_MCP_SECRET_ENV, MUSKEG_MCP_SERVER_NAME, CraftCodexMcpServer, defaultCraftMcpRuntimeDirs, fromMuskegMcpToolName, toMuskegMcpToolName } from './backend/codex/mcp-server.ts';
 import { unwrapShellCommand } from './backend/codex/command-unwrap.ts';
@@ -1208,9 +1208,9 @@ export class NativeCodexAgent extends BaseAgent {
       tmp: this.clientTmpDir,
       protectedPaths: [...codexProtectedPaths(), ...this.clientPrivateFolders],
       protectedConfigDirs: codexProtectedConfigDirs(),
-      serviceSockets: serviceSocketDenyPaths(),
-      desktopSecrets: desktopCredentialDenyPaths(),
-      x11Sockets: [X11_SOCKET_DIR],
+      serviceSockets: process.platform === 'linux' ? serviceSocketDenyPaths() : [],
+      desktopSecrets: process.platform === 'win32' ? [] : desktopCredentialDenyPaths(),
+      x11Sockets: process.platform === 'linux' ? [X11_SOCKET_DIR] : [],
       // Delegated lines (lead, member, worker) can't write the team files from the sandbox (R11)
       readOnlyPaths: resolveSessionRole(this._sessionId) === 'user' ? [] : [join(root, 'teams')],
     });
@@ -1226,6 +1226,7 @@ export class NativeCodexAgent extends BaseAgent {
   // ============================================================
 
   private async ensureThread(client: CodexAppServerClient): Promise<{ threadId: string; recovered: boolean }> {
+    assertWindowsCodexExecutionAvailable();
     if (this.threadId && this.loadedThreadId === this.threadId) return { threadId: this.threadId, recovered: false };
     // The session's thread may be reset (clearHistory, setSessionId) while a request is in flight:
     // then nothing here may record or persist a thread.
@@ -1282,7 +1283,7 @@ export class NativeCodexAgent extends BaseAgent {
         current();
         // The runtime went away (sign-in change, restart, Stop's hard close) or the turn was stopped:
         // the thread itself is fine, so keep it. Only a resume Codex refused starts a new thread.
-        if (client.isClosed || this.client !== client || active?.stopped) throw error;
+        if (error instanceof CodexExecutionUnavailableError || client.isClosed || this.client !== client || active?.stopped) throw error;
         this.debug(`Codex thread resume failed, starting a new thread: ${error instanceof Error ? error.message : error}`);
         this.threadId = null;
         this.config.onSdkSessionIdCleared?.();
@@ -1316,6 +1317,7 @@ export class NativeCodexAgent extends BaseAgent {
 
   override async ensureBranchReady(): Promise<void> {
     if (!this.config.session?.branchFromMessageId || this.threadId) return;
+    assertWindowsCodexExecutionAvailable();
     if (!this.parseSdkId(this.config.session.branchFromSdkSessionId)) {
       throw new Error('Codex branch preflight failed: the parent session has no Codex thread yet.');
     }
@@ -1430,6 +1432,7 @@ export class NativeCodexAgent extends BaseAgent {
   }
 
   private async runTurn(active: ActiveTurn, messageParam: string, attachments?: FileAttachment[], options?: ChatOptions): Promise<void> {
+    assertWindowsCodexExecutionAvailable();
     let client = await this.ensureClient();
     if (active.stopped) return this.settle(active);
 

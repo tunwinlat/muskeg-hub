@@ -7,8 +7,9 @@ import { CodexAppServerClient } from './app-server-client.ts';
 let home: string | undefined;
 let client: CodexAppServerClient | undefined;
 
-afterEach(() => {
+afterEach(async () => {
   client?.close();
+  await client?.exited;
   if (home) rmSync(home, { recursive: true, force: true });
   client = undefined;
   home = undefined;
@@ -16,8 +17,8 @@ afterEach(() => {
 
 async function startFixture(disabledFeatures?: readonly string[]) {
   home = mkdtempSync(join(tmpdir(), 'craft-codex-rpc-test-'));
-  const executable = join(home, 'codex');
-  writeFileSync(executable, `#!${process.execPath}\n${String.raw`
+  const executable = process.execPath;
+  writeFileSync(join(home, 'app-server'), String.raw`
 import { createInterface } from 'node:readline';
 const send = value => console.log(JSON.stringify(value));
 let initialized = false;
@@ -45,21 +46,41 @@ createInterface({ input: process.stdin }).on('line', line => {
   } else if (method === 'model/list' && params?.fixture === 'bad-line') {
     console.log('not a JSON line');
   } else if (method === 'model/list' && params?.fixture === 'argv') {
-    send({ id, result: process.argv.slice(2) });
+    send({ id, result: ['app-server', ...process.argv.slice(2)] });
   } else if (method === 'model/list' && params?.fixture === 'seen') {
     send({ id, result: seenMethods });
-  } else if (['account/read', 'account/login/start', 'account/login/cancel', 'account/logout', 'account/rateLimits/read', 'model/list'].includes(method)) {
+  } else if (['account/read', 'account/login/start', 'account/login/cancel', 'account/logout', 'account/rateLimits/read', 'model/list', 'turn/interrupt', 'thread/unsubscribe', 'thread/backgroundTerminals/clean'].includes(method)) {
     send({ id, result: method });
   }
 });
-`}`, { mode: 0o700 });
-  client = await CodexAppServerClient.start({ executable, cwd: home, env: { CODEX_HOME: home }, disabledFeatures });
+`);
+  client = await CodexAppServerClient.start({ executable, cwd: home, env: { CODEX_HOME: home, ...(process.env.SystemRoot && { SystemRoot: process.env.SystemRoot }) }, disabledFeatures });
   return client;
 }
 
 test('initializes stdio, uses the supplied profile, and refuses server permission requests', async () => {
   const rpc = await startFixture();
   expect(await rpc.request('model/list', { fixture: 'check' })).toEqual({ initialized: true, denied: true, home });
+});
+
+test('Windows refuses all operational and unknown requests before dispatch, including Execute, while allowing setup and cleanup', async () => {
+  const rpc = await startFixture();
+  const original = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  const nativeWindows = process.platform === 'win32';
+  const refusedMethods = ['thread/start', 'thread/resume', 'thread/fork', 'thread/compact/start', 'turn/start', 'command/exec', 'config/write', 'future/work'];
+  try {
+    if (!nativeWindows) Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    for (const method of refusedMethods) {
+      await expect(rpc.request(method, { sandboxPolicy: { type: 'dangerFullAccess' } }, 100)).rejects.toThrow("ChatGPT Codex isn't available on Windows yet.");
+    }
+    for (const method of ['account/read', 'account/login/start', 'account/login/cancel', 'account/logout', 'account/rateLimits/read', 'model/list', 'turn/interrupt', 'thread/unsubscribe', 'thread/backgroundTerminals/clean']) {
+      expect(await rpc.request(method, {})).toBe(method);
+    }
+    const seen = await rpc.request('model/list', { fixture: 'seen' }) as string[];
+    for (const method of refusedMethods) expect(seen).not.toContain(method);
+  } finally {
+    if (!nativeWindows) Object.defineProperty(process, 'platform', original);
+  }
 });
 
 test('macOS refuses native thread and turn work before dispatch while allowing unrelated RPCs', async () => {
@@ -80,7 +101,7 @@ test('macOS refuses native thread and turn work before dispatch while allowing u
   } finally {
     if (!nativeMac) Object.defineProperty(process, 'platform', original);
   }
-  if (!nativeMac) {
+  if (!nativeMac && process.platform !== 'win32') {
     expect(await rpc.request('turn/start')).toBe('turn accepted');
   }
 });
@@ -113,23 +134,23 @@ test('passes disabled features as --disable flags before the stdio listener', as
 
 test('rejects malformed feature names before spawning', async () => {
   await expect(CodexAppServerClient.start({
-    executable: '/bin/false', cwd: tmpdir(), env: {}, disabledFeatures: ['plugins --enable x'],
+    executable: process.execPath, cwd: tmpdir(), env: {}, disabledFeatures: ['plugins --enable x'],
   })).rejects.toThrow('Invalid Codex feature name');
 });
 
 test('an aborted start rejects only after the process has exited', async () => {
   home = mkdtempSync(join(tmpdir(), 'craft-codex-rpc-test-'));
-  const executable = join(home, 'codex');
+  const executable = process.execPath;
   const pidFile = join(home, 'pid');
   // Never answers initialize; ignores SIGTERM for a moment so the exit is observably later.
-  writeFileSync(executable, `#!${process.execPath}\n${String.raw`
+  writeFileSync(join(home, 'app-server'), String.raw`
 import { writeFileSync } from 'node:fs';
 process.on('SIGTERM', () => setTimeout(() => process.exit(0), 200));
 writeFileSync(process.env.PID_FILE, String(process.pid));
 setInterval(() => {}, 1000);
-`}`, { mode: 0o700 });
+`);
   const abort = new AbortController();
-  const start = CodexAppServerClient.start({ executable, cwd: home, env: { PID_FILE: pidFile }, signal: abort.signal });
+  const start = CodexAppServerClient.start({ executable, cwd: home, env: { PID_FILE: pidFile, ...(process.env.SystemRoot && { SystemRoot: process.env.SystemRoot }) }, signal: abort.signal });
   let pid = 0;
   for (let i = 0; i < 300 && !pid; i++) {
     await new Promise(r => setTimeout(r, 10));

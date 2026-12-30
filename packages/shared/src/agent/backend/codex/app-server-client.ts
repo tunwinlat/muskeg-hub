@@ -54,11 +54,25 @@ export interface CodexAppServerOptions {
 
 const FEATURE_NAME = /^[a-z][a-z0-9_]*$/;
 // The shipped setup and status calls plus cleanup only. New RPCs require an explicit review.
-const MACOS_SETUP_RPC = new Set([
+const RESTRICTED_HOST_SETUP_RPC = new Set([
   'initialize', 'account/read', 'account/login/start', 'account/login/cancel',
   'account/logout', 'account/rateLimits/read', 'model/list',
   'turn/interrupt', 'thread/unsubscribe', 'thread/backgroundTerminals/clean',
 ]);
+
+export class CodexExecutionUnavailableError extends Error {
+  constructor(platform: 'win32' | 'darwin') {
+    super(platform === 'win32'
+      ? "ChatGPT Codex isn't available on Windows yet."
+      : 'Native Codex execution is unavailable on macOS while Private session isolation is being verified.');
+    this.name = 'CodexExecutionUnavailableError';
+  }
+}
+
+/** Refuse Windows session execution before starting the app-server or touching saved threads. */
+export function assertWindowsCodexExecutionAvailable(): void {
+  if (process.platform === 'win32') throw new CodexExecutionUnavailableError('win32');
+}
 
 /** Private stdio transport for the Codex app-server; does not expose a listener. */
 export class CodexAppServerClient {
@@ -132,11 +146,16 @@ export class CodexAppServerClient {
 
   request(method: string, params?: object, timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS): Promise<unknown> {
     if (this.closed) return Promise.reject(new Error('Codex app-server is closed'));
-    // Until macOS Private isolation is verified, never start or resume Codex work there.
+    // Until host isolation is verified, never start or resume Codex work on these hosts.
     // Gate the transport, not a cached session setting: saved sessions, utility completions,
     // mode changes, and Private changes all share this boundary. Cleanup remains available.
-    if (process.platform === 'darwin' && !MACOS_SETUP_RPC.has(method)) {
-      return Promise.reject(new Error('Native Codex execution is unavailable on macOS while Private session isolation is being verified.'));
+    if (!RESTRICTED_HOST_SETUP_RPC.has(method)) {
+      if (process.platform === 'darwin') {
+        return Promise.reject(new CodexExecutionUnavailableError('darwin'));
+      }
+      if (process.platform === 'win32') {
+        return Promise.reject(new CodexExecutionUnavailableError('win32'));
+      }
     }
     const id = ++this.nextId;
     return new Promise<unknown>((resolve, reject) => {
