@@ -8,6 +8,7 @@
 
 import * as React from 'react'
 import { useState, useCallback, useEffect, useRef } from 'react'
+import { useTranslation } from 'react-i18next'
 import { Send } from 'lucide-react'
 import { toast } from 'sonner'
 import {
@@ -59,6 +60,7 @@ export function SendResourceToWorkspaceDialog({
   activeWorkspaceId,
   onTransferComplete,
 }: SendResourceToWorkspaceDialogProps) {
+  const { t } = useTranslation()
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string | null>(null)
   const [isSending, setIsSending] = useState(false)
   const workspaceIconMap = useWorkspaceIcons(workspaces)
@@ -123,11 +125,17 @@ export function SendResourceToWorkspaceDialog({
     const toastId = toast.loading(`Sending ${resourceLabel} to ${targetName}...`)
 
     try {
-      const { result: importResult, warnings: exportWarnings } = await sendResourceToTarget(
+      const transfer = await sendResourceToTarget(
         window.electronAPI, activeWorkspaceId, targetWorkspace, resourceType, resourceIds, mode,
       )
 
-      // 3. Report result
+      if (transfer === null) {
+        toast.info(t('workspace.transferCancelled'), { id: toastId })
+        return
+      }
+      const { result: importResult, warnings: exportWarnings } = transfer
+
+      // Report result
       const bucket = importResult[`${resourceType}s` as 'sources' | 'skills' | 'automations']
       const imported = bucket?.imported?.length ?? 0
       const skipped = bucket?.skipped?.length ?? 0
@@ -151,7 +159,7 @@ export function SendResourceToWorkspaceDialog({
       onTransferComplete?.()
     } catch (error: any) {
       if (error?.code === 'USER_CANCELLED' || error?.name === 'AbortError') {
-        toast.info('Transfer cancelled', { id: toastId })
+        toast.info(t('workspace.transferCancelled'), { id: toastId })
         return
       }
       const isUnsupported = error?.code === 'CHANNEL_NOT_FOUND' ||
@@ -163,7 +171,7 @@ export function SendResourceToWorkspaceDialog({
     } finally {
       setIsSending(false)
     }
-  }, [selectedWorkspaceId, activeWorkspaceId, resourceIds, resourceType, resourceLabel, workspaces, onOpenChange, onTransferComplete])
+  }, [selectedWorkspaceId, activeWorkspaceId, resourceIds, resourceType, resourceLabel, workspaces, onOpenChange, onTransferComplete, t])
 
   const { singular, plural } = RESOURCE_TYPE_LABELS[resourceType]
 

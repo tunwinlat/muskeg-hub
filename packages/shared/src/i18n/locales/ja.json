@@ -3150,6 +3150,7 @@
   "workspace.createWorkspaceDesc": "名前を入力し、Workspaceの保存場所を選択してください。",
   "workspace.creating": "作成中...",
   "workspace.defaultLocation": "デフォルトの場所",
+  "workspace.keepSavedToken": "保存済みトークンを維持するには空欄のままにします",
   "workspace.loadingWorkspaces": "ワークスペースを読み込み中...",
   "workspace.locationLabel": "場所",
   "workspace.myRemoteWorkspace": "My Remote Workspace",
@@ -3169,5 +3170,6 @@
   "workspace.selectWorkspacePlaceholder": "Workspaceを選択...",
   "workspace.serverAuthToken": "サーバー認証トークン",
   "workspace.serverInvalidTokenGuidance": "サーバーの追加にはサーバートークンが必要です。Web UIのパスワードとは異なる場合があります。サーバーアドレスを確認してください。",
+  "workspace.transferCancelled": "転送をキャンセルしました",
   "workspace.underDefaultFolder": ".craft-agentフォルダ内"
 }

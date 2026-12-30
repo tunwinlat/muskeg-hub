@@ -3150,6 +3150,7 @@
   "workspace.createWorkspaceDesc": "Enter a name and choose where to store your workspace.",
   "workspace.creating": "Creating...",
   "workspace.defaultLocation": "Default location",
+  "workspace.keepSavedToken": "Leave blank to keep saved token",
   "workspace.loadingWorkspaces": "Loading workspaces...",
   "workspace.locationLabel": "Location",
   "workspace.myRemoteWorkspace": "My Remote Workspace",
@@ -3169,5 +3170,6 @@
   "workspace.selectWorkspacePlaceholder": "Select a workspace...",
   "workspace.serverAuthToken": "Server authentication token",
   "workspace.serverInvalidTokenGuidance": "Add Server requires the server token. The Web UI password may differ. Verify the server address.",
+  "workspace.transferCancelled": "Transfer cancelled",
   "workspace.underDefaultFolder": "under .craft-agent folder"
 }

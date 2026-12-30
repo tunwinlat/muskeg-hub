@@ -3208,6 +3208,7 @@
   "workspace.createWorkspaceDesc": "Podaj nazwę i wybierz miejsce przechowywania Workspace.",
   "workspace.creating": "Tworzenie...",
   "workspace.defaultLocation": "Domyślna lokalizacja",
+  "workspace.keepSavedToken": "Pozostaw puste, aby zachować zapisany token",
   "workspace.loadingWorkspaces": "Ładowanie przestrzeni roboczych...",
   "workspace.locationLabel": "Lokalizacja",
   "workspace.myRemoteWorkspace": "Mój zdalny Workspace",
@@ -3227,5 +3228,6 @@
   "workspace.selectWorkspacePlaceholder": "Wybierz Workspace...",
   "workspace.serverAuthToken": "Token uwierzytelniający serwera",
   "workspace.serverInvalidTokenGuidance": "Dodanie serwera wymaga tokenu serwera. Hasło interfejsu internetowego może być inne. Sprawdź adres serwera.",
+  "workspace.transferCancelled": "Przesyłanie anulowane",
   "workspace.underDefaultFolder": "w folderze .craft-agent"
 }

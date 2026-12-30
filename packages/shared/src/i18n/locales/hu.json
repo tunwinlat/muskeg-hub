@@ -3150,6 +3150,7 @@
   "workspace.createWorkspaceDesc": "Add meg a nevet, és válaszd ki, hova mentse a munkaterületet.",
   "workspace.creating": "Létrehozás...",
   "workspace.defaultLocation": "Alapértelmezett hely",
+  "workspace.keepSavedToken": "A mentett token megtartásához hagyd üresen",
   "workspace.loadingWorkspaces": "Munkaterületek betöltése...",
   "workspace.locationLabel": "Hely",
   "workspace.myRemoteWorkspace": "Távoli munkaterületem",
@@ -3169,5 +3170,6 @@
   "workspace.selectWorkspacePlaceholder": "Válassz munkaterületet...",
   "workspace.serverAuthToken": "Szerver hitelesítési token",
   "workspace.serverInvalidTokenGuidance": "A szerver hozzáadásához a szerver tokenje szükséges. A webes felület jelszava eltérhet. Ellenőrizze a szerver címét.",
+  "workspace.transferCancelled": "Átvitel megszakítva",
   "workspace.underDefaultFolder": "a .craft-agent mappában"
 }

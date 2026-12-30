@@ -8,7 +8,7 @@ export async function sendResourceToTarget(
   resourceType: 'source' | 'skill' | 'automation',
   ids: string[],
   mode: ResourceImportMode,
-): Promise<{ result: ResourceImportResult; warnings: string[] }> {
+): Promise<{ result: ResourceImportResult; warnings: string[] } | null> {
   if (target.remoteServer) {
     return api.transferResourceToWorkspace(sourceWorkspaceId, target.id, resourceType, ids, mode)
   }

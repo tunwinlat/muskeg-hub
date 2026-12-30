@@ -43,6 +43,23 @@ export function normalizeRemoteUrl(url: string): string {
   return url.trim().replace(/^http:/i, 'ws:').replace(/^https:/i, 'wss:')
 }
 
+/** Compare complete validated destinations, including path and query, before reusing a saved token. */
+export function sameRemoteDestination(url: string, savedUrl: string): boolean {
+  const canonical = (value: string): string | null => {
+    const normalized = normalizeRemoteUrl(value)
+    if (normalized.length > 2048 || normalized.includes('#')) return null
+    try {
+      const parsed = new URL(normalized)
+      if (!['ws:', 'wss:'].includes(parsed.protocol) || !parsed.hostname || parsed.username || parsed.password) return null
+      return parsed.href
+    } catch {
+      return null
+    }
+  }
+  const destination = canonical(url)
+  return destination !== null && destination === canonical(savedUrl)
+}
+
 /** Test only the saved destination by ID; a new destination requires a new credential. */
 export async function testConnectionForForm(
   api: Pick<ElectronAPI, 'testRemoteConnection' | 'testSavedRemoteConnection'>,
@@ -50,7 +67,7 @@ export async function testConnectionForForm(
   token: string,
   saved?: { id: string; url: string; hasToken: boolean },
 ) {
-  if (!token && saved?.hasToken && url === saved.url) {
+  if (!token && saved?.hasToken && sameRemoteDestination(url, saved.url)) {
     return { result: await api.testSavedRemoteConnection(saved.id), token: '' }
   }
   if (!token) throw new Error('Enter a token to test this server')

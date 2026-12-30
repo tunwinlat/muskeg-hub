@@ -3150,6 +3150,7 @@
   "workspace.createWorkspaceDesc": "输入名称并选择 Workspace 存储位置。",
   "workspace.creating": "正在创建...",
   "workspace.defaultLocation": "默认位置",
+  "workspace.keepSavedToken": "留空以保留已保存的令牌",
   "workspace.loadingWorkspaces": "正在加载工作区...",
   "workspace.locationLabel": "位置",
   "workspace.myRemoteWorkspace": "我的远程 Workspace",
@@ -3169,5 +3170,6 @@
   "workspace.selectWorkspacePlaceholder": "选择 Workspace...",
   "workspace.serverAuthToken": "服务器认证令牌",
   "workspace.serverInvalidTokenGuidance": "添加服务器需要服务器令牌。Web 界面密码可能不同。请确认服务器地址。",
+  "workspace.transferCancelled": "传输已取消",
   "workspace.underDefaultFolder": ".craft-agent 文件夹下"
 }

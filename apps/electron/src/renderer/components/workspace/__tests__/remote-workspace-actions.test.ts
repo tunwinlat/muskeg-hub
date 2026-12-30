@@ -1,5 +1,5 @@
 import { describe, expect, it, spyOn } from 'bun:test'
-import { createWorkspaceOnRemoteServer, testRemoteWorkspaceConnection, remoteDiscoveryError, normalizeRemoteUrl, testConnectionForForm } from '../remote-workspace-actions'
+import { createWorkspaceOnRemoteServer, testRemoteWorkspaceConnection, remoteDiscoveryError, normalizeRemoteUrl, testConnectionForForm, sameRemoteDestination } from '../remote-workspace-actions'
 
 describe('testRemoteWorkspaceConnection', () => {
   const valid = 'synthetic token with interior spaces'
@@ -125,5 +125,26 @@ describe('testConnectionForForm', () => {
     expect(await testConnectionForForm(api as any, 'https://example.test', 'new-token', saved)).toEqual({ result: { ok: true }, token: 'new-token' })
     await expect(testConnectionForForm(api as any, 'wss://other.test', '', saved)).rejects.toThrow('Enter a token')
     expect(calls).toEqual([['saved', 'workspace'], ['entered', 'wss://example.test', 'new-token']])
+  })
+})
+
+describe('sameRemoteDestination', () => {
+  it('accepts only equivalent complete validated destinations', () => {
+    const saved = 'wss://example.test:443/path?key=value'
+    for (const equivalent of ['https://EXAMPLE.test/path?key=value', ' wss://example.test/path?key=value ']) {
+      expect(sameRemoteDestination(equivalent, saved)).toBe(true)
+    }
+    for (const changed of ['ws://example.test/path?key=value', 'wss://other.test/path?key=value', 'wss://example.test:444/path?key=value', 'wss://example.test/other?key=value', 'wss://example.test/path?key=other', 'wss://user@example.test/path?key=value', 'wss://example.test/path?key=value#', 'not a url']) {
+      expect(sameRemoteDestination(changed, saved)).toBe(false)
+    }
+  })
+
+  it('uses the saved ID for equivalent URLs and refuses changed destinations without a token', async () => {
+    const calls: unknown[] = []
+    const api = { testSavedRemoteConnection: async (id: string) => { calls.push(id); return { ok: true } }, testRemoteConnection: async () => { throw new Error('unexpected') } }
+    const saved = { id: 'saved-id', url: 'wss://example.test/path', hasToken: true }
+    expect((await testConnectionForForm(api as any, 'https://EXAMPLE.test/path', '', saved)).result.ok).toBe(true)
+    await expect(testConnectionForForm(api as any, 'https://example.test/other', '', saved)).rejects.toThrow('Enter a token')
+    expect(calls).toEqual(['saved-id'])
   })
 })

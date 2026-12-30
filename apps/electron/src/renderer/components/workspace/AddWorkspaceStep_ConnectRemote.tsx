@@ -6,7 +6,7 @@ import { slugify } from "@/lib/slugify"
 import { Input } from "../ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select"
 import { AddWorkspaceContainer, AddWorkspaceStepHeader, AddWorkspacePrimaryButton, AddWorkspaceSecondaryButton } from "./primitives"
-import { createWorkspaceOnRemoteServer, testConnectionForForm, remoteDiscoveryError, normalizeRemoteUrl } from "./remote-workspace-actions"
+import { createWorkspaceOnRemoteServer, testConnectionForForm, remoteDiscoveryError, normalizeRemoteUrl, sameRemoteDestination } from "./remote-workspace-actions"
 
 const CREATE_NEW_VALUE = '__create_new__'
 
@@ -100,7 +100,7 @@ export function AddWorkspaceStep_ConnectRemote({
   }, [serverUrl, token])
 
   const handleTestConnection = useCallback(async () => {
-    const useSavedToken = isReconnectMode && !token && reconnectWorkspace?.hasToken && serverUrl === initialUrl
+    const useSavedToken = isReconnectMode && !token && reconnectWorkspace?.hasToken && !!initialUrl && sameRemoteDestination(serverUrl, initialUrl)
     if (!serverUrl || (!token && !useSavedToken)) return
     const revision = ++inputRevision.current
     setTestState('testing')
@@ -244,7 +244,7 @@ export function AddWorkspaceStep_ConnectRemote({
               type="password"
               value={token}
               onChange={(e) => { inputRevision.current++; setToken(e.target.value) }}
-              placeholder={isReconnectMode && reconnectWorkspace?.hasToken ? "Leave blank to keep saved token" : t("workspace.serverAuthToken")}
+              placeholder={isReconnectMode && reconnectWorkspace?.hasToken ? t("workspace.keepSavedToken") : t("workspace.serverAuthToken")}
               disabled={isCreating}
               className="border-0 bg-transparent shadow-none"
             />
@@ -255,7 +255,7 @@ export function AddWorkspaceStep_ConnectRemote({
         <div className="flex items-center gap-3">
           <AddWorkspaceSecondaryButton
             onClick={handleTestConnection}
-            disabled={!serverUrl || (!token && !(isReconnectMode && reconnectWorkspace?.hasToken && serverUrl === initialUrl)) || testState === 'testing' || isCreating}
+            disabled={!serverUrl || (!token && !(isReconnectMode && reconnectWorkspace?.hasToken && !!initialUrl && sameRemoteDestination(serverUrl, initialUrl))) || testState === 'testing' || isCreating}
           >
             {testState === 'testing' ? 'Testing...' : 'Test Connection'}
           </AddWorkspaceSecondaryButton>
