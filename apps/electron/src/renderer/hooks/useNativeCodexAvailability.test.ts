@@ -47,7 +47,7 @@ describe('workspace host Codex availability', () => {
     event(connected(undefined)); await tick(); expect(calls).toEqual(['initial']); expect(seen.at(-1)).toBe('unavailable-windows'); stop()
   })
 
-  test('old hosts and failed queries retain prior behavior, and disconnect retires in-flight replies', async () => {
+  test('successful legacy replies remain available, failures stay disabled, and disconnect retires in-flight replies', async () => {
     const pending = Promise.withResolvers<any>()
     let event: (s: any) => void = () => {}
     let attempt = 0
@@ -59,7 +59,7 @@ describe('workspace host Codex availability', () => {
       getInitialHostVersions: async () => ({} as any),
     } as any, 'a', false, s => seen.push(s))
     event(connected('a', '1')); await tick(); expect(seen.at(-1)).toBe('available')
-    event(connected('a', '2')); await tick(); expect(seen.at(-1)).toBe('available')
+    event(connected('a', '2')); await tick(); expect(seen.at(-1)).toBe('unknown')
     event(connected('a', '3')); await tick(); event({ status: 'disconnected' }); pending.resolve({ nativeCodexExecution: 'unavailable-windows' }); await tick()
     expect(seen.at(-1)).toBe('pending'); stop()
   })
@@ -80,7 +80,7 @@ describe('workspace host Codex availability', () => {
     expect(seen.at(-1)).toBe('unavailable-windows')
     event(connected('a', 'stable-two')); await tick()
     expect(attempts).toBe(2)
-    expect(seen.at(-1)).toBe('available')
+    expect(seen.at(-1)).toBe('unknown')
     stop()
   })
 
@@ -102,4 +102,45 @@ describe('workspace host Codex availability', () => {
     expect(seen.at(-1)).toBe('unavailable-windows')
     stop()
   })
+  test('first-run failure stays disabled and the same route event retries successfully', async () => {
+    let event: (s: any) => void = () => {}
+    let attempts = 0
+    const seen: string[] = []
+    const stop = watchNativeCodexAvailability({
+      getTransportConnectionState: () => new Promise<any>(() => {}),
+      onTransportConnectionStateChanged: (cb: any) => { event = cb; return () => {} },
+      getWorkspaceHostVersions: async () => ({}),
+      getInitialHostVersions: async () => { if (++attempts === 1) throw Error('failed'); return {} },
+    } as any, null, true, s => seen.push(s))
+    event(connected(undefined)); await tick()
+    expect(seen.at(-1)).toBe('unknown')
+    event(connected(undefined)); await tick()
+    expect(attempts).toBe(2)
+    expect(seen.at(-1)).toBe('available')
+    stop()
+  })
+
+  test('stale attachment failure retries on the next route event and reconnect', async () => {
+    let event: (s: any) => void = () => {}
+    let attempts = 0
+    const seen: string[] = []
+    const stop = watchNativeCodexAvailability({
+      getTransportConnectionState: () => new Promise<any>(() => {}),
+      onTransportConnectionStateChanged: (cb: any) => { event = cb; return () => {} },
+      getWorkspaceHostVersions: async () => {
+        if (++attempts <= 2) throw Object.assign(new Error('stale'), { code: 'STALE_WORKSPACE_ATTACHMENT' })
+        return {}
+      },
+      getInitialHostVersions: async () => ({}),
+    } as any, 'stale-workspace', false, s => seen.push(s))
+    event(connected('stale-workspace', 'one')); await tick()
+    expect(seen.at(-1)).toBe('unknown')
+    event(connected('stale-workspace', 'one')); await tick()
+    expect(seen.at(-1)).toBe('unknown')
+    event({ status: 'disconnected' }); event(connected('stale-workspace', 'two')); await tick()
+    expect(attempts).toBe(3)
+    expect(seen.at(-1)).toBe('available')
+    stop()
+  })
+
 })

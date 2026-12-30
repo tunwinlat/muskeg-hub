@@ -8,20 +8,21 @@ import en from '../../../../../../packages/shared/src/i18n/locales/en.json'
 mock.module('./primitives', () => ({ StepFormLayout: ({ children }: { children: React.ReactNode }) => React.createElement("div", null, children) }))
 const { ProviderSelectStep } = await import('./ProviderSelectStep')
 
-async function render(availability: 'pending' | 'available' | 'unavailable-windows') {
+async function render(availability: 'pending' | 'available' | 'unavailable-windows' | 'unknown') {
   const i18n = createInstance()
   await i18n.init({ lng: 'en', keySeparator: false, resources: { en: { translation: en } } })
   return renderToStaticMarkup(React.createElement(I18nextProvider, { i18n }, React.createElement(ProviderSelectStep, { onSelect: () => {}, nativeCodexAvailability: availability })))
 }
 
 describe('native Codex provider choice', () => {
-  test('pending and Windows states disable only the native choice, with an explanation for Windows', async () => {
-    for (const state of ['pending', 'unavailable-windows'] as const) {
+  test('pending, failed, and Windows states disable only the native choice', async () => {
+    for (const state of ['pending', 'unknown', 'unavailable-windows'] as const) {
       const html = await render(state)
       const buttons = html.match(/<button\b[\s\S]*?<\/button>/g)!
       expect(buttons).toHaveLength(6)
       expect(buttons.map(button => /<button[^>]* disabled=/.test(button))).toEqual([false, false, true, false, false, false])
       expect(html.includes('Native Codex execution is unavailable on Windows hosts.')).toBe(state === 'unavailable-windows')
+      if (state === 'unknown') expect(buttons[2]).toContain('Unavailable')
     }
   })
   test('available host retains the existing choice', async () => {

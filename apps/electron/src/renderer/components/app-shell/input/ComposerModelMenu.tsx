@@ -185,8 +185,8 @@ export function ComposerModelMenu({
         </TooltipContent>
       </Tooltip>
       <StyledDropdownMenuContent side="top" align="end" sideOffset={8} className="min-w-[260px]">
-        {effectiveCodexBlocked && nativeCodexAvailability === 'unavailable-windows' && (
-          <div className="px-2 py-1.5 text-label-sm text-tertiary whitespace-normal">{t('onboarding.providerSelect.codexUnavailableWindows')}</div>
+        {effectiveCodexBlocked && (nativeCodexAvailability === 'unavailable-windows' || nativeCodexAvailability === 'unknown') && (
+          <div className="px-2 py-1.5 text-label-sm text-tertiary whitespace-normal">{t(nativeCodexAvailability === 'unavailable-windows' ? 'onboarding.providerSelect.codexUnavailableWindows' : 'common.unavailable')}</div>
         )}
         {/* Connection unavailable message */}
         {pickerMode === 'unavailable' ? (
@@ -258,8 +258,8 @@ export function ComposerModelMenu({
                         {!isAuthenticated && (
                           <div className={ITEM_DESCRIPTION}>{t('settings.ai.notAuthenticated')}</div>
                         )}
-                        {codexBlocked && nativeCodexAvailability === 'unavailable-windows' && (
-                          <div className={ITEM_DESCRIPTION}>{t('onboarding.providerSelect.codexUnavailableWindows')}</div>
+                        {codexBlocked && (nativeCodexAvailability === 'unavailable-windows' || nativeCodexAvailability === 'unknown') && (
+                          <div className={ITEM_DESCRIPTION}>{t(nativeCodexAvailability === 'unavailable-windows' ? 'onboarding.providerSelect.codexUnavailableWindows' : 'common.unavailable')}</div>
                         )}
                       </div>
                     </StyledDropdownMenuSubTrigger>

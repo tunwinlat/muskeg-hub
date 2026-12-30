@@ -243,8 +243,8 @@ export function CompactModelSelector({
                               {t('settings.ai.notAuthenticated')}
                             </div>
                           )}
-                          {codexBlocked(conn.providerType) && nativeCodexAvailability === 'unavailable-windows' && (
-                            <div className="text-label text-tertiary">{t('onboarding.providerSelect.codexUnavailableWindows')}</div>
+                          {codexBlocked(conn.providerType) && (nativeCodexAvailability === 'unavailable-windows' || nativeCodexAvailability === 'unknown') && (
+                            <div className="text-label text-tertiary">{t(nativeCodexAvailability === 'unavailable-windows' ? 'onboarding.providerSelect.codexUnavailableWindows' : 'common.unavailable')}</div>
                           )}
                         </div>
                         {isCurrentConnection && (
@@ -347,8 +347,8 @@ export function CompactModelSelector({
                           {description}
                         </div>
                       )}
-                      {codexBlocked(effectiveConnectionDetails?.providerType) && nativeCodexAvailability === 'unavailable-windows' && (
-                        <div className="text-label text-tertiary">{t('onboarding.providerSelect.codexUnavailableWindows')}</div>
+                      {codexBlocked(effectiveConnectionDetails?.providerType) && (nativeCodexAvailability === 'unavailable-windows' || nativeCodexAvailability === 'unknown') && (
+                        <div className="text-label text-tertiary">{t(nativeCodexAvailability === 'unavailable-windows' ? 'onboarding.providerSelect.codexUnavailableWindows' : 'common.unavailable')}</div>
                       )}
                     </div>
                     <div className="flex items-center gap-1 ml-3 shrink-0">

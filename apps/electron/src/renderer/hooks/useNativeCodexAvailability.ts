@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { TransportConnectionState } from '../../shared/types'
 
-export type NativeCodexAvailability = 'pending' | 'available' | 'unavailable-windows'
+export type NativeCodexAvailability = 'pending' | 'available' | 'unavailable-windows' | 'unknown'
 
 type Versions = { nativeCodexExecution?: 'unavailable-windows' }
 type Api = Pick<typeof window.electronAPI, 'getTransportConnectionState' | 'onTransportConnectionStateChanged' | 'getWorkspaceHostVersions' | 'getInitialHostVersions'>
@@ -44,8 +44,11 @@ export function watchNativeCodexAvailability(api: Api, workspaceId: string | nul
         publish(versions.nativeCodexExecution === 'unavailable-windows' || windowsRefusals.has(key) ? 'unavailable-windows' : 'available')
       }
     }, () => {
-      // Old hosts and unsupported/failed queries retain the historical behavior.
-      if (!stopped && current === generation) publish(windowsRefusals.has(key) ? 'unavailable-windows' : 'available')
+      if (!stopped && current === generation) {
+        // A later route notification may retry this attachment, including first-run.
+        lastKey = undefined
+        publish(windowsRefusals.has(key) ? 'unavailable-windows' : 'unknown')
+      }
     })
   }
   const unsubscribe = api.onTransportConnectionStateChanged?.(state => { sawEvent = true; update(state) })

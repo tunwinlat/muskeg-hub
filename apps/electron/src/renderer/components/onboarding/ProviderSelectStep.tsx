@@ -115,7 +115,7 @@ export function ProviderSelectStep({ onSelect, onSkip, nativeCodexAvailability =
             <span className="flex-1 min-w-0">
               <span className="block text-label font-medium text-foreground">{option.name}</span>
               <span className="block text-label-sm text-secondary">
-                {option.id === 'codex_native' && nativeCodexAvailability === 'unavailable-windows' ? t('onboarding.providerSelect.codexUnavailableWindows') : option.description}
+                {option.id === 'codex_native' && nativeCodexAvailability === 'unavailable-windows' ? t('onboarding.providerSelect.codexUnavailableWindows') : option.id === 'codex_native' && nativeCodexAvailability === 'unknown' ? t('common.unavailable') : option.id === 'codex_native' && nativeCodexAvailability === 'pending' ? t('common.checking') : option.description}
               </span>
             </span>
           </button>
