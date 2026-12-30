@@ -32,3 +32,4 @@ This file accumulates release notes for the next unreleased version. PRs that ad
 ## Breaking Changes
 
 - **Native Codex on macOS** — Macs can manage the local Codex account and list models. Local Codex sessions cannot run while Private session isolation is being verified. — [#258](https://github.com/tunwinlat/muskeg-hub/pull/258)
+- **Native Codex on Windows** — ChatGPT Codex sessions are unavailable in workspaces hosted on Windows. Existing chats remain readable, and Windows clients can use Codex in workspaces on supported remote hosts. — [#95](https://github.com/tunwinlat/muskeg-hub/issues/95) — `f571cac22`

@@ -8,6 +8,7 @@ import { CompletionStep } from "./CompletionStep"
 import { GitBashWarning, type GitBashStatus } from "./GitBashWarning"
 import type { ApiKeySubmitData } from "../apisetup"
 import type { CustomEndpointApi } from '@config/llm-connections'
+import type { NativeCodexAvailability } from '@/hooks/useNativeCodexAvailability'
 
 export type OnboardingStep =
   | 'welcome'
@@ -33,6 +34,7 @@ export interface OnboardingState {
 }
 
 interface OnboardingWizardProps {
+  nativeCodexAvailability?: NativeCodexAvailability
   /** Current state of the wizard */
   state: OnboardingState
 
@@ -90,6 +92,7 @@ interface OnboardingWizardProps {
  * 4. Completion
  */
 export function OnboardingWizard({
+  nativeCodexAvailability,
   state,
   onContinue,
   onBack,
@@ -145,6 +148,7 @@ export function OnboardingWizard({
       case 'provider-select':
         return (
           <ProviderSelectStep
+            nativeCodexAvailability={nativeCodexAvailability}
             onSelect={onSelectProvider!}
             onSkip={onSkipSetup}
           />

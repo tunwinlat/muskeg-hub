@@ -68,6 +68,18 @@ jobs:
       - name: Seed default config for tests that read ~/.craft-agent
         run: bun -e "import { ensureConfigDir } from './packages/shared/src/config/storage.ts'; ensureConfigDir()"
 
+      - name: Verify bundled Codex utility tool controls
+        env:
+          REQUIRE_BUNDLED_CODEX_UTILITY_TEST: '1'
+        run: |
+          set -o pipefail
+          test -f packages/shared/src/agent/backend/codex/utility-tools.test.ts
+          log=$(mktemp)
+          trap 'rm -f "$log"' EXIT
+          bun test ./packages/shared/src/agent/backend/codex/utility-tools.test.ts 2>&1 | tee "$log"
+          grep -F '(pass) bundled Codex applies utility thread tool settings over profile settings' "$log"
+          grep -F '(pass) real utility completions isolate profile MCP and skills' "$log"
+
       - name: All unit tests (one process per file)
         timeout-minutes: 25
         run: bash scripts/ci/run-tests.sh
@@ -154,6 +166,15 @@ jobs:
           bun test apps/electron/src/main/__tests__/recovery-profile-startup.test.ts \
             apps/electron/src/main/__tests__/shell-env-command.test.ts \
             packages/shared/src/agent/backend/codex/app-server-client.test.ts
+
+      - name: Run Windows Codex transport and profile regressions
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun test packages/shared/src/agent/backend/codex/app-server-client.test.ts --test-name-pattern "Windows refuses"
+          bun test packages/shared/src/agent/__tests__/native-codex-agent.test.ts --test-name-pattern "#95"
+          bun test packages/server-core/src/handlers/rpc/system.versions.test.ts
 
       # These tests create real links in the runner's temp directory. Setup failures fail the job.
       - name: Run verified read and route regressions

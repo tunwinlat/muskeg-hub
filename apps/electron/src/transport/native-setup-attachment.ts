@@ -6,6 +6,8 @@ export interface NativeSetupTransport {
 }
 
 export function needsNativeSetupAttachment(channel: string, args: readonly unknown[]): boolean {
+  // The argument distinguishes the workspace-host query from the existing local versions API.
+  if (channel === RPC_CHANNELS.system.VERSIONS) return args.length > 0
   if (channel === RPC_CHANNELS.nativeAgent.SETUP) return true
   if (channel !== RPC_CHANNELS.llmConnections.SAVE) return false
   const connection = args[0] as { providerType?: unknown } | undefined
@@ -13,6 +15,12 @@ export function needsNativeSetupAttachment(channel: string, args: readonly unkno
 }
 
 export function invokeAttachedNativeSetup(client: NativeSetupTransport, channel: string, args: readonly unknown[]): Promise<unknown> {
+  if (channel === RPC_CHANNELS.system.VERSIONS) {
+    if (!client.invokeInNativeSetupAttachment || args.length !== 1 || typeof args[0] !== 'string' || !args[0]) {
+      return Promise.reject(staleWorkspaceAttachment())
+    }
+    return client.invokeInNativeSetupAttachment(args[0], channel)
+  }
   const setup = channel === RPC_CHANNELS.nativeAgent.SETUP
   const submitting = setup && args[1] === 'submitLoginCode'
   const controlsLogin = setup && (submitting || args[1] === 'poll' || args[1] === 'cancel')

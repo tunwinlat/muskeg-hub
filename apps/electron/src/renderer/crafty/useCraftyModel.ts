@@ -106,6 +106,7 @@ export function useCraftyModel({ workspaceId, invocationId, session, rememberPic
   const menu: CraftyModelMenuProps | null = connections && connections.length > 0
     ? {
         ...picker,
+        workspaceId,
         llmConnections,
         connectionUnavailable,
         currentModel: resolved.model,

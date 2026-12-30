@@ -30,6 +30,30 @@ async function startServer(serverId: string) {
   return { server, url: `ws://127.0.0.1:${server.port}` }
 }
 
+test('a legacy handshake without a channel list still receives a client-generated workspace witness', async () => {
+  const server = Bun.serve({
+    port: 0,
+    fetch(req, instance) { if (instance.upgrade(req)) return; return new Response(null, { status: 400 }) },
+    websocket: {
+      message(ws, message) {
+        const frame = JSON.parse(String(message))
+        if (frame.type === 'handshake') ws.send(JSON.stringify({ id: frame.id, type: 'handshake_ack', clientId: 'legacy-client' }))
+        if (frame.type === 'request') ws.send(JSON.stringify({ id: frame.id, type: 'response', result: { node: 'legacy' } }))
+      },
+    },
+  })
+  const client = new WsRpcClient(`ws://127.0.0.1:${server.port}`, { workspaceId: 'workspace' })
+  client.connect()
+  try {
+    const attached = await waitAttachment(client)
+    expect(attached.workspace).toBe('workspace')
+    expect(await invokeAttachedNativeSetup(client, RPC_CHANNELS.system.VERSIONS, [attached.attachment])).toEqual({ node: 'legacy' })
+  } finally {
+    client.destroy()
+    server.stop(true)
+  }
+})
+
 test('one socket fences native setup and save during a workspace change and reconnect', async () => {
   const { server, url } = await startServer('fixture')
   const client = new WsRpcClient(url, { workspaceId: 'before' })
@@ -117,6 +141,7 @@ test('desktop routing never forwards stale native setup or save to a replacement
   for (const [name, endpoint] of [['local', local], ['remote', remote]] as const) {
     endpoint.server.handle(setupChannel, (ctx, ...args) => { received.push([name, ctx.workspaceId, ...args]) })
     endpoint.server.handle(saveChannel, (ctx, ...args) => { received.push([name, ctx.workspaceId, ...args]) })
+    endpoint.server.handle(RPC_CHANNELS.system.VERSIONS, (_ctx, ...args) => ({ host: name, args }))
   }
   local.server.handle(switchChannel, (ctx, workspaceId: string) => {
     local.server.updateClientWorkspace(ctx.clientId, workspaceId)
@@ -132,6 +157,10 @@ test('desktop routing never forwards stale native setup or save to a replacement
     await routed.invoke(switchChannel, 'mirror')
     const mirror = await waitAttachment(routed, initial.attachment)
     expect(mirror.workspace).toBe('mirror')
+    // The original API remains local; the attachment-bearing alias reaches the workspace host.
+    await expect(host.invoke(RPC_CHANNELS.system.VERSIONS, [])).resolves.toEqual({ ok: true, value: { host: 'local', args: [] } })
+    await expect(host.invoke(RPC_CHANNELS.system.VERSIONS, [mirror.attachment])).resolves.toEqual({ ok: true, value: { host: 'remote', args: [] } })
+    await expect(host.invoke(RPC_CHANNELS.system.VERSIONS, [initial.attachment])).resolves.toMatchObject(staleReply)
     await expect(host.invoke(setupChannel, ['muse', 'poll', initial.attachment, loginId])).resolves.toMatchObject(staleReply)
     await expect(host.invoke(setupChannel, ['muse', 'cancel', initial.attachment, loginId])).resolves.toMatchObject(staleReply)
     await expect(host.invoke(saveChannel, [connection, initial.attachment])).resolves.toMatchObject(staleReply)
@@ -143,6 +172,7 @@ test('desktop routing never forwards stale native setup or save to a replacement
     await routed.invoke(switchChannel, 'local')
     const localAgain = await waitAttachment(routed, mirror.attachment)
     expect(localAgain.attachment).not.toBe(initial.attachment)
+    await expect(host.invoke(RPC_CHANNELS.system.VERSIONS, [mirror.attachment])).resolves.toMatchObject(staleReply)
     await expect(host.invoke(setupChannel, ['muse', 'cancel', mirror.attachment, loginId])).resolves.toMatchObject(staleReply)
     await expect(host.invoke(setupChannel, ['muse', 'poll', initial.attachment, loginId])).resolves.toMatchObject(staleReply)
     await host.invoke(setupChannel, ['muse', 'status', localAgain.attachment])

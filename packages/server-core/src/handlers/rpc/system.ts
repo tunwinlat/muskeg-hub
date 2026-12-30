@@ -217,6 +217,7 @@ export function registerSystemCoreHandlers(server: RpcServer, deps: HandlerDeps)
       node: process.versions.node,
       chrome: process.versions.chrome ?? undefined,
       electron: process.versions.electron ?? undefined,
+      ...(process.platform === 'win32' ? { nativeCodexExecution: 'unavailable-windows' as const } : {}),
     }
   })
 

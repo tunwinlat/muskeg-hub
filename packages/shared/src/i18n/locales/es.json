@@ -1137,6 +1137,7 @@
   "onboarding.providerSelect.codexChatGPTDesc": "Usa tu suscripción de ChatGPT para potenciar Muskeg Hub.",
   "onboarding.providerSelect.codexNative": "ChatGPT Codex (nativo)",
   "onboarding.providerSelect.codexNativeDesc": "Ejecuta el agente Codex de OpenAI con tu plan de ChatGPT",
+  "onboarding.providerSelect.codexUnavailableWindows": "La ejecución nativa de Codex no está disponible en equipos Windows. Elige otro proveedor.",
   "onboarding.providerSelect.description": "¿Cómo te gustaría conectarte?",
   "onboarding.providerSelect.githubCopilot": "GitHub Copilot",
   "onboarding.providerSelect.githubCopilotDesc": "Usa tu suscripción de GitHub Copilot para potenciar Muskeg Hub.",

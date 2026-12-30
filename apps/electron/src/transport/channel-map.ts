@@ -116,6 +116,8 @@ export const CHANNEL_MAP = {
 
   // System
   getVersions: invoke(RPC_CHANNELS.system.VERSIONS),
+  getWorkspaceHostVersions: invoke(RPC_CHANNELS.system.VERSIONS),
+  getInitialHostVersions: invoke(RPC_CHANNELS.system.VERSIONS),
   getHomeDir: invoke(RPC_CHANNELS.system.HOME_DIR),
   isDebugMode: invoke(RPC_CHANNELS.system.IS_DEBUG_MODE),
 
