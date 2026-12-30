@@ -124,7 +124,32 @@ describe('testConnectionForForm', () => {
     expect(await testConnectionForForm(api as any, saved.url, '', saved)).toEqual({ result: { ok: true }, token: '' })
     expect(await testConnectionForForm(api as any, 'https://example.test', 'new-token', saved)).toEqual({ result: { ok: true }, token: 'new-token' })
     await expect(testConnectionForForm(api as any, 'wss://other.test', '', saved)).rejects.toThrow('Enter a token')
-    expect(calls).toEqual([['saved', 'workspace'], ['entered', 'wss://example.test', 'new-token']])
+    expect(calls).toEqual([['saved', 'workspace'], ['saved', 'workspace', 'new-token']])
+  })
+})
+
+describe('saved replacement credential', () => {
+  it('retries trimmed token only after explicit auth refusal by saved workspace id', async () => {
+    const calls: unknown[] = []
+    const api = {
+      testSavedRemoteConnection: async (...args: unknown[]) => { calls.push(args); return args[1] === 'replacement' ? { ok: true } : { ok: false, error: 'Invalid token' } },
+      testRemoteConnection: async () => { throw new Error('unexpected URL request') },
+    }
+    const saved = { id: 'workspace', url: 'wss://example.test/path', hasToken: true }
+    expect(await testConnectionForForm(api as any, 'https://example.test/path', ' replacement ', saved)).toEqual({ result: { ok: true }, token: 'replacement' })
+    expect(calls).toEqual([['workspace', ' replacement '], ['workspace', 'replacement']])
+  })
+
+  it('tests a genuinely changed destination by URL and does not retry network errors', async () => {
+    const calls: unknown[] = []
+    const api = {
+      testSavedRemoteConnection: async (...args: unknown[]) => { calls.push(['saved', ...args]); return { ok: false, error: 'Connection timeout' } },
+      testRemoteConnection: async (...args: unknown[]) => { calls.push(['url', ...args]); return { ok: true } },
+    }
+    const saved = { id: 'workspace', url: 'wss://example.test/path', hasToken: true }
+    await testConnectionForForm(api as any, saved.url, ' replacement ', saved)
+    await testConnectionForForm(api as any, 'https://example.test/other', 'new', saved)
+    expect(calls).toEqual([['saved', 'workspace', ' replacement '], ['url', 'wss://example.test/other', 'new']])
   })
 })
 
