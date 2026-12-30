@@ -21,6 +21,54 @@ EXPECTED = {
     LIVE + "a thread started with Craft's config applies its profile, and CODEX_HOME is not in command envs",
 }
 LIMIT = 2 * 1024 * 1024
+SKIP_MARKER = "[credential-sandbox.test] skipped: "
+
+
+def classify_skip(path: Path) -> str:
+    """Classify a bounded fixture message without returning its contents."""
+    with path.open("rb") as stream:
+        data = stream.read(LIMIT + 1)
+    if len(data) > LIMIT:
+        return "unknown"
+    text = data.decode("utf-8", errors="replace")
+    if text.count(SKIP_MARKER) != 1:
+        return "unknown"
+    message = text.split(SKIP_MARKER, 1)[1][:2048].lower()
+    if message.startswith("no bundled codex runtime for "):
+        return "runtime-absent"
+    if message.startswith("the codex sandbox can't run here (control exit "):
+        phase = "control"
+    elif message.startswith("the bundled codex app-server didn't start or refused command/exec ("):
+        phase = "start"
+    else:
+        return "unknown"
+    start = message.find("(")
+    depth = 0
+    end = None
+    for index in range(start, len(message)):
+        if message[index] == "(":
+            depth += 1
+        elif message[index] == ")":
+            depth -= 1
+            if depth == 0:
+                end = index + 1
+                break
+    if end is None:
+        return "unknown"
+    message = message[:end]
+    clues = (
+        ("execvp", ("execvp",)),
+        ("loopback", ("rtm_newaddr", "loopback")),
+        ("userns", ("user namespace", "user namespaces", "newuidmap", "newgidmap")),
+        ("uid", ("setresuid", "setresgid", "setuid", "setgid", "uid_map", "gid_map")),
+        ("egress", ("enetunreach", "network is unreachable")),
+        ("syscall", ("seccomp", "bad system call", "sigsys")),
+        ("permission", ("operation not permitted", "permission denied", "eperm", "eacces")),
+    )
+    for category, needles in clues:
+        if any(needle in message for needle in needles):
+            return phase + "-" + category
+    return phase + "-other"
 
 
 def verify(path: Path) -> None:
@@ -47,6 +95,12 @@ def verify(path: Path) -> None:
 
 
 def main() -> int:
+    if len(sys.argv) == 3 and sys.argv[1] == "--classify-skip":
+        try:
+            print(classify_skip(Path(sys.argv[2])))
+        except OSError:
+            print("unknown")
+        return 0
     if len(sys.argv) != 2:
         return 1
     try:

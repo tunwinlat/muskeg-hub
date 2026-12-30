@@ -2,6 +2,7 @@
 """Fail-closed tests for the pinned 11-case credential fixture summary."""
 
 import importlib.util
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -60,6 +61,39 @@ class FixtureTests(unittest.TestCase):
 
     def test_oversize(self):
         self.check("x" * (fixture.LIMIT + 1) + good())
+
+    def test_skip_classifier_returns_only_fixed_categories(self):
+        phases = {
+            "control": "the Codex sandbox can't run here (control exit 1: ",
+            "start": "the bundled Codex app-server didn't start or refused command/exec (",
+        }
+        clues = {"execvp": "bwrap: execvp failed", "loopback": "RTM_NEWADDR operation not permitted",
+                 "userns": "creating user namespace failed", "uid": "setresuid failed",
+                 "egress": "Network is unreachable", "syscall": "Bad system call",
+                 "permission": "Operation not permitted", "other": "unrecognized"}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "log"
+            for phase, prefix in phases.items():
+                for category, clue in clues.items():
+                    with self.subTest(phase=phase, category=category):
+                        path.write_text(fixture.SKIP_MARKER + prefix + clue + " PRIVATE-DATA)\n")
+                        self.assertEqual(fixture.classify_skip(path), phase + "-" + category)
+            path.write_text(fixture.SKIP_MARKER + "no bundled Codex runtime for linux-x64\n")
+            self.assertEqual(fixture.classify_skip(path), "runtime-absent")
+            path.write_text(fixture.SKIP_MARKER + phases["control"] + "\nbwrap: execvp failed)\n")
+            self.assertEqual(fixture.classify_skip(path), "control-execvp")
+            path.write_text(fixture.SKIP_MARKER + phases["control"] + "unrecognized)\nexecvp in unrelated output\n")
+            self.assertEqual(fixture.classify_skip(path), "control-other")
+            path.write_text(fixture.SKIP_MARKER + phases["control"] + "unterminated execvp\n")
+            self.assertEqual(fixture.classify_skip(path), "unknown")
+            path.write_text(fixture.SKIP_MARKER + "unknown PRIVATE-DATA\n")
+            result = subprocess.run(["/usr/bin/python3", "-I", str(Path(fixture.__file__)), "--classify-skip", str(path)],
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=True)
+            self.assertEqual((result.stdout, result.stderr), ("unknown\n", ""))
+            path.write_text((fixture.SKIP_MARKER + "unknown\n") * 2)
+            self.assertEqual(fixture.classify_skip(path), "unknown")
+            path.write_text("x" * (fixture.LIMIT + 1))
+            self.assertEqual(fixture.classify_skip(path), "unknown")
 
 
 if __name__ == "__main__":

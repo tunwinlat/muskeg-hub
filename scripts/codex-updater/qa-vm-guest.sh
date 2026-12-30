@@ -172,14 +172,25 @@ with socket.socket() as external:
 # credential sandbox. Never stream candidate output onto the supervisor channel.
 cd /mnt/codex-qa/tree
 ulimit -f 2048
+mark_credential_skip() {
+  stage=credential-skip-unknown
+  local reason phase category
+  reason=$(/usr/bin/python3 -I /root/codex-qa/fixture.py --classify-skip /root/codex-qa/test.log 2>/dev/null) || return 0
+  if [[ "$reason" == runtime-absent ]]; then stage=credential-skip-runtime-absent; fi
+  for phase in start control; do
+    for category in execvp loopback userns uid egress syscall permission other; do
+      if [[ "$reason" == "$phase-$category" ]]; then stage="credential-skip-$phase-$category"; fi
+    done
+  done
+}
 stage=suite
 if ! /usr/bin/python3 -I /root/codex-qa/executor.py; then
-  if grep -Fq '[credential-sandbox.test] skipped:' /root/codex-qa/test.log; then stage=credential-skip; fi
+  if grep -Fq '[credential-sandbox.test] skipped:' /root/codex-qa/test.log; then mark_credential_skip; fi
   exit 1
 fi
 if grep -Eq '\[credential-sandbox\.test\] skipped:|[1-9][0-9]* skip' \
   <(sed -n '/credential-sandbox.test.ts:/,$p' /root/codex-qa/test.log); then
-  stage=credential-skip
+  mark_credential_skip
   exit 1
 fi
 stage=credential-summary

@@ -145,6 +145,9 @@ summary. Only that fixed count is included in the versioned completion receipt. 
 output remains an untrusted textual input to the parser: Security must assess whether
 the reviewed exact source and locked package inputs are sufficient for the intended
 test-integrity claim; the parser alone cannot authenticate a hostile process's text.
+On a reported credential-fixture skip, a bounded classifier may add a fixed reason
+category to the failure receipt; unknown or ambiguous messages remain unknown. It
+never emits the fixture text and does not change the no-skip gate.
 
 Only local unit/syntax checks and image-manifest verification have been performed. No
 guest boot, end-to-end media build, KVM-host launch, original-wrapper equivalence or

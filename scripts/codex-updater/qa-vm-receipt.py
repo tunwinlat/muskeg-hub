@@ -19,6 +19,9 @@ FAIL_STAGES |= {"identity-devices", "identity-setup", "identity-drop"}
 FAIL_STAGES |= {f"identity-{boundary}-{access}" for boundary in
                 ("serial", "console", "kernel", "disk", "supervisor", "secret", "cloud", "seed")
                 for access in ("read", "write")}
+FAIL_STAGES |= {"credential-skip-unknown", "credential-skip-runtime-absent"}
+FAIL_STAGES |= {f"credential-skip-{phase}-{category}" for phase in ("start", "control")
+                for category in ("execvp", "loopback", "userns", "uid", "egress", "syscall", "permission", "other")}
 SUMMARY = "credential-11-live8-skip0"
 
 

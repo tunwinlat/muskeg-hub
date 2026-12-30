@@ -60,7 +60,7 @@ jobs:
               elif re.fullmatch(r"qa-dependency-exit: (-1[0-1][0-9]|-12[0-8]|-[1-9][0-9]?|0|[1-9][0-9]{0,2})", line) and -128 <= int(line.split(": ")[1]) <= 255: print(line)
               elif re.fullmatch(r"verified official cloud image sha256=[0-9a-f]{64}", line): print(line)
               elif re.fullmatch(r"seed sha256=[0-9a-f]{64}", line): print(line)
-              elif re.fullmatch(r"offline VM QA failed: guest gate failed at (boot|payload|package|identity|identity-(devices|setup|drop|(serial|console|kernel|disk|supervisor|secret|cloud|seed)-(read|write))|controls|suite|credential-skip|credential-summary)", line): print(line)
+              elif re.fullmatch(r"offline VM QA failed: guest gate failed at (boot|payload|package|identity|identity-(devices|setup|drop|(serial|console|kernel|disk|supervisor|secret|cloud|seed)-(read|write))|controls|suite|credential-skip(-((unknown|runtime-absent)|(start|control)-(execvp|loopback|userns|uid|egress|syscall|permission|other)))?|credential-summary)", line): print(line)
               elif line.startswith("offline VM input manifest: "):
                   obj = json.loads(line.split(": ", 1)[1])
                   keys = ("commit", "payload_sha256", "bun_archive_sha256", "bun_sha256", "lock_sha256", "bubblewrap_sha256")
