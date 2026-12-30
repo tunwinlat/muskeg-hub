@@ -21,6 +21,7 @@ permissions:
 
 jobs:
   validate:
+    if: github.event_name != 'workflow_dispatch' || inputs.webkit_expected_sha == ''
     runs-on: ubuntu-latest
 
     steps:
@@ -196,6 +197,7 @@ jobs:
 
   protected-reads:
     name: Protected reads (${{ matrix.os }})
+    if: github.event_name != 'workflow_dispatch' || inputs.webkit_expected_sha == ''
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
