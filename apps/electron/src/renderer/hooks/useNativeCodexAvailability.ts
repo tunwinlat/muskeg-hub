@@ -6,6 +6,11 @@ export type NativeCodexAvailability = 'pending' | 'available' | 'unavailable-win
 type Versions = { nativeCodexExecution?: 'unavailable-windows' }
 type Api = Pick<typeof window.electronAPI, 'getTransportConnectionState' | 'onTransportConnectionStateChanged' | 'getWorkspaceHostVersions' | 'getInitialHostVersions'>
 
+// Attachment tokens rotate at each handshake. Retain refusals across component remounts,
+// bounded so retired sockets cannot accumulate indefinitely in a long-running renderer.
+const windowsRefusals = new Set<string>()
+const MAX_REFUSALS = 32
+
 /** Tracks the physical attachment, including same-URL reconnects, and discards retired replies. */
 export function watchNativeCodexAvailability(api: Api, workspaceId: string | null | undefined, allowInitialHost: boolean, publish: (state: NativeCodexAvailability) => void): () => void {
   let generation = 0
@@ -17,7 +22,7 @@ export function watchNativeCodexAvailability(api: Api, workspaceId: string | nul
     // The attachment rotates on every handshake and workspace switch. Ignore unrelated
     // state notifications so a transient retry cannot erase a confirmed refusal.
     const key = state?.status === 'connected'
-      ? attachment ? `attached:${attachment}` : !workspaceId && allowInitialHost && !state.nativeSetupWorkspaceId ? `initial:${state.url}` : 'unattached'
+      ? attachment ? `attached:${workspaceId}:${attachment}` : !workspaceId && allowInitialHost && !state.nativeSetupWorkspaceId ? `initial:${state.url}` : 'unattached'
       : 'disconnected'
     if (key === lastKey) return
     lastKey = key
@@ -31,10 +36,16 @@ export function watchNativeCodexAvailability(api: Api, workspaceId: string | nul
         : undefined
     if (!query) return
     Promise.resolve().then(query).then((versions: Versions) => {
-      if (!stopped && current === generation) publish(versions.nativeCodexExecution === 'unavailable-windows' ? 'unavailable-windows' : 'available')
+      if (!stopped && current === generation) {
+        if (versions.nativeCodexExecution === 'unavailable-windows' && attachment) {
+          windowsRefusals.add(key)
+          if (windowsRefusals.size > MAX_REFUSALS) windowsRefusals.delete(windowsRefusals.values().next().value!)
+        }
+        publish(versions.nativeCodexExecution === 'unavailable-windows' || windowsRefusals.has(key) ? 'unavailable-windows' : 'available')
+      }
     }, () => {
       // Old hosts and unsupported/failed queries retain the historical behavior.
-      if (!stopped && current === generation) publish('available')
+      if (!stopped && current === generation) publish(windowsRefusals.has(key) ? 'unavailable-windows' : 'available')
     })
   }
   const unsubscribe = api.onTransportConnectionStateChanged?.(state => { sawEvent = true; update(state) })

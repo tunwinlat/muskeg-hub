@@ -74,13 +74,32 @@ describe('workspace host Codex availability', () => {
       getWorkspaceHostVersions: async () => { if (++attempts === 1) return { nativeCodexExecution: 'unavailable-windows' }; throw Error('failed') },
       getInitialHostVersions: async () => ({} as any),
     } as any, 'a', false, s => seen.push(s))
-    event(connected('a', 'one')); await tick()
-    event(connected('a', 'one')); await tick()
+    event(connected('a', 'stable-one')); await tick()
+    event(connected('a', 'stable-one')); await tick()
     expect(attempts).toBe(1)
     expect(seen.at(-1)).toBe('unavailable-windows')
-    event(connected('a', 'two')); await tick()
+    event(connected('a', 'stable-two')); await tick()
     expect(attempts).toBe(2)
     expect(seen.at(-1)).toBe('available')
+    stop()
+  })
+
+  test('retains a refusal across a view remount when the same attachment query fails', async () => {
+    let event: (s: any) => void = () => {}
+    let attempts = 0
+    const seen: string[] = []
+    const api = {
+      getTransportConnectionState: () => new Promise<any>(() => {}),
+      onTransportConnectionStateChanged: (cb: (s: any) => void) => { event = cb; return () => {} },
+      getWorkspaceHostVersions: async () => { if (++attempts === 1) return { nativeCodexExecution: 'unavailable-windows' }; throw Error('failed') },
+      getInitialHostVersions: async () => ({} as any),
+    }
+    let stop = watchNativeCodexAvailability(api as any, 'remount-workspace', false, s => seen.push(s))
+    event(connected('remount-workspace', 'remount-token')); await tick(); stop()
+    stop = watchNativeCodexAvailability(api as any, 'remount-workspace', false, s => seen.push(s))
+    event(connected('remount-workspace', 'remount-token')); await tick()
+    expect(attempts).toBe(2)
+    expect(seen.at(-1)).toBe('unavailable-windows')
     stop()
   })
 })
