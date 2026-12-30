@@ -161,7 +161,8 @@ jobs:
         run: |
           set -euo pipefail
           bun test packages/shared/src/agent/backend/codex/app-server-client.test.ts --test-name-pattern "Windows refuses"
-          bun test packages/shared/src/agent/__tests__/native-codex-agent.test.ts --test-name-pattern "#95 platform-specific socket paths"
+          bun test packages/shared/src/agent/__tests__/native-codex-agent.test.ts --test-name-pattern "#95"
+          bun test packages/server-core/src/handlers/rpc/system.versions.test.ts
 
       # These tests create real links in the runner's temp directory. Setup failures fail the job.
       - name: Run verified read and route regressions
