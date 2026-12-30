@@ -27,6 +27,8 @@ from pathlib import Path
 HEX40 = re.compile(r"[0-9a-f]{40}\Z")
 BLOCKED_NAMES = {".git", ".npmrc", ".netrc", ".git-credentials", "credentials.enc", "auth.json"}
 BUN_ARCHIVE_SHA256 = "41201a8c5ee74a9dcbb1ce25a1104f1f929838b57a845aa78d98379b0ce7cde2"
+VENDOR_BWRAP_SHA256 = "91a245ea678a7ae642f383a22576c3c476d0d6d3e2321a553f3ed8d4d487ed74"
+VENDOR_BWRAP_PATH = Path("node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/codex-resources/bwrap")
 STAGING_LIMIT = 6 * 1024**3
 PAYLOAD_LIMIT = 4 * 1024**3
 FILE_LIMIT = 4 * 1024**3
@@ -161,6 +163,13 @@ def sha256(path: Path) -> str:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def restrict_vendor_bwrap(tree: Path) -> None:
+    path = tree / VENDOR_BWRAP_PATH
+    if not stat.S_ISREG(path.lstat().st_mode) or sha256(path) != VENDOR_BWRAP_SHA256:
+        raise ValueError("unexpected vendor bubblewrap")
+    path.chmod(0o700)
 
 
 def validate_tree(root: Path) -> None:
@@ -308,6 +317,7 @@ def main() -> int:
             print(f"qa-media-npmrc-removed: {removed}", file=sys.stderr, flush=True)
             enter("installed-tree-verify")
             validate_tree(tree)
+            restrict_vendor_bwrap(tree)
             verify_tracked(tree, entries, object_format)
             (root / "bin").mkdir()
             (root / "packages").mkdir()

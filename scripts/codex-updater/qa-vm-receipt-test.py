@@ -34,7 +34,7 @@ class ReceiptTests(unittest.TestCase):
             self.check(data)
 
     def test_wrong_fields_failure_and_malformed(self):
-        for data in (GOOD.replace(b"PASS complete credential-11-live8-skip0", b"FAIL package none"), GOOD.replace(b"a" * 64, b"d" * 64),
+        for data in (GOOD.replace(b"PASS complete credential-11-live8-skip0", b"FAIL package none"), GOOD.replace(b"PASS complete credential-11-live8-skip0", b"FAIL vendor-bwrap none"), GOOD.replace(b"a" * 64, b"d" * 64),
                      GOOD.replace(b"b" * 40, b"e" * 40), GOOD.replace(b"c" * 64, b"f" * 64),
                      GOOD + f"{receipt.MAGIC} malformed\n".encode()):
             self.check(data)

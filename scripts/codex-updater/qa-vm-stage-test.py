@@ -22,6 +22,23 @@ def blob(data):
 
 
 class StageTests(unittest.TestCase):
+    def test_vendor_bwrap_digest_mode_and_link(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "fixture"
+            path.write_bytes(b"synthetic vendor helper")
+            with patch.object(stage, "VENDOR_BWRAP_PATH", Path("fixture")), \
+                 patch.object(stage, "VENDOR_BWRAP_SHA256", hashlib.sha256(path.read_bytes()).hexdigest()):
+                stage.restrict_vendor_bwrap(root)
+                self.assertEqual(path.stat().st_mode & 0o7777, 0o700)
+                path.write_bytes(b"altered")
+                with self.assertRaises(ValueError):
+                    stage.restrict_vendor_bwrap(root)
+                path.unlink()
+                path.symlink_to("elsewhere")
+                with self.assertRaises(ValueError):
+                    stage.restrict_vendor_bwrap(root)
+
     def test_install_does_not_start_when_staging_is_over_budget(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

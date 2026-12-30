@@ -6,10 +6,12 @@ import io
 import itertools
 import os
 import subprocess
+import stat
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import mock_open, patch
+from types import SimpleNamespace
+from unittest.mock import Mock, mock_open, patch
 
 SOURCE = Path(__file__).with_name("qa-vm-guest.sh").read_text()
 CHILD = SOURCE.split("# IDENTITY_CHILD_BEGIN\n", 1)[1].split("# IDENTITY_CHILD_END", 1)[0]
@@ -54,6 +56,23 @@ class GuestTests(unittest.TestCase):
         result = subprocess.run(["/usr/bin/bash", "-c", script], stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, text=True)
         self.assertEqual((result.returncode, result.stdout, result.stderr), (1, "identity-drop\n", ""))
+
+    def test_vendor_check_requires_absent_system_helper_and_pinned_readonly_helper(self):
+        code = SOURCE.split("# VENDOR_CHECK_BEGIN\n", 1)[1].split("# VENDOR_CHECK_END", 1)[0]
+        expected = "91a245ea678a7ae642f383a22576c3c476d0d6d3e2321a553f3ed8d4d487ed74"
+        def run(exists=False, mode=0o700, digest=expected, help_text=b"--argv0"):
+            fake_stat = SimpleNamespace(st_mode=stat.S_IFREG | mode, st_uid=19874, st_gid=19874)
+            with patch("os.path.lexists", return_value=exists), patch("os.lstat", return_value=fake_stat), \
+                 patch("os.listdir", return_value=["x86_64-unknown-linux-musl"]), \
+                 patch("json.load", return_value={"entrypoint": "bin/codex", "pathDir": "codex-path"}), \
+                 patch("builtins.open", mock_open(read_data=b"fixture")), \
+                 patch("hashlib.sha256", return_value=Mock(hexdigest=Mock(return_value=digest))), \
+                 patch("subprocess.run", return_value=SimpleNamespace(stdout=help_text)):
+                exec(compile(code, "<vendor-check-fixture>", "exec"), {})
+        run()
+        for kwargs in ({"exists": True}, {"mode": 0o777}, {"digest": "0" * 64}, {"help_text": b"missing"}):
+            with self.subTest(kwargs=kwargs), self.assertRaises(SystemExit):
+                run(**kwargs)
 
     def test_fixed_device_types_and_symlink_rejection(self):
         block = SOURCE.split('  if [[ -L "$path" ]]; then exit 1; fi\n', 1)[1].split("    esac\n", 1)[0]

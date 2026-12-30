@@ -99,8 +99,11 @@ The image verifier requires the Ubuntu cloud-image signing fingerprint
 verifier checks Bubblewrap `0.6.1-1ubuntu0.3` against the Ubuntu archive keyring,
 signed Jammy updates metadata, index digest and package digest. The guest image's
 published manifest lists the declared Bubblewrap dependencies `libc6`, `libcap2` and
-`libselinux1`; the guest `dpkg` operation remains fail-closed if they are not actually
-available. Guest test dependencies beyond that closure are not yet proven.
+`libselinux1`. This QA-only comparison retains that verified input but does not install
+it. It instead checks the pinned bundled Bubblewrap's digest, ownership, mode and
+`--argv0` support as the guest test user, and fails if a system helper is on the suite
+PATH. The suite and its controls remain unchanged. Guest test dependencies are not yet
+proven.
 
 The QA orchestrator expects a separate clean checkout at the exact candidate commit. It
 pins Bun 1.3.10's official Linux x64 baseline archive SHA-256 to

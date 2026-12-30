@@ -41,11 +41,10 @@ for path, field in (("bin/bun", "bun_sha256"), ("tree/bun.lock", "lock_sha256"),
     if h.hexdigest() != manifest.get(field): raise SystemExit(1)
 ' "$commit"
 
-# This official package was authenticated against the Ubuntu archive metadata by the
-# staging step. dpkg fails closed if the image lacks its declared dependencies.
+# Retain the authenticated package input for the A/B comparison, but leave the
+# fresh guest without a system Bubblewrap so Codex can select its bundled helper.
 stage=package
-dpkg -i /mnt/codex-qa/packages/bubblewrap.deb >/dev/null
-test "$(dpkg-query -W -f='${Status}' bubblewrap)" = 'install ok installed'
+if dpkg-query -W -f='${Status}' bubblewrap 2>/dev/null | grep -qx 'install ok installed'; then exit 1; fi
 
 # No network adapter or non-loopback route may exist, but the existing synthetic
 # provider fixtures require functioning guest loopback.
@@ -167,6 +166,40 @@ with socket.socket() as external:
         if exc.errno != errno.ENETUNREACH: raise
     else: raise SystemExit(1)
 '
+
+# Verify the packaged helper as the actual test user with the exact suite PATH.
+stage=vendor-bwrap
+"${drop[@]}" /usr/bin/env -i PATH=/mnt/codex-qa/bin:/usr/bin:/bin HOME=/tmp/codex-qa-home \
+  TMPDIR=/tmp/codex-qa-tmp LANG=C.UTF-8 /usr/bin/python3 -I -c '
+# VENDOR_CHECK_BEGIN
+import hashlib, json, os, stat, subprocess
+vendor = "/mnt/codex-qa/tree/node_modules/@openai/codex-linux-x64/vendor"
+if os.listdir(vendor) != ["x86_64-unknown-linux-musl"]: raise SystemExit(1)
+vendor += "/x86_64-unknown-linux-musl"
+with open(vendor + "/codex-package.json", "rb") as stream: layout = json.load(stream)
+if layout.get("entrypoint") != "bin/codex" or layout.get("pathDir") != "codex-path": raise SystemExit(1)
+for directory in (vendor + "/bin", vendor + "/codex-path", "/mnt/codex-qa/bin", "/usr/bin", "/bin"):
+    if os.path.lexists(os.path.join(directory, "bwrap")): raise SystemExit(1)
+path = vendor + "/codex-resources/bwrap"
+s = os.lstat(path)
+if not stat.S_ISREG(s.st_mode) or stat.S_IMODE(s.st_mode) != 0o700 or s.st_uid != 19874 or s.st_gid != 19874: raise SystemExit(1)
+with open(path, "rb") as stream:
+    if hashlib.sha256(stream.read()).hexdigest() != "91a245ea678a7ae642f383a22576c3c476d0d6d3e2321a553f3ed8d4d487ed74": raise SystemExit(1)
+result = subprocess.run([path, "--help"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10, check=True)
+if b"--argv0" not in result.stdout or len(result.stdout) > 65536: raise SystemExit(1)
+# VENDOR_CHECK_END
+'
+(
+  cd /mnt/codex-qa/tree
+  "${drop[@]}" /usr/bin/env -i PATH=/mnt/codex-qa/bin:/usr/bin:/bin HOME=/tmp/codex-qa-home \
+    TMPDIR=/tmp/codex-qa-tmp LANG=C.UTF-8 /mnt/codex-qa/bin/bun -e '
+import { resolveCodexRuntime } from "./packages/shared/src/agent/backend/codex/runtime-resolver.ts";
+const root = "/mnt/codex-qa/tree/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl";
+const runtime = resolveCodexRuntime({});
+if (!runtime || runtime.executable !== `${root}/bin/codex` ||
+    JSON.stringify(runtime.pathDirs) !== JSON.stringify([`${root}/bin`, `${root}/codex-path`])) process.exit(1);
+' >/dev/null 2>&1
+)
 
 # The original offline branch runs the complete pinned suite and refuses a skipped
 # credential sandbox. Never stream candidate output onto the supervisor channel.
