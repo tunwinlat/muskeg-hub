@@ -32,7 +32,7 @@ export function validateTransferSelection(sourceArg: unknown, targetArg: unknown
   if ((typeArg === 'source' || typeArg === 'skill') && ids.some(value => value.startsWith('.'))) throw new Error('Invalid resource selection')
   if (new Set(ids).size !== ids.length) throw new Error('Invalid resource selection')
   if (modeArg !== 'skip' && modeArg !== 'overwrite') throw new Error('Invalid import mode')
-  return { sourceId: sourceArg, targetId: targetArg, key: types[typeArg as keyof typeof types], ids, mode: modeArg }
+  return { sourceId: sourceArg, targetId: targetArg, key: types[typeArg as keyof typeof types], ids, mode: modeArg as 'skip' | 'overwrite' }
 }
 
 export function validateResourceExport(exported: any, key: 'sources' | 'skills' | 'automations', ids: string[]): { bundle: unknown; warnings: string[]; resultIds: Map<string, string> } {
@@ -146,6 +146,7 @@ export async function transferResourceToWorkspace(
   // Validate stored values before connecting; never surface rejected URL or token values.
   const sourceRemote = source.remoteServer ? validateRemoteWorkspaceConfig(source.remoteServer) : null
   const targetRemote = target.remoteServer ? validateRemoteWorkspaceConfig(target.remoteServer) : null
+  if (sourceRemote && targetRemote && sourceRemote.url === targetRemote.url && sourceRemote.remoteWorkspaceId === targetRemote.remoteWorkspaceId) throw new Error('Source and target are the same workspace')
   // The native dialog yields control: do not use a destination that changed while it was open.
   const same = (original: RemoteWorkspaceLike, remote: typeof sourceRemote) => {
     const matches = deps.getWorkspaces().filter(w => w.id === original.id)

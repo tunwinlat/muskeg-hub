@@ -36,6 +36,7 @@ export async function transferThinResources(
     if (mode === 'overwrite' && !(await deps.confirmOverwrite(event, target))) return null
     await checkAttached()
     await discover()
+    await checkAttached()
     let raw: unknown
     try { raw = await client.invoke(RPC_CHANNELS.resources.EXPORT, sourceId, { [key]: ids }) } catch { throw new Error('Unable to export resources') }
     const exported = validateResourceExport(raw, key, ids)

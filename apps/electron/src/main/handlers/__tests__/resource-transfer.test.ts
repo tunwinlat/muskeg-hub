@@ -42,6 +42,33 @@ function setup() {
 }
 
 describe('resource transfer', () => {
+  it('refuses two registrations for the same normalized remote workspace before confirmation or connection', async () => {
+    const h = setup()
+    h.workspaces[0]!.remoteServer = { url: 'wss://EXAMPLE.test:443', token: 'first', remoteWorkspaceId: 'same' }
+    h.workspaces[1]!.remoteServer = { url: 'wss://example.test/', token: 'second', remoteWorkspaceId: 'same' }
+    let confirmed = false
+    h.onConfirm(() => { confirmed = true })
+    await expect(h.run('skill', ['safe'], 'overwrite')).rejects.toThrow('same workspace')
+    expect(confirmed).toBe(false)
+    expect(h.connections).toEqual([])
+  })
+  it('allows different workspace IDs on the same normalized server', async () => {
+    const h = setup()
+    h.workspaces[0]!.remoteServer = { url: 'wss://EXAMPLE.test:443', token: 'first', remoteWorkspaceId: 'source-remote' }
+    h.workspaces[1]!.remoteServer = { url: 'wss://example.test/', token: 'second', remoteWorkspaceId: 'target-remote' }
+    const connects: string[] = []
+    h.deps.connectRemote = async (_url, _token, id) => {
+      connects.push(id)
+      return { client: { invoke: async channel => {
+        if (channel === RPC_CHANNELS.server.GET_WORKSPACES) return [{ id: 'source-remote', name: 'Source' }, { id: 'target-remote', name: 'Target' }]
+        if (channel === RPC_CHANNELS.resources.EXPORT) return { bundle, warnings: [] }
+        if (channel === RPC_CHANNELS.resources.IMPORT) return result
+        throw new Error('unexpected')
+      }, destroy() {} }, error: null }
+    }
+    expect(await h.run()).toEqual({ result, warnings: [] })
+    expect(connects).toEqual(['source-remote', 'target-remote'])
+  })
   it('maps automation importer labels to the selected IDs without returning peer labels', () => {
     const automation = { id: 'a1', name: 'Synthetic name', event: 'LabelAdd', matcher: { actions: [{}] } }
     const exported = validateResourceExport({ bundle: { version: 1, exportedAt: 1, resources: { automations: [automation] } }, warnings: [] }, 'automations', ['a1'])

@@ -56,6 +56,22 @@ describe('thin client resource transfer', () => {
     await expect(changed.run('source', 'target', 'overwrite')).rejects.toThrow('Workspace changed')
     expect(changed.calls.some(c => c.channel === RPC_CHANNELS.resources.EXPORT)).toBe(false)
   })
+  it('rechecks the attachment after post-confirmation discovery before export', async () => {
+    const h = setup()
+    let discoveries = 0
+    let exported = false
+    h.deps.connect = async () => ({ client: { invoke: async channel => {
+      if (channel === RPC_CHANNELS.server.GET_WORKSPACES) {
+        discoveries++
+        if (discoveries === 4) h.switchWorkspace()
+        return [{ id: 'source', name: 'Source' }, { id: 'target', name: 'Target' }]
+      }
+      if (channel === RPC_CHANNELS.resources.EXPORT) exported = true
+      throw new Error('unexpected')
+    }, destroy() {} }, error: null })
+    await expect(h.run('source', 'target', 'overwrite')).rejects.toThrow('Workspace changed')
+    expect(exported).toBe(false)
+  })
   it('refuses a different active source and any extra renderer arguments', async () => {
     const h = setup()
     await expect(h.run('different')).rejects.toThrow('Source workspace is not active')
