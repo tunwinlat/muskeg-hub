@@ -1,22 +1,21 @@
-/**
- * Import an exported resource bundle into the target workspace of "Send to workspace".
- *
- * Remote targets go through `importResourceToWorkspace(targetWorkspaceId, …)`: the main process looks up
- * the saved remote URL and token by workspace id, so the renderer never reads or passes them for this call.
- * Local targets use the regular RPC.
- */
-import type { ElectronAPI, ResourceBundle, ResourceImportMode, ResourceImportResult, Workspace } from '../../../shared/types'
+/** Route remote transfers through the trusted process; local copies retain the export/import flow. */
+import type { ElectronAPI, ExportResourcesOptions, ResourceImportMode, ResourceImportResult, Workspace } from '../../../shared/types'
 
-export type ResourceImportApi = Pick<ElectronAPI, 'importResources' | 'importResourceToWorkspace'>
-
-export function importResourceIntoTarget(
-  api: ResourceImportApi,
+export async function sendResourceToTarget(
+  api: Pick<ElectronAPI, 'exportResources' | 'importResources' | 'transferResourceToWorkspace'>,
+  sourceWorkspaceId: string,
   target: Pick<Workspace, 'id' | 'remoteServer'>,
-  bundle: ResourceBundle,
+  resourceType: 'source' | 'skill' | 'automation',
+  ids: string[],
   mode: ResourceImportMode,
-): Promise<ResourceImportResult> {
+): Promise<{ result: ResourceImportResult; warnings: string[] }> {
   if (target.remoteServer) {
-    return api.importResourceToWorkspace(target.id, bundle, mode)
+    return api.transferResourceToWorkspace(sourceWorkspaceId, target.id, resourceType, ids, mode)
   }
-  return api.importResources(target.id, bundle, mode)
+  const options: ExportResourcesOptions = {}
+  if (resourceType === 'source') options.sources = ids
+  else if (resourceType === 'skill') options.skills = ids
+  else options.automations = ids
+  const { bundle, warnings } = await api.exportResources(sourceWorkspaceId, options)
+  return { result: await api.importResources(target.id, bundle, mode), warnings }
 }

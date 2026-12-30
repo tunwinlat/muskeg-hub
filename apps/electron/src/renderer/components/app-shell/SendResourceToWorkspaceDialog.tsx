@@ -1,10 +1,7 @@
 /**
  * SendResourceToWorkspaceDialog — Copy a source, skill, or automation to another workspace.
  *
- * Uses the resources:export → resources:import RPC pipeline.
- * Supports both local and remote target workspaces:
- * - Local: both RPC calls go to the same server
- * - Remote: export runs locally, import runs on the target via the main process (importResourceToWorkspace, resolved by workspace id)
+ * Local transfers use export/import; remote transfers are built in the trusted process.
  *
  * Adapted from SendToWorkspaceDialog (session transfer).
  */
@@ -24,8 +21,8 @@ import {
 import { Button } from '@/components/ui/button'
 import { useWorkspaceIcons } from '@/hooks/useWorkspaceIcon'
 import { WorkspaceTargetList, type RemoteHealth } from './WorkspaceTargetList'
-import { importResourceIntoTarget } from './send-resource-import'
-import type { Workspace, ExportResourcesOptions, ResourceImportMode } from '../../../shared/types'
+import { sendResourceToTarget } from './send-resource-import'
+import type { Workspace, ResourceImportMode } from '../../../shared/types'
 
 export type SendResourceType = 'source' | 'skill' | 'automation'
 
@@ -96,7 +93,7 @@ export function SendResourceToWorkspaceDialog({
 
     // Fire parallel checks
     for (const ws of remoteTargets) {
-      window.electronAPI.testRemoteConnection(ws.remoteServer!.url, ws.remoteServer!.token)
+      window.electronAPI.testSavedRemoteConnection(ws.id)
         .then(result => {
           if (abort.signal.aborted) return
           setRemoteHealthMap(prev => new Map(prev).set(ws.id, result.ok ? 'ok' : 'error'))
@@ -126,23 +123,8 @@ export function SendResourceToWorkspaceDialog({
     const toastId = toast.loading(`Sending ${resourceLabel} to ${targetName}...`)
 
     try {
-      // 1. Export the selected resource(s) from current workspace
-      const exportOptions: ExportResourcesOptions = {}
-      if (resourceType === 'source') exportOptions.sources = resourceIds
-      else if (resourceType === 'skill') exportOptions.skills = resourceIds
-      else if (resourceType === 'automation') exportOptions.automations = resourceIds
-
-      const { bundle, warnings: exportWarnings } = await window.electronAPI.exportResources(
-        activeWorkspaceId,
-        exportOptions,
-      )
-
-      // 2. Import into target workspace
-      const importResult = await importResourceIntoTarget(
-        window.electronAPI,
-        targetWorkspace,
-        bundle,
-        mode,
+      const { result: importResult, warnings: exportWarnings } = await sendResourceToTarget(
+        window.electronAPI, activeWorkspaceId, targetWorkspace, resourceType, resourceIds, mode,
       )
 
       // 3. Report result
@@ -168,6 +150,10 @@ export function SendResourceToWorkspaceDialog({
       setSelectedWorkspaceId(null)
       onTransferComplete?.()
     } catch (error: any) {
+      if (error?.code === 'USER_CANCELLED' || error?.name === 'AbortError') {
+        toast.info('Transfer cancelled', { id: toastId })
+        return
+      }
       const isUnsupported = error?.code === 'CHANNEL_NOT_FOUND' ||
         (error?.message ?? '').includes('No handler for')
       const message = isUnsupported

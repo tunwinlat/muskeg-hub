@@ -1,39 +1,38 @@
 import { describe, expect, it } from 'bun:test'
-import { importResourceIntoTarget } from '../send-resource-import'
+import { sendResourceToTarget } from '../send-resource-import'
 
 const bundle = { version: 1 } as any
 const result = { sources: { imported: ['a'], skipped: [] } } as any
 
 function fakeApi() {
   const calls: Array<{ fn: string; args: unknown[] }> = []
-  return {
-    calls,
-    api: {
-      importResources: async (...args: unknown[]) => { calls.push({ fn: 'importResources', args }); return result },
-      importResourceToWorkspace: async (...args: unknown[]) => { calls.push({ fn: 'importResourceToWorkspace', args }); return result },
-    } as any,
-  }
+  return { calls, api: {
+    exportResources: async (...args: unknown[]) => { calls.push({ fn: 'exportResources', args }); return { bundle, warnings: ['warning'] } },
+    importResources: async (...args: unknown[]) => { calls.push({ fn: 'importResources', args }); return result },
+    transferResourceToWorkspace: async (...args: unknown[]) => { calls.push({ fn: 'transferResourceToWorkspace', args }); return { result, warnings: [] } },
+  } as any }
 }
 
-describe('importResourceIntoTarget', () => {
-  it('remote target: importResourceToWorkspace(targetId, bundle, mode) with no url/token', async () => {
+describe('sendResourceToTarget', () => {
+  it('sends identifiers only to the trusted remote transfer operation', async () => {
     const { api, calls } = fakeApi()
-    const target = { id: 'ws-remote', remoteServer: { url: 'wss://example.ts.net', token: 'secret', remoteWorkspaceId: 'rw' } }
-    expect(await importResourceIntoTarget(api, target as any, bundle, 'skip')).toBe(result)
-    expect(calls).toEqual([{ fn: 'importResourceToWorkspace', args: ['ws-remote', bundle, 'skip'] }])
-    expect(JSON.stringify(calls)).not.toContain('secret')
-    expect(JSON.stringify(calls)).not.toContain('example.ts.net')
+    const target = { id: 'remote', remoteServer: { url: 'wss://example.test', hasToken: true, remoteWorkspaceId: 'rw' } }
+    expect(await sendResourceToTarget(api, 'source', target, 'skill', ['one'], 'skip')).toEqual({ result, warnings: [] })
+    expect(calls).toEqual([{ fn: 'transferResourceToWorkspace', args: ['source', 'remote', 'skill', ['one'], 'skip'] }])
   })
 
-  it('local target: regular importResources RPC', async () => {
-    const { api, calls } = fakeApi()
-    await importResourceIntoTarget(api, { id: 'ws-local' } as any, bundle, 'skip')
-    expect(calls).toEqual([{ fn: 'importResources', args: ['ws-local', bundle, 'skip'] }])
+  it('retains the local export and import pipeline for each resource type', async () => {
+    for (const [type, key] of [['source', 'sources'], ['skill', 'skills'], ['automation', 'automations']] as const) {
+      const { api, calls } = fakeApi()
+      expect(await sendResourceToTarget(api, 'source', { id: 'local' }, type, ['one'], 'skip')).toEqual({ result, warnings: ['warning'] })
+      expect(calls).toEqual([{ fn: 'exportResources', args: ['source', { [key]: ['one'] }] }, { fn: 'importResources', args: ['local', bundle, 'skip'] }])
+    }
   })
 
-  it('dialog source no longer references invokeOnServer or reads the remote token for import', async () => {
-    const src = await Bun.file(new URL('../SendResourceToWorkspaceDialog.tsx', import.meta.url)).text()
-    expect(src).not.toContain('invokeOnServer')
-    expect(src).toContain('importResourceIntoTarget')
+  it('propagates remote refusal without falling back to renderer export', async () => {
+    const { api, calls } = fakeApi()
+    api.transferResourceToWorkspace = async () => { throw new Error('Cancelled') }
+    await expect(sendResourceToTarget(api, 'source', { id: 'remote', remoteServer: {} } as any, 'source', ['one'], 'skip')).rejects.toThrow('Cancelled')
+    expect(calls).toEqual([])
   })
 })

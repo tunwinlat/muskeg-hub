@@ -360,6 +360,7 @@ export const mockElectronAPI = {
   getHomeDir: async () => '/Users/you',
 
   testRemoteConnection: async (_url: string, _token: string) => ({ ok: true }),
+  testSavedRemoteConnection: async (_workspaceId: string) => ({ ok: true }),
 
   removeWorkspace: async (workspaceId: string) => {
     console.log('[Playground] removeWorkspace called:', workspaceId)

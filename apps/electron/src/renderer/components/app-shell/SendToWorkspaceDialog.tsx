@@ -105,7 +105,7 @@ export function SendToWorkspaceDialog({
 
     // Fire parallel checks
     for (const ws of remoteTargets) {
-      window.electronAPI.testRemoteConnection(ws.remoteServer!.url, ws.remoteServer!.token)
+      window.electronAPI.testSavedRemoteConnection(ws.id)
         .then(result => {
           if (abort.signal.aborted) return
           setRemoteHealthMap(prev => new Map(prev).set(ws.id, result.ok ? 'ok' : 'error'))

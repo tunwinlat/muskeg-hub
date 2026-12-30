@@ -1,5 +1,5 @@
 import { describe, expect, it, spyOn } from 'bun:test'
-import { createWorkspaceOnRemoteServer, testRemoteWorkspaceConnection, remoteDiscoveryError } from '../remote-workspace-actions'
+import { createWorkspaceOnRemoteServer, testRemoteWorkspaceConnection, remoteDiscoveryError, normalizeRemoteUrl, testConnectionForForm } from '../remote-workspace-actions'
 
 describe('testRemoteWorkspaceConnection', () => {
   const valid = 'synthetic token with interior spaces'
@@ -101,5 +101,29 @@ describe('remoteDiscoveryError', () => {
     for (const error of ['Invalid URL', 'Connection timeout', 'Unauthorized', 'Channel not found']) {
       expect(remoteDiscoveryError(error, false, 'guidance')).toBe(error)
     }
+  })
+})
+
+describe('normalizeRemoteUrl', () => {
+  it('stores pasted HTTP(S) URLs in WebSocket form without changing path or query', () => {
+    expect(normalizeRemoteUrl('  https://example.test:9100/path?q=1  ')).toBe('wss://example.test:9100/path?q=1')
+    expect(normalizeRemoteUrl('http://example.test')).toBe('ws://example.test')
+    expect(normalizeRemoteUrl('wss://example.test')).toBe('wss://example.test')
+    expect(normalizeRemoteUrl('file:///tmp/test')).toBe('file:///tmp/test')
+  })
+})
+
+describe('testConnectionForForm', () => {
+  it('tests a saved credential by workspace id only and tests a replacement explicitly', async () => {
+    const calls: unknown[] = []
+    const api = {
+      testSavedRemoteConnection: async (...args: unknown[]) => { calls.push(['saved', ...args]); return { ok: true } },
+      testRemoteConnection: async (...args: unknown[]) => { calls.push(['entered', ...args]); return { ok: true } },
+    }
+    const saved = { id: 'workspace', url: 'wss://example.test', hasToken: true }
+    expect(await testConnectionForForm(api as any, saved.url, '', saved)).toEqual({ result: { ok: true }, token: '' })
+    expect(await testConnectionForForm(api as any, 'https://example.test', 'new-token', saved)).toEqual({ result: { ok: true }, token: 'new-token' })
+    await expect(testConnectionForForm(api as any, 'wss://other.test', '', saved)).rejects.toThrow('Enter a token')
+    expect(calls).toEqual([['saved', 'workspace'], ['entered', 'wss://example.test', 'new-token']])
   })
 })

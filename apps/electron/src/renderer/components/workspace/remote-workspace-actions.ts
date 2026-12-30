@@ -37,3 +37,22 @@ export function remoteDiscoveryError(error: string | undefined, isReconnect: boo
   if (!isReconnect && error === 'Invalid token') return `${error} — ${guidance}`
   return error || 'Connection failed'
 }
+
+/** Normalize pasted web URLs before persisting, preserving all other validation for main. */
+export function normalizeRemoteUrl(url: string): string {
+  return url.trim().replace(/^http:/i, 'ws:').replace(/^https:/i, 'wss:')
+}
+
+/** Test only the saved destination by ID; a new destination requires a new credential. */
+export async function testConnectionForForm(
+  api: Pick<ElectronAPI, 'testRemoteConnection' | 'testSavedRemoteConnection'>,
+  url: string,
+  token: string,
+  saved?: { id: string; url: string; hasToken: boolean },
+) {
+  if (!token && saved?.hasToken && url === saved.url) {
+    return { result: await api.testSavedRemoteConnection(saved.id), token: '' }
+  }
+  if (!token) throw new Error('Enter a token to test this server')
+  return testRemoteWorkspaceConnection(api, normalizeRemoteUrl(url), token)
+}

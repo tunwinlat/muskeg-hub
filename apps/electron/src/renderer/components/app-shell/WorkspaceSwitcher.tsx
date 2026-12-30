@@ -88,7 +88,7 @@ export function WorkspaceSwitcher({
 
     // Fire parallel checks
     for (const ws of remoteWorkspaces) {
-      window.electronAPI.testRemoteConnection(ws.remoteServer!.url, ws.remoteServer!.token)
+      window.electronAPI.testSavedRemoteConnection(ws.id)
         .then(result => {
           if (abort.signal.aborted) return
           setRemoteHealthMap(prev => new Map(prev).set(ws.id, result.ok ? 'ok' : 'error'))
@@ -157,8 +157,9 @@ export function WorkspaceSwitcher({
     setFullscreenOverlayOpen(false)
   }, [setFullscreenOverlayOpen])
 
-  const handleReconnectWorkspace = useCallback(async (workspaceId: string, remoteServer: { url: string; token: string; remoteWorkspaceId: string }) => {
-    await window.electronAPI.updateWorkspaceRemoteServer(workspaceId, remoteServer)
+  const handleReconnectWorkspace = useCallback(async (workspaceId: string, remoteServer: { url: string; token?: string; remoteWorkspaceId: string }) => {
+    const updated = await window.electronAPI.updateWorkspaceRemoteServer(workspaceId, remoteServer)
+    if (!updated.success) throw new Error('Workspace update was cancelled')
 
     if (workspaceId === activeWorkspaceId) {
       await window.electronAPI.reconnectTransport()
