@@ -45,14 +45,34 @@ async function waitForServer(origin) {
   }
   throw Error('Fixture server did not become ready')
 }
-async function exerciseMenu(page) {
+async function exerciseMenu(page, phase) {
   if (touch) await page.setViewportSize({ width: 1100, height: 900 })
   const menu = page.getByRole('button', { name: 'Muskeg Hub menu' })
+  await activate(menu)
+  await page.getByRole('menuitem').first().waitFor()
+  await page.evaluate(() => { window.qaOutsideTouch = false; window.qaBackgroundPointer = false; window.qaBackgroundClick = false })
+  if (await page.evaluate(() => getComputedStyle(document.body).pointerEvents) !== 'none') throw Error('Menu did not lock the background')
+  if (touch) await page.touchscreen.tap(850, 450)
+  else await page.mouse.click(850, 450)
+  if (touch && !await page.evaluate(() => window.qaOutsideTouch)) throw Error('Outside touch was not trusted')
+  if (await page.evaluate(() => window.qaBackgroundPointer)) throw Error('Outside interaction reached the background')
+  await page.waitForFunction(() => document.querySelector('[aria-label="Muskeg Hub menu"]')?.getAttribute('aria-expanded') === 'false', null, { timeout: 3000 })
+  await page.waitForFunction(() => getComputedStyle(document.body).pointerEvents !== 'none')
+  await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Muskeg Hub menu')
+  await delay(300)
+  if (await page.evaluate(() => window.qaBackgroundClick)) throw Error('Outside interaction activated the background')
+  const composer = page.locator('[data-tutorial=chat-input]')
+  await activate(composer)
+  const marker = ` menu recovery ${phase}`
+  await page.keyboard.insertText(marker)
+  await page.waitForFunction(text => document.querySelector('[data-tutorial=chat-input]')?.innerText.includes(text), marker)
+  await exerciseScroll(page)
   for (let i = 0; i < 2; i++) {
     await activate(menu)
     await page.getByRole('menuitem').first().waitFor()
     await page.keyboard.press('Escape')
     await page.waitForFunction(() => document.querySelectorAll('[role=menuitem]').length === 0)
+    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Muskeg Hub menu')
   }
   if (touch) await page.setViewportSize({ width: 820, height: 1180 })
 }
@@ -62,6 +82,8 @@ async function exerciseScroll(page) {
   await viewport.waitFor()
   const box = await viewport.boundingBox()
   if (!box) throw Error('Transcript viewport is not visible')
+  // Each check needs room to scroll, including after an earlier wheel test.
+  await viewport.evaluate(el => { el.scrollTop = el.scrollHeight })
   const before = await viewport.evaluate(el => el.scrollTop)
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
   await page.mouse.wheel(0, -600)
@@ -96,7 +118,17 @@ async function main() {
         }
       }
       document.addEventListener('pointerdown', event => {
-        if (event.isTrusted && event.pointerType === 'touch') window.qaTrustedTouch = true
+        if (event.isTrusted && event.clientX === 850 && event.clientY === 450 && event.target !== document.documentElement && !event.target.closest('[data-logo-menu-dismiss-layer]')) window.qaBackgroundPointer = true
+        if (event.isTrusted && event.pointerType === 'touch') {
+          window.qaTrustedTouch = true
+          if (event.clientX === 850 && event.clientY === 450) window.qaOutsideTouch = true
+        }
+      }, true)
+      document.addEventListener('click', event => {
+        if (event.isTrusted && event.clientX === 850 && event.clientY === 450 && event.target !== document.documentElement && !event.target.closest('[data-logo-menu-dismiss-layer]')) window.qaBackgroundClick = true
+      }, true)
+      document.addEventListener('focusin', event => {
+        if (event.target.closest('[data-focus-zone="chat"]')) window.qaChatActionFocus = true
       }, true)
     })
     await page.goto(origin + '/login')
@@ -119,7 +151,7 @@ async function main() {
     await activate(composer)
     await page.keyboard.insertText('webkit before restart')
     await page.waitForFunction(() => document.querySelector('[data-tutorial=chat-input]')?.innerText.toLowerCase().includes('webkit before restart'))
-    await exerciseMenu(page)
+    await exerciseMenu(page, 'before')
     if (!touch) await page.setViewportSize({ width: 820, height: 1180 })
     const details = page.getByRole('button', { name: 'Project details' })
     await activate(details)
@@ -140,12 +172,30 @@ async function main() {
     await page.keyboard.press('Escape')
     await page.waitForFunction(() => document.querySelectorAll('[role=dialog]').length === 0)
     if (!touch) await page.setViewportSize({ width: 1440, height: 900 })
-    await exerciseMenu(page)
+    await exerciseMenu(page, 'after')
     await exerciseScroll(page)
     await activate(composer)
     await page.waitForFunction(() => document.querySelector('[data-tutorial=chat-input]')?.innerText.toLowerCase().includes('webkit before restart'))
     await page.keyboard.insertText(' after restart')
     await page.waitForFunction(() => document.querySelector('[data-tutorial=chat-input]')?.innerText.toLowerCase().includes('after restart'), null, { timeout: 5000 })
+    if (touch) await page.setViewportSize({ width: 1100, height: 900 })
+    const trigger = page.getByRole('button', { name: 'Muskeg Hub menu' })
+    await trigger.focus()
+    await page.keyboard.press('Enter')
+    const edit = page.getByRole('menuitem', { name: 'Edit', exact: true })
+    await edit.focus()
+    await page.keyboard.press('ArrowRight')
+    await page.getByRole('menuitem', { name: /Undo/ }).waitFor()
+    await page.keyboard.press('Escape')
+    await delay(200)
+    if (await trigger.getAttribute('aria-expanded') === 'false') await activate(trigger)
+    const newChat = page.getByRole('menuitem', { name: /New Chat/ })
+    await newChat.waitFor()
+    await page.evaluate(() => { window.qaChatActionFocus = false })
+    await activate(newChat)
+    await page.waitForFunction(() => document.querySelector('[aria-label="Muskeg Hub menu"]')?.getAttribute('aria-expanded') === 'false')
+    // In an orchestration project New Chat focuses the existing chat.
+    await page.waitForFunction(() => window.qaChatActionFocus, null, { timeout: 10000 })
     console.log(`PASS ${engine}: ${touch ? 'trusted touch taps, ' : ''}wheel scroll, same-document handshake recovery, dialog/menu lifecycle, draft editing`)
   } finally {
     await browser.close()
