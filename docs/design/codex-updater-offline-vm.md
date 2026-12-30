@@ -101,7 +101,7 @@ signed Jammy updates metadata, index digest and package digest. The guest image'
 published manifest lists the declared Bubblewrap dependencies `libc6`, `libcap2` and
 `libselinux1`. This QA-only comparison retains that verified input but does not install
 it. It instead checks the pinned bundled Bubblewrap's digest, ownership, mode and
-`--argv0` support as the guest test user, and fails if a system helper is on the suite
+`--argv0` and `--ro-bind-fd` support as the guest test user, and fails if a system helper is on the suite
 PATH. The suite and its controls remain unchanged. Guest test dependencies are not yet
 proven.
 

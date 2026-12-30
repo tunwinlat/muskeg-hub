@@ -60,7 +60,7 @@ class GuestTests(unittest.TestCase):
     def test_vendor_check_requires_absent_system_helper_and_pinned_readonly_helper(self):
         code = SOURCE.split("# VENDOR_CHECK_BEGIN\n", 1)[1].split("# VENDOR_CHECK_END", 1)[0]
         expected = "91a245ea678a7ae642f383a22576c3c476d0d6d3e2321a553f3ed8d4d487ed74"
-        def run(exists=False, mode=0o700, digest=expected, help_text=b"--argv0"):
+        def run(exists=False, mode=0o700, digest=expected, help_text=b"--argv0 --ro-bind-fd"):
             fake_stat = SimpleNamespace(st_mode=stat.S_IFREG | mode, st_uid=19874, st_gid=19874)
             with patch("os.path.lexists", return_value=exists), patch("os.lstat", return_value=fake_stat), \
                  patch("os.listdir", return_value=["x86_64-unknown-linux-musl"]), \
@@ -70,7 +70,7 @@ class GuestTests(unittest.TestCase):
                  patch("subprocess.run", return_value=SimpleNamespace(stdout=help_text)):
                 exec(compile(code, "<vendor-check-fixture>", "exec"), {})
         run()
-        for kwargs in ({"exists": True}, {"mode": 0o777}, {"digest": "0" * 64}, {"help_text": b"missing"}):
+        for kwargs in ({"exists": True}, {"mode": 0o777}, {"digest": "0" * 64}, {"help_text": b"--argv0"}, {"help_text": b"--ro-bind-fd"}):
             with self.subTest(kwargs=kwargs), self.assertRaises(SystemExit):
                 run(**kwargs)
 

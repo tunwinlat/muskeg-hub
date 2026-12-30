@@ -186,7 +186,7 @@ if not stat.S_ISREG(s.st_mode) or stat.S_IMODE(s.st_mode) != 0o700 or s.st_uid !
 with open(path, "rb") as stream:
     if hashlib.sha256(stream.read()).hexdigest() != "91a245ea678a7ae642f383a22576c3c476d0d6d3e2321a553f3ed8d4d487ed74": raise SystemExit(1)
 result = subprocess.run([path, "--help"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10, check=True)
-if b"--argv0" not in result.stdout or len(result.stdout) > 65536: raise SystemExit(1)
+if any(option not in result.stdout for option in (b"--argv0", b"--ro-bind-fd")) or len(result.stdout) > 65536: raise SystemExit(1)
 # VENDOR_CHECK_END
 '
 (
@@ -198,7 +198,7 @@ const root = "/mnt/codex-qa/tree/node_modules/@openai/codex-linux-x64/vendor/x86
 const runtime = resolveCodexRuntime({});
 if (!runtime || runtime.executable !== `${root}/bin/codex` ||
     JSON.stringify(runtime.pathDirs) !== JSON.stringify([`${root}/bin`, `${root}/codex-path`])) process.exit(1);
-' >/dev/null 2>&1
+' </dev/null >/dev/null 2>&1
 )
 
 # The original offline branch runs the complete pinned suite and refuses a skipped
