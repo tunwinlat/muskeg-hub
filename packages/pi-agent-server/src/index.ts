@@ -19,6 +19,7 @@ import { createInterface } from 'node:readline';
 import { basename, join } from 'node:path';
 import { mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync, existsSync } from 'node:fs';
 import { homedir } from 'node:os';
+import { AsyncLocalStorage } from 'node:async_hooks';
 
 // Pi SDK
 import {
@@ -148,6 +149,7 @@ interface InitMessage {
   branchFromSdkSessionId?: string;
   branchFromSessionPath?: string;
   branchFromSdkTurnId?: string;
+  resumeSessionId?: string;
   customEndpoint?: CustomEndpointConfig;
   customModels?: Array<string | { id: string; contextWindow?: number; supportsImages?: boolean; piRuntime?: { api: 'anthropic-messages'; maxTokens: number; supportsImages: boolean } }>;
   /** Compact once context reaches this many tokens (config.json `autoCompactWindow`). */
@@ -192,6 +194,9 @@ type InboundMessage =
   | RuntimeConfigUpdateMessage
   | { type: 'steer'; message: string }
   | { type: 'token_update'; piAuth: { provider: string; credential: PiCredential } }
+  | { type: 'shutdown_if_idle'; id: string }
+  | { type: 'commit_idle_shutdown'; id: string }
+  | { type: 'cancel_idle_shutdown'; id: string }
   | { type: 'shutdown' };
 
 /** Proxy tool definition from main process */
@@ -215,7 +220,7 @@ type EnrichedToolExecutionStartEvent = Extract<AgentSessionEvent, { type: 'tool_
 type OutboundAgentEvent = (AgentSessionEvent | EnrichedToolExecutionStartEvent | { type: 'context_usage' }) & PiContextUsagePayload;
 
 /** Messages to main process (stdout) */
-interface OutboundReady { type: 'ready'; sessionId: string | null; callbackPort: number }
+interface OutboundReady { type: 'ready'; sessionId: string | null; callbackPort: number; supportsIdleShutdown: true }
 interface OutboundEvent { type: 'event'; event: OutboundAgentEvent }
 interface OutboundPreToolUseReq {
   type: 'pre_tool_use_request';
@@ -265,6 +270,7 @@ interface OutboundError { type: 'error'; message: string; code?: string; id?: st
 
 type OutboundMessage =
   | OutboundReady
+  | { type: 'idle_shutdown_deferred' | 'idle_shutdown_ready'; id: string }
   | OutboundEvent
   | OutboundPreToolUseReq
   | OutboundToolExecReq
@@ -284,6 +290,29 @@ type OutboundMessage =
 // ============================================================
 
 let piSession: AgentSession | null = null;
+let sessionCreationPromise: Promise<AgentSession> | null = null;
+let activeCommands = 0;
+let activeCallbackRequests = 0;
+let activeToolExecutions = 0;
+let shutdownCommitted = false;
+let preparedShutdownId: string | null = null;
+let abortGeneration = 0;
+const promptGeneration = new AsyncLocalStorage<number>();
+const promptRuns = new Set<Promise<void>>();
+let stopBarrier: Promise<void> | null = null;
+// Once an identity is selected, recreation for changed tools must keep it.
+let resumeSessionId: string | undefined;
+let resumeSessionFile: string | undefined;
+let requestedAutoCompaction: boolean | undefined;
+class PiResumeError extends Error {}
+
+function failResume(error: Error): void {
+  shutdownCommitted = true;
+  send({ type: 'error', message: error.message, code: 'pi_resume_error' });
+  stopCallbackServer();
+  process.stdin.pause();
+  process.stdout.write('', () => process.exit(1));
+}
 // Forces Craft's system prompt onto piSession (see system-prompt-override.ts);
 // recreated together with the session.
 let piSessionPromptOverride: SystemPromptOverride | null = null;
@@ -406,25 +435,35 @@ async function startCallbackServer(): Promise<void> {
   if (callbackServer) return;
 
   const server = http.createServer(async (req, res) => {
-    if (req.method !== 'POST' || req.url !== '/call-llm') {
-      res.writeHead(404);
+    if (shutdownCommitted || preparedShutdownId !== null) {
+      res.writeHead(503);
       res.end();
       return;
     }
+    activeCallbackRequests++;
     try {
-      const chunks: Buffer[] = [];
-      for await (const chunk of req) chunks.push(chunk as Buffer);
-      const body = JSON.parse(Buffer.concat(chunks).toString()) as Record<string, unknown>;
+      if (req.method !== 'POST' || req.url !== '/call-llm') {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      try {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(chunk as Buffer);
+        const body = JSON.parse(Buffer.concat(chunks).toString()) as Record<string, unknown>;
 
-      debugLog('Received call_llm request via callback server');
-      const result = await preExecuteCallLlm(body);
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify(result));
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      debugLog(`call_llm via callback failed: ${msg}`);
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ error: msg }));
+        debugLog('Received call_llm request via callback server');
+        const result = await preExecuteCallLlm(body);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(result));
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        debugLog(`call_llm via callback failed: ${msg}`);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: msg }));
+      }
+    } finally {
+      activeCallbackRequests--;
     }
   });
 
@@ -664,7 +703,19 @@ async function createAuthenticatedRuntime(): Promise<{
   return moduleRuntimePromise;
 }
 
-async function ensureSession(): Promise<AgentSession> {
+function ensureSession(): Promise<AgentSession> {
+  if (piSession) return Promise.resolve(piSession);
+  if (!sessionCreationPromise) {
+    const creation = createSession();
+    sessionCreationPromise = creation;
+    void creation.finally(() => {
+      if (sessionCreationPromise === creation) sessionCreationPromise = null;
+    }).catch(() => {});
+  }
+  return sessionCreationPromise;
+}
+
+async function createSession(): Promise<AgentSession> {
   if (piSession) return piSession;
   if (!initConfig) throw new Error('Cannot create session: init not received');
 
@@ -741,7 +792,21 @@ async function ensureSession(): Promise<AgentSession> {
 
     // A branch forks from its parent once. Later (the session rebuilt for new tools, the app
     // restarted) it continues its own file: forking again replaced its history with the parent's.
-    if (initConfig.branchFromSessionPath && !findMostRecentSessionFile(sessionDir)) {
+    if (resumeSessionId !== undefined) {
+      if (!resumeSessionFile || !existsSync(resumeSessionFile)) {
+        throw new PiResumeError('Pi session resume failed: the selected journal is unavailable');
+      }
+      let manager: PiSessionManager;
+      try {
+        manager = PiSessionManager.open(resumeSessionFile, sessionDir, cwd);
+      } catch {
+        throw new PiResumeError('Pi session resume failed: the selected journal could not be opened');
+      }
+      if (manager.getSessionId() !== resumeSessionId) {
+        throw new PiResumeError('Pi session resume failed: the selected journal identity changed');
+      }
+      sessionOptions.sessionManager = manager;
+    } else if (initConfig.branchFromSessionPath && !findMostRecentSessionFile(sessionDir)) {
       // Branching: fork from the parent session's Pi session file.
       // Branches must not silently degrade to fresh sessions.
       const parentPiSessionDir = join(initConfig.branchFromSessionPath, '.pi-sessions');
@@ -848,6 +913,27 @@ async function ensureSession(): Promise<AgentSession> {
 
   // Create the session — tools flow through customTools + allowlist (see comment above).
   const { session } = await createAgentSession(sessionOptions);
+  // Settings can change while the resource loader or SDK is creating the session.
+  // Apply the latest model before publishing the session, repeating if another
+  // update arrives while setModel is suspended.
+  let appliedModelId = sessionModelId;
+  while (initConfig.model !== appliedModelId) {
+    const requestedModel = initConfig.model;
+    const model = resolvePiModel(modelRegistry, requestedModel, authProvider, customEndpointOnly)
+      ?? (customEndpointOnly ? registerCustomEndpointModel(modelRegistry, requestedModel) : undefined);
+    if (model && isModelUsableWithAuth(model.provider, authProvider, customEndpointOnly)) {
+      await session.setModel(model);
+      setInterceptorApiHints(model as { api?: string; provider?: string; baseUrl?: string });
+    } else {
+      debugLog(`[set_model] Could not resolve model: ${requestedModel}`);
+    }
+    appliedModelId = requestedModel;
+  }
+  const latestThinking = Object.hasOwn(THINKING_TO_PI, initConfig.thinkingLevel)
+    ? THINKING_TO_PI[initConfig.thinkingLevel as keyof typeof THINKING_TO_PI] : undefined;
+  if (latestThinking) session.setThinkingLevel(latestThinking);
+  // A toggle may arrive while session creation is awaiting the SDK.
+  if (requestedAutoCompaction !== undefined) session.setAutoCompactionEnabled(requestedAutoCompaction);
   // The model the SDK picked when none was set (or restored from the session file) must
   // belong to the connection too; the blocked store already keeps other providers out.
   const modelError = sessionModelProviderError(session.model?.provider, initConfig);
@@ -860,6 +946,17 @@ async function ensureSession(): Promise<AgentSession> {
   }
   // #56: recover tool calls the model emitted as literal DSML text (patched pi-agent-core hook).
   installTextToolCallRecovery(session.agent, debugLog);
+  // Pi can finish asynchronous prompt preparation after abort(), before the
+  // core has an AbortController. Fence its first dispatch using the generation
+  // of the initiating prompt; compaction and utility sessions have no store.
+  const corePrompt = session.agent.prompt.bind(session.agent);
+  session.agent.prompt = (async (...args: Parameters<typeof session.agent.prompt>) => {
+    const generation = promptGeneration.getStore();
+    if (generation !== undefined && generation !== abortGeneration) {
+      throw new Error('Pi prompt aborted before dispatch');
+    }
+    return corePrompt(...args);
+  }) as typeof session.agent.prompt;
   piSession = session;
   piSessionPromptOverride = systemPromptOverride;
 
@@ -950,77 +1047,85 @@ function wrapSingleTool(tool: ToolDefinition<any, any>): ToolDefinition<any, any
     onUpdate,
     ctx,
   ) => {
-    const sdkToolName = PI_TOOL_NAME_MAP[tool.name] || tool.name;
-    let inputObj: Record<string, unknown> = { ...(params as Record<string, unknown>) };
-
-    // Extract intent before main process strips metadata (used for summarization)
-    const intent = typeof inputObj._intent === 'string' ? inputObj._intent : undefined;
-
-    // Normalize Pi SDK parameter names: path → file_path
-    if ((sdkToolName === 'Write' || sdkToolName === 'Edit' || sdkToolName === 'MultiEdit' || sdkToolName === 'NotebookEdit')
-        && typeof inputObj.path === 'string' && !inputObj.file_path) {
-      inputObj = { ...inputObj, file_path: inputObj.path };
+    if (shutdownCommitted || preparedShutdownId !== null) {
+      throw new Error('Pi server is preparing to shut down');
     }
+    activeToolExecutions++;
+    try {
+      const sdkToolName = PI_TOOL_NAME_MAP[tool.name] || tool.name;
+      let inputObj: Record<string, unknown> = { ...(params as Record<string, unknown>) };
 
-    // A prefetched call (parallel call_llm) already has an approval in flight: wait on that one
-    // instead of asking again. Otherwise ask the main process for permission checking + transforms.
-    inputObj = await approveToolInput(prefetcher, toolCallId, inputObj, () =>
-      requestPreToolUseApproval(sdkToolName, inputObj, toolCallId));
+      // Extract intent before main process strips metadata (used for summarization)
+      const intent = typeof inputObj._intent === 'string' ? inputObj._intent : undefined;
 
-    // Metadata is for Craft UI only. Keep a final defensive strip here so the
-    // upstream Pi tool implementation always receives clean executable args,
-    // even if a future pre-tool-use path returns `allow` without modification.
-    inputObj = stripCraftMetadata(inputObj);
-
-    // Execute original tool with (potentially modified) input
-    const result = await originalExecute(toolCallId, inputObj, signal, onUpdate, ctx);
-
-    // --- Post-execute: large response summarization ---
-
-    const resultText = result.content
-      .filter((c): c is PiTextContent => c.type === 'text')
-      .map(c => c.text)
-      .join('');
-
-    // Source the active model's contextWindow each call so the threshold
-    // tracks set_model mid-session, not the model that was active at session
-    // creation. Falls back to the fixed default when the model isn't set yet.
-    const modelContextWindow = piSession?.agent.state.model?.contextWindow;
-    if (estimateTokens(resultText) > tokenLimitFor(modelContextWindow) && initConfig) {
-      try {
-        const sessionPath = getSessionPath(
-          initConfig.workspaceRootPath,
-          initConfig.sessionId,
-        );
-
-        const largeResult = await handleLargeResponse({
-          text: resultText,
-          sessionPath,
-          context: {
-            toolName: sdkToolName,
-            input: inputObj,
-            intent,
-            userRequest: currentUserMessage,
-          },
-          summarize: runMiniCompletion,
-          contextWindow: modelContextWindow,
-        });
-
-        if (largeResult) {
-          return {
-            content: [{ type: 'text', text: largeResult.message }],
-            details: result.details,
-            ...(result.isError ? { isError: true } : {}),
-          };
-        }
-      } catch (error) {
-        debugLog(
-          `Large response handling failed: ${error instanceof Error ? error.message : String(error)}`,
-        );
+      // Normalize Pi SDK parameter names: path → file_path
+      if ((sdkToolName === 'Write' || sdkToolName === 'Edit' || sdkToolName === 'MultiEdit' || sdkToolName === 'NotebookEdit')
+          && typeof inputObj.path === 'string' && !inputObj.file_path) {
+        inputObj = { ...inputObj, file_path: inputObj.path };
       }
-    }
 
-    return result;
+      // A prefetched call (parallel call_llm) already has an approval in flight: wait on that one
+      // instead of asking again. Otherwise ask the main process for permission checking + transforms.
+      inputObj = await approveToolInput(prefetcher, toolCallId, inputObj, () =>
+        requestPreToolUseApproval(sdkToolName, inputObj, toolCallId));
+
+      // Metadata is for Craft UI only. Keep a final defensive strip here so the
+      // upstream Pi tool implementation always receives clean executable args,
+      // even if a future pre-tool-use path returns `allow` without modification.
+      inputObj = stripCraftMetadata(inputObj);
+
+      // Execute original tool with (potentially modified) input
+      const result = await originalExecute(toolCallId, inputObj, signal, onUpdate, ctx);
+
+      // --- Post-execute: large response summarization ---
+
+      const resultText = result.content
+        .filter((c): c is PiTextContent => c.type === 'text')
+        .map(c => c.text)
+        .join('');
+
+      // Source the active model's contextWindow each call so the threshold
+      // tracks set_model mid-session, not the model that was active at session
+      // creation. Falls back to the fixed default when the model isn't set yet.
+      const modelContextWindow = piSession?.agent.state.model?.contextWindow;
+      if (estimateTokens(resultText) > tokenLimitFor(modelContextWindow) && initConfig) {
+        try {
+          const sessionPath = getSessionPath(
+            initConfig.workspaceRootPath,
+            initConfig.sessionId,
+          );
+
+          const largeResult = await handleLargeResponse({
+            text: resultText,
+            sessionPath,
+            context: {
+              toolName: sdkToolName,
+              input: inputObj,
+              intent,
+              userRequest: currentUserMessage,
+            },
+            summarize: runMiniCompletion,
+            contextWindow: modelContextWindow,
+          });
+
+          if (largeResult) {
+            return {
+              content: [{ type: 'text', text: largeResult.message }],
+              details: result.details,
+              ...(result.isError ? { isError: true } : {}),
+            };
+          }
+        } catch (error) {
+          debugLog(
+            `Large response handling failed: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+      }
+
+      return result;
+    } finally {
+      activeToolExecutions--;
+    }
   };
 
   return {
@@ -1285,6 +1390,9 @@ function runEphemeralLlmQuery(
   id: string,
   request: LLMQueryRequest,
 ): Promise<LLMQueryResult> {
+  if (shutdownCommitted || preparedShutdownId !== null) {
+    return Promise.reject(new Error('Pi server is preparing to shut down'));
+  }
   return ephemeralQueries.run(
     id,
     CRAFT_PI_EPHEMERAL_QUERY_DEADLINE_MS,
@@ -1403,7 +1511,7 @@ function handleSessionEvent(event: AgentSessionEvent): void {
         // normal approval path (#56). Prefetch is approval-gated now, so this is no longer a
         // safety requirement; it keeps those calls on the sequential path they were designed for.
         const prefetchableToolCalls = selectPrefetchableToolCalls(content, isPrefetchableTool);
-        if (prefetchableToolCalls.length >= 2) {
+        if (prefetchableToolCalls.length >= 2 && !shutdownCommitted && preparedShutdownId === null) {
           debugLog(`Prefetching ${prefetchableToolCalls.length} parallel ${prefetchableToolCalls[0].name} calls`);
           prefetcher.start(prefetchableToolCalls);
         }
@@ -1526,6 +1634,20 @@ async function handleInit(msg: Extract<InboundMessage, { type: 'init' }>): Promi
     ...(msg.piAuthProvider ? { piAuthProvider: toPiProviderId(msg.piAuthProvider) } : {}),
     ...(pinnedProviderEndpoint ? { baseUrl: pinnedProviderEndpoint.baseUrl } : {}),
   };
+  resumeSessionId = msg.resumeSessionId;
+  resumeSessionFile = undefined;
+  requestedAutoCompaction = undefined;
+  if (resumeSessionId !== undefined) {
+    if (typeof resumeSessionId !== 'string' || !resumeSessionId || !msg.sessionPath) {
+      throw new PiResumeError('Pi session resume failed: a session identity and session path are required');
+    }
+    const matches = (await PiSessionManager.listAll(join(msg.sessionPath, '.pi-sessions')))
+      .filter(info => info.id === resumeSessionId);
+    if (matches.length !== 1) {
+      throw new PiResumeError('Pi session resume failed: expected exactly one matching journal');
+    }
+    resumeSessionFile = matches[0]!.path;
+  }
   applyProviderEndpointEnv(initConfig);
 
   // Start callback server for call_llm (idempotent — skips if already running)
@@ -1535,24 +1657,36 @@ async function handleInit(msg: Extract<InboundMessage, { type: 'init' }>): Promi
     type: 'ready',
     sessionId: null,
     callbackPort,
+    supportsIdleShutdown: true,
   });
 }
 
 async function handlePrompt(msg: Extract<InboundMessage, { type: 'prompt' }>): Promise<void> {
-  currentUserMessage = msg.message;
+  const generation = abortGeneration;
 
   try {
+    // A new prompt must not enter the stopped run while the SDK is still
+    // preparing or settling it. SDK isIdle does not cover prompt preflight.
+    if (stopBarrier) await stopBarrier;
+    if (generation !== abortGeneration) return;
     // If proxy tools changed since last session creation, dispose and recreate.
     // This avoids calling _buildRuntime() for dynamic tool updates — instead
     // we create a fresh session via continueRecent() with all tools known upfront.
     // Not while the session still runs something (a compaction or retry after the last run):
     // disposing it would abort that, so the new tools wait for a later prompt.
     if (toolsChanged && piSession) {
-      await waitForCompaction(piSession, { timeoutMs: PROMPT_COMPACT_WAIT_MS, log: debugLog });
-      if (piSession.isStreaming || piSession.isCompacting) {
+      const existingSession = piSession;
+      await waitForCompaction(existingSession, { timeoutMs: PROMPT_COMPACT_WAIT_MS, log: debugLog });
+      if (generation !== abortGeneration) return;
+      if (piSession !== existingSession || existingSession.isStreaming || existingSession.isCompacting) {
         debugLog('Tools changed while the session is busy: recreating it at a later prompt');
       } else {
         debugLog('Recreating session due to tool changes');
+        const journal = piSession.sessionManager.getSessionFile();
+        if (journal && existsSync(journal)) {
+          resumeSessionId = piSession.sessionId;
+          resumeSessionFile = journal;
+        }
         if (unsubscribeEvents) {
           unsubscribeEvents();
           unsubscribeEvents = null;
@@ -1563,32 +1697,31 @@ async function handlePrompt(msg: Extract<InboundMessage, { type: 'prompt' }>): P
     }
 
     const session = await ensureSession();
-
-    // Force the Craft-built system prompt onto the Pi session through the
-    // before_agent_start override created with it (see system-prompt-override.ts).
-    if (msg.systemPrompt) {
-      piSessionPromptOverride?.set(msg.systemPrompt);
-    }
-
-    // Wire up event handler
-    if (unsubscribeEvents) {
-      unsubscribeEvents();
-    }
-    unsubscribeEvents = session.subscribe(handleSessionEvent);
+    if (generation !== abortGeneration) return;
 
     // Wait for any in-flight auto-compaction to avoid race (craft-agents-oss#464)
     const compactionWait = await waitForCompaction(session, { timeoutMs: PROMPT_COMPACT_WAIT_MS, log: debugLog });
+    if (generation !== abortGeneration) return;
     if (compactionWait.timedOut) {
       debugLog('Proceeding with prompt while the compaction flag is still set');
     }
 
     // Fire prompt — use followUp when session is already streaming so the
     // message is queued instead of throwing "Agent is already processing".
-    await session.prompt(msg.message, {
+    currentUserMessage = msg.message;
+    if (msg.systemPrompt) piSessionPromptOverride?.set(msg.systemPrompt);
+    if (unsubscribeEvents) unsubscribeEvents();
+    unsubscribeEvents = session.subscribe(handleSessionEvent);
+    await promptGeneration.run(generation, () => session.prompt(msg.message, {
       images: msg.images && msg.images.length > 0 ? msg.images : undefined,
       streamingBehavior: 'followUp',
-    });
+    }));
   } catch (error) {
+    if (generation !== abortGeneration) return;
+    if (error instanceof PiResumeError) {
+      failResume(error);
+      return;
+    }
     const errorMsg = error instanceof Error ? error.message : String(error);
 
     // No wrapper-side overflow recovery here. The Pi SDK's _checkCompaction
@@ -1652,15 +1785,16 @@ function handleCancelEphemeralQuery(
   debugLog(`${cancelled ? 'Cancelled' : 'No active'} ephemeral query: ${msg.id}`);
 }
 
-async function handleAbort(): Promise<void> {
+function handleAbort(): Promise<void> {
+  abortGeneration++;
   compactionEpoch++;
-  if (piSession) {
-    try {
-      await piSession.abort();
-    } catch (error) {
+  const previousBarrier = stopBarrier;
+  const previousPrompts = [...promptRuns];
+  const aborting = piSession
+    ? piSession.abort().catch(error => {
       debugLog(`Abort failed: ${error instanceof Error ? error.message : String(error)}`);
-    }
-  }
+    })
+    : Promise.resolve();
 
   // Reject all pending pre-tool-use requests
   for (const [, pending] of pendingPreToolUse) {
@@ -1671,6 +1805,11 @@ async function handleAbort(): Promise<void> {
   // Clear speculative prefetch entries (their approvals were just blocked above, so nothing starts
   // afterwards); in-flight prefetches resolve but are never consumed
   prefetcher.clear();
+  const barrier = Promise.allSettled([aborting, ...previousPrompts, ...(previousBarrier ? [previousBarrier] : [])])
+    .then(() => {});
+  stopBarrier = barrier;
+  void barrier.then(() => { if (stopBarrier === barrier) stopBarrier = null; });
+  return barrier;
 }
 
 async function handleMiniCompletion(msg: Extract<InboundMessage, { type: 'mini_completion' }>): Promise<void> {
@@ -1755,6 +1894,7 @@ async function handleCompact(msg: Extract<InboundMessage, { type: 'compact' }>):
       },
     });
   } catch (error) {
+    if (error instanceof PiResumeError) throw error;
     const errorMsg = error instanceof Error ? error.message : String(error);
     debugLog(`[compact] Failed after ${Date.now() - startedAt}ms: ${errorMsg}`);
     send({
@@ -1768,15 +1908,17 @@ async function handleCompact(msg: Extract<InboundMessage, { type: 'compact' }>):
 
 async function handleSetAutoCompaction(msg: Extract<InboundMessage, { type: 'set_auto_compaction' }>): Promise<void> {
   try {
-    const session = await ensureSession();
-    session.setAutoCompactionEnabled(msg.enabled);
+    if (typeof msg.enabled !== 'boolean') throw new Error('Auto-compaction enabled must be a boolean');
+    if (piSession) piSession.setAutoCompactionEnabled(msg.enabled);
+    requestedAutoCompaction = msg.enabled;
     send({
       type: 'set_auto_compaction_result',
       id: msg.id,
       success: true,
-      enabled: session.autoCompactionEnabled,
+      enabled: piSession?.autoCompactionEnabled ?? msg.enabled,
     });
   } catch (error) {
+    if (error instanceof PiResumeError) throw error;
     const errorMsg = error instanceof Error ? error.message : String(error);
     debugLog(`[set_auto_compaction] Failed: ${errorMsg}`);
     send({
@@ -1859,8 +2001,10 @@ async function handleUpdateRuntimeConfig(msg: RuntimeConfigUpdateMessage): Promi
 
 async function handleSetModel(msg: Extract<InboundMessage, { type: 'set_model' }>): Promise<void> {
   debugLog(`[set_model] Received: ${msg.model}`);
+  if (typeof msg.model !== 'string' || !msg.model.trim()) return;
   if (!piSession || !piModelRegistry) {
-    debugLog(`[set_model] No active session or model registry, ignoring`);
+    if (!piSession && initConfig) initConfig.model = msg.model;
+    debugLog(`[set_model] No active session or model registry`);
     return;
   }
   const customEndpointOnly = hasCustomEndpoint(initConfig);
@@ -1895,19 +2039,22 @@ async function handleSetModel(msg: Extract<InboundMessage, { type: 'set_model' }
 async function handleSetThinkingLevel(msg: Extract<InboundMessage, { type: 'set_thinking_level' }>): Promise<void> {
   debugLog(`[set_thinking_level] Received: ${msg.level}`);
 
-  if (!piSession) {
-    debugLog('[set_thinking_level] No active session, ignoring');
-    return;
-  }
-
-  const piLevel = THINKING_TO_PI[msg.level as keyof typeof THINKING_TO_PI];
+  const piLevel = typeof msg.level === 'string' && Object.hasOwn(THINKING_TO_PI, msg.level)
+    ? THINKING_TO_PI[msg.level as keyof typeof THINKING_TO_PI] : undefined;
   if (!piLevel) {
     debugLog(`[set_thinking_level] No Pi mapping for level: ${msg.level}`);
     return;
   }
 
+  if (!piSession) {
+    if (initConfig) initConfig.thinkingLevel = msg.level;
+    debugLog('[set_thinking_level] Stored for the next session');
+    return;
+  }
+
   try {
     piSession.setThinkingLevel(piLevel);
+    if (initConfig) initConfig.thinkingLevel = msg.level;
     debugLog(`[set_thinking_level] Thinking level changed to: ${msg.level} (mapped: ${piLevel})`);
   } catch (error) {
     const errorMsg = error instanceof Error ? error.message : String(error);
@@ -1960,9 +2107,12 @@ async function processMessage(msg: InboundMessage): Promise<void> {
       await handleInit(msg);
       break;
 
-    case 'prompt':
-      await handlePrompt(msg);
+    case 'prompt': {
+      const run = handlePrompt(msg);
+      promptRuns.add(run);
+      try { await run; } finally { promptRuns.delete(run); }
       break;
+    }
 
     case 'register_tools':
       handleRegisterTools(msg);
@@ -2048,6 +2198,33 @@ async function processMessage(msg: InboundMessage): Promise<void> {
       handleShutdown();
       break;
 
+    case 'shutdown_if_idle':
+      if (typeof msg.id !== 'string' || !msg.id) break;
+      // The SDK keeps an empty session solely in memory until its first conversation
+      // message. Retiring it would publish an identity that cannot be reopened.
+      const journal = piSession?.sessionManager.getSessionFile();
+      if (preparedShutdownId !== null || activeCommands || activeCallbackRequests || activeToolExecutions || ephemeralQueries.size ||
+          pendingPreToolUse.size || pendingToolExecutions.size || pendingSessionToolCalls.size || prefetcher.size ||
+          (piSession && (!journal || !existsSync(journal))) ||
+          (piSession && (!piSession.isIdle || piSession.isRetrying))) {
+        send({ type: 'idle_shutdown_deferred', id: msg.id });
+      } else {
+        preparedShutdownId = msg.id;
+        send({ type: 'idle_shutdown_ready', id: msg.id });
+      }
+      break;
+
+    case 'commit_idle_shutdown':
+      if (preparedShutdownId !== null && msg.id === preparedShutdownId) {
+        shutdownCommitted = true;
+        process.stdout.write('', () => handleShutdown());
+      }
+      break;
+
+    case 'cancel_idle_shutdown':
+      if (preparedShutdownId !== null && msg.id === preparedShutdownId) preparedShutdownId = null;
+      break;
+
     default:
       debugLog(`Unknown message type: ${(msg as any).type}`);
   }
@@ -2062,10 +2239,27 @@ function main(): void {
     if (!line.trim()) return;
     try {
       const msg = JSON.parse(line) as InboundMessage;
+      if (shutdownCommitted) return;
+      const handshake = msg.type === 'shutdown_if_idle' || msg.type === 'commit_idle_shutdown' || msg.type === 'cancel_idle_shutdown';
+      if (!handshake) preparedShutdownId = null;
+      const counted = msg.type !== 'shutdown' && !handshake;
+      if (counted) activeCommands++;
       processMessage(msg).catch((error) => {
+        if (error instanceof PiResumeError) {
+          failResume(error);
+          return;
+        }
         const errorMsg = error instanceof Error ? error.message : String(error);
         debugLog(`Error processing message: ${errorMsg}`);
         send({ type: 'error', message: errorMsg });
+        if (msg.type === 'init') {
+          shutdownCommitted = true;
+          stopCallbackServer();
+          process.stdin.pause();
+          process.stdout.write('', () => process.exit(1));
+        }
+      }).finally(() => {
+        if (counted) activeCommands--;
       });
     } catch (parseError) {
       debugLog(`Failed to parse JSONL: ${parseError}`);
@@ -2073,6 +2267,7 @@ function main(): void {
   });
 
   rl.on('close', () => {
+    if (shutdownCommitted) return;
     debugLog('stdin closed, shutting down');
     handleShutdown();
   });

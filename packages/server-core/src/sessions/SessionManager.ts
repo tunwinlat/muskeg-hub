@@ -9689,69 +9689,106 @@ export class SessionManager implements ISessionManager {
 
     const retryStopEpoch = managed.stopEpoch
     const retryGeneration = managed.processingGeneration
+    const retryAgent = managed.agent
+    const retryPoolServer = managed.poolServer
+    const retryPool = managed.mcpPool
+    const retryIsCurrent = (agent: typeof retryAgent) =>
+      this.sessions.get(sessionId) === managed && !this.isDeletedOrDeleting(managed)
+      && managed.processingGeneration === retryGeneration && managed.stopEpoch === retryStopEpoch
+      && !managed.stopRequested && managed.agent === agent
+    // Reserve before yielding: neither a report retry nor an ordinary retry may pass another send.
+    const retrySlot = this.reserveAdmission(sessionId)
     setImmediate(async () => {
       try {
-        if (this.isDeletedOrDeleting(managed) || managed.processingGeneration !== retryGeneration) return
-        // 1. Reset summarization client so it picks up fresh credentials
-        sessionLog.info(`[auth-retry] Resetting summarization client for session ${sessionId}`)
-        resetSummarizationClient()
+        await this.sendInSlot(retrySlot, async endAdmission => {
+          if (!retryIsCurrent(retryAgent)) return
+          // 1. Reset summarization client so it picks up fresh credentials
+          sessionLog.info(`[auth-retry] Resetting summarization client for session ${sessionId}`)
+          resetSummarizationClient()
 
-        // 2. Destroy the agent — the new agent's postInit() will refresh auth
-        sessionLog.info(`[auth-retry] Destroying agent for session ${sessionId}`)
-        this.recoverPendingSteers(managed)
-        managed.agent = null
+          // 2. Destroy the agent — the new agent's postInit() will refresh auth
+          sessionLog.info(`[auth-retry] Destroying agent for session ${sessionId}`)
+          this.recoverPendingSteers(managed)
+          if (retryAgent) {
+            managed.sdkSessionId ??= retryAgent.getSessionId() ?? undefined
+            if (retryAgent.disposeForRestart) await retryAgent.disposeForRestart()
+            else retryAgent.dispose()
+          }
+          // Dispose the source resources captured with the failed runtime.
+          // A newer runtime can already own different resources at this point.
+          try {
+            await retryPoolServer?.stop()
+          } catch {
+            sessionLog.warn('Failed to stop source bridge during auth retry')
+          }
+          try {
+            await retryPool?.disconnectAll()
+          } catch {
+            sessionLog.warn('Failed to disconnect source pool during auth retry')
+          }
+          if (managed.poolServer === retryPoolServer) managed.poolServer = undefined
+          if (managed.mcpPool === retryPool) managed.mcpPool = undefined
+          // A stop or replacement may have won while the exact old runtime was draining.
+          if (!retryIsCurrent(retryAgent)) {
+            if (this.sessions.get(sessionId) === managed && managed.agent === retryAgent) managed.agent = null
+            return
+          }
+          managed.agent = null
 
-        // 3. Retry the message
-        const retryMessage = managed.lastSentMessage
-        const retryAttachments = managed.lastSentAttachments
-        const retryStoredAttachments = managed.lastSentStoredAttachments
-        const retryOptions = managed.lastSentOptions
+          // 3. Retry the message
+          const retryMessage = managed.lastSentMessage
+          const retryAttachments = managed.lastSentAttachments
+          const retryStoredAttachments = managed.lastSentStoredAttachments
+          const retryOptions = managed.lastSentOptions
 
-        const reportIds = managed.lastSentReportIds
-        if (reportIds) {
-          await this.sendInSlot(this.reserveAdmission(sessionId), async endAdmission => {
-            if (this.isDeletedOrDeleting(managed) || managed.processingGeneration !== retryGeneration) return
+          const reportIds = managed.lastSentReportIds
+          if (reportIds) {
+            if (!retryIsCurrent(null)) return
             managed.authRetryInProgress = false
             this.setProcessing(managed, false)
-            if (managed.stopRequested || managed.stopEpoch !== retryStopEpoch || this.reportDeferral(managed)) {
+            if (this.reportDeferral(managed)) {
               this.onProcessingStopped(sessionId, 'interrupted')
               return
             }
             await this.sendAdmittedMessage(endAdmission, sessionId, '[Team updates]', undefined, undefined,
               undefined, reportIds[0], true, undefined, undefined, reportIds)
-          })
-        } else if (retryMessage) {
-          sessionLog.info(`[auth-retry] Retrying message for session ${sessionId}`)
-          this.setProcessing(managed, false)
+          } else if (retryMessage) {
+            if (!retryIsCurrent(null)) return
+            sessionLog.info(`[auth-retry] Retrying message for session ${sessionId}`)
+            this.setProcessing(managed, false)
 
-          // Remove the user message(s) that were added for this failed attempt
-          // so we don't get duplicate messages when retrying (a merged replay has several)
-          const failedIds = new Set(managed.lastSentMessageIds ?? [])
-          if (failedIds.size > 0 && managed.messages.some(m => failedIds.has(m.id))) {
-            managed.messages = managed.messages.filter(m => !failedIds.has(m.id))
-          } else {
-            const lastUserMsgIndex = managed.messages.findLastIndex(m => m.role === 'user')
-            if (lastUserMsgIndex !== -1) {
-              managed.messages.splice(lastUserMsgIndex, 1)
+            // Remove the user message(s) that were added for this failed attempt
+            // so we don't get duplicate messages when retrying (a merged replay has several)
+            const failedIds = new Set(managed.lastSentMessageIds ?? [])
+            if (failedIds.size > 0 && managed.messages.some(m => failedIds.has(m.id))) {
+              managed.messages = managed.messages.filter(m => !failedIds.has(m.id))
+            } else {
+              const lastUserMsgIndex = managed.messages.findLastIndex(m => m.role === 'user')
+              if (lastUserMsgIndex !== -1) {
+                managed.messages.splice(lastUserMsgIndex, 1)
+              }
             }
+
+            managed.authRetryInProgress = false
+
+            await this.sendAdmittedMessage(
+              endAdmission,
+              sessionId,
+              retryMessage,
+              retryAttachments,
+              retryStoredAttachments,
+              retryOptions,
+              undefined,  // existingMessageId
+              true        // _isAuthRetry - prevents infinite retry loop
+            )
+            sessionLog.info(`[auth-retry] Retry completed for session ${sessionId}`)
+          } else {
+            managed.authRetryInProgress = false
           }
-
-          managed.authRetryInProgress = false
-
-          await this.sendMessage(
-            sessionId,
-            retryMessage,
-            retryAttachments,
-            retryStoredAttachments,
-            retryOptions,
-            undefined,  // existingMessageId
-            true        // _isAuthRetry - prevents infinite retry loop
-          )
-          sessionLog.info(`[auth-retry] Retry completed for session ${sessionId}`)
-        } else {
-          managed.authRetryInProgress = false
-        }
+        })
       } catch (retryError) {
+        if (this.sessions.get(sessionId) !== managed || managed.processingGeneration !== retryGeneration
+          || managed.stopEpoch !== retryStopEpoch || managed.stopRequested) return
         managed.authRetryInProgress = false
         sessionLog.error(`[auth-retry] Failed to retry after auth refresh for session ${sessionId}:`, retryError)
         sessionRuntimeHooks.captureException(retryError, { errorSource: 'auth-retry', sessionId })
@@ -9772,6 +9809,12 @@ export class SessionManager implements ISessionManager {
           messageId: failedMessage.id,
         }, workspaceId)
         this.onProcessingStopped(sessionId, 'error')
+      } finally {
+        if (this.sessions.get(sessionId) === managed && managed.processingGeneration === retryGeneration
+          && managed.authRetryInProgress) {
+          managed.authRetryInProgress = false
+          if (managed.isProcessing) this.onProcessingStopped(sessionId, 'interrupted')
+        }
       }
     })
 

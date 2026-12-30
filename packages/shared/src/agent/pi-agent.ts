@@ -45,6 +45,7 @@ import type { Workspace } from '../config/storage.ts';
 import { PiEventAdapter } from './backend/pi/event-adapter.ts';
 import type { PiCompactResult, PiLargeResultGateRequest, PiLargeResultGateResponse } from './backend/pi/protocol.ts';
 import { askLargeResultFilter } from '../utils/large-response.ts';
+import { withTimeout } from '../utils/async.ts';
 import { EventQueue } from './backend/event-queue.ts';
 
 // System prompt for Craft Agent context
@@ -219,6 +220,10 @@ export function buildPiSubprocessEnv(input: {
  * Extends BaseAgent for common functionality (permission mode, source management,
  * planning heuristics, config watching, usage tracking).
  */
+class PiSubprocessStartupCancelled extends Error {
+  constructor() { super('Pi subprocess startup cancelled'); }
+}
+
 export class PiAgent extends BaseAgent {
   protected backendName = 'Muskeg Hub Backend';
 
@@ -232,6 +237,27 @@ export class PiAgent extends BaseAgent {
   private readline: ReadlineInterface | null = null;
   private subprocessReady: Promise<void> | null = null;
   private subprocessReadyResolve: (() => void) | null = null;
+  private subprocessStartupError: Error | null = null;
+  private subprocessGeneration = 0;
+  private subprocessStarting: Promise<void> | null = null;
+  private subprocessStopping: Promise<void> | null = null;
+  private destroyed = false;
+
+  private static readonly MAX_IDLE_SUBPROCESSES = 8;
+  private static readonly idleAgents = new Set<PiAgent>();
+  private readonly idleShutdownMs = 10 * 60_000;
+  private idleTimer?: ReturnType<typeof setTimeout>;
+  private supportsIdleShutdown = false;
+  private subprocessWork = 0;
+  private idleShutdown?: {
+    child: ChildProcess;
+    id: string;
+    done: Promise<void>;
+    resolve: () => void;
+    timer: ReturnType<typeof setTimeout>;
+    committed: boolean;
+  };
+  private resumeAfterIdle = false;
 
   // Pi session ID (managed by subprocess, reported back)
   private piSessionId: string | null = null;
@@ -510,18 +536,143 @@ export class PiAgent extends BaseAgent {
    * Lazy initialization -- spawns on first use.
    */
   private async ensureSubprocess(): Promise<void> {
-    if (this.subprocess && this.subprocessReady) {
-      await this.subprocessReady;
-      return;
+    const generation = this.subprocessGeneration;
+    if (this.idleShutdown) {
+      await withTimeout(this.idleShutdown.done, 15_000, 'Pi subprocess idle shutdown timed out');
     }
+    if (this.subprocessStopping) await this.subprocessStopping;
+    if (this.destroyed || generation !== this.subprocessGeneration) {
+      throw new PiSubprocessStartupCancelled();
+    }
+    if (this.subprocessStarting) {
+      await this.subprocessStarting;
+    } else if (this.subprocess && this.subprocessReady) {
+      await this.subprocessReady;
+    } else {
+      const starting = this.spawnSubprocess(generation);
+      this.subprocessStarting = starting;
+      try { await starting; } finally {
+        if (this.subprocessStarting === starting) this.subprocessStarting = null;
+      }
+    }
+    if (generation !== this.subprocessGeneration) {
+      throw new PiSubprocessStartupCancelled();
+    }
+  }
 
-    await this.spawnSubprocess();
+  private clearIdle(): void {
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    this.idleTimer = undefined;
+    PiAgent.idleAgents.delete(this);
+  }
+
+  private canOfferIdleShutdown(): boolean {
+    return !!this.subprocess && this.supportsIdleShutdown
+      && !this.destroyed && !this.subprocessStarting && !this.subprocessStopping
+      && !this._isProcessing && !this.subprocessWork && !this.idleShutdown;
+  }
+
+  private scheduleIdle(retry = false): void {
+    this.clearIdle();
+    if (!this.canOfferIdleShutdown()) return;
+
+    // Busy subprocesses can refuse even after the host's work has returned.
+    // Keep those out of the eviction pool until the next attempt.
+    this.idleTimer = setTimeout(
+      () => this.offerIdleShutdown(),
+      retry ? Math.min(this.idleShutdownMs, 30_000) : this.idleShutdownMs,
+    );
+    this.idleTimer.unref?.();
+    if (retry) return;
+
+    const pool = PiAgent.idleAgents;
+    pool.add(this);
+    while (pool.size > PiAgent.MAX_IDLE_SUBPROCESSES) {
+      pool.values().next().value?.offerIdleShutdown();
+    }
+  }
+
+  private offerIdleShutdown(): void {
+    this.clearIdle();
+    const child = this.subprocess;
+    if (!child?.stdin?.writable || !this.canOfferIdleShutdown()) return;
+
+    // Install the gate before asking. A new operation waits for refusal or the
+    // physical exit of this writer before it can open the journal.
+    let resolve!: () => void;
+    const done = new Promise<void>(settle => { resolve = settle; });
+    const id = `idle-${++this.rpcIdCounter}`;
+    const timer = setTimeout(() => this.cancelIdleShutdown(child, id), 5_000);
+    timer.unref?.();
+    this.idleShutdown = { child, id, done, resolve, timer, committed: false };
+    try {
+      this.send({ type: 'shutdown_if_idle', id });
+    } catch {
+      this.cancelIdleShutdown(child, id);
+    }
+  }
+
+  private cancelIdleShutdown(child: ChildProcess, id: string): void {
+    const attempt = this.idleShutdown;
+    if (attempt?.child !== child || attempt.id !== id || attempt.committed) return;
+    // The child can only retire after a commit. A late ready reply is ignored,
+    // and the ordered cancel releases any reservation before the next command.
+    try { this.send({ type: 'cancel_idle_shutdown', id }); } catch { /* Child pipe closed. */ }
+    this.finishIdleShutdown(child, false);
+    this.scheduleIdle(true);
+  }
+
+  private commitIdleShutdown(id: unknown): void {
+    const attempt = this.idleShutdown;
+    if (!attempt || attempt.id !== id || attempt.committed || this.subprocessStopping) return;
+    const { child } = attempt;
+    attempt.committed = true;
+    clearTimeout(attempt.timer);
+    // The child has reserved its idle state. It cannot start more work under
+    // the reservation, so signals are safe if its normal exit stalls.
+    attempt.timer = setTimeout(() => {
+      if (this.subprocess !== child) return;
+      child.kill('SIGTERM');
+      attempt.timer = setTimeout(() => {
+        if (this.subprocess === child) child.kill('SIGKILL');
+      }, 1_000);
+      attempt.timer.unref?.();
+    }, 2_000);
+    attempt.timer.unref?.();
+    try { this.send({ type: 'commit_idle_shutdown', id }); } catch { /* Exit timer owns cleanup. */ }
+  }
+
+  private finishIdleShutdown(child: ChildProcess, exited: boolean): void {
+    const attempt = this.idleShutdown;
+    if (attempt?.child !== child) return;
+    clearTimeout(attempt.timer);
+    this.idleShutdown = undefined;
+    if (exited && attempt.committed) this.resumeAfterIdle = true;
+    attempt.resolve();
+  }
+
+  private holdSubprocess(): () => void {
+    this.subprocessWork++;
+    this.clearIdle();
+    return () => {
+      this.subprocessWork--;
+      this.scheduleIdle();
+    };
+  }
+
+  private async withSubprocessWork<T>(operation: () => Promise<T>): Promise<T> {
+    const release = this.holdSubprocess();
+    try {
+      return await operation();
+    } finally {
+      release();
+    }
   }
 
   /**
    * Spawn the pi-agent-server subprocess and set up JSONL communication.
    */
-  private async spawnSubprocess(): Promise<void> {
+  private async spawnSubprocess(generation: number): Promise<void> {
     const runtime = getBackendRuntime(this.config);
     const piServerPath = runtime.paths?.piServer;
     if (!piServerPath) {
@@ -534,11 +685,6 @@ export class PiAgent extends BaseAgent {
 
     this.debug(`Spawning Pi subprocess: ${nodePath} ${piServerPath}`);
     this.resetSubprocessErrorDedup();
-
-    // Set up ready promise before spawning
-    this.subprocessReady = new Promise<void>((resolve) => {
-      this.subprocessReadyResolve = resolve;
-    });
 
     // Build session ID and session dir path upfront (used for spawn env + init command)
     const sessionId = this.config.session?.id || `agent-${Date.now()}`;
@@ -556,6 +702,11 @@ export class PiAgent extends BaseAgent {
 
     // Resolve credentials before spawning so we can derive AWS env vars
     // from the same fetch that produces piAuth (single source of truth).
+    if (this.config.authType === 'oauth') {
+      // An auth failure can start a refresh just before this runtime replaces
+      // the old child. Read credentials after that refresh has finished.
+      await PiAgent.globalRefreshMutex.get(this.config.connectionSlug || 'pi');
+    }
 
     // For Copilot OAuth: preemptively refresh the short-lived Copilot token
     // before fetching credentials, so getPiAuth() picks up a fresh token.
@@ -584,6 +735,8 @@ export class PiAgent extends BaseAgent {
     // Derive AWS env vars from the piAuth credential (single fetch, no race).
     const awsEnv = this.buildAwsEnv(piAuth, runtime);
 
+    if (generation !== this.subprocessGeneration) throw new PiSubprocessStartupCancelled();
+
     // Spawn the subprocess
     const child = spawn(nodePath, args, {
       cwd,
@@ -592,6 +745,11 @@ export class PiAgent extends BaseAgent {
     });
 
     this.subprocess = child;
+    this.supportsIdleShutdown = false;
+    this.subprocessStartupError = null;
+    this.subprocessReady = new Promise<void>((resolve) => {
+      this.subprocessReadyResolve = resolve;
+    });
 
     // Set up readline for JSONL parsing from stdout
     this.readline = createInterface({
@@ -600,13 +758,14 @@ export class PiAgent extends BaseAgent {
     });
 
     this.readline.on('line', (line: string) => {
-      this.handleLine(line);
+      if (this.subprocess === child && !this.subprocessStopping) this.handleLine(line);
     });
 
     // Always capture stderr into a bounded ring buffer so callers (e.g. the
     // connection-test timeout path in factory.ts) can surface it on failure.
     // Keep the CRAFT_DEBUG-gated log for interactive dev work.
     child.stderr?.on('data', (data: Buffer) => {
+      if (this.subprocess !== child) return;
       const text = data.toString();
       this.recordStderr(text);
       const trimmed = text.trim();
@@ -617,14 +776,23 @@ export class PiAgent extends BaseAgent {
 
     // Handle subprocess exit
     child.on('exit', (code, signal) => {
-      this.handleSubprocessExit(code, signal);
+      if (this.subprocess === child) this.handleSubprocessExit(code, signal);
     });
 
     child.on('error', (error) => {
+      if (this.subprocess !== child) return;
+      if (!child.pid) {
+        this.handleSubprocessExit(null, null);
+        return;
+      }
       this.debug(`Subprocess error: ${error.message}`);
       this.resetSubprocessErrorDedup();
       this.eventQueue.enqueue({ type: 'error', message: `Pi subprocess error: ${error.message}` });
       this.eventQueue.complete();
+    });
+    child.stdin?.on('error', () => {
+      // An exiting child can close its pipe during a concurrent write.
+      // Only its exit or explicit refusal can release the journal gate.
     });
 
     const sessionPath = this.config.session
@@ -643,6 +811,7 @@ export class PiAgent extends BaseAgent {
       workspaceRootPath: this.config.workspace.rootPath,
       sessionId,
       sessionPath,
+      resumeSessionId: this.resumeAfterIdle && sessionPath ? this.piSessionId ?? undefined : undefined,
       workingDirectory,
       plansFolderPath,
       miniModel: this.config.miniModel,
@@ -664,6 +833,12 @@ export class PiAgent extends BaseAgent {
 
     // Wait for subprocess to report ready
     await this.subprocessReady;
+    if (generation !== this.subprocessGeneration) {
+      throw new PiSubprocessStartupCancelled();
+    }
+    if (this.subprocess !== child) {
+      throw this.subprocessStartupError ?? new Error('Pi subprocess exited during startup');
+    }
     this.debug('Pi subprocess is ready');
 
     // Ensure auto-compaction is explicitly enabled for embedded sessions.
@@ -673,6 +848,13 @@ export class PiAgent extends BaseAgent {
       this.debug(`PI auto-compaction enabled: ${enabled}`);
     } catch (error) {
       this.debug(`Failed to configure PI auto-compaction (continuing): ${error instanceof Error ? error.message : String(error)}`);
+    }
+
+    if (generation !== this.subprocessGeneration) {
+      throw new PiSubprocessStartupCancelled();
+    }
+    if (this.subprocess !== child) {
+      throw this.subprocessStartupError ?? new Error('Pi subprocess exited during startup');
     }
 
     this.assertBackendSessionToolParity();
@@ -857,6 +1039,12 @@ export class PiAgent extends BaseAgent {
     if (this.config.authType !== 'oauth') return;
 
     const slug = this.config.connectionSlug || 'pi';
+    const child = this.subprocess;
+    const pushToChild = async () => {
+      if (!child || this.subprocess !== child) return;
+      const piAuth = await this.getPiAuth();
+      if (piAuth && this.subprocess === child) this.send({ type: 'token_update', piAuth });
+    };
 
     // Global mutex — if another PiAgent instance on the same connection slug
     // is already refreshing, just wait for that to finish and push the
@@ -866,13 +1054,7 @@ export class PiAgent extends BaseAgent {
       this.debug(`Waiting on existing refresh for slug "${slug}"`);
       await existing;
       // The other instance refreshed the credential store — push to our subprocess
-      if (this.subprocess) {
-        const piAuth = await this.getPiAuth();
-        if (piAuth) {
-          this.send({ type: 'token_update', piAuth });
-          this.debug('Pushed credentials refreshed by sibling instance');
-        }
-      }
+      await pushToChild();
       return;
     }
 
@@ -910,13 +1092,7 @@ export class PiAgent extends BaseAgent {
         this.debug('Token refresh successful');
 
         // Push refreshed credentials to running subprocess
-        if (this.subprocess) {
-          const piAuth = await this.getPiAuth();
-          if (piAuth) {
-            this.send({ type: 'token_update', piAuth });
-            this.debug('Pushed refreshed credentials to subprocess');
-          }
-        }
+        await pushToChild();
       } catch (error) {
         const msg = error instanceof Error ? error.message : String(error);
         this.debug(`Token refresh failed: ${msg}`);
@@ -973,6 +1149,7 @@ export class PiAgent extends BaseAgent {
 
   /** Answer the subprocess with the large-result filter installed in this process (`null` without one). */
   private async handleLargeResultGateRequest(msg: PiLargeResultGateRequest): Promise<void> {
+    const child = this.subprocess;
     const excerpt = await askLargeResultFilter({
       text: msg.text,
       context: { toolName: msg.toolName, intent: msg.intent },
@@ -981,13 +1158,23 @@ export class PiAgent extends BaseAgent {
       sessionId: this.config.session?.id,
     });
     const response: PiLargeResultGateResponse = { type: 'large_result_gate_response', requestId: msg.requestId, excerpt };
-    this.send({ ...response });
+    if (this.subprocess === child) this.send({ ...response });
   }
 
   /**
    * Send a JSONL command to the subprocess stdin.
    */
   private send(cmd: Record<string, unknown>): void {
+    if (this.subprocessStopping && cmd.type !== 'shutdown') return;
+    const shutdown = this.idleShutdown;
+    if (shutdown && ['set_model', 'set_thinking_level', 'register_tools', 'token_update', 'abort'].includes(cmd.type as string)) {
+      // These updates also live in the host config. Replay them only if the
+      // exact child refuses retirement and remains attached.
+      void shutdown.done.then(() => {
+        if (this.subprocess === shutdown.child) this.send(cmd);
+      });
+      return;
+    }
     if (!this.subprocess?.stdin?.writable) {
       this.debug('Cannot send to subprocess: stdin not writable');
       return;
@@ -1019,12 +1206,27 @@ export class PiAgent extends BaseAgent {
     switch (type) {
       case 'ready':
         // Subprocess initialized, callback server listening
+        this.supportsIdleShutdown = msg.supportsIdleShutdown === true;
         this.callbackPort = (msg.callbackPort as number) || 0;
         if (msg.sessionId) {
           this.piSessionId = msg.sessionId as string;
           this.config.onSdkSessionIdUpdate?.(this.piSessionId!);
         }
         this.subprocessReadyResolve?.();
+        this.subprocessReadyResolve = null;
+        break;
+
+      case 'idle_shutdown_deferred': {
+        const attempt = this.idleShutdown;
+        if (attempt && attempt.child === this.subprocess && attempt.id === msg.id && !attempt.committed) {
+          this.finishIdleShutdown(this.subprocess, false);
+          this.scheduleIdle(true);
+        }
+        break;
+      }
+
+      case 'idle_shutdown_ready':
+        this.commitIdleShutdown(msg.id);
         break;
 
       case 'event':
@@ -1033,6 +1235,7 @@ export class PiAgent extends BaseAgent {
         break;
 
       case 'pre_tool_use_request': {
+        const child = this.subprocess;
         // The subprocess awaits a response even when local validation throws.
         // Fail closed so it can report a tool error instead of stalling the turn.
         const request = msg as {
@@ -1041,31 +1244,32 @@ export class PiAgent extends BaseAgent {
           toolCallId?: string;
           input: Record<string, unknown>;
         };
-        void this.handlePreToolUseRequest(request).catch((error: unknown) => {
+        void this.withSubprocessWork(() => this.handlePreToolUseRequest(request).catch((error: unknown) => {
           this.debug(`PreToolUse failed for ${request.toolName} (${request.requestId}): ${error instanceof Error ? error.message : 'Unknown error'}`);
+          if (this.subprocess !== child) return;
           this.send({
             type: 'pre_tool_use_response',
             requestId: request.requestId,
             action: 'block',
             reason: 'Tool validation failed before execution. Check the server logs for details.',
           });
-        });
+        }));
         break;
       }
 
       case 'large_result_gate_request':
         // Subprocess asks whether a large tool result needs a summary (toggle `largeResults`)
-        void this.handleLargeResultGateRequest(msg as unknown as PiLargeResultGateRequest);
+        void this.withSubprocessWork(() => this.handleLargeResultGateRequest(msg as unknown as PiLargeResultGateRequest));
         break;
 
       case 'tool_execute_request':
         // Subprocess wants main process to execute a proxy tool (MCP/API/session)
-        void this.handleToolExecuteRequest(msg as {
+        void this.withSubprocessWork(() => this.handleToolExecuteRequest(msg as {
           requestId: string;
           toolName: string;
           toolCallId?: string;
           args: Record<string, unknown>;
-        });
+        }));
         break;
 
       case 'session_tool_completed':
@@ -1126,6 +1330,7 @@ export class PiAgent extends BaseAgent {
       case 'error': {
         const errorCode = typeof msg.code === 'string' ? msg.code : undefined;
         const rawMessage = String(msg.message || 'Unknown subprocess error');
+        if (this.subprocessReadyResolve) this.subprocessStartupError = new Error(rawMessage);
 
         this.debug(`Subprocess error${errorCode ? ` (${errorCode})` : ''}: ${rawMessage}`);
         const errorMsg = rawMessage.toLowerCase();
@@ -1140,7 +1345,7 @@ export class PiAgent extends BaseAgent {
           errorMsg.includes('authentication')
         )) {
           this.debug('Auth error detected from subprocess, attempting token refresh');
-          this.refreshAndPushTokens().catch(err => {
+          this.withSubprocessWork(() => this.refreshAndPushTokens()).catch(err => {
             this.debug(`Token refresh after auth error failed: ${err}`);
           });
         }
@@ -1339,6 +1544,8 @@ export class PiAgent extends BaseAgent {
     toolCallId?: string;
     input: Record<string, unknown>;
   }): Promise<void> {
+    const child = this.subprocess;
+    const reply = (command: Record<string, unknown>) => { if (this.subprocess === child) this.send(command); };
     const { requestId, toolName, toolCallId, input } = req;
     const turnSignal = this.turnAbort.signal;
     const debugSessionId = this.config.session?.id || this._sessionId;
@@ -1417,16 +1624,16 @@ export class PiAgent extends BaseAgent {
         mode: this.permissionManager.getPermissionMode(),
         pi: true,
       });
-      if (reason) this.send({ type: 'pre_tool_use_response', requestId, action: 'block', reason });
+      if (reason) reply({ type: 'pre_tool_use_response', requestId, action: 'block', reason });
       return !!reason;
     };
     // Record the approval only if this turn is still the live one (fail-closed): an abort or a new
     // turn while the check was awaiting means the decision belongs to a turn that is gone, and a
     // surviving approval could match a reused provider id (e.g. `call_0`) in a later turn.
     const approve = (): boolean => {
-      if (turnSignal.aborted || turnSignal !== this.turnAbort.signal) {
+      if (this.subprocess !== child || turnSignal.aborted || turnSignal !== this.turnAbort.signal) {
         this.debug(`PreToolUse approval for ${toolName} (${toolCallId ?? 'no toolCallId'}) discarded: turn ended while awaiting`);
-        this.send({ type: 'pre_tool_use_response', requestId, action: 'block', reason: 'The turn ended before the permission check completed.' });
+        reply({ type: 'pre_tool_use_response', requestId, action: 'block', reason: 'The turn ended before the permission check completed.' });
         return false;
       }
       this.recordPreToolUseApproval(toolCallId, toolName);
@@ -1449,7 +1656,7 @@ export class PiAgent extends BaseAgent {
             const reason = sourceExists
               ? `Source "${sourceSlug}" is not active. Activate it by @mentioning it in your message or via the source icon at the bottom of the input field.`
               : `Source "${sourceSlug}" is not available yet. It needs to be created and configured first.`;
-            this.send({ type: 'pre_tool_use_response', requestId, action: 'block', reason });
+            reply({ type: 'pre_tool_use_response', requestId, action: 'block', reason });
             return;
           }
           this.debug(`PreToolUse(sessionId=${sessionId}): Source "${sourceSlug}" activated successfully`);
@@ -1462,14 +1669,14 @@ export class PiAgent extends BaseAgent {
           const reason = sourceExists
             ? `Source "${sourceSlug}" could not be activated: ${err}`
             : `Source "${sourceSlug}" is not available yet. It needs to be created and configured first.`;
-          this.send({ type: 'pre_tool_use_response', requestId, action: 'block', reason });
+          reply({ type: 'pre_tool_use_response', requestId, action: 'block', reason });
           return;
         }
       }
 
       checkResult = runPreToolUseChecks(buildCheckInput());
       if (checkResult.type === 'source_activation_needed') {
-        this.send({
+        reply({
           type: 'pre_tool_use_response',
           requestId,
           action: 'block',
@@ -1490,12 +1697,12 @@ export class PiAgent extends BaseAgent {
     switch (checkResult.type) {
       case 'allow':
         if (!approve()) return;
-        this.send({ type: 'pre_tool_use_response', requestId, action: 'allow' });
+        reply({ type: 'pre_tool_use_response', requestId, action: 'allow' });
         return;
 
       case 'modify':
         if (!approve()) return;
-        this.send({ type: 'pre_tool_use_response', requestId, action: 'modify', input: checkResult.input });
+        reply({ type: 'pre_tool_use_response', requestId, action: 'modify', input: checkResult.input });
         return;
 
       case 'block': {
@@ -1509,7 +1716,7 @@ export class PiAgent extends BaseAgent {
           changedAt: diagnostics.lastChangedAt,
           reason: checkResult.reason,
         })}`);
-        this.send({ type: 'pre_tool_use_response', requestId, action: 'block', reason: checkResult.reason });
+        reply({ type: 'pre_tool_use_response', requestId, action: 'block', reason: checkResult.reason });
         return;
       }
 
@@ -1517,13 +1724,13 @@ export class PiAgent extends BaseAgent {
       case 'spawn_session_intercept':
         // These tools are proxy tools handled via tool_execute_request — just allow
         if (!approve()) return;
-        this.send({ type: 'pre_tool_use_response', requestId, action: 'allow' });
+        reply({ type: 'pre_tool_use_response', requestId, action: 'allow' });
         return;
 
       case 'prompt': {
         if (!this.onPermissionRequest) {
           // Nobody can answer the prompt: deny, as ClaudeAgent does.
-          this.send({
+          reply({
             type: 'pre_tool_use_response',
             requestId,
             action: 'block',
@@ -1565,16 +1772,16 @@ export class PiAgent extends BaseAgent {
         this.pendingPermissions.delete(permRequestId);
 
         if (!allowed) {
-          this.send({ type: 'pre_tool_use_response', requestId, action: 'block', reason: 'Permission denied by user.' });
+          reply({ type: 'pre_tool_use_response', requestId, action: 'block', reason: 'Permission denied by user.' });
           return;
         }
 
         if (await blockPrivate(checkResult.modifiedInput ?? input)) return;
         if (!approve()) return;
         if (checkResult.modifiedInput) {
-          this.send({ type: 'pre_tool_use_response', requestId, action: 'modify', input: checkResult.modifiedInput });
+          reply({ type: 'pre_tool_use_response', requestId, action: 'modify', input: checkResult.modifiedInput });
         } else {
-          this.send({ type: 'pre_tool_use_response', requestId, action: 'allow' });
+          reply({ type: 'pre_tool_use_response', requestId, action: 'allow' });
         }
         return;
       }
@@ -1614,12 +1821,14 @@ export class PiAgent extends BaseAgent {
     toolCallId?: string;
     args: Record<string, unknown>;
   }): Promise<void> {
+    const child = this.subprocess;
+    const reply = (command: Record<string, unknown>) => { if (this.subprocess === child) this.send(command); };
     // Defence in depth (#121): execute only what the pre-tool-use pipeline allowed. The subprocess
     // asks for approval before every request, so a request without a recorded allow for its call id
     // (and tool) is a bug or a bypass and fails closed. The approval is one-shot.
     if (!APPROVAL_FREE_PROXY_TOOLS.has(request.toolName) && !this.consumePreToolUseApproval(request.toolCallId, request.toolName)) {
       this.debug(`Rejected tool_execute_request for ${request.toolName} (${request.toolCallId ?? 'no toolCallId'}): no pre-tool-use approval recorded`);
-      this.send({
+      reply({
         type: 'tool_execute_response',
         requestId: request.requestId,
         result: {
@@ -1633,7 +1842,7 @@ export class PiAgent extends BaseAgent {
     // Prerequisite check: block source tools until guide.md is read
     const prereqResult = this.prerequisiteManager.checkPrerequisites(request.toolName);
     if (!prereqResult.allowed) {
-      this.send({
+      reply({
         type: 'tool_execute_response',
         requestId: request.requestId,
         result: { content: prereqResult.blockReason!, isError: true },
@@ -1654,13 +1863,13 @@ export class PiAgent extends BaseAgent {
         }),
       };
       const result = await this.routeToolCall(request.toolName, request.args, intent, call);
-      this.send({
+      reply({
         type: 'tool_execute_response',
         requestId: request.requestId,
         result,
       });
     } catch (error) {
-      this.send({
+      reply({
         type: 'tool_execute_response',
         requestId: request.requestId,
         result: {
@@ -1998,14 +2207,24 @@ export class PiAgent extends BaseAgent {
   private handleSubprocessExit(code: number | null, signal: string | null): void {
     this.debug(`Pi subprocess exited: code=${code}, signal=${signal}`);
 
+    const child = this.subprocess;
+    const idleExit = !!child && this.idleShutdown?.child === child;
+    this.clearIdle();
+    if (idleExit) this.finishIdleShutdown(child, !this.subprocessStopping);
+    this.subprocessStopping = null;
+    // Wake a startup waiting for ready; it verifies the exact child before proceeding.
+    this.subprocessReadyResolve?.();
     this.subprocess = null;
+    this.readline?.close();
     this.readline = null;
     this.resetSubprocessErrorDedup();
     this.subprocessReady = null;
     this.subprocessReadyResolve = null;
+    this.callbackPort = 0;
+    this.adapter.resetRecoveryState();
 
     // If we were processing, emit error + complete
-    if (this._isProcessing) {
+    if (this._isProcessing && !idleExit) {
       const exitReason = signal ? `signal ${signal}` : `code ${code}`;
       this.eventQueue.enqueue({
         type: 'error',
@@ -2050,6 +2269,10 @@ export class PiAgent extends BaseAgent {
 
     // Drop any cached pre-tool metadata for the dead subprocess.
     this.preToolMetadataByCallId.clear();
+    if (!idleExit) {
+      for (const pending of this.pendingPermissions.values()) pending.resolve(false);
+      this.pendingPermissions.clear();
+    }
   }
 
   /**
@@ -2127,7 +2350,7 @@ export class PiAgent extends BaseAgent {
    * Ask subprocess to enable/disable auto-compaction.
    */
   private async requestSetAutoCompaction(enabled: boolean): Promise<boolean> {
-    await this.ensureSubprocess();
+    // Called only during startup, after this exact child has reported ready.
 
     const id = `set-auto-compaction-${++this.rpcIdCounter}`;
     const timeoutMs = 15_000;
@@ -2207,7 +2430,7 @@ export class PiAgent extends BaseAgent {
       throw new Error('Pi branch preflight failed: missing branchFromSessionPath metadata');
     }
 
-    const sessionId = await this.requestEnsureSessionReady();
+    const sessionId = await this.withSubprocessWork(() => this.requestEnsureSessionReady());
     if (!sessionId) {
       throw new Error('Pi branch preflight failed: subprocess did not provide a session ID');
     }
@@ -2230,11 +2453,13 @@ export class PiAgent extends BaseAgent {
     let message = messageParam;
     const compactMatch = message.trim().match(/^\/compact(?:\s+([\s\S]+))?$/i);
     const compactEpoch = this.compactionEpoch;
+    const release = this.holdSubprocess();
     // Reset state for new turn
     this._isProcessing = true;
     this.agentRunActive = false;
     this.abortReason = undefined;
     this.turnAbort = new AbortController();
+    const turnSignal = this.turnAbort.signal;
     // Approvals and bridged metadata never carry over into a new turn (#121).
     this.preToolMetadataByCallId.clear();
     this.eventQueue.reset();
@@ -2266,13 +2491,16 @@ export class PiAgent extends BaseAgent {
       try {
         await this.ensureSubprocess();
       } catch (subprocessError) {
+        if (subprocessError instanceof PiSubprocessStartupCancelled || this.idleShutdown || turnSignal.aborted) {
+          throw subprocessError;
+        }
         const errorMsg = subprocessError instanceof Error ? subprocessError.message : String(subprocessError);
         this.debug(`Failed to spawn Pi subprocess: ${errorMsg}`);
 
         // If resume failed, clear and try fresh
-        if (this.piSessionId && !options?.isRetry) {
+        if (this.piSessionId && !this.resumeAfterIdle && !options?.isRetry) {
           this.piSessionId = null;
-          this.killSubprocess();
+          await this.killSubprocessGracefully();
           this.clearSessionForRecovery();
           this.clearPinnedPromptSnapshot();
 
@@ -2288,6 +2516,7 @@ export class PiAgent extends BaseAgent {
         }
       }
 
+      if (turnSignal.aborted) return;
       if (compactMatch) {
         if (compactEpoch !== this.compactionEpoch) throw new Error('Compaction aborted');
         const customInstructions = compactMatch[1]?.trim() || undefined;
@@ -2416,6 +2645,7 @@ export class PiAgent extends BaseAgent {
       this.syncProxyTools();
 
       // Send prompt to subprocess
+      if (turnSignal.aborted) return;
       const turnId = `turn-${++this.rpcIdCounter}`;
       this.send({
         type: 'prompt',
@@ -2496,6 +2726,7 @@ export class PiAgent extends BaseAgent {
           this.debug(`Could not restore thinking level after the turn: ${error instanceof Error ? error.message : String(error)}`);
         }
       }
+      release();
     }
   }
 
@@ -2544,11 +2775,16 @@ export class PiAgent extends BaseAgent {
       return true;
     }
 
-    const updated = await this.requestRuntimeConfigUpdate({
-      ...update,
-      providerType: this.config.providerType,
-      authType: this.config.authType,
-      runtime: getBackendRuntime(this.config),
+    const updated = await this.withSubprocessWork(async () => {
+      if (this.idleShutdown) {
+        await withTimeout(this.idleShutdown.done, 15_000, 'Pi subprocess idle shutdown timed out');
+      }
+      return this.requestRuntimeConfigUpdate({
+        ...update,
+        providerType: this.config.providerType,
+        authType: this.config.authType,
+        runtime: getBackendRuntime(this.config),
+      });
     });
     this.debug(`Runtime config refreshed in subprocess: ${previousModel} → ${update.model}`);
     return updated;
@@ -2715,18 +2951,21 @@ export class PiAgent extends BaseAgent {
   override setWorkspace(workspace: Workspace): void {
     super.setWorkspace(workspace);
     this.piSessionId = null;
+    this.resumeAfterIdle = false;
     this._sessionToolContext = null;
     this.killSubprocess();
   }
 
   override clearHistory(): void {
     this.piSessionId = null;
+    this.resumeAfterIdle = false;
     this.killSubprocess();
     super.clearHistory();
     this.debug('History cleared - next chat will start new subprocess');
   }
 
   destroy(): void {
+    this.destroyed = true;
     this.stopConfigWatcher();
 
     // Unregister session-scoped tool callbacks
@@ -2741,6 +2980,7 @@ export class PiAgent extends BaseAgent {
   }
 
   async disposeForRestart(): Promise<void> {
+    this.destroyed = true;
     this.stopConfigWatcher();
 
     if (this.config.session?.id) {
@@ -2756,72 +2996,44 @@ export class PiAgent extends BaseAgent {
    * Reconnect by killing subprocess -- next chat() will spawn fresh.
    */
   async reconnect(): Promise<void> {
-    this.killSubprocess();
+    // The next child must not reopen the journal until the previous writer exits.
+    await this.killSubprocessGracefully();
     this.debug('PiAgent reconnected (subprocess will be respawned on next chat)');
   }
 
   /**
-   * Gracefully stop the subprocess and wait briefly for the child to exit.
-   * Used before an idle runtime restart so we don't leave transient children behind.
+   * Stop the exact child. Subsequent work waits for exit before reopening its
+   * journal, even when teardown was invoked by a synchronous caller.
    */
-  private async killSubprocessGracefully(timeoutMs = 2_000): Promise<void> {
+  private killSubprocessGracefully(): Promise<void> {
+    this.subprocessGeneration++;
+    this.subprocessStarting = null;
+    this.clearIdle();
+    if (this.subprocessStopping) return this.subprocessStopping;
+    this.subprocessReadyResolve?.();
     this.cancelPendingCompactions();
     this.rejectAllPendingEphemeral(new Error('Pi subprocess stopped'));
-
-    const child = this.subprocess;
-    if (!child) {
-      this.killSubprocess();
-      return;
-    }
-
-    const pid = child.pid;
-    const waitForExit = new Promise<{ code: number | null; signal: string | null }>((resolve) => {
-      if (child.exitCode !== null || child.signalCode) {
-        resolve({ code: child.exitCode, signal: child.signalCode });
-        return;
-      }
-      child.once('exit', (code, signal) => resolve({ code, signal }));
-    });
-
-    try {
-      this.send({ type: 'shutdown' });
-    } catch {
-      // stdin may already be closed
-    }
-
-    child.kill('SIGTERM');
-    let result = await Promise.race([
-      waitForExit,
-      new Promise<null>(resolve => setTimeout(() => resolve(null), timeoutMs)),
-    ]);
-
-    if (!result && this.subprocess === child) {
-      this.debug(`Pi subprocess ${pid ?? '(unknown pid)'} did not exit after ${timeoutMs}ms; sending SIGKILL`);
-      child.kill('SIGKILL');
-      result = await Promise.race([
-        waitForExit,
-        new Promise<null>(resolve => setTimeout(() => resolve(null), 1_000)),
-      ]);
-    }
-
-    if (this.readline) {
-      this.readline.close();
-      this.readline = null;
-    }
-    if (this.subprocess === child) {
-      this.subprocess = null;
-    }
-    this.subprocessReady = null;
-    this.subprocessReadyResolve = null;
-    this.callbackPort = 0;
     this.preToolMetadataByCallId.clear();
     this.adapter.resetRecoveryState();
 
-    if (result) {
-      this.debug(`Pi subprocess ${pid ?? '(unknown pid)'} stopped for restart: code=${result.code}, signal=${result.signal}`);
-    } else {
-      this.debug(`Pi subprocess ${pid ?? '(unknown pid)'} stop timed out after SIGKILL`);
-    }
+    const child = this.subprocess;
+    if (!child) return Promise.resolve();
+    const exited = new Promise<void>((resolve) => {
+      child.once('exit', () => resolve());
+      child.once('close', () => resolve()); // Also emitted after a failed spawn.
+    });
+    this.subprocessStopping = (async () => {
+      try { this.send({ type: 'shutdown' }); } catch { /* stdin may already be closed */ }
+      child.kill('SIGTERM');
+      try {
+        await withTimeout(exited, 2_000, 'Pi subprocess did not exit after shutdown');
+      } catch (error) {
+        if (this.subprocess !== child) return;
+        child.kill('SIGKILL');
+        await withTimeout(exited, 1_000, 'Pi subprocess did not exit after SIGKILL');
+      }
+    })();
+    return this.subprocessStopping;
   }
 
   /**
@@ -2836,33 +3048,9 @@ export class PiAgent extends BaseAgent {
   }
 
   private killSubprocess(): void {
-    this.cancelPendingCompactions();
-    this.rejectAllPendingEphemeral(new Error('Pi subprocess stopped'));
-
-    if (this.readline) {
-      this.readline.close();
-      this.readline = null;
-    }
-
-    if (this.subprocess) {
-      // Try graceful shutdown first
-      try {
-        this.send({ type: 'shutdown' });
-      } catch {
-        // stdin may already be closed
-      }
-      this.subprocess.kill('SIGTERM');
-      this.subprocess = null;
-    }
-
-    this.subprocessReady = null;
-    this.subprocessReadyResolve = null;
-    this.callbackPort = 0;
-    this.preToolMetadataByCallId.clear();
-
-    // Clear any in-flight overflow/auto-retry recovery state so a stale
-    // fallback timer doesn't fire on a torn-down adapter.
-    this.adapter.resetRecoveryState();
+    void this.killSubprocessGracefully().catch(error => {
+      this.debug(error instanceof Error ? error.message : 'Could not stop Pi subprocess');
+    });
   }
 
   // ============================================================
@@ -2874,6 +3062,10 @@ export class PiAgent extends BaseAgent {
    * Sends a mini_completion request and waits for the result.
    */
   async runMiniCompletion(prompt: string): Promise<string | null> {
+    return this.withSubprocessWork(() => this.requestMiniCompletion(prompt));
+  }
+
+  private async requestMiniCompletion(prompt: string): Promise<string | null> {
     // If subprocess isn't running, spawn it
     await this.ensureSubprocess();
 
@@ -2908,6 +3100,10 @@ export class PiAgent extends BaseAgent {
    * packages/pi-agent-server/src/index.ts → handleLlmQuery for the invariant.
    */
   async queryLlm(request: LLMQueryRequest): Promise<LLMQueryResult> {
+    return this.withSubprocessWork(() => this.requestLlmQuery(request));
+  }
+
+  private async requestLlmQuery(request: LLMQueryRequest): Promise<LLMQueryResult> {
     this.debug('[PiAgent.queryLlm] Starting');
 
     await this.ensureSubprocess();
@@ -2962,7 +3158,7 @@ export class PiAgent extends BaseAgent {
     ) {
       // For OAuth connections, attempt token refresh before giving up
       if (this.config.authType === 'oauth') {
-        this.refreshAndPushTokens().catch(err => {
+        this.withSubprocessWork(() => this.refreshAndPushTokens()).catch(err => {
           this.debug(`Token refresh from parsePiError failed: ${err}`);
         });
       }
