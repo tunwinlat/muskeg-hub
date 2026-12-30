@@ -1,3 +1,4 @@
+import { createPrivateKey, X509Certificate } from 'node:crypto'
 import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs'
 import { isIPv4 } from 'node:net'
 import { createSecureContext } from 'node:tls'
@@ -39,6 +40,10 @@ export function loadEmbeddedServerTls(config?: TlsPaths): TlsPair | undefined {
   if (!tlsCertPath || !tlsKeyPath) throw new Error('TLS requires a certificate and private key')
   const pair = { cert: readTlsFile(tlsCertPath, 'certificate'), key: readTlsFile(tlsKeyPath, 'private key') }
   try {
+    // The certificate parser reads the leaf first. Keep the complete PEM chain for the
+    // listener, and check the pair explicitly on runtimes with lazy TLS contexts.
+    const leaf = new X509Certificate(pair.cert)
+    if (!leaf.checkPrivateKey(createPrivateKey(pair.key))) throw new Error('TLS key does not match the certificate')
     createSecureContext(pair)
   } catch {
     throw new Error('TLS certificate and private key could not initialize a secure context')

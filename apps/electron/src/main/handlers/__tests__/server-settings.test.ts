@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, mock } from 'bun:test'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DEFAULT_SERVER_CONFIG, type ServerConfig } from '@craft-agent/shared/config/server-config'
@@ -244,5 +244,17 @@ describe('embedded startup TLS before binding', () => {
     expect(() => resolveEmbeddedServerTls('192.0.2.40', {
       ...tlsFiles('original'), tlsKeyPath: tlsFiles('other').tlsKeyPath,
     })).toThrow('secure context')
+  })
+
+  it.skipIf(!opensslAvailable)('uses the first certificate to check the key and preserves the full PEM chain', () => {
+    const original = tlsFiles('original')
+    const pemChain = Buffer.concat([
+      readFileSync(original.tlsCertPath),
+      readFileSync(tlsFiles('other').tlsCertPath),
+    ])
+    const tlsCertPath = tlsFiles('chain').tlsCertPath
+    writeFileSync(tlsCertPath, pemChain)
+    const { tls } = resolveEmbeddedServerTls('192.0.2.40', { ...original, tlsCertPath })
+    expect(tls?.cert).toEqual(pemChain)
   })
 })
