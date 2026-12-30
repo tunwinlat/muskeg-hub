@@ -68,7 +68,7 @@ class StageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             bun = root / "fixture"
-            bun.write_text("#!/bin/sh\nprintf '%s\\n' 'HTTP status 403 private-token'\nexit 7\n")
+            bun.write_text("#!/bin/sh\nprintf '%s\\n' 'error: GET https://example.invalid/private-token - 403'\nexit 7\n")
             bun.chmod(0o755)
             output = io.StringIO()
             with redirect_stderr(output):
@@ -82,6 +82,11 @@ class StageTests(unittest.TestCase):
             (b"TLS certificate", 1, "tls"),
             (b"EAI_AGAIN", 1, "dns"),
             (b"package not found", 1, "package-not-found"),
+            (b"error: GET https://example.invalid/package - 403\n", 1, "http-403"),
+            (b"error: HEAD https://example.invalid/package - 404\r\n", 1, "http-404"),
+            (b"error: POST https://example.invalid/package - 403\n", 1, "installer-other"),
+            (b"error: GET https://example.invalid/package - 418\n", 1, "installer-other"),
+            (b"error: GET https://example.invalid/package - 403 private-data\n", 1, "installer-other"),
             (b"private unknown", 1, "installer-other"),
             (b"", -4, "illegal-instruction"),
         ]:

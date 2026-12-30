@@ -128,7 +128,9 @@ def classify_install_failure(output: bytes, status: int) -> str:
     if any(word in text for word in (b"package not found", b"not found in registry", b"no matching version")):
         return "package-not-found"
     for code in (401, 403, 404, 429, 500, 502, 503, 504):
-        if re.search(rb"\b(?:http(?: status)?|status(?: code)?|response)\s*[:= ]\s*" + str(code).encode() + rb"\b", text):
+        number = str(code).encode()
+        if (re.search(rb"\b(?:http(?: status)?|status(?: code)?|response)\s*[:= ]\s*" + number + rb"\b", text)
+                or re.search(rb"(?m)^error:[ \t]*(?:get|head)[ \t]+https?://[^\s]+[ \t]+-[ \t]+" + number + rb"[ \t]*\r?$", text)):
             return "http-" + str(code)
     return "installer-other"
 
