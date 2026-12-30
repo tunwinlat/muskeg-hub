@@ -2372,7 +2372,7 @@ export class PiAgent extends BaseAgent {
         },
       });
 
-      this.send({ type: 'set_auto_compaction', id, enabled });
+      this.send({ type: 'set_auto_compaction', id, enabled, deferSession: true });
     });
   }
 

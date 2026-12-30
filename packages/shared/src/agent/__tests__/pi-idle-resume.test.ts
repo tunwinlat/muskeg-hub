@@ -1,5 +1,5 @@
 import { afterAll, afterEach, describe, expect, it } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AgentEvent } from '@craft-agent/core/types';
@@ -203,13 +203,27 @@ describe('PiAgent real subprocess session continuity', () => {
   it('waits for the retiring child before starting a concurrent utility query', async () => {
     const agent = createAgent(60_000);
     await collect(agent, 'first marker');
+    const journals = join(roots[roots.length - 1]!, 'sessions', 'session-test', '.pi-sessions');
+    const originalJournals = readdirSync(journals).sort();
+    expect(originalJournals).toHaveLength(1);
+    const sessionId = agent.getSessionId();
     const oldChild = (agent as any).subprocess as import('node:child_process').ChildProcess;
     children.push(oldChild);
     (agent as any).offerIdleShutdown();
     const result = await agent.runMiniCompletion('utility marker');
     expect(result).toBe('first reply');
     expect(oldChild.exitCode !== null || oldChild.signalCode !== null).toBe(true);
-    expect((agent as any).subprocess).not.toBe(oldChild);
+    const replacement = (agent as any).subprocess as import('node:child_process').ChildProcess;
+    expect(replacement).not.toBe(oldChild);
+    children.push(replacement);
+    let output = '';
+    replacement.stdout!.on('data', (data: Buffer) => { output += data.toString(); });
+    (agent as any).offerIdleShutdown();
+    await until('replacement idle handshake and exit', () => replacement.exitCode !== null || replacement.signalCode !== null);
+    expect(output).toContain('"type":"idle_shutdown_ready"');
+    expect(replacement.exitCode).toBe(0);
+    expect(agent.getSessionId()).toBe(sessionId);
+    expect(readdirSync(journals).sort()).toEqual(originalJournals);
   }, timeout * 3);
 
   it('evicts the oldest idle child when the pool exceeds its limit', async () => {

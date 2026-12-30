@@ -190,7 +190,7 @@ type InboundMessage =
   | { type: 'set_model'; model: string }
   | { type: 'set_thinking_level'; level: string }
   | { type: 'compact'; id: string; customInstructions?: string }
-  | { type: 'set_auto_compaction'; id: string; enabled: boolean }
+  | { type: 'set_auto_compaction'; id: string; enabled: boolean; deferSession?: boolean }
   | RuntimeConfigUpdateMessage
   | { type: 'steer'; message: string }
   | { type: 'token_update'; piAuth: { provider: string; credential: PiCredential } }
@@ -435,6 +435,11 @@ async function startCallbackServer(): Promise<void> {
   if (callbackServer) return;
 
   const server = http.createServer(async (req, res) => {
+    if (req.method !== 'POST' || req.url !== '/call-llm') {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
     if (shutdownCommitted || preparedShutdownId !== null) {
       res.writeHead(503);
       res.end();
@@ -442,26 +447,19 @@ async function startCallbackServer(): Promise<void> {
     }
     activeCallbackRequests++;
     try {
-      if (req.method !== 'POST' || req.url !== '/call-llm') {
-        res.writeHead(404);
-        res.end();
-        return;
-      }
-      try {
-        const chunks: Buffer[] = [];
-        for await (const chunk of req) chunks.push(chunk as Buffer);
-        const body = JSON.parse(Buffer.concat(chunks).toString()) as Record<string, unknown>;
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk as Buffer);
+      const body = JSON.parse(Buffer.concat(chunks).toString()) as Record<string, unknown>;
 
-        debugLog('Received call_llm request via callback server');
-        const result = await preExecuteCallLlm(body);
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify(result));
-      } catch (error) {
-        const msg = error instanceof Error ? error.message : String(error);
-        debugLog(`call_llm via callback failed: ${msg}`);
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: msg }));
-      }
+      debugLog('Received call_llm request via callback server');
+      const result = await preExecuteCallLlm(body);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(result));
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      debugLog(`call_llm via callback failed: ${msg}`);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: msg }));
     } finally {
       activeCallbackRequests--;
     }
@@ -1909,13 +1907,16 @@ async function handleCompact(msg: Extract<InboundMessage, { type: 'compact' }>):
 async function handleSetAutoCompaction(msg: Extract<InboundMessage, { type: 'set_auto_compaction' }>): Promise<void> {
   try {
     if (typeof msg.enabled !== 'boolean') throw new Error('Auto-compaction enabled must be a boolean');
-    if (piSession) piSession.setAutoCompactionEnabled(msg.enabled);
+    // Startup can set a default without creating an empty conversation.
+    // Other callers retain the session validation this command has always done.
+    const session = msg.deferSession ? piSession : await ensureSession();
+    session?.setAutoCompactionEnabled(msg.enabled);
     requestedAutoCompaction = msg.enabled;
     send({
       type: 'set_auto_compaction_result',
       id: msg.id,
       success: true,
-      enabled: piSession?.autoCompactionEnabled ?? msg.enabled,
+      enabled: session?.autoCompactionEnabled ?? msg.enabled,
     });
   } catch (error) {
     if (error instanceof PiResumeError) throw error;
