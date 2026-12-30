@@ -72,9 +72,19 @@ def install_dependencies(bun: Path, tree: Path, temp: Path, env: dict[str, str])
         try:
             size = staging_size(temp, env)
         except SizeMonitorVanished as exc:
-            if running is None or running.poll() is not None:
+            if exc.size > STAGING_LIMIT:
+                fail("budget")
+            if running is None:
                 fail("size-monitor-vanished")
-            size = exc.size
+            if running.poll() is None:
+                size = exc.size
+            else:
+                try:
+                    size = staging_size(temp, env)
+                except SizeMonitorVanished:
+                    fail("size-monitor-vanished")
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    fail("size-monitor")
         except (OSError, ValueError, subprocess.SubprocessError):
             fail("size-monitor")
         if size > STAGING_LIMIT:

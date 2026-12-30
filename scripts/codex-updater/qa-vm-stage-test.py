@@ -79,6 +79,7 @@ class StageTests(unittest.TestCase):
             with tempfile.TemporaryDirectory() as directory, \
                  patch.object(stage, "staging_size", side_effect=samples), \
                  patch.object(stage.subprocess, "Popen", return_value=process), \
+                 patch.object(stage.os, "killpg"), \
                  patch.object(stage.time, "sleep"), redirect_stderr(io.StringIO()):
                 root = Path(directory)
                 stage.install_dependencies(Path("/bin/true"), root, root, {})
@@ -87,8 +88,11 @@ class StageTests(unittest.TestCase):
             attempt([0, stage.SizeMonitorVanished(10), stage.SizeMonitorVanished(11)])
         with self.assertRaises(ValueError):
             attempt([0, stage.SizeMonitorVanished(stage.STAGING_LIMIT + 1)])
+        attempt([0, stage.SizeMonitorVanished(10), 11, 12], (None, 0, 0, 0))
         with self.assertRaises(ValueError):
-            attempt([0, stage.SizeMonitorVanished(10)], (None, 0, 0, 0))
+            attempt([0, stage.SizeMonitorVanished(10), stage.SizeMonitorVanished(11)], (None, 0, 0))
+        with self.assertRaises(ValueError):
+            attempt([0, stage.SizeMonitorVanished(10), subprocess.CalledProcessError(1, "du")], (None, 0, 0))
 
     def test_installer_exit_is_classified_without_raw_output(self):
         with tempfile.TemporaryDirectory() as directory:

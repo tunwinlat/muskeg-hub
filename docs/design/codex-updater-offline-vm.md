@@ -113,7 +113,8 @@ other credential-like paths and unsafe symlinks still fail closed. Staging diagn
 limited to allowlisted phases and bounded installer failure categories; raw installer and
 size-monitor output is never emitted. While installation is running, a partial size summary
 is accepted only for vanished-entry errors and is still checked against the cap. The final
-size scan is strict. The final launcher requires the original
+size scan is strict; if installation ends during a partial sample, that sample is followed
+by one strict rescan. The final launcher requires the original
 UID/GID, exactly the scoped KVM supplementary group, zero capabilities, no-new-privs and
 a fresh host network namespace. It generates its own private seed and nonce, selects q35
 and KVM only, disables the default NIC and host sharing, and bounds serial output. The
