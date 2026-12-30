@@ -103,11 +103,14 @@ published manifest lists the declared Bubblewrap dependencies `libc6`, `libcap2`
 available. Guest test dependencies beyond that closure are not yet proven.
 
 The QA orchestrator expects a separate clean checkout at the exact candidate commit. It
-pins Bun 1.3.10's official Linux x64 archive SHA-256 to
-`f57bc0187e39623de716ba3a389fda5486b2d7be7131a980ba54dc7b733d2e08` and
+pins Bun 1.3.10's official Linux x64 baseline archive SHA-256 to
+`41201a8c5ee74a9dcbb1ce25a1104f1f929838b57a845aa78d98379b0ce7cde2` and
 verifies it before extracting or executing Bun. It checks KVM device/group metadata before downloading, prepares package
 and image inputs, stages tracked source with frozen dependency installation and scripts
-disabled, and creates read-only payload media. The final launcher requires the original
+disabled, and creates read-only payload media. Before validation it removes only regular
+`.npmrc` files in dependency subtrees, reports their count, and rechecks all tracked files;
+other credential-like paths and unsafe symlinks still fail closed. Staging diagnostics are
+limited to allowlisted phases. The final launcher requires the original
 UID/GID, exactly the scoped KVM supplementary group, zero capabilities, no-new-privs and
 a fresh host network namespace. It generates its own private seed and nonce, selects q35
 and KVM only, disables the default NIC and host sharing, and bounds serial output. The

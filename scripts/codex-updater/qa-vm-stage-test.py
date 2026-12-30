@@ -57,6 +57,32 @@ class StageTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 stage.validate_tree(root)
 
+    def test_removes_only_regular_dependency_npmrc(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            package = root / "node_modules" / "fixture"
+            package.mkdir(parents=True)
+            (package / ".npmrc").write_text("package configuration")
+            (package / "code.js").write_text("package code")
+            (root / ".npmrc").write_text("source configuration")
+            self.assertEqual(stage.remove_dependency_npmrc(root), 1)
+            self.assertTrue((package / "code.js").is_file())
+            self.assertTrue((root / ".npmrc").is_file())
+            with self.assertRaises(ValueError):
+                stage.validate_tree(root)
+
+    def test_dependency_npmrc_symlink_fails_closed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            package = root / "node_modules" / "fixture"
+            package.mkdir(parents=True)
+            target = root / "target"
+            target.write_text("unchanged")
+            (package / ".npmrc").symlink_to(target)
+            with self.assertRaises(ValueError):
+                stage.remove_dependency_npmrc(root)
+            self.assertEqual(target.read_text(), "unchanged")
+
     def test_rejects_submodules_and_mode_changes(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

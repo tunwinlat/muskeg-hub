@@ -41,7 +41,7 @@ fetch "$image_base/ubuntu-22.04-minimal-cloudimg-amd64.img" "$scratch/image.img"
 fetch "$archive_base/dists/jammy-updates/InRelease" "$scratch/InRelease" 2097152
 fetch "$archive_base/dists/jammy-updates/main/binary-amd64/Packages.xz" "$scratch/Packages.xz" 67108864
 fetch "$archive_base/pool/main/b/bubblewrap/bubblewrap_0.6.1-1ubuntu0.3_amd64.deb" "$scratch/bubblewrap.deb" 4194304
-fetch https://github.com/oven-sh/bun/releases/download/bun-v1.3.10/bun-linux-x64.zip "$scratch/bun.zip" 67108864
+fetch https://github.com/oven-sh/bun/releases/download/bun-v1.3.10/bun-linux-x64-baseline.zip "$scratch/bun.zip" 67108864
 
 echo 'qa-stage: image-verification'
 /usr/bin/env -i HOME="$scratch" TMPDIR="$scratch" PATH=/usr/bin:/bin LANG=C.UTF-8 \

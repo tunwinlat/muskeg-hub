@@ -14,6 +14,7 @@ import re
 import resource
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tarfile
@@ -24,7 +25,7 @@ from pathlib import Path
 
 HEX40 = re.compile(r"[0-9a-f]{40}\Z")
 BLOCKED_NAMES = {".git", ".npmrc", ".netrc", ".git-credentials", "credentials.enc", "auth.json"}
-BUN_ARCHIVE_SHA256 = "f57bc0187e39623de716ba3a389fda5486b2d7be7131a980ba54dc7b733d2e08"
+BUN_ARCHIVE_SHA256 = "41201a8c5ee74a9dcbb1ce25a1104f1f929838b57a845aa78d98379b0ce7cde2"
 STAGING_LIMIT = 6 * 1024**3
 PAYLOAD_LIMIT = 4 * 1024**3
 FILE_LIMIT = 4 * 1024**3
@@ -88,6 +89,21 @@ def validate_tree(root: Path) -> None:
                 raise ValueError("special file in staged tree")
 
 
+def remove_dependency_npmrc(root: Path) -> int:
+    """Remove package-supplied npm configuration without following symlinks."""
+    count = 0
+    for directory, _subdirs, files in os.walk(root, followlinks=False):
+        parent = Path(directory)
+        if "node_modules" not in parent.relative_to(root).parts or ".npmrc" not in files:
+            continue
+        path = parent / ".npmrc"
+        if not stat.S_ISREG(path.lstat().st_mode):
+            raise ValueError("dependency npm configuration is not a regular file")
+        path.unlink()
+        count += 1
+    return count
+
+
 def verify_tracked(root: Path, entries: bytes, algorithm: str) -> None:
     if algorithm not in ("sha1", "sha256"):
         raise ValueError("unsupported Git object format")
@@ -130,14 +146,23 @@ def main() -> int:
     parser.add_argument("--package", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+    phase = "input"
+    def enter(value: str) -> None:
+        nonlocal phase
+        phase = value
+        print("qa-media: " + value, file=sys.stderr, flush=True)
     try:
+        enter("input")
         if not HEX40.fullmatch(args.commit) or args.output.exists():
             raise ValueError("invalid commit or existing output")
+        enter("package-signature")
         spec = importlib.util.spec_from_file_location("package", Path(__file__).with_name("qa-vm-package.py"))
         package = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(package)
         package.verify_signature(args.inrelease)
+        enter("package-digest")
         package_sha = package.verify_files(args.inrelease, args.index, args.package)
+        enter("bun-archive")
         source = args.source.resolve(strict=True)
         if sha256(args.bun_archive) != BUN_ARCHIVE_SHA256:
             raise ValueError("Bun archive digest mismatch")
@@ -145,7 +170,7 @@ def main() -> int:
             temp = Path(directory)
             bun = temp / "bun"
             with zipfile.ZipFile(args.bun_archive) as archive:
-                members = [item for item in archive.infolist() if item.filename == "bun-linux-x64/bun"]
+                members = [item for item in archive.infolist() if item.filename == "bun-linux-x64-baseline/bun"]
                 if len(members) != 1 or members[0].is_dir() or members[0].file_size > 256 * 1024 * 1024:
                     raise ValueError("invalid Bun archive entry")
                 with archive.open(members[0]) as src, bun.open("wb") as dst:
@@ -156,6 +181,7 @@ def main() -> int:
                    "BUN_INSTALL_CACHE_DIR": str(temp / "bun-cache")}
             def run(args: list[str], **kwargs):
                 return subprocess.run(args, check=True, stdin=subprocess.DEVNULL, env=env, **kwargs)
+            enter("checkout")
             git = ["/usr/bin/git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", str(source)]
             head = run([*git, "rev-parse", "HEAD"], stdout=subprocess.PIPE).stdout.decode().strip()
             status = run([*git, "status", "--porcelain", "--untracked-files=no"], stdout=subprocess.PIPE).stdout
@@ -163,8 +189,10 @@ def main() -> int:
                 raise ValueError("source checkout is not the exact clean tracked commit")
             object_format = run([*git, "rev-parse", "--show-object-format"], stdout=subprocess.PIPE).stdout.decode().strip()
             entries = run([*git, "ls-tree", "-rz", "--full-tree", args.commit], stdout=subprocess.PIPE).stdout
+            enter("bun-version")
             if run([str(bun), "--version"], stdout=subprocess.PIPE).stdout.decode().strip() != "1.3.10":
                 raise ValueError("unexpected Bun version")
+            enter("tracked-archive")
             root = temp / "media"
             tree = root / "tree"
             tree.mkdir(parents=True)
@@ -178,11 +206,17 @@ def main() -> int:
                 if any(not (member.isfile() or member.isdir() or member.issym()) for member in tar.getmembers()):
                     raise ValueError("unexpected tracked archive entry")
                 tar.extractall(tree, filter="data")
+            enter("tracked-verify")
             validate_tree(tree)
             verify_tracked(tree, entries, object_format)
             if staging_size(temp, env) > STAGING_LIMIT:
                 raise ValueError("staging budget exceeded")
+            enter("dependencies")
             install_dependencies(bun, tree, temp, env)
+            enter("dependency-config")
+            removed = remove_dependency_npmrc(tree)
+            print(f"qa-media-npmrc-removed: {removed}", file=sys.stderr, flush=True)
+            enter("installed-tree-verify")
             validate_tree(tree)
             verify_tracked(tree, entries, object_format)
             (root / "bin").mkdir()
@@ -196,14 +230,15 @@ def main() -> int:
                         "lock_sha256": sha256(tree / "bun.lock"), "bubblewrap_version": package.VERSION,
                         "bubblewrap_sha256": package_sha}
             (root / "input-manifest.json").write_text(json.dumps(manifest, sort_keys=True) + "\n", encoding="utf-8")
+            enter("iso")
             run(["/usr/bin/genisoimage", "-quiet", "-iso-level", "3", "-rock", "-uid", "19874", "-gid", "19874",
                  "-output", str(args.output.resolve()), "-volid", "CODEXQA", str(root)],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, preexec_fn=lambda: limit_file(PAYLOAD_LIMIT))
             if args.output.stat().st_size > PAYLOAD_LIMIT:
                 raise ValueError("payload budget exceeded")
         print(json.dumps({"commit": args.commit, "payload_sha256": sha256(args.output), **manifest}, sort_keys=True))
-    except (OSError, ValueError, UnicodeError, tarfile.TarError, zipfile.BadZipFile, subprocess.SubprocessError) as exc:
-        print(f"offline VM staging failed: {exc}", file=sys.stderr)
+    except (OSError, ValueError, UnicodeError, tarfile.TarError, zipfile.BadZipFile, subprocess.SubprocessError):
+        print("qa-media-failed: " + phase, file=sys.stderr)
         return 1
     return 0
 
