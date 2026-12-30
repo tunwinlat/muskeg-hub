@@ -45,6 +45,14 @@ describe('trusted IPC: handle', () => {
     expect(() => h.fake.invoke('test:channel', eventFrom(crafty()), 2, 3)).toThrow(UNTRUSTED_IPC_SENDER)
   })
 
+  it('app:relaunch does not run the relaunch callback for an app iframe', () => {
+    const h = trustedIpcHarness()
+    const relaunch = mock(() => {})
+    h.ipc.handle('app:relaunch', 'main-window', relaunch)
+    expect(() => h.fake.invoke('app:relaunch', eventFrom(main(), { subFrame: true }))).toThrow(UNTRUSTED_IPC_SENDER)
+    expect(relaunch).not.toHaveBeenCalled()
+  })
+
   it('app-window: a main window and the Crafty window pass', async () => {
     const h = trustedIpcHarness()
     h.ipc.handle('test:channel', 'app-window', () => 'ok')

@@ -107,6 +107,11 @@ describe('ipcMain use in src/main', () => {
     }
   })
 
+  it('app:relaunch requires a main-window sender', () => {
+    const { text } = files.find(({ name }) => name === 'index.ts')!
+    expect(text.match(/ipc\.handle\(\s*'app:relaunch'\s*,\s*'main-window'\s*,/g)).toHaveLength(1)
+  })
+
   it('trusted-ipc.ts registers only inside the sender check', () => {
     const text = files.find(f => f.name === 'trusted-ipc.ts')!.text
     const registrations = text.split(/\bdeps\.ipcMain\.(?:handle|on)\(/).slice(1)

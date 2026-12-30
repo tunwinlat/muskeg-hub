@@ -311,8 +311,11 @@ export interface ElectronAPI {
   // Server mode configuration
   /** The saved config without the token (`hasToken` instead). */
   getServerConfig(): Promise<import('@craft-agent/shared/config/server-config').PublicServerConfig>
-  /** Any `config.token` is ignored: main keeps the stored token, or generates one when server mode is first enabled. */
-  setServerConfig(config: import('@craft-agent/shared/config/server-config').ServerConfig): Promise<void>
+  /** Saves against the settings snapshot shown to the user. Null means native confirmation was cancelled. */
+  setServerConfig(
+    config: Omit<import('@craft-agent/shared/config/server-config').ServerConfig, 'token'>,
+    expected: import('@craft-agent/shared/config/server-config').PublicServerConfig,
+  ): Promise<import('@craft-agent/shared/config/server-config').PublicServerConfig | null>
   getServerStatus(): Promise<import('@craft-agent/shared/config/server-config').ServerStatus>
 
   // App lifecycle
@@ -336,6 +339,8 @@ export interface ElectronAPI {
   importResourceToWorkspace(targetWorkspaceId: string, bundle: ResourceBundle, mode: ResourceImportMode): Promise<ResourceImportResult>
   /** Copies the local server token to the system clipboard from main. False when there is none. */
   copyServerToken(): Promise<boolean>
+  /** Generates a new saved token after native confirmation. Applies on restart. */
+  regenerateServerToken(): Promise<boolean>
   /**
    * Linux sandbox status for App settings (#117): how this process started and whether "Always continue
    * without the sandbox" is saved. `applicable: false` off Linux and in an unpackaged run.

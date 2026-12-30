@@ -209,7 +209,6 @@ export const LOCAL_ONLY_CHANNELS = new Set<string>([
 
   // server config — local embedded server settings
   RPC_CHANNELS.settings.GET_SERVER_CONFIG,
-  RPC_CHANNELS.settings.SET_SERVER_CONFIG,
   RPC_CHANNELS.settings.GET_SERVER_STATUS,
 ])
 

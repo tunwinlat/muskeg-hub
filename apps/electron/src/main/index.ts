@@ -72,6 +72,7 @@ import { getPersistedUiLanguage, setPersistedUiLanguage } from '@craft-agent/sha
 import { CONFIG_DIR } from '@craft-agent/shared/config/paths'
 import { registerDefaultZoomIpc } from './zoom'
 import { createTrustedIpc } from './trusted-ipc'
+import { registerServerSettingsIpc } from './handlers/server-settings'
 import { isRendererAppUrl } from './renderer-url'
 setupI18n()
 const persistedUiLanguage = getPersistedUiLanguage()
@@ -443,8 +444,12 @@ app.whenReady().then(async () => {
 
   // Deny-by-default web permissions for every app window (they all use the default session);
   // blocks navigator.clipboard.readText() from a compromised renderer. See session-permissions.ts.
-  installAppSessionPermissions(electronSession.defaultSession, (kind, permission, origin) => {
-    mainLog.info(`[permissions] denied ${kind} ${permission} for ${origin}`)
+  installAppSessionPermissions(electronSession.defaultSession, {
+    ownsWebContents: (id) => !!windowManager?.getWindowByWebContentsId(id)
+      || (craftyController?.isCraftyWebContents(id) ?? false),
+    isAppUrl: isRendererAppUrl,
+  }, (kind, permission) => {
+    mainLog.info(`[permissions] denied ${kind} ${permission}`)
   })
 
   // Note: electron-updater handles pending updates internally via autoInstallOnAppQuit
@@ -599,7 +604,7 @@ app.whenReady().then(async () => {
       const resolveClientId = (wcId: number) => clientMap.get(wcId)
 
       // Read embedded server config (Server settings page)
-      const { getServerConfig } = await import('@craft-agent/shared/config')
+      const { getServerConfig, setServerConfig } = await import('@craft-agent/shared/config')
       const embeddedServerConfig = getServerConfig()
       const serverModeEnabled = embeddedServerConfig.enabled && !isClientOnly
 
@@ -607,11 +612,11 @@ app.whenReady().then(async () => {
       const serverToken = serverModeEnabled && embeddedServerConfig.token
         ? embeddedServerConfig.token
         : randomUUID()
-      const rpcHost = process.env.CRAFT_RPC_HOST
+      const hostOverride = process.env.CRAFT_RPC_HOST
+      const portOverride = process.env.CRAFT_RPC_PORT ? parseInt(process.env.CRAFT_RPC_PORT, 10) : undefined
+      const rpcHost = hostOverride
         ?? (serverModeEnabled ? '0.0.0.0' : '127.0.0.1')
-      const rpcPort = process.env.CRAFT_RPC_PORT
-        ? parseInt(process.env.CRAFT_RPC_PORT, 10)
-        : (serverModeEnabled ? embeddedServerConfig.port : 0)
+      const rpcPort = portOverride ?? (serverModeEnabled ? embeddedServerConfig.port : 0)
 
       // Load TLS certificates if configured
       let tls: import('@craft-agent/server-core/transport').WsRpcTlsOptions | undefined
@@ -997,26 +1002,38 @@ app.whenReady().then(async () => {
         return toPublicServerConfig(getConfig())
       })
 
-      instance.wsServer.handle(RPC_CHANNELS.settings.SET_SERVER_CONFIG, async (_ctx: unknown, config: unknown) => {
-        const { getServerConfig: getConfig, setServerConfig: setConfig, mergeServerConfigForSave } = await import('@craft-agent/shared/config')
-        if (typeof config !== 'object' || config === null) throw new Error('Invalid server config')
-        // The renderer holds no token: a save without one keeps the stored token
-        const cfg = mergeServerConfigForSave(
-          config as import('@craft-agent/shared/config/server-config').ServerConfig,
-          getConfig(),
-        )
-        // Validate port range
-        if (!Number.isInteger(cfg.port) || cfg.port < 1024 || cfg.port > 65535) {
-          throw new Error(`Port must be between 1024 and 65535, got ${cfg.port}`)
-        }
-        // Validate cert/key files exist if provided
-        if (cfg.tlsCertPath && !existsSync(cfg.tlsCertPath)) {
-          throw new Error(`Certificate file not found: ${cfg.tlsCertPath}`)
-        }
-        if (cfg.tlsKeyPath && !existsSync(cfg.tlsKeyPath)) {
-          throw new Error(`Private key file not found: ${cfg.tlsKeyPath}`)
-        }
-        setConfig(cfg)
+      registerServerSettingsIpc(ipc, {
+        getConfig: getServerConfig,
+        setConfig: setServerConfig,
+        getWindow: (id) => windows.getWindowByWebContentsId(id),
+        isAppUrl: isRendererAppUrl,
+        hostOverride,
+        portOverride,
+        async showConfirmation(owner, confirmation) {
+          const rotating = confirmation.kind === 'rotate-token'
+          const message = rotating
+            ? i18n.t('settings.server.regenerateToken')
+            : i18n.t('settings.server.confirmChanges')
+          const detail = rotating
+            ? i18n.t('settings.server.confirmRotateTokenDetail')
+            : [
+                confirmation.network
+                  ? i18n.t('settings.server.confirmNetworkDetail', { port: confirmation.port })
+                  : i18n.t('settings.server.confirmLocalDetail', { port: confirmation.port }),
+                confirmation.network && !confirmation.tlsConfigured ? i18n.t('settings.server.noTlsWarning') : '',
+              ].filter(Boolean).join('\n')
+          const { response } = await dialog.showMessageBox(owner, {
+            type: 'warning',
+            title: PRODUCT_NAME,
+            message,
+            detail,
+            buttons: [i18n.t('common.cancel'), message],
+            defaultId: 0,
+            cancelId: 0,
+            noLink: true,
+          })
+          return response
+        },
       })
 
       instance.wsServer.handle(RPC_CHANNELS.settings.GET_SERVER_STATUS, async () => {
@@ -1045,8 +1062,10 @@ app.whenReady().then(async () => {
         // saved default (9100) would always produce a false "restart required" banner.
         const needsRestart = saved.enabled !== runningServerState.enabled
           || ((saved.enabled || runningServerState.enabled) && (
-            saved.port !== runningServerState.port
+            (portOverride === undefined && saved.port !== runningServerState.port)
             || (!!saved.tlsCertPath) !== runningServerState.tls
+            || saved.tlsCertPath !== embeddedServerConfig.tlsCertPath
+            || saved.tlsKeyPath !== embeddedServerConfig.tlsKeyPath
             || (saved.token ?? '') !== runningServerState.token
           ))
 

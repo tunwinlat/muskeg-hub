@@ -18,30 +18,41 @@
  * The browser pane uses its own partition with its own, looser handlers (browser-pane-manager.ts).
  */
 
-import type { Session } from 'electron'
+import type { Session, WebContents } from 'electron'
 
-export const APP_ALLOWED_PERMISSIONS: ReadonlySet<string> = new Set([
-  'clipboard-sanitized-write',
-  'fullscreen',
-])
-
-export function isAppPermissionAllowed(permission: string): boolean {
-  return APP_ALLOWED_PERMISSIONS.has(permission)
+interface AppPermissionPolicy {
+  ownsWebContents(id: number): boolean
+  isAppUrl(url: string): boolean
 }
 
 /** Installs the deny-by-default policy on `ses`. */
 export function installAppSessionPermissions(
   ses: Pick<Session, 'setPermissionRequestHandler' | 'setPermissionCheckHandler'>,
-  log: (kind: 'check' | 'request', permission: string, origin: string) => void = () => {},
+  policy: AppPermissionPolicy,
+  log: (kind: 'check' | 'request', permission: string) => void = () => {},
 ): void {
-  ses.setPermissionCheckHandler((_webContents, permission, requestingOrigin) => {
-    const allowed = isAppPermissionAllowed(permission)
-    if (!allowed) log('check', permission, requestingOrigin)
+  function isAllowed(
+    webContents: WebContents | null,
+    permission: string,
+    details?: { isMainFrame: boolean; requestingUrl?: string },
+  ): boolean {
+    if (permission === 'fullscreen') return true
+    if (permission !== 'clipboard-sanitized-write') return false
+    // Electron passes the containing WebContents for subframes as well. Require the
+    // attributed frame and its committed URL, since a file: origin cannot identify a page.
+    if (details?.isMainFrame !== true || !details.requestingUrl) return false
+    if (!webContents || webContents.isDestroyed() || !policy.ownsWebContents(webContents.id)) return false
+    return policy.isAppUrl(details.requestingUrl) && policy.isAppUrl(webContents.getURL())
+  }
+
+  ses.setPermissionCheckHandler((webContents, permission, _requestingOrigin, details) => {
+    const allowed = isAllowed(webContents, permission, details)
+    if (!allowed) log('check', permission)
     return allowed
   })
-  ses.setPermissionRequestHandler((_webContents, permission, callback, details) => {
-    const allowed = isAppPermissionAllowed(permission)
-    if (!allowed) log('request', permission, details?.requestingUrl ?? 'unknown')
+  ses.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    const allowed = isAllowed(webContents, permission, details)
+    if (!allowed) log('request', permission)
     callback(allowed)
   })
 }

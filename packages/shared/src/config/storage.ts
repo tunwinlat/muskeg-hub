@@ -3377,7 +3377,7 @@ export function getServerConfig(): ServerConfig {
  */
 export function setServerConfig(serverConfig: ServerConfig): void {
   const config = loadStoredConfig();
-  if (!config) return;
+  if (!config) throw new Error('Server settings could not be saved because the app config is unavailable');
 
   // Generate a stable token when first enabled (or if token is missing)
   if (serverConfig.enabled && !serverConfig.token) {

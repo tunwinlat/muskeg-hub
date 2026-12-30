@@ -342,7 +342,6 @@ const EXPECTED_CHANNELS: string[] = [
   'settings:setAutoCompactWindow',
   'settings:setDefaultThinkingLevel',
   'settings:setNetworkProxy',
-  'settings:setServerConfig',
   'settings:setSubagentModel',
   'settings:setupLlmConnection',
   'settings:testLlmConnectionSetup',
