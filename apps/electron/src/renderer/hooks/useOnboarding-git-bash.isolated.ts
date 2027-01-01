@@ -30,14 +30,14 @@ const { useOnboarding } = await import('./useOnboarding')
 const tick = () => new Promise(resolve => setTimeout(resolve, 15))
 
 describe('provider-scoped Git Bash onboarding', () => {
-  let checks: number, claude: number, copilot: number, browses: number, paths: number, found: boolean
+  let checks: number, claude: number, copilot: number, browses: number, paths: number, exchanges: number, saves: number, found: boolean
   let mode: 'local' | 'remote', token: string | undefined
   let routeListener: ((state: any) => void) | undefined
   const route = () => ({ mode, status: 'connected', url: 'ws://example.test', nativeSetupWorkspaceId: token ? 'workspace' : undefined, nativeSetupAttachment: token })
   const render = () => { cursor = 0; return useOnboarding({ workspaceId: 'workspace', onComplete: () => {} }) }
 
   beforeEach(() => {
-    slots = []; cursor = 0; checks = claude = copilot = browses = paths = 0; found = false; mode = 'local'; token = 'one'; routeListener = undefined
+    slots = []; cursor = 0; checks = claude = copilot = browses = paths = exchanges = saves = 0; found = false; mode = 'local'; token = 'one'; routeListener = undefined
     ;(globalThis as any).window = { electronAPI: {
       getTransportConnectionState: async () => route(),
       onTransportConnectionStateChanged: (cb: any) => { routeListener = cb; cb(route()); return () => {} },
@@ -45,6 +45,9 @@ describe('provider-scoped Git Bash onboarding', () => {
       browseForGitBash: async () => { browses++; return 'C:\\Git\\bin\\bash.exe' },
       setGitBashPath: async () => { paths++; found = true; return { success: true } },
       startClaudeOAuth: async () => { claude++; return { success: true } },
+      exchangeClaudeCode: async () => { exchanges++; return { success: true, token: 'fixture-token' } },
+      setupLlmConnection: async () => { saves++; return { success: true } },
+      testLlmConnection: async () => ({ success: true }),
       onCopilotDeviceCode: () => () => {},
       startCopilotOAuth: async () => { copilot++; return { success: false } },
       clearClaudeOAuthState: async () => {},
@@ -143,6 +146,95 @@ describe('provider-scoped Git Bash onboarding', () => {
     dialog.resolve('C:\\Git\\bin\\bash.exe')
     expect(await selection).toBeNull(); expect(paths).toBe(0)
   })
+  test('a replacement observed before the route event discards a browsed path', async () => {
+    render().handleSelectProvider('claude'); await tick()
+    const dialog = Promise.withResolvers<string | null>()
+    ;(window.electronAPI as any).browseForGitBash = () => dialog.promise
+    const selection = render().handleBrowseGitBash(); await tick()
+    token = 'two'
+    dialog.resolve('C:\\Git\\bin\\bash.exe')
+    expect(await selection).toBeNull(); expect(render().state.step).toBe('provider-select')
+  })
+  test('a replacement observed before the route event cannot resume after a path write', async () => {
+    render().handleSelectProvider('claude'); await tick()
+    const result = Promise.withResolvers<any>()
+    ;(window.electronAPI as any).setGitBashPath = () => result.promise
+    render().handleUseGitBashPath('C:\\Git\\bin\\bash.exe'); await tick()
+    token = 'two'; found = true; result.resolve({ success: true }); await tick()
+    expect(claude).toBe(0); expect(render().state.step).toBe('provider-select')
+  })
+  test('a replacement observed before the route event cannot resume after recheck', async () => {
+    render().handleSelectProvider('claude'); await tick()
+    const check = Promise.withResolvers<any>()
+    ;(window.electronAPI as any).checkGitBash = () => check.promise
+    render().handleRecheckGitBash(); await tick()
+    token = 'two'; check.resolve({ platform: 'win32', found: true, path: null }); await tick()
+    expect(claude).toBe(0); expect(render().state.step).toBe('provider-select')
+  })
+  for (const delayedRead of [3, 5]) {
+    test(`a replacement during route read ${delayedRead} cannot start Claude`, async () => {
+      found = true
+      const read = Promise.withResolvers<void>()
+      let calls = 0
+      ;(window.electronAPI as any).getTransportConnectionState = async () => {
+        if (++calls === delayedRead) await read.promise
+        return route()
+      }
+      render().handleSelectProvider('claude'); await tick()
+      token = 'two'; read.resolve(); await tick()
+      expect(claude).toBe(0)
+    })
+    test(`cancellation during route read ${delayedRead} cannot start Claude`, async () => {
+      found = true
+      const read = Promise.withResolvers<void>()
+      let calls = 0
+      ;(window.electronAPI as any).getTransportConnectionState = async () => {
+        if (++calls === delayedRead) await read.promise
+        return route()
+      }
+      render().handleSelectProvider('claude'); await tick()
+      render().handleCancelOAuth(); read.resolve(); await tick()
+      expect(claude).toBe(0); expect(render().state.credentialStatus).toBe('idle')
+    })
+  }
+  test('a replacement before remediation cannot receive a path write or a new probe', async () => {
+    render().handleSelectProvider('claude'); await tick()
+    const priorChecks = checks
+    token = 'two'
+    render().handleUseGitBashPath('C:\\Git\\bin\\bash.exe'); await tick()
+    expect(paths).toBe(0); expect(checks).toBe(priorChecks); expect(render().state.step).toBe('provider-select')
+  })
+  test('a remote replacement before remediation never receives a local picker or path write', async () => {
+    render().handleSelectProvider('claude'); await tick()
+    mode = 'remote'; token = 'two'
+    expect(await render().handleBrowseGitBash()).toBeNull()
+    render().handleUseGitBashPath('C:\\Git\\bin\\bash.exe'); await tick()
+    expect(browses).toBe(0); expect(paths).toBe(0); expect(claude).toBe(0)
+  })
+  for (const action of ['browse', 'path'] as const) {
+    test(`a replacement after the ${action} probe prevents dispatch`, async () => {
+      render().handleSelectProvider('claude'); await tick()
+      const read = Promise.withResolvers<void>()
+      let calls = 0
+      ;(window.electronAPI as any).getTransportConnectionState = async () => {
+        if (++calls === 3) await read.promise
+        return route()
+      }
+      if (action === 'browse') void render().handleBrowseGitBash()
+      else render().handleUseGitBashPath('C:\\Git\\bin\\bash.exe')
+      await tick(); token = 'two'; read.resolve(); await tick()
+      expect(browses).toBe(0); expect(paths).toBe(0); expect(claude).toBe(0)
+    })
+  }
+  test('a replacement before its route event discards the old OAuth reply', async () => {
+    found = true
+    const login = Promise.withResolvers<any>()
+    ;(window.electronAPI as any).startClaudeOAuth = () => login.promise
+    render().handleSelectProvider('claude'); await tick()
+    token = 'two'; login.resolve({ success: true }); await tick()
+    const hook = render()
+    expect(hook.isWaitingForCode).toBe(false); expect(hook.state.credentialStatus).toBe('idle')
+  })
   test('a late Claude OAuth reply cannot update a switched workspace', async () => {
     found = true
     const login = Promise.withResolvers<any>()
@@ -164,6 +256,48 @@ describe('provider-scoped Git Bash onboarding', () => {
     const hook = render()
     expect(hook.isWaitingForCode).toBe(false)
     expect(hook.state.credentialStatus).toBe('idle')
+  })
+  test('Claude authorization code completes on the same attachment', async () => {
+    found = true
+    render().handleSelectProvider('claude'); await tick()
+    expect(render().isWaitingForCode).toBe(true)
+    render().handleSubmitAuthCode('fixture-code'); await tick()
+    expect(exchanges).toBe(1); expect(saves).toBe(1); expect(render().state.step).toBe('complete')
+  })
+  test('a replacement before code submission cannot exchange the old code', async () => {
+    found = true
+    render().handleSelectProvider('claude'); await tick()
+    token = 'two'; render().handleSubmitAuthCode('fixture-code'); await tick()
+    expect(exchanges).toBe(0); expect(saves).toBe(0); expect(render().isWaitingForCode).toBe(false)
+  })
+  test('a replacement during code exchange cannot save the old account', async () => {
+    found = true
+    const exchange = Promise.withResolvers<any>()
+    ;(window.electronAPI as any).exchangeClaudeCode = () => { exchanges++; return exchange.promise }
+    render().handleSelectProvider('claude'); await tick()
+    render().handleSubmitAuthCode('fixture-code'); await tick()
+    token = 'two'; exchange.resolve({ success: true, token: 'fixture-token' }); await tick()
+    expect(exchanges).toBe(1); expect(saves).toBe(0); expect(render().isWaitingForCode).toBe(false)
+  })
+  test('a replacement during an already-dispatched save cannot continue validation', async () => {
+    found = true
+    const save = Promise.withResolvers<any>()
+    let tests = 0
+    ;(window.electronAPI as any).setupLlmConnection = () => { saves++; return save.promise }
+    ;(window.electronAPI as any).testLlmConnection = async () => { tests++; return { success: true } }
+    render().handleSelectProvider('claude'); await tick()
+    render().handleSubmitAuthCode('fixture-code'); await tick()
+    token = 'two'; save.resolve({ success: true }); await tick()
+    expect(saves).toBe(1); expect(tests).toBe(0); expect(render().state.step).not.toBe('complete')
+  })
+  test('a replacement during validation cannot complete the old login', async () => {
+    found = true
+    const validation = Promise.withResolvers<any>()
+    ;(window.electronAPI as any).testLlmConnection = () => validation.promise
+    render().handleSelectProvider('claude'); await tick()
+    render().handleSubmitAuthCode('fixture-code'); await tick()
+    token = 'two'; validation.resolve({ success: true }); await tick()
+    expect(render().state.step).not.toBe('complete')
   })
   test('a duplicate custom-path submission does not dispatch a second write', async () => {
     render().handleSelectProvider('claude'); await tick()

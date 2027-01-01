@@ -9,33 +9,33 @@ describe('Claude Git Bash host guard', () => {
   test('local Windows offers remediation and permits continuation after recheck', async () => {
     let status = missing as typeof missing | typeof found
     const guard = createGitBashGuard({ getTransportConnectionState: async () => state('local'), checkGitBash: async () => status } as any, false, () => 'workspace')
-    expect(await guard.probe()).toEqual({ kind: 'missing', status: missing })
+    expect(await guard.probe()).toMatchObject({ kind: 'missing', status: missing })
     status = found
-    expect(await guard.probe()).toEqual({ kind: 'ready' })
+    expect(await guard.probe()).toMatchObject({ kind: 'ready' })
   })
   test('does not use the local desktop probe for a remote workspace on either client OS', async () => {
     let checks = 0
     const api = { getTransportConnectionState: async () => state('remote'), checkGitBash: async () => { checks++; return missing } }
     // Transport routing, not the client platform, identifies the host for this RPC.
-    expect(await createGitBashGuard(api as any, false, () => 'workspace').probe()).toEqual({ kind: 'remote' })
-    expect(await createGitBashGuard(api as any, true, () => 'workspace').probe()).toEqual({ kind: 'remote' })
+    expect(await createGitBashGuard(api as any, false, () => 'workspace').probe()).toMatchObject({ kind: 'remote' })
+    expect(await createGitBashGuard(api as any, true, () => 'workspace').probe()).toMatchObject({ kind: 'remote' })
     expect(checks).toBe(0)
   })
   test('local Linux has no Git Bash prerequisite', async () => {
     const api = { getTransportConnectionState: async () => state('local'), checkGitBash: async () => ({ platform: 'linux', found: true, path: null }) }
-    expect(await createGitBashGuard(api as any, false, () => 'workspace').probe()).toEqual({ kind: 'ready' })
+    expect(await createGitBashGuard(api as any, false, () => 'workspace').probe()).toMatchObject({ kind: 'ready' })
   })
   test('does not probe without the selected workspace and its exact attachment', async () => {
     let current: any = { ...state('local'), nativeSetupAttachment: undefined }
     let workspace: string | undefined = 'workspace'
     let checks = 0
     const guard = createGitBashGuard({ getTransportConnectionState: async () => current, checkGitBash: async () => { checks++; return missing } } as any, false, () => workspace)
-    expect(await guard.probe()).toEqual({ kind: 'unconfirmed' })
+    expect(await guard.probe()).toMatchObject({ kind: 'unconfirmed' })
     current = { ...state('local'), nativeSetupWorkspaceId: 'other' }
-    expect(await guard.probe()).toEqual({ kind: 'unconfirmed' })
+    expect(await guard.probe()).toMatchObject({ kind: 'unconfirmed' })
     current = state('local')
     workspace = undefined
-    expect(await guard.probe()).toEqual({ kind: 'unconfirmed' })
+    expect(await guard.probe()).toMatchObject({ kind: 'unconfirmed' })
     expect(checks).toBe(0)
   })
   test('rejects a reply after a workspace switch or explicit cancellation', async () => {
