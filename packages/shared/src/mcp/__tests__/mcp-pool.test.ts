@@ -30,6 +30,79 @@ function httpConfig(token: string): SdkMcpServerConfig {
   return { type: 'http', url: 'https://mcp.example.test/mcp', headers: { Authorization: `Bearer ${token}` } };
 }
 
+test('newer desired configuration wins while an older source is enumerating tools', async () => {
+  let finishOld!: () => void;
+  let oldStarted!: () => void;
+  const oldWaiting = new Promise<void>(resolve => { oldStarted = resolve; });
+  const oldConfig = httpConfig('old-fixture');
+  const newConfig = httpConfig('new-fixture');
+  let oldClosed = 0;
+  class RacingPool extends McpClientPool {
+    override async connect(slug: string, config: SdkMcpServerConfig): Promise<void> {
+      const isOld = config === oldConfig;
+      const client: PoolClient = {
+        listTools: async () => {
+          if (isOld) {
+            oldStarted();
+            await new Promise<void>(resolve => { finishOld = resolve; });
+          }
+          return [{ name: 'read', inputSchema: { type: 'object' } }];
+        },
+        callTool: async () => ({ content: [{ type: 'text', text: isOld ? 'old' : 'new' }] }),
+        close: async () => { if (isOld) oldClosed++; },
+      };
+      await this.registerClient(slug, client);
+      this.activeConfigs.set(slug, config);
+    }
+  }
+  const pool = new RacingPool();
+  const older = pool.sync({ docs: oldConfig });
+  await oldWaiting;
+  expect(await pool.sync({ docs: newConfig })).toEqual([]);
+  const current = pool.proxyToolIdentity('mcp__docs__read');
+  expect(current).toBeDefined();
+  expect((await pool.callTool('mcp__docs__read', {})).content).toBe('new');
+  finishOld();
+  expect(await older).toEqual(['docs']);
+  expect(oldClosed).toBe(1);
+  expect(pool.proxyToolIdentity('mcp__docs__read')).toBe(current);
+  expect((await pool.callTool('mcp__docs__read', {})).content).toBe('new');
+  await pool.disconnectAll();
+});
+
+test('a failed newer connection does not revive the superseded configuration', async () => {
+  let finishOld!: () => void;
+  let oldStarted!: () => void;
+  const oldWaiting = new Promise<void>(resolve => { oldStarted = resolve; });
+  const oldConfig = httpConfig('old-fixture');
+  const newConfig = httpConfig('new-fixture');
+  let oldClosed = 0;
+  class RacingPool extends McpClientPool {
+    override async connect(slug: string, config: SdkMcpServerConfig): Promise<void> {
+      const isOld = config === oldConfig;
+      await this.registerClient(slug, {
+        listTools: async () => {
+          if (!isOld) throw new Error('fixture connection failure');
+          oldStarted();
+          await new Promise<void>(resolve => { finishOld = resolve; });
+          return [{ name: 'read', inputSchema: { type: 'object' } }];
+        },
+        callTool: async () => ({ content: [] }),
+        close: async () => { if (isOld) oldClosed++; },
+      });
+    }
+  }
+  const pool = new RacingPool();
+  const older = pool.sync({ docs: oldConfig });
+  await oldWaiting;
+  expect(await pool.sync({ docs: newConfig })).toEqual(['docs']);
+  finishOld();
+  expect(await older).toEqual(['docs']);
+  expect(oldClosed).toBe(1);
+  expect(pool.isConnected('docs')).toBe(false);
+  expect(pool.isProxyTool('mcp__docs__read')).toBe(false);
+});
+
 describe('McpClientPool.ensureConnected', () => {
   test('connects an absent source once', async () => {
     const pool = new TestPool();

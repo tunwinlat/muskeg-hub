@@ -202,9 +202,7 @@ export class McpClientPool {
   private clients = new Map<string, PoolClient>();
 
   /** Invalidates an in-flight tool enumeration when a source is retired or replaced. */
-  private registrationRevisions = new Map<string, number>();
-  private registryRevision = 0;
-  private pendingRegistrations = new Map<string, number>();
+  private pendingRegistrations = new Map<string, symbol>();
 
   /** Configs used for active MCP connections (for change detection during sync) */
   protected activeConfigs = new Map<string, SdkMcpServerConfig>();
@@ -263,20 +261,20 @@ export class McpClientPool {
    * Shared logic for both remote MCP and in-process API sources.
    */
   protected async registerClient(slug: string, client: PoolClient): Promise<void> {
-    const revision = (this.registrationRevisions.get(slug) ?? 0) + 1;
-    this.registrationRevisions.set(slug, revision);
-    const registryRevision = this.registryRevision;
-    this.pendingRegistrations.set(slug, revision);
+    const token = Symbol();
+    this.pendingRegistrations.set(slug, token);
     // listTools() triggers connect() internally for both CraftMcpClient and ApiSourcePoolClient
     let tools: Tool[];
     try { tools = await client.listTools(); }
-    finally {
-      if (this.pendingRegistrations.get(slug) === revision) this.pendingRegistrations.delete(slug);
+    catch (error) {
+      if (this.pendingRegistrations.get(slug) === token) this.pendingRegistrations.delete(slug);
+      throw error;
     }
-    if (this.registrationRevisions.get(slug) !== revision || this.registryRevision !== registryRevision) {
+    if (this.pendingRegistrations.get(slug) !== token) {
       try { await client.close(); } catch { /* The obsolete client remains unpublished. */ }
       throw new Error('Source connection was superseded before registration.');
     }
+    this.pendingRegistrations.delete(slug);
     this.clients.set(slug, client);
     this.toolCache.set(slug, tools);
 
@@ -408,7 +406,6 @@ export class McpClientPool {
    * Disconnect a source and remove its tools from the pool.
    */
   async disconnect(slug: string): Promise<void> {
-    this.registrationRevisions.set(slug, (this.registrationRevisions.get(slug) ?? 0) + 1);
     this.pendingRegistrations.delete(slug);
     const client = this.clients.get(slug);
     // Revoke synchronously before waiting for close. A replacement may register
@@ -430,7 +427,6 @@ export class McpClientPool {
    * Disconnect all sources and clear all state.
    */
   async disconnectAll(): Promise<void> {
-    this.registryRevision++;
     this.pendingRegistrations.clear();
     const clients = Array.from(this.clients.values());
     // Detach this generation before draining it; preserve later registrations.
@@ -481,12 +477,13 @@ export class McpClientPool {
     }
 
     const desiredSlugs = new Set([...Object.keys(filteredMcp), ...apiSlugs.keys()]);
-    const currentSlugs = new Set([...this.clients.keys(), ...this.pendingRegistrations.keys()]);
+    const currentSlugs = new Set(this.clients.keys());
+    const knownSlugs = new Set([...currentSlugs, ...this.pendingRegistrations.keys()]);
     const failures: string[] = [];
 
     // Disconnect sources no longer desired — run in parallel, failures are non-fatal.
     await Promise.all(
-      [...currentSlugs].filter(slug => !desiredSlugs.has(slug)).map(slug => this.disconnect(slug))
+      [...knownSlugs].filter(slug => !desiredSlugs.has(slug)).map(slug => this.disconnect(slug))
     );
 
     // Build a list of (slug, connectFn) pairs for sources that need to come up.
