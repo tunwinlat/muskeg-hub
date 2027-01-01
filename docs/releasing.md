@@ -6,14 +6,14 @@ The in-app updater (electron-updater with the GitHub provider) reads only what t
 describes, so a release that doesn't follow it either fails to update users or updates them to
 the wrong thing.
 
-Desktop distribution for v1.0.5
+Desktop distribution for v1.0.5 and v1.0.6
 
 | Platform | Installer | In-app updates |
 |---|---|---|
 | Windows x64 | NSIS, per user (`Muskeg-Hub-x64.exe`) | Yes |
 | Linux x64 | AppImage (`Muskeg-Hub-x86_64.AppImage`) | Yes, when run as an AppImage |
 
-macOS distribution is deferred for v1.0.5. For a later release with published signed and notarized
+macOS distribution is deferred for v1.0.5 and v1.0.6. For a later release with published signed and notarized
 Apple Silicon and Intel DMGs, install each macOS version manually while signed in-app upgrades
 are being qualified.
 
@@ -241,7 +241,7 @@ must not change between releases: `latest*.yml`, the install scripts and the doc
 | Mac blockmaps, per-architecture builder manifests, unpacked apps | macOS | Build intermediates | No |
 
 `scripts/release/release-inventory.ts` selects the inventory from the resolved tag. Exactly
-`v1.0.5` uses `scripts/release/assets-windows-linux.txt`, the same six asset names as published
+`v1.0.5` and `v1.0.6` use `scripts/release/assets-windows-linux.txt`, the same six asset names as published
 `v1.0.4`, including `SHA256SUMS`. Every other valid tag processed by this workflow takes the
 Mac-enabled path and uses all 11 entries in `scripts/release/assets.txt`. Missing signing
 authorization or credentials fail the Mac-enabled tag path.
@@ -281,8 +281,9 @@ section 11.
 | Trigger | What runs | Release environment, release, attestations |
 |---|---|---|
 | Push of exactly `v1.0.5` (only the owner can create `v*` tags) | gate → Windows and Linux builds → assemble → **publish** → post-release | `release` approval |
+| Push of exactly `v1.0.6` | gate → Windows and Linux builds → assemble → **publish** → post-release | Signed Windows 11 installed acceptance and `release` approval |
 | Push of any other valid release tag | gate → Windows and Linux builds and protected Mac signing → assemble → **publish** → post-release | Separate `macos-signing` and `release` approvals |
-| `workflow_dispatch` (Actions → Release → Run workflow), from any branch | gate → build → assemble for `v` + the root `package.json` version. Version 1.0.5 builds Windows and Linux. Other valid versions also build ad hoc Mac packages | No environment, release or attestations |
+| `workflow_dispatch` (Actions → Release → Run workflow), from any branch | gate → build → assemble for `v` + the root `package.json` version. Versions 1.0.5 and 1.0.6 build Windows and Linux. Other valid versions also build ad hoc Mac packages | No environment, release or attestations |
 
 There is no re-run-from-dispatch mode: to retry a failed tag release, re-run the failed jobs of that
 tag's run (section "Re-running" below). Concurrency is one run per ref, never cancelled.
@@ -339,7 +340,9 @@ tag's run (section "Re-running" below). Concurrency is one run per ref, never ca
       manifests via `release:check --manifest`. Mac-enabled tags also check `latest-mac.yml`
       against both final ZIPs. Checks that `refs/tags/vX.Y.Z` (dereferenced if annotated) still
       points at the built commit.
-   2. Provenance: `actions/attest-build-provenance` on all release assets.
+   2. For v1.0.6, verifies the signed Windows 11 installed acceptance receipt against the
+      exact tagged build before attesting or writing anything to the release.
+      Then runs `actions/attest-build-provenance` on all release assets.
    3. Refuses if a published release already exists for the tag; re-uses an existing **draft**
       (from an earlier attempt), resetting its title and body and dropping assets outside the inventory.
    4. Otherwise creates the draft:
@@ -365,12 +368,12 @@ tag's run (section "Re-running" below). Concurrency is one run per ref, never ca
 has the exact assets with provenance attestations, and its body equals
 `apps/electron/resources/release-notes/X.Y.Z.md` at the tagged commit.
 
-### Owner's release steps
+### Owner's release steps for authorized publication
 
 1. Merge the version-bump PR (section 1: all 14 package.json files, `bun.lock`, `X.Y.Z.md`, `next.md`
    reset, README and issue-template version) into `main`. `validate.yml` must be green.
 2. Optional but recommended: run a dry run on `main` (Actions → Release → Run workflow). Wait for it
-   to go green and check the `release-assets` inventory and hashes. For version 1.0.5, expect six
+   to go green and check the `release-assets` inventory and hashes. For versions 1.0.5 and 1.0.6, expect six
    assets and skipped Mac jobs. For later Mac-enabled versions, check both native Mac builds and all
    11 assets. The ad hoc Mac builds qualify packaging and fresh installs.
 3. For a Mac-enabled tag, complete the Mac signing setup below and authorize the exact upcoming tag.
@@ -383,11 +386,108 @@ has the exact assets with provenance attestations, and its body equals
    ```
 4. Review the exact tagged commit. For a Mac-enabled tag, approve the `macos-signing` deployment
    and wait for both architectures to pass signing and verification. Wait for builds and assembly
-   to pass for the selected inventory. Then approve the `publish` deployment
+   to pass for the selected inventory. For v1.0.6, complete the installed acceptance below.
+   Then approve the `publish` deployment
    (the run page → Review deployments → `release` → Approve). Don't approve if anything before it
    failed or looks wrong; leaving it pending publishes nothing.
 5. Wait for `post-release` to go green, then do the installed-app checks in section 9 and run
    Release path verification for the platforms in the published release.
+
+### v1.0.6 Windows 11 installed acceptance
+
+The branch rehearsal ends with artifacts. From the exact branch head, dispatch
+`gh workflow run release.yml -R tunwinlat/muskeg-hub --ref release/1.0.6` and confirm that the
+run's head SHA matches the intended commit. Use those artifacts to rehearse the checks on a
+disposable host. The resulting evidence applies to that branch build.
+
+Use an authorized disposable Windows 11 x64 workstation or VM. Collect `Caption`,
+`BuildNumber` and `ProductType` from `Get-CimInstance Win32_OperatingSystem`, and record
+the OS architecture. Windows Server can share the same build number, so the gate also requires
+the Windows 11 caption and workstation product type. A GitHub-hosted Windows Server dry run
+can produce fixture results and packaging evidence.
+
+1. For an authorized release, download `release-assets` from the **tag push run** after
+   assembly. Compare the SHA-256 of its `SHA256SUMS` with the digest in the assembly
+   summary, verify all payloads and manifests, and record the SHA-256 of the installer
+   and `latest.yml`. The publish job resolves the exact remote tag through any annotated
+   tag objects and checks that the resulting commit is the gate commit and the publish checkout.
+2. Install the exact x64 NSIS candidate under a disposable standard user, with a clean profile,
+   a normal embedded local workspace and no remote-server configuration. Run deterministic
+   fixtures with synthetic data and no real provider credentials. Use an approved fixture only
+   when it drives the production install, auth, model, or session path being checked, with the
+   normal sandbox, permissions and cleanup in effect. Independently qualify real vendor
+   interoperability when real-account testing is authorized. Repeat the upgrade path
+   using the published v1.0.5 installer as the baseline and the exact candidate as the upgrade.
+   Preserve redacted evidence for every row, including expected denials and absence of side effects.
+   A provider unavailable in the tagged commit leaves its positive acceptance row incomplete.
+
+   | Receipt row | Evidence |
+   |---|---|
+   | `clean-standalone-install` | Per-user install, version, normal UI and embedded local workspace |
+   | `claude-local-turn`, `pi-local-turn` | A completed deterministic turn per provider through the installed app |
+   | `permission-modes` | Allowed and refused operations in each permission mode |
+   | `private-isolation` | Private access while authorized and denial across lock, scope changes and restart where supported |
+   | `workspace-scope` | Local scope admission, refusal across workspace boundaries and correct behavior after workspace switches |
+   | `app-updater-download-and-integrity` | Published v1.0.5 downloads the exact candidate in-app. Record the pending installer's SHA-256 and the exact served manifest SHA-256; compare the pending file's SHA-512 with that manifest |
+   | `app-updater-rejects-invalid-download` | Same updater rejects bytes that fail the candidate manifest's integrity check without installing; the baseline still launches with its data intact |
+   | `app-updater-restart-and-state` | **Restart to update** runs NSIS, relaunches from the same install path at the candidate version, retains settings, workspaces and history, shows the bundled notes and leaves one uninstall entry |
+   | `app-updater-up-to-date` | The candidate recognizes the same local feed version as current and shuts down cleanly |
+
+   For **each** native provider, prefix every row below with `codex-`, `antigravity-` or
+   `muse-`. Record outcome and exact runtime version. Account status and denial fixtures are
+   supplementary to completed installed turns.
+
+   | Receipt row suffix | Evidence |
+   |---|---|
+   | `safe-install` | Normal local setup verifies and stages the pinned executable under its permitted scope; invalid or untrusted inputs are refused |
+   | `safe-update`, `rollback` | Successful managed update; rejected or interrupted update leaves or restores a usable verified installation and refuses unverified bytes |
+   | `login`, `models` | Synthetic sign-in reaches the installed provider bridge through the normal auth path, then the saved connection lists and selects models |
+   | `local-turn` | A completed deterministic turn through the installed app, without remote workspace configuration |
+   | `cancel-descendant-drain` | Stop reaches the provider and independent process observations show its child processes exit within the deadline |
+   | `cold-resume` | A normal new app process resumes the exact saved conversation |
+   | `sign-out-cleanup` | Sign-out removes the synthetic account state, drains provider processes and refuses subsequent account-dependent work |
+   | `permission-modes`, `private-isolation`, `workspace-scope` | The provider respects allowed and denied operations, Private lock and access lifetime, and workspace switches and boundaries |
+
+   For the app updater rows, serve the **exact** Windows binaries and `latest.yml` over
+   loopback in the disposable Windows guest with external egress blocked. For example, point
+   `python -m http.server 9238 --bind 127.0.0.1 --directory <isolated-assets>` at a copy
+   of the verified artifacts. On the disposable installed baseline, save its original
+   `resources/app-update.yml`. In that installed copy set `provider: generic`,
+   `url: http://127.0.0.1:9238/` and `updaterCacheDirName: muskeg-hub-updater` before the
+   updater check. Exercise the real app updater through **Check for updates** and
+   **Restart to update**. Compare its pending download to the candidate before accepting
+   the update. Run the corrupt-response case from a separate clean baseline profile
+   with the same manifest and different served installer bytes. For the up-to-date check
+   point the disposable installed candidate at the same loopback feed after verifying its
+   original packaged feed. Restore original feed files on retained installations. This
+   procedure exercises the in-app NSIS update path and full download using exact installer
+   bytes, with GitHub feed verification covered by the package checks and the post-release
+   verification.
+
+3. The release owner reviews the exact candidate, the supported provider matrix and the
+   retained evidence before authorizing the acceptance signer. The signer prepares a UTF-8 JSON
+   receipt with `schema: 1`, `tag: "v1.0.6"`, `kind: "installed-windows11-acceptance"`,
+   `repository`, `commit`, `runId` (as a string), `installerSha256`, `manifestSha256`, `sumsSha256`, and
+   `baselineInstallerSha256`. Include an `os` object with `caption`, `build` and
+   `productType` as numbers for the latter two, and `architecture: "x64"`. In `updater`
+   include `feed: "isolated-loopback"`, `downloadedInstallerSha256` from the observed
+   updater download and `servedManifestSha256` from the loopback feed. Under `checks`,
+   include each named row with `result: "pass"` and the lowercase `evidenceSha256` of its
+   retained evidence. Incomplete, skipped, failed or unverified coverage blocks publication.
+4. Sign the reviewed file with the authorized Ed25519 acceptance key using
+   `ssh-keygen -Y sign -f <acceptance-private-key> -n windows-acceptance@muskeg-hub receipt.json`.
+   The private key stays with the signer. The release owner sets the approved public key
+   (the `ssh-ed25519` type and key data) as `WINDOWS_ACCEPTANCE_SIGNER_KEY` in the existing
+   protected `release` environment. Store the exact receipt and signature as single-line
+   Base64 in that environment's `WINDOWS_ACCEPTANCE_RECEIPT_B64` and
+   `WINDOWS_ACCEPTANCE_SIGNATURE_B64` secrets. Keep the signer key and receipt out of branch
+   inputs and keep the environment approval in place.
+5. Approve the existing protected deployment only after the signed receipt is available.
+   Publication requires a valid signature and a receipt matching the repository, tag commit,
+   run ID, installer and full checksum set. If the receipt step failed, correct the issue and
+   re-run **failed jobs** of the same tag run while its assembly artifact is retained. Repeat
+   qualification if those asset bytes change. Use the gated Release workflow for v1.0.6
+   publication, including recovery.
 
 ### Re-running
 
@@ -1001,7 +1101,7 @@ it the description "TEST ONLY, do not install".
    feed (`electron-builder.yml`, `EXPECTED_FEED`), bumps the 14 package.json files and `bun.lock`.
 2. Build each candidate with a release dry run (no environment, publishes nothing):
    `gh workflow run release.yml -R <owner>/<throwaway> --ref <branch>`.
-   A dry run at version 1.0.5 tests the six-asset Windows and Linux release path. A dry run at
+   A dry run at version 1.0.5 or 1.0.6 tests the six-asset Windows and Linux release path. A dry run at
    another version also produces ad hoc Mac packages. Use those builds for Windows and Linux
    updater rehearsal, and follow section 8 for a separate signed Mac rehearsal.
 3. Publish each candidate from its dry-run artifacts, oldest first:

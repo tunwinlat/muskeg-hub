@@ -43,6 +43,7 @@ jobs:
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
       version: ${{ steps.tag.outputs.version }}
+      commit: ${{ steps.commit.outputs.sha }}
       include_macos: ${{ steps.inventory.outputs.include_macos }}
       asset_inventory: ${{ steps.inventory.outputs.asset_inventory }}
     steps:
@@ -97,6 +98,14 @@ jobs:
             echo "::error::$GITHUB_SHA (the tagged commit) is not in $DEFAULT_BRANCH's history. Release from $DEFAULT_BRANCH only."
             exit 1
           fi
+
+      - name: Record the checked-out release commit
+        id: commit
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse HEAD)
+          test "$sha" = "$GITHUB_SHA"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
       - name: release:check (tag, package versions, release notes)
         env:
@@ -629,6 +638,10 @@ jobs:
           retention-days: 14
           compression-level: 0
 
+      - name: Report the Windows 11 acceptance gate in dry runs
+        if: github.event_name == 'workflow_dispatch' && env.TAG == 'v1.0.6'
+        run: echo "::notice::A signed Windows 11 installed acceptance receipt is required for the exact tagged build before v1.0.6 publication. This dry run produced rehearsal assets."
+
   publish:
     name: Publish GitHub release
     needs: [gate, assemble]
@@ -653,6 +666,7 @@ jobs:
       ASSET_INVENTORY: ${{ needs.gate.outputs.asset_inventory }}
       SUMS_SHA256: ${{ needs.assemble.outputs.sums_sha256 }}
       GH_REPO: ${{ github.repository }}
+      GATE_COMMIT: ${{ needs.gate.outputs.commit }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -706,12 +720,24 @@ jobs:
             exit 1
           fi
           tag_sha="$obj_sha"
-          if [ "$tag_sha" != "$GITHUB_SHA" ]; then
-            echo "::error::$TAG resolves to $tag_sha, but this run built $GITHUB_SHA"
+          if [[ "$tag_sha" != "$GATE_COMMIT" || "$tag_sha" != "$GITHUB_SHA" || "$tag_sha" != "$(git rev-parse HEAD)" ]]; then
+            echo "::error::$TAG does not resolve to the commit checked by the gate and used by this run"
             exit 1
           fi
 
-      # §6 step 3.2: provenance for all release assets. Only here, so dry runs create no attestations.
+      - name: Require signed Windows 11 installed acceptance
+        if: env.TAG == 'v1.0.6'
+        env:
+          WINDOWS_ACCEPTANCE_RECEIPT_B64: ${{ secrets.WINDOWS_ACCEPTANCE_RECEIPT_B64 }}
+          WINDOWS_ACCEPTANCE_SIGNATURE_B64: ${{ secrets.WINDOWS_ACCEPTANCE_SIGNATURE_B64 }}
+          WINDOWS_ACCEPTANCE_SIGNER_KEY: ${{ secrets.WINDOWS_ACCEPTANCE_SIGNER_KEY }}
+        run: |
+          set -euo pipefail
+          installer_sha256=$(sha256sum assets/Muskeg-Hub-x64.exe | cut -d' ' -f1)
+          manifest_sha256=$(sha256sum assets/latest.yml | cut -d' ' -f1)
+          bun scripts/release/windows-acceptance.ts "$SUMS_SHA256" "$installer_sha256" "$manifest_sha256"
+
+      # Provenance for all release assets. Only here, so dry runs create no attestations.
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
