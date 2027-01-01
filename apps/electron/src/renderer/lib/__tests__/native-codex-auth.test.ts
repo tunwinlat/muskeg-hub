@@ -77,9 +77,15 @@ describe('runNativeCodexSignIn', () => {
     expect(without.tested).toHaveLength(0)
   })
 
-  it('prefers the readiness check\'s own error text', async () => {
+  it('distinguishes successful sign-in from a readiness failure', async () => {
     const t = setup({ testLlmConnection: async () => ({ success: false, error: 'app-server missing' }) })
-    expect(await t.run()).toEqual({ ok: false, error: 'app-server missing' })
+    expect(await t.run()).toEqual({ ok: false, error: 'not ready (i18n): app-server missing' })
+  })
+
+  it('keeps the signed-in context when the readiness RPC rejects', async () => {
+    const t = setup({ testLlmConnection: async () => { throw new Error('disconnected') } })
+    expect(await t.run()).toEqual({ ok: false, error: 'not ready (i18n): disconnected' })
+    expect(t.saved).toHaveLength(1)
   })
 
   it('drops the outcome of an attempt the user already cancelled', async () => {

@@ -26,7 +26,7 @@ import type { ToggleModelVision } from './useModelVisionToggle'
 import type { getContextDisplay, getContextDisplayLabels } from './context-display'
 import { COMPOSER_CHIP } from './composer-styles'
 import { useOptionalAppShellContext } from '@/context/AppShellContext'
-import { useNativeCodexAvailability } from '@/hooks/useNativeCodexAvailability'
+import { nativeCodexAvailabilityMessage, useNativeCodexAvailability } from '@/hooks/useNativeCodexAvailability'
 
 const MENU_GROUP_LABEL = 'px-2 pt-2 pb-1 text-label-sm font-medium text-tertiary select-none'
 const ITEM_NAME = 'text-label font-medium'
@@ -185,8 +185,8 @@ export function ComposerModelMenu({
         </TooltipContent>
       </Tooltip>
       <StyledDropdownMenuContent side="top" align="end" sideOffset={8} className="min-w-[260px]">
-        {effectiveCodexBlocked && (nativeCodexAvailability === 'unavailable-windows' || nativeCodexAvailability === 'unknown') && (
-          <div className="px-2 py-1.5 text-label-sm text-tertiary whitespace-normal">{t(nativeCodexAvailability === 'unavailable-windows' ? 'onboarding.providerSelect.codexUnavailableWindows' : 'common.unavailable')}</div>
+        {effectiveCodexBlocked && nativeCodexAvailability !== 'available' && (
+          <div className="px-2 py-1.5 text-label-sm text-tertiary whitespace-normal">{t(nativeCodexAvailabilityMessage(nativeCodexAvailability))}</div>
         )}
         {/* Connection unavailable message */}
         {pickerMode === 'unavailable' ? (
@@ -258,8 +258,8 @@ export function ComposerModelMenu({
                         {!isAuthenticated && (
                           <div className={ITEM_DESCRIPTION}>{t('settings.ai.notAuthenticated')}</div>
                         )}
-                        {codexBlocked && (nativeCodexAvailability === 'unavailable-windows' || nativeCodexAvailability === 'unknown') && (
-                          <div className={ITEM_DESCRIPTION}>{t(nativeCodexAvailability === 'unavailable-windows' ? 'onboarding.providerSelect.codexUnavailableWindows' : 'common.unavailable')}</div>
+                        {codexBlocked && nativeCodexAvailability !== 'available' && (
+                          <div className={ITEM_DESCRIPTION}>{t(nativeCodexAvailabilityMessage(nativeCodexAvailability))}</div>
                         )}
                       </div>
                     </StyledDropdownMenuSubTrigger>

@@ -450,9 +450,9 @@ export interface ElectronAPI {
   // System
   getVersions(): { node: string; chrome: string; electron: string }
   /** Versions reported by the host of the specified workspace attachment. */
-  getWorkspaceHostVersions(attachment: string): Promise<{ node: string; chrome?: string; electron?: string; nativeCodexExecution?: 'unavailable-windows' }>
+  getWorkspaceHostVersions(attachment: string): Promise<{ node: string; chrome?: string; electron?: string; nativeCodexExecution?: 'available' | 'unavailable-windows' | 'unavailable-macos' | 'unknown' }>
   /** Host versions before a workspace has been selected. */
-  getInitialHostVersions(): Promise<{ node: string; chrome?: string; electron?: string; nativeCodexExecution?: 'unavailable-windows' }>
+  getInitialHostVersions(): Promise<{ node: string; chrome?: string; electron?: string; nativeCodexExecution?: 'available' | 'unavailable-windows' | 'unavailable-macos' | 'unknown' }>
   /** Returns the renderer host environment without going through RPC. */
   getRuntimeEnvironment(): 'electron' | 'web'
   getHomeDir(): Promise<string>

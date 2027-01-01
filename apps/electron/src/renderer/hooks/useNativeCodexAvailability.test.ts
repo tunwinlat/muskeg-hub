@@ -5,6 +5,28 @@ const connected = (workspace: string | undefined, attachment?: string) => ({ sta
 const tick = () => new Promise<void>(resolve => setTimeout(resolve, 0))
 
 describe('workspace host Codex availability', () => {
+  test('requires an explicit positive witness and retains macOS refusal on the same attachment', async () => {
+    let event: (s: any) => void = () => {}
+    let reply: any = { nativeCodexExecution: 'available' }
+    const seen: string[] = []
+    const api = {
+      getTransportConnectionState: () => new Promise<any>(() => {}),
+      onTransportConnectionStateChanged: (cb: any) => { event = cb; return () => {} },
+      getWorkspaceHostVersions: async () => reply,
+      getInitialHostVersions: async () => ({}),
+    }
+    let stop = watchNativeCodexAvailability(api as any, 'witness-workspace', false, s => seen.push(s))
+    event(connected('witness-workspace', 'linux')); await tick(); expect(seen.at(-1)).toBe('available')
+    reply = { nativeCodexExecution: 'future' }
+    event(connected('witness-workspace', 'unknown')); await tick(); expect(seen.at(-1)).toBe('unknown')
+    reply = { nativeCodexExecution: 'unavailable-macos' }
+    event(connected('witness-workspace', 'mac')); await tick(); expect(seen.at(-1)).toBe('unavailable-macos')
+    stop()
+    reply = {}
+    stop = watchNativeCodexAvailability(api as any, 'witness-workspace', false, s => seen.push(s))
+    event(connected('witness-workspace', 'mac')); await tick(); expect(seen.at(-1)).toBe('unavailable-macos')
+    stop()
+  })
   test('ignores an initial state overtaken by a connection event and rejects retired replies', async () => {
     const initial = Promise.withResolvers<any>()
     const first = Promise.withResolvers<any>()
@@ -47,7 +69,7 @@ describe('workspace host Codex availability', () => {
     event(connected(undefined)); await tick(); expect(calls).toEqual(['initial']); expect(seen.at(-1)).toBe('unavailable-windows'); stop()
   })
 
-  test('successful legacy replies remain available, failures stay disabled, and disconnect retires in-flight replies', async () => {
+  test('legacy replies stay unconfirmed, failures stay disabled, and disconnect retires in-flight replies', async () => {
     const pending = Promise.withResolvers<any>()
     let event: (s: any) => void = () => {}
     let attempt = 0
@@ -58,7 +80,7 @@ describe('workspace host Codex availability', () => {
       getWorkspaceHostVersions: async () => ++attempt === 1 ? {} : attempt === 2 ? Promise.reject(new Error('unsupported')) : pending.promise,
       getInitialHostVersions: async () => ({} as any),
     } as any, 'a', false, s => seen.push(s))
-    event(connected('a', '1')); await tick(); expect(seen.at(-1)).toBe('available')
+    event(connected('a', '1')); await tick(); expect(seen.at(-1)).toBe('unknown')
     event(connected('a', '2')); await tick(); expect(seen.at(-1)).toBe('unknown')
     event(connected('a', '3')); await tick(); event({ status: 'disconnected' }); pending.resolve({ nativeCodexExecution: 'unavailable-windows' }); await tick()
     expect(seen.at(-1)).toBe('pending'); stop()
@@ -110,7 +132,7 @@ describe('workspace host Codex availability', () => {
       getTransportConnectionState: () => new Promise<any>(() => {}),
       onTransportConnectionStateChanged: (cb: any) => { event = cb; return () => {} },
       getWorkspaceHostVersions: async () => ({}),
-      getInitialHostVersions: async () => { if (++attempts === 1) throw Error('failed'); return {} },
+      getInitialHostVersions: async () => { if (++attempts === 1) throw Error('failed'); return { nativeCodexExecution: 'available' } },
     } as any, null, true, s => seen.push(s))
     event(connected(undefined)); await tick()
     expect(seen.at(-1)).toBe('unknown')
@@ -129,7 +151,7 @@ describe('workspace host Codex availability', () => {
       onTransportConnectionStateChanged: (cb: any) => { event = cb; return () => {} },
       getWorkspaceHostVersions: async () => {
         if (++attempts <= 2) throw Object.assign(new Error('stale'), { code: 'STALE_WORKSPACE_ATTACHMENT' })
-        return {}
+        return { nativeCodexExecution: 'available' }
       },
       getInitialHostVersions: async () => ({}),
     } as any, 'stale-workspace', false, s => seen.push(s))

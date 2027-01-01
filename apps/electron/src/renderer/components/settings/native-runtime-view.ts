@@ -41,3 +41,8 @@ export function showRuntimeKind(status?: NativeStatus): boolean {
   if (!status?.runtime) return false
   return status.state !== 'unsupported' && !['unsupported-isolation', 'unsupported-artifact'].includes(status.runtime.blockedReason ?? '')
 }
+
+/** A missing platform artifact cannot be fixed by retrying a status probe. */
+export function canRefreshNativeStatus(status?: NativeStatus): boolean {
+  return status?.state !== 'unsupported' || status.runtime?.blockedReason !== 'unsupported-artifact'
+}

@@ -7,7 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { useRegisterModal } from '@/context/ModalContext'
 import { connectionSavePayload } from '@/lib/connection-save'
 import { isStaleNativeSetup } from './native-setup-target'
-import { mergeSetupReply, runtimeView, showRuntimeKind, type SetupAction } from './native-runtime-view'
+import { canRefreshNativeStatus, mergeSetupReply, runtimeView, showRuntimeKind, type SetupAction } from './native-runtime-view'
 import { googleAuthorizationChallenge, googleRemoteLoginAvailable } from './native-google-auth'
 
 export const nativeAgentNames: Record<NativeProvider, string> = {
@@ -200,7 +200,7 @@ export function NativeAgentSetupDialog({ provider, attachment, host, remote, sec
         )}
         {terminalLogin && status?.state !== 'pending' && (
           <p className="text-sm">{t(remote && provider === 'antigravity'
-            ? 'nativeAgent.runtime.remoteLoginUnavailable' : 'nativeAgent.runtime.unavailable')}</p>
+            ? 'nativeAgent.runtime.remoteLoginUnavailable' : 'nativeAgent.terminalLogin')}</p>
         )}
         {challenge && (
           <div className="flex flex-wrap items-center gap-2">
@@ -251,7 +251,7 @@ export function NativeAgentSetupDialog({ provider, attachment, host, remote, sec
           )}
           {status?.state === 'pending' && !runtime.active ? (
             <Button variant="secondary" disabled={busy} onClick={() => { clearCode(); setCodeError(false); void request('cancel') }}>{t('common.cancel')}</Button>
-          ) : (
+          ) : canRefreshNativeStatus(status) && (
             <Button variant="secondary" disabled={busy || runtime.active} onClick={() => { void request('status') }}>{t('nativeAgent.checkAgain')}</Button>
           )}
           {canLogin && (

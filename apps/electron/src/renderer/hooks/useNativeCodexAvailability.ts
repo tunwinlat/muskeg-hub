@@ -1,14 +1,21 @@
 import { useEffect, useState } from 'react'
 import type { TransportConnectionState } from '../../shared/types'
 
-export type NativeCodexAvailability = 'pending' | 'available' | 'unavailable-windows' | 'unknown'
+export type NativeCodexAvailability = 'pending' | 'available' | 'unavailable-windows' | 'unavailable-macos' | 'unknown'
 
-type Versions = { nativeCodexExecution?: 'unavailable-windows' }
+export function nativeCodexAvailabilityMessage(state: NativeCodexAvailability): string {
+  if (state === 'unavailable-windows') return 'onboarding.providerSelect.codexUnavailableWindows'
+  if (state === 'unavailable-macos') return 'onboarding.providerSelect.codexUnavailableMacos'
+  if (state === 'pending') return 'common.checking'
+  return 'onboarding.providerSelect.codexCapabilityUnknown'
+}
+
+type Versions = { nativeCodexExecution?: 'available' | 'unavailable-windows' | 'unavailable-macos' | 'unknown' }
 type Api = Pick<typeof window.electronAPI, 'getTransportConnectionState' | 'onTransportConnectionStateChanged' | 'getWorkspaceHostVersions' | 'getInitialHostVersions'>
 
 // Attachment tokens rotate at each handshake. Retain refusals across component remounts,
 // bounded so retired sockets cannot accumulate indefinitely in a long-running renderer.
-const windowsRefusals = new Set<string>()
+const refusals = new Map<string, 'unavailable-windows' | 'unavailable-macos'>()
 const MAX_REFUSALS = 32
 
 /** Tracks the physical attachment, including same-URL reconnects, and discards retired replies. */
@@ -37,17 +44,20 @@ export function watchNativeCodexAvailability(api: Api, workspaceId: string | nul
     if (!query) return
     Promise.resolve().then(query).then((versions: Versions) => {
       if (!stopped && current === generation) {
-        if (versions.nativeCodexExecution === 'unavailable-windows' && attachment) {
-          windowsRefusals.add(key)
-          if (windowsRefusals.size > MAX_REFUSALS) windowsRefusals.delete(windowsRefusals.values().next().value!)
+        const advertised = versions.nativeCodexExecution
+        if ((advertised === 'unavailable-windows' || advertised === 'unavailable-macos') && attachment) {
+          refusals.set(key, advertised)
+          if (refusals.size > MAX_REFUSALS) refusals.delete(refusals.keys().next().value!)
         }
-        publish(versions.nativeCodexExecution === 'unavailable-windows' || windowsRefusals.has(key) ? 'unavailable-windows' : 'available')
+        const value = refusals.get(key) ?? (advertised === 'available' || advertised === 'unavailable-windows' || advertised === 'unavailable-macos' ? advertised : 'unknown')
+        if (value === 'unknown') lastKey = undefined
+        publish(value)
       }
     }, () => {
       if (!stopped && current === generation) {
         // A later route notification may retry this attachment, including first-run.
         lastKey = undefined
-        publish(windowsRefusals.has(key) ? 'unavailable-windows' : 'unknown')
+        publish(refusals.get(key) ?? 'unknown')
       }
     })
   }

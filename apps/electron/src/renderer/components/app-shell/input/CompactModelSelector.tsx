@@ -43,7 +43,7 @@ import { useModelPickerState } from './useModelPickerState'
 import { getContextDisplay, getContextDisplayLabels, type ContextStatus } from './context-display'
 import { useModelVisionToggle } from './useModelVisionToggle'
 import { COMPOSER_CHIP } from './composer-styles'
-import { useNativeCodexAvailability } from '@/hooks/useNativeCodexAvailability'
+import { nativeCodexAvailabilityMessage, useNativeCodexAvailability } from '@/hooks/useNativeCodexAvailability'
 
 // Bottom-sheet rows (spec §7.16): 44px touch rows, 15px names, tertiary details.
 // shrink-0: the list is height-capped (scrolls), so rows must never compress below their content
@@ -243,8 +243,8 @@ export function CompactModelSelector({
                               {t('settings.ai.notAuthenticated')}
                             </div>
                           )}
-                          {codexBlocked(conn.providerType) && (nativeCodexAvailability === 'unavailable-windows' || nativeCodexAvailability === 'unknown') && (
-                            <div className="text-label text-tertiary">{t(nativeCodexAvailability === 'unavailable-windows' ? 'onboarding.providerSelect.codexUnavailableWindows' : 'common.unavailable')}</div>
+                          {codexBlocked(conn.providerType) && nativeCodexAvailability !== 'available' && (
+                            <div className="text-label text-tertiary">{t(nativeCodexAvailabilityMessage(nativeCodexAvailability))}</div>
                           )}
                         </div>
                         {isCurrentConnection && (
@@ -347,8 +347,8 @@ export function CompactModelSelector({
                           {description}
                         </div>
                       )}
-                      {codexBlocked(effectiveConnectionDetails?.providerType) && (nativeCodexAvailability === 'unavailable-windows' || nativeCodexAvailability === 'unknown') && (
-                        <div className="text-label text-tertiary">{t(nativeCodexAvailability === 'unavailable-windows' ? 'onboarding.providerSelect.codexUnavailableWindows' : 'common.unavailable')}</div>
+                      {codexBlocked(effectiveConnectionDetails?.providerType) && nativeCodexAvailability !== 'available' && (
+                        <div className="text-label text-tertiary">{t(nativeCodexAvailabilityMessage(nativeCodexAvailability))}</div>
                       )}
                     </div>
                     <div className="flex items-center gap-1 ml-3 shrink-0">

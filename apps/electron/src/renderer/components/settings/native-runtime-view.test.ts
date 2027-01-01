@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { NativeRuntimeStatus } from '@craft-agent/shared/agent/native'
-import { mergeSetupReply, runtimeView, showRuntimeKind } from './native-runtime-view'
+import { canRefreshNativeStatus, mergeSetupReply, runtimeView, showRuntimeKind } from './native-runtime-view'
 
 describe('native runtime capabilities', () => {
   const missing: NativeRuntimeStatus = { kind: 'missing', canInstall: true, canUpdate: false }
@@ -9,8 +9,12 @@ describe('native runtime capabilities', () => {
     expect(showRuntimeKind({ state: 'unsupported', runtime: missing })).toBe(false)
     for (const blockedReason of ['unsupported-isolation', 'unsupported-artifact']) {
       expect(showRuntimeKind({ state: 'error', runtime: { ...missing, blockedReason } })).toBe(false)
+      expect(canRefreshNativeStatus({ state: 'unsupported', runtime: { ...missing, blockedReason } })).toBe(blockedReason !== 'unsupported-artifact')
     }
     expect(showRuntimeKind({ state: 'missing', runtime: missing })).toBe(true)
+    expect(canRefreshNativeStatus({ state: 'error', runtime: { ...missing, blockedReason: 'runtime-busy' } })).toBe(true)
+    expect(canRefreshNativeStatus({ state: 'connected', runtime: { ...missing, blockedReason: 'unsupported-artifact' } })).toBe(true)
+    expect(canRefreshNativeStatus({ state: 'unsupported' })).toBe(true)
   })
   test('older hosts and unknown metadata do not enable an action', () => {
     expect(runtimeView().action).toBeUndefined()

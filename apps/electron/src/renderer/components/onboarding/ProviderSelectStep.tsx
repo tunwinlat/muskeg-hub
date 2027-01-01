@@ -54,7 +54,8 @@ export function ProviderSelectStep({ onSelect, onSkip, nativeCodexAvailability =
     pending: t('common.checking'),
     available: t('onboarding.providerSelect.codexNativeDesc'),
     'unavailable-windows': t('onboarding.providerSelect.codexUnavailableWindows'),
-    unknown: t('common.unavailable'),
+    'unavailable-macos': t('onboarding.providerSelect.codexUnavailableMacos'),
+    unknown: t('onboarding.providerSelect.codexCapabilityUnknown'),
   }
 
   const PROVIDER_OPTIONS: ProviderOption[] = [
