@@ -214,7 +214,7 @@ export class McpClientPool {
   private featureProbes = new Map<string, Promise<void>>();
 
   /** Proxy tool name → { slug, originalName } (e.g., "mcp__linear__createIssue" → { slug: "linear", originalName: "createIssue" }) */
-  private proxyTools = new Map<string, { slug: string; originalName: string }>();
+  private proxyTools = new Map<string, { slug: string; originalName: string; identity: symbol }>();
 
   /** Optional debug logger */
   private debugFn: ((msg: string) => void) | undefined;
@@ -277,7 +277,7 @@ export class McpClientPool {
         this.debug(`Proxy name collision on ${proxyName}: keeping ${existing.originalName}, skipping ${tool.name}`);
         continue;
       }
-      this.proxyTools.set(proxyName, { slug, originalName: tool.name });
+      this.proxyTools.set(proxyName, { slug, originalName: tool.name, identity: Symbol() });
     }
 
     // In the background: a slow server must not hold up the source's tools (the probe can
@@ -644,6 +644,11 @@ export class McpClientPool {
    */
   isProxyTool(toolName: string): boolean {
     return this.proxyTools.has(toolName);
+  }
+
+  /** Opaque identity of the current registration; reconnects get a new identity. */
+  proxyToolIdentity(toolName: string): symbol | undefined {
+    return this.proxyTools.get(toolName)?.identity;
   }
 
   // ============================================================

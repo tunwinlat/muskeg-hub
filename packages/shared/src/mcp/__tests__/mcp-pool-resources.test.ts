@@ -102,6 +102,21 @@ const BOTH: ServerCapabilities = { tools: {}, resources: {}, prompts: {} };
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
 
 describe('McpClientPool feature probe', () => {
+  test('proxy identity changes when a same-name tool reconnects', async () => {
+    const pool = new TestPool();
+    const client = () => fakeClient({ tools: [{ name: 'search', inputSchema: { type: 'object' } }] });
+    await pool.add('docs', client());
+    const first = pool.proxyToolIdentity('mcp__docs__search');
+    expect(first).toBeDefined();
+    expect(pool.proxyToolIdentity('mcp__docs__search')).toBe(first);
+    await pool.disconnect('docs');
+    expect(pool.proxyToolIdentity('mcp__docs__search')).toBeUndefined();
+    await pool.add('docs', client());
+    expect(pool.proxyToolIdentity('mcp__docs__search')).toBeDefined();
+    expect(pool.proxyToolIdentity('mcp__docs__search')).not.toBe(first);
+    await pool.disconnectAll();
+  });
+
   test('records server instructions and first-page counts when a source connects', async () => {
     const pool = new TestPool();
     const client = fakeClient({

@@ -1961,12 +1961,15 @@ export class NativeCodexAgent extends BaseAgent {
     // Only for the live, unstopped turn (or its sub-agents). An elicitation's turnId may be null
     // (app-server could not correlate one): its thread must still belong to the turn.
     const nullTurnOk = method === 'mcpServer/elicitation/request';
-    if (!(await this.ownsLiveTurn(params, nullTurnOk))) return declined;
+    const owner = this.active;
+    if (!owner || !(await this.ownsLiveTurn(params, nullTurnOk)) || this.active !== owner) return declined;
+    if (method === 'item/tool/call') {
+      return this.runDynamicTool(params, () => this.isOwnedActiveTurn(owner, params));
+    }
     const answer = await this.answerServerRequest(method, params);
     // Approvals are checked again after Craft decided: a stop while the user or guarded check
-    // decided must not let the action run. (A tool call already ran; keep its real result.)
-    if (method === 'item/tool/call') return answer;
-    return (await this.ownsLiveTurn(params, nullTurnOk)) ? answer : declined;
+    // decided must not let the action run.
+    return (await this.ownsLiveTurn(params, nullTurnOk)) && this.active === owner ? answer : declined;
   }
 
   /** A turn is running in Codex and has not been stopped (waits for a turn ID still in flight). */
@@ -1982,7 +1985,11 @@ export class NativeCodexAgent extends BaseAgent {
   /** The request comes from the running turn: its root turn or one of its sub-agent threads. */
   private async ownsLiveTurn(params: Json, nullTurnOk = false): Promise<boolean> {
     const active = await this.liveTurn();
-    if (!active) return false;
+    return !!active && this.isOwnedActiveTurn(active, params, nullTurnOk);
+  }
+
+  private isOwnedActiveTurn(active: ActiveTurn, params: Json, nullTurnOk = false): boolean {
+    if (this.active !== active || active.settled || active.stopped || active.codexEnded || !active.turnId) return false;
     const threadId = params.threadId;
     if (typeof threadId !== 'string') return false;
     if (threadId === active.threadId) return params.turnId === active.turnId || (nullTurnOk && params.turnId == null);
@@ -2030,8 +2037,6 @@ export class NativeCodexAgent extends BaseAgent {
 
   private async answerServerRequest(method: string, params: Json): Promise<unknown> {
     switch (method) {
-      case 'item/tool/call':
-        return this.runDynamicTool(params);
       case 'item/commandExecution/requestApproval': {
         const mode = this.permissionManager.getPermissionMode();
         // Input to a running terminal can't be judged as a command.
@@ -2111,7 +2116,7 @@ export class NativeCodexAgent extends BaseAgent {
     }
   }
 
-  private async runDynamicTool(params: Json): Promise<Json> {
+  private async runDynamicTool(params: Json, mayDispatch: () => boolean): Promise<Json> {
     const callId = typeof params.callId === 'string' && params.callId ? params.callId : undefined;
     let toolName = typeof params.tool === 'string' ? params.tool : '';
     let input = object(params.arguments) ?? {};
@@ -2121,19 +2126,26 @@ export class NativeCodexAgent extends BaseAgent {
       input = object(input.arguments) ?? {};
     }
     // Threads created before the MCP bridge registered Craft tools as dynamic tools.
-    const result = await this.runCraftTool(fromCodexToolName(toolName), input, callId);
+    const result = await this.runCraftTool(fromCodexToolName(toolName), input, callId, mayDispatch);
     return { success: !result.isError, contentItems: [{ type: 'inputText', text: result.text }] };
   }
 
   /** Run a Craft session/source tool (by its Craft name) through Craft's permission pipeline. */
-  private async runCraftTool(toolName: string, input: Record<string, unknown>, callId?: string): Promise<{ text: string; isError: boolean }> {
+  private async runCraftTool(toolName: string, input: Record<string, unknown>, callId?: string, mayDispatch?: () => boolean): Promise<{ text: string; isError: boolean }> {
     const bare = toolName.startsWith('mcp__session__') ? toolName.slice('mcp__session__'.length) : toolName;
     const isSessionTool = SESSION_TOOL_NAMES.has(bare);
     if (!isSessionTool && !toolName.startsWith('mcp__')) return { text: `Unknown Muskeg Hub tool: ${toolName || '(none)'}`, isError: true };
 
+    // Bind legacy dynamic calls to the source registration being authorized. A source
+    // activated by this authorization has no prior registration and is checked below.
+    const sourceIdentity = mayDispatch && !isSessionTool ? this.config.mcpPool?.proxyToolIdentity(toolName) : undefined;
     const intent = typeof input._intent === 'string' ? input._intent : undefined;
     const auth = await this.authorize(isSessionTool ? `mcp__session__${bare}` : toolName, input, { escalation: false });
+    if (mayDispatch && !mayDispatch()) return { text: 'No matching live turn; tool not run.', isError: true };
     if (!auth.ok) return { text: auth.reason, isError: true };
+    if (sourceIdentity && this.config.mcpPool?.proxyToolIdentity(toolName) !== sourceIdentity) {
+      return { text: 'The source changed while the tool was being authorized; retry the call.', isError: true };
+    }
     const args = { ...auth.input };
     delete args._intent;
     delete args._displayName;
