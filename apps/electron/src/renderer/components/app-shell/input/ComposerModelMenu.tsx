@@ -26,7 +26,7 @@ import type { ToggleModelVision } from './useModelVisionToggle'
 import type { getContextDisplay, getContextDisplayLabels } from './context-display'
 import { COMPOSER_CHIP } from './composer-styles'
 import { useOptionalAppShellContext } from '@/context/AppShellContext'
-import { nativeCodexAvailabilityMessage, useNativeCodexAvailability } from '@/hooks/useNativeCodexAvailability'
+import { canSelectNativeCodex, nativeCodexAvailabilityMessage, useNativeCodexAvailability } from '@/hooks/useNativeCodexAvailability'
 
 const MENU_GROUP_LABEL = 'px-2 pt-2 pb-1 text-label-sm font-medium text-tertiary select-none'
 const ITEM_NAME = 'text-label font-medium'
@@ -145,7 +145,7 @@ export function ComposerModelMenu({
   const appShellWorkspaceId = useOptionalAppShellContext()?.activeWorkspaceId
   const workspaceId = workspaceIdProp ?? appShellWorkspaceId
   const nativeCodexAvailability = useNativeCodexAvailability(workspaceId)
-  const effectiveCodexBlocked = effectiveConnectionDetails?.providerType === 'codex' && nativeCodexAvailability !== 'available'
+  const effectiveCodexBlocked = effectiveConnectionDetails?.providerType === 'codex' && !canSelectNativeCodex(nativeCodexAvailability)
   const availableThinkingLevels = getThinkingLevelsForModel(ultraThinkingAvailable)
 
   return (
@@ -185,7 +185,7 @@ export function ComposerModelMenu({
         </TooltipContent>
       </Tooltip>
       <StyledDropdownMenuContent side="top" align="end" sideOffset={8} className="min-w-[260px]">
-        {effectiveCodexBlocked && nativeCodexAvailability !== 'available' && (
+        {effectiveConnectionDetails?.providerType === 'codex' && nativeCodexAvailability !== 'available' && (
           <div className="px-2 py-1.5 text-label-sm text-tertiary whitespace-normal">{t(nativeCodexAvailabilityMessage(nativeCodexAvailability))}</div>
         )}
         {/* Connection unavailable message */}
@@ -238,7 +238,7 @@ export function ComposerModelMenu({
               {connections.map((conn) => {
                 const isCurrentConnection = effectiveConnection === conn.slug
                 const isAuthenticated = conn.isAuthenticated
-                const codexBlocked = conn.providerType === 'codex' && nativeCodexAvailability !== 'available'
+                const codexBlocked = conn.providerType === 'codex' && !canSelectNativeCodex(nativeCodexAvailability)
                 return (
                   <DropdownMenuSub key={conn.slug}>
                     <StyledDropdownMenuSubTrigger
@@ -258,7 +258,7 @@ export function ComposerModelMenu({
                         {!isAuthenticated && (
                           <div className={ITEM_DESCRIPTION}>{t('settings.ai.notAuthenticated')}</div>
                         )}
-                        {codexBlocked && nativeCodexAvailability !== 'available' && (
+                        {conn.providerType === 'codex' && nativeCodexAvailability !== 'available' && (
                           <div className={ITEM_DESCRIPTION}>{t(nativeCodexAvailabilityMessage(nativeCodexAvailability))}</div>
                         )}
                       </div>

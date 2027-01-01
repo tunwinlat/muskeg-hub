@@ -1133,6 +1133,7 @@
   "onboarding.localModel.title": "ローカルモデル",
   "onboarding.providerSelect.claudeProMax": "Claude Pro / Max",
   "onboarding.providerSelect.claudeProMaxDesc": "Claudeのサブスクリプションを使用して無制限にアクセスします。",
+  "onboarding.providerSelect.codexCapabilityLegacy": "この旧バージョンのホストはCodexの対応状況を報告しません。実行できるかどうかはホストが判断します。",
   "onboarding.providerSelect.codexCapabilityUnknown": "ホストの対応状況を確認できません。再接続するかホストを更新してください。",
   "onboarding.providerSelect.codexChatGPT": "Codex · ChatGPT Plus",
   "onboarding.providerSelect.codexChatGPTDesc": "ChatGPTのサブスクリプションを使用してMuskeg Hubを利用します。",

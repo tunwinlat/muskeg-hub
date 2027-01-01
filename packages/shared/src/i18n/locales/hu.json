@@ -1133,6 +1133,7 @@
   "onboarding.localModel.title": "Helyi modell",
   "onboarding.providerSelect.claudeProMax": "Claude Pro / Max",
   "onboarding.providerSelect.claudeProMaxDesc": "Használd a Claude előfizetésedet korlátlan hozzáféréshez.",
+  "onboarding.providerSelect.codexCapabilityLegacy": "Ez a régebbi gép nem jelzi a Codex támogatását. A gép dönti el, engedélyezett-e a futtatás.",
   "onboarding.providerSelect.codexCapabilityUnknown": "A gép támogatása nem erősíthető meg. Csatlakozz újra vagy frissítsd a gépet.",
   "onboarding.providerSelect.codexChatGPT": "Codex · ChatGPT Plus",
   "onboarding.providerSelect.codexChatGPTDesc": "Használd a ChatGPT előfizetésedet a Muskeg Hub működtetéséhez.",

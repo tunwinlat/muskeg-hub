@@ -8,7 +8,7 @@ import en from '../../../../../../packages/shared/src/i18n/locales/en.json'
 mock.module('./primitives', () => ({ StepFormLayout: ({ children }: { children: React.ReactNode }) => React.createElement("div", null, children) }))
 const { ProviderSelectStep } = await import('./ProviderSelectStep')
 
-async function render(availability?: 'pending' | 'available' | 'unavailable-windows' | 'unavailable-macos' | 'unknown') {
+async function render(availability?: 'pending' | 'available' | 'legacy' | 'unavailable-windows' | 'unavailable-macos' | 'unknown') {
   const i18n = createInstance()
   await i18n.init({ lng: 'en', keySeparator: false, resources: { en: { translation: en } } })
   return renderToStaticMarkup(React.createElement(I18nextProvider, { i18n }, React.createElement(ProviderSelectStep, { onSelect: () => {}, nativeCodexAvailability: availability })))
@@ -34,5 +34,11 @@ describe('native Codex provider choice', () => {
     const html = await render('available')
     expect(html).not.toContain('disabled=""')
     expect(html).toContain('ChatGPT Codex (native)')
+  })
+  test('legacy host retains a reachable choice with an unconfirmed support explanation', async () => {
+    const html = await render('legacy')
+    const buttons = html.match(/<button\b[\s\S]*?<\/button>/g)!
+    expect(buttons[2]).not.toContain('disabled=""')
+    expect(buttons[2]).toContain('does not report Codex support')
   })
 })

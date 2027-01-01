@@ -4,7 +4,7 @@ import { Key, Monitor } from "lucide-react"
 import { CraftAgentsSymbol } from "@/components/icons/CraftAgentsSymbol"
 import { StepFormLayout } from "./primitives"
 import { ProviderMark } from "./ProviderMark"
-import type { NativeCodexAvailability } from '@/hooks/useNativeCodexAvailability'
+import { canSelectNativeCodex, type NativeCodexAvailability } from '@/hooks/useNativeCodexAvailability'
 
 import claudeIcon from "@/assets/provider-icons/claude.svg"
 import openaiIcon from "@/assets/provider-icons/openai.svg"
@@ -53,6 +53,7 @@ export function ProviderSelectStep({ onSelect, onSkip, nativeCodexAvailability =
   const codexDescriptions: Record<NativeCodexAvailability, string> = {
     pending: t('common.checking'),
     available: t('onboarding.providerSelect.codexNativeDesc'),
+    legacy: t('onboarding.providerSelect.codexCapabilityLegacy'),
     'unavailable-windows': t('onboarding.providerSelect.codexUnavailableWindows'),
     'unavailable-macos': t('onboarding.providerSelect.codexUnavailableMacos'),
     unknown: t('onboarding.providerSelect.codexCapabilityUnknown'),
@@ -110,7 +111,7 @@ export function ProviderSelectStep({ onSelect, onSkip, nativeCodexAvailability =
           <button
             key={option.id}
             type="button"
-            disabled={option.id === 'codex_native' && nativeCodexAvailability !== 'available'}
+            disabled={option.id === 'codex_native' && !canSelectNativeCodex(nativeCodexAvailability)}
             onClick={() => onSelect(option.id)}
             className={cn(
               "motion-press flex w-full min-h-[52px] items-center gap-3 rounded-md px-3 py-2 text-left",

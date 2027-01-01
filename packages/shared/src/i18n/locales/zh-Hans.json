@@ -1133,6 +1133,7 @@
   "onboarding.localModel.title": "本地模型",
   "onboarding.providerSelect.claudeProMax": "Claude Pro / Max",
   "onboarding.providerSelect.claudeProMaxDesc": "使用 Claude 订阅获得无限访问。",
+  "onboarding.providerSelect.codexCapabilityLegacy": "此旧版主机未报告是否支持 Codex。主机将决定是否允许运行。",
   "onboarding.providerSelect.codexCapabilityUnknown": "无法确认主机是否支持。请重新连接或更新主机。",
   "onboarding.providerSelect.codexChatGPT": "Codex · ChatGPT Plus",
   "onboarding.providerSelect.codexChatGPTDesc": "使用 ChatGPT 订阅驱动 Muskeg Hub。",

@@ -43,7 +43,7 @@ import { useModelPickerState } from './useModelPickerState'
 import { getContextDisplay, getContextDisplayLabels, type ContextStatus } from './context-display'
 import { useModelVisionToggle } from './useModelVisionToggle'
 import { COMPOSER_CHIP } from './composer-styles'
-import { nativeCodexAvailabilityMessage, useNativeCodexAvailability } from '@/hooks/useNativeCodexAvailability'
+import { canSelectNativeCodex, nativeCodexAvailabilityMessage, useNativeCodexAvailability } from '@/hooks/useNativeCodexAvailability'
 
 // Bottom-sheet rows (spec §7.16): 44px touch rows, 15px names, tertiary details.
 // shrink-0: the list is height-capped (scrolls), so rows must never compress below their content
@@ -84,7 +84,7 @@ export function CompactModelSelector({
   const nativeCodexAvailability = useNativeCodexAvailability(appShellCtx?.activeWorkspaceId)
   const llmConnections = appShellCtx?.llmConnections ?? []
   const workspaceDefaultConnection = appShellCtx?.workspaceDefaultLlmConnection
-  const codexBlocked = (provider: string | undefined) => provider === 'codex' && nativeCodexAvailability !== 'available'
+  const codexBlocked = (provider: string | undefined) => provider === 'codex' && !canSelectNativeCodex(nativeCodexAvailability)
 
   const toggleVision = useModelVisionToggle()
 
@@ -243,7 +243,7 @@ export function CompactModelSelector({
                               {t('settings.ai.notAuthenticated')}
                             </div>
                           )}
-                          {codexBlocked(conn.providerType) && nativeCodexAvailability !== 'available' && (
+                          {conn.providerType === 'codex' && nativeCodexAvailability !== 'available' && (
                             <div className="text-label text-tertiary">{t(nativeCodexAvailabilityMessage(nativeCodexAvailability))}</div>
                           )}
                         </div>
@@ -347,7 +347,7 @@ export function CompactModelSelector({
                           {description}
                         </div>
                       )}
-                      {codexBlocked(effectiveConnectionDetails?.providerType) && nativeCodexAvailability !== 'available' && (
+                      {effectiveConnectionDetails?.providerType === 'codex' && nativeCodexAvailability !== 'available' && (
                         <div className="text-label text-tertiary">{t(nativeCodexAvailabilityMessage(nativeCodexAvailability))}</div>
                       )}
                     </div>

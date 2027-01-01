@@ -1133,6 +1133,7 @@
   "onboarding.localModel.title": "Local Model",
   "onboarding.providerSelect.claudeProMax": "Claude Pro / Max",
   "onboarding.providerSelect.claudeProMaxDesc": "Use your Claude subscription for unlimited access.",
+  "onboarding.providerSelect.codexCapabilityLegacy": "This older host does not report Codex support. The host will decide whether execution is allowed.",
   "onboarding.providerSelect.codexCapabilityUnknown": "Host support could not be confirmed. Reconnect or update the host.",
   "onboarding.providerSelect.codexChatGPT": "Codex · ChatGPT Plus",
   "onboarding.providerSelect.codexChatGPTDesc": "Use your ChatGPT subscription to power Muskeg Hub.",
