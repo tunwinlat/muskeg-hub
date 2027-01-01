@@ -203,6 +203,8 @@ bool containsOnlyImage(const std::wstring& directory, const std::wstring& fileNa
 }  // namespace
 
 struct AdmittedImage::State {
+  explicit State(Vendor admittedVendor) : vendor(admittedVendor) {}
+  const Vendor vendor;
   std::wstring path;
   std::vector<std::unique_ptr<Handle>> pins;
   BY_HANDLE_FILE_INFORMATION info{};
@@ -211,6 +213,7 @@ AdmittedImage::AdmittedImage(std::unique_ptr<State> state) : state_(std::move(st
 AdmittedImage::~AdmittedImage() = default;
 HANDLE AdmittedImage::handle() const { return state_->pins.back()->value; }
 const std::wstring& AdmittedImage::path() const { return state_->path; }
+Vendor AdmittedImage::vendor() const { return state_->vendor; }
 
 bool AdmittedImage::hasProtectedRuntimeDirectory() const {
   const auto base = programFiles();
@@ -261,7 +264,7 @@ std::unique_ptr<AdmittedImage> AdmitImage(Vendor vendor, const std::wstring& pat
   if (GetDriveTypeW(rootPath.c_str()) != DRIVE_FIXED ||
       !GetVolumeInformationW(rootPath.c_str(), nullptr, 0, nullptr, nullptr, nullptr, filesystem, MAX_PATH) ||
       _wcsicmp(filesystem, L"NTFS") != 0) return nullptr;
-  auto state = std::make_unique<AdmittedImage::State>(); state->path = path;
+  auto state = std::make_unique<AdmittedImage::State>(vendor); state->path = path;
   auto root = std::make_unique<Handle>(CreateFileW(path.substr(0, 3).c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | READ_CONTROL,
       FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr));
   BY_HANDLE_FILE_INFORMATION rootInfo{};

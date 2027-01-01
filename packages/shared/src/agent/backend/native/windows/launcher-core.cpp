@@ -113,6 +113,7 @@ bool LaunchedProcess::running() const {
 HANDLE LaunchedProcess::input() const { return state_ ? state_->parentInput.value : nullptr; }
 HANDLE LaunchedProcess::output() const { return state_ ? state_->parentOutput.value : nullptr; }
 HANDLE LaunchedProcess::error() const { return state_ ? state_->parentError.value : nullptr; }
+const std::wstring& LaunchedProcess::protocolCwd() const { return state_->scope->workspace(); }
 bool LaunchedProcess::cancelAndDrain(DWORD timeoutMs) {
   if (!state_) return false;
   if (state_->profileDeleted) return true;
@@ -160,6 +161,11 @@ std::unique_ptr<LaunchedProcess> LaunchPrepared(std::unique_ptr<AdmittedImage> i
     return nullptr;
   }
   if (!image) {
+    status = scope->deleteProfileAfterDrain() ? LaunchStatus::FailedCleanupComplete : LaunchStatus::FailedCleanupIncomplete;
+    return nullptr;
+  }
+  const auto protocolCommand = protocolCommandFor(image->vendor());
+  if (!protocolCommand) {
     status = scope->deleteProfileAfterDrain() ? LaunchStatus::FailedCleanupComplete : LaunchStatus::FailedCleanupIncomplete;
     return nullptr;
   }
@@ -223,7 +229,7 @@ std::unique_ptr<LaunchedProcess> LaunchPrepared(std::unique_ptr<AdmittedImage> i
   startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
   startup.StartupInfo.hStdInput = in.value; startup.StartupInfo.hStdOutput = out.value; startup.StartupInfo.hStdError = err.value;
   startup.lpAttributeList = attrs.value;
-  std::wstring command = L"\"" + s.image->path() + L"\"";
+  std::wstring command = L"\"" + s.image->path() + L"\" " + protocolCommand;
   PROCESS_INFORMATION process{};
   // Single-process launches use detached console mode with the same inherited stdio pipes.
   const DWORD consoleFlags = processPolicy == ProcessPolicy::SingleProcess ? DETACHED_PROCESS : CREATE_NO_WINDOW;

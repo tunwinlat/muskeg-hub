@@ -37,4 +37,13 @@ inline constexpr const VendorDescriptor* descriptorFor(Vendor vendor) {
   return nullptr;
 }
 
+// Protocol selection is fixed by the admitted image, never by a launch request.
+inline constexpr const wchar_t* protocolCommandFor(Vendor vendor) {
+  switch (vendor) {
+    case Vendor::Antigravity: return L"acp";
+    case Vendor::Muse: return L"serve";
+  }
+  return nullptr;
+}
+
 }  // namespace muskeg::windows

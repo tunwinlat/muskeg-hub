@@ -41,6 +41,8 @@ class LaunchedProcess {
   HANDLE input() const;
   HANDLE output() const;
   HANDLE error() const;
+  // Borrowed admitted scope path, valid for this launched object's lifetime.
+  const std::wstring& protocolCwd() const;
 
  private:
   struct State;
