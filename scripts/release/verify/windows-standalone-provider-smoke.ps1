@@ -17,7 +17,7 @@ if (Get-Process -Name 'Muskeg Hub' -ErrorAction SilentlyContinue) { throw 'An ap
 $existing = @(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object DisplayName -EQ 'Muskeg Hub')
 if ($existing.Count -or (Test-Path (Join-Path $env:LOCALAPPDATA 'Programs\muskeg-hub'))) { throw 'Existing install; use a disposable user.' }
 if (Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue) { throw 'CDP port is already in use.' }
-$node = (Get-Command node -CommandType Application -ErrorAction Stop).Source
+$node = (Get-Command node -CommandType Application -TotalCount 1 -ErrorAction Stop).Source
 & $node -e 'if (+process.versions.node.split(".")[0] < 22) process.exit(1)'
 if ($LASTEXITCODE -ne 0) { throw 'Node 22 or newer is required.' }
 $Installer = (Resolve-Path -LiteralPath $Installer).Path
@@ -26,7 +26,7 @@ if ($hash -ne $ExpectedSha256.ToLowerInvariant()) { throw 'Installer SHA-256 doe
 $evidence = (New-Item -ItemType Directory -Path $EvidenceDir).FullName
 $install = Join-Path $evidence 'Installed Muskeg Hub'
 $exe = Join-Path $install 'Muskeg Hub.exe'
-$home = Join-Path $evidence 'Home'
+$isolatedHome = Join-Path $evidence 'Home'
 $profile = Join-Path $evidence 'Electron Profile'
 $temp = Join-Path $evidence 'Temp'
 $config = Join-Path $evidence 'App Config'
@@ -109,10 +109,10 @@ try {
     $keep = @('SystemRoot', 'WINDIR', 'SystemDrive', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA', 'ProgramFiles', 'ProgramFiles(x86)', 'CommonProgramFiles', 'CommonProgramFiles(x86)', 'COMSPEC', 'PATHEXT', 'USERNAME', 'USERDOMAIN', 'HOMEDRIVE', 'HOMEPATH', 'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE', 'PROCESSOR_IDENTIFIER', 'PROCESSOR_LEVEL', 'PROCESSOR_REVISION')
     Get-ChildItem Env: | Where-Object { $_.Name -notin $keep } |
         ForEach-Object { [Environment]::SetEnvironmentVariable($_.Name, $null, 'Process') }
-    $env:HOME = $home; $env:TEMP = $temp; $env:TMP = $temp; $env:TMPDIR = $temp
+    $env:HOME = $isolatedHome; $env:TEMP = $temp; $env:TMP = $temp; $env:TMPDIR = $temp
     $env:CRAFT_CONFIG_DIR = $config; $env:MUSKEG_DISABLE_UPDATES = '1'
     $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
-    New-Item -ItemType Directory -Path $home, $profile, $temp | Out-Null
+    New-Item -ItemType Directory -Path $isolatedHome, $profile, $temp | Out-Null
     $setup = Start-Process -FilePath $Installer -ArgumentList "/S /D=$install" -PassThru
     if (-not $setup.WaitForExit(300000)) { $setup.Kill($true); throw 'NSIS install timed out.' }
     if ($setup.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'NSIS installation failed.' }
@@ -121,11 +121,11 @@ try {
     }
     $result.installedVersion = (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion
     Start-OwnedApp 'first'
-    Invoke-Node -Name 'turn' -Arguments @($smoke, "$Port", 'turn', $home, $seed, $receipt)
+    Invoke-Node -Name 'turn' -Arguments @($smoke, "$Port", 'turn', $isolatedHome, $seed, $receipt)
     $result.localAttachment = 'pass'; $result.piLoopback = 'pass'
     Stop-OwnedApp -RequireGraceful
     Start-OwnedApp 'restart'
-    Invoke-Node -Name 'verify' -Arguments @($smoke, "$Port", 'verify', $home, $seed, $receipt)
+    Invoke-Node -Name 'verify' -Arguments @($smoke, "$Port", 'verify', $isolatedHome, $seed, $receipt)
     $result.restart = 'pass'; $result.status = 'passed'
 } catch {
     # Diagnostics can contain paths and process output; never print them into the session transcript.
