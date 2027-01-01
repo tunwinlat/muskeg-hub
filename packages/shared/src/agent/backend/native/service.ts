@@ -7,6 +7,7 @@ import { findExternalRuntime, MissingRuntime, probeManagedNative, remoteAntigrav
 import { startNative as startProductionTurn, supportsIsolation as supportsProductionIsolation } from './process.ts'
 import { managedRuntimeStatus, manageNativeRuntime } from './managed-runtime.ts'
 import { nativeRuntimeAdmission } from './managed-runtime-lock.ts'
+import { probeManagedProtocol } from './managed-protocol-probe.ts'
 import { NativeTransport } from './transport.ts'
 import type { NativeAdapter, NativeAccountAction, NativeManagementAction, NativeProvider, NativeRpc, NativeSetupOptions, NativeStatus, NativeTurn } from './types.ts'
 export type * from './types.ts'
@@ -127,20 +128,7 @@ export function nativeSetupRuntime(
       await probeManagedNative(executable, artifact, signal)
       const deadline = AbortSignal.any([signal, AbortSignal.timeout(20_000)])
       deadline.throwIfAborted()
-      const child = startManagedProbe(provider, executable)
-      const closed = new Promise<void>(resolve => child.once('close', () => resolve()))
-      const rpc = new NativeTransport(child, '/tmp')
-      const cancel = () => { rpc.close(); retire(child) }
-      deadline.addEventListener('abort', cancel, { once: true })
-      try {
-        const status = await Promise.race([adapters[provider].status(rpc), rpc.closed.then(reason => { throw reason })])
-        deadline.throwIfAborted()
-        if (status.state !== 'signed-out' && status.state !== 'connected') throw new Error('Unsupported native runtime protocol')
-      } finally {
-        deadline.removeEventListener('abort', cancel)
-        cancel()
-        await closed
-      }
+      await probeManagedProtocol(startManagedProbe(provider, executable), adapters[provider], deadline, retire)
     },
   }
   if (action === 'status') return managedRuntimeStatus(provider, owner, authorized, host)

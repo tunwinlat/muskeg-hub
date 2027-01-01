@@ -31,8 +31,10 @@ and [Google CLI setup](https://antigravity.google/docs/getting-started/?app=anti
 Windows Server 2025 x64 [trust-policy probe 52041694760](https://github.com/tunwinlat/muskeg-hub/actions/runs/52041694760) validated both exact
 pinned publisher signatures with chain revocation checks excluding the root;
 production must still verify each activation and bind the launched image.
-The managed protocol probe currently supplies `/tmp` as its RPC working
-directory; a real Windows host must provide a valid, scoped Windows directory.
+The managed protocol probe takes its RPC working directory from its launcher.
+The Linux launcher supplies its private `/tmp`; a future Windows launcher must
+provide a valid scoped Windows directory and prove it belongs to the admitted
+scope. This interface does not admit Windows execution.
 
 ### Loader and single-process vendor admission
 
