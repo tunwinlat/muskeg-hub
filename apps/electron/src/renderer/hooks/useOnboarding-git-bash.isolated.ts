@@ -154,6 +154,17 @@ describe('provider-scoped Git Bash onboarding', () => {
     expect(hook.isWaitingForCode).toBe(false)
     expect(hook.state.credentialStatus).toBe('idle')
   })
+  test('a late Claude OAuth reply cannot undo cancellation', async () => {
+    found = true
+    const login = Promise.withResolvers<any>()
+    ;(window.electronAPI as any).startClaudeOAuth = () => login.promise
+    render().handleSelectProvider('claude'); await tick()
+    render().handleCancelOAuth(); await tick()
+    login.resolve({ success: true }); await tick()
+    const hook = render()
+    expect(hook.isWaitingForCode).toBe(false)
+    expect(hook.state.credentialStatus).toBe('idle')
+  })
   test('a duplicate custom-path submission does not dispatch a second write', async () => {
     render().handleSelectProvider('claude'); await tick()
     const pending = Promise.withResolvers<any>()

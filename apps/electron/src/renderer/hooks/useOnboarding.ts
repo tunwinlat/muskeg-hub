@@ -847,12 +847,13 @@ export function useOnboarding({
 
   // Cancel OAuth flow
   const handleCancelOAuth = useCallback(async () => {
+    cancelGitBash()
     abandonCodexSignIn()
     setIsWaitingForCode(false)
     setState(s => ({ ...s, credentialStatus: 'idle', errorMessage: undefined }))
     // Clear OAuth state on backend
     await window.electronAPI.clearClaudeOAuthState()
-  }, [abandonCodexSignIn])
+  }, [abandonCodexSignIn, cancelGitBash])
 
   // Git Bash handlers (Windows only)
   const handleBrowseGitBash = useCallback(async () => {
