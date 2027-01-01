@@ -11,7 +11,7 @@ Muskeg Hub is a community fork of [Craft Agents](https://github.com/craft-ai-age
 
 The name comes from muskeg, the northern Canadian peatland of black spruce, moss and open water. A few internal names still carry the upstream name, such as the `~/.craft-agent` data folder and the `CRAFT_*` environment variables (`MUSKEG_*` works as an alias). See [Names kept from upstream](#names-kept-from-upstream).
 
-The current version is 1.0.4. It includes changes from upstream 0.16.4, and Muskeg Hub versions are numbered independently. See [docs/releasing.md](docs/releasing.md) for how releases are made.
+The current version is 1.0.5. It includes changes from upstream 0.16.4, and Muskeg Hub versions are numbered independently. See [docs/releasing.md](docs/releasing.md) for how releases are made.
 
 ![A chat session with the session list on the left and the conversation and tool activity on the right](docs/images/chat-session.png)
 
@@ -324,7 +324,7 @@ docker run -d -p 9100:9100 \
 
 ### Native Codex provider
 
-**ChatGPT Codex (native)** runs OpenAI's Codex agent with your ChatGPT plan as a full session backend. Codex sub-agents appear inside the session the same way Claude subagents do. You can steer a running turn, and the composer shows the plan usage next to the permission mode.
+**ChatGPT Codex (native)** runs OpenAI's Codex agent with your ChatGPT plan as a full session backend. Codex sub-agents appear inside the session the same way Claude subagents do. You can steer a running turn, and the composer shows the plan usage next to the permission mode. In 1.0.5, Native Codex sessions require a supported Linux workspace host. Desktop and Web UI clients on Windows and macOS can use Native Codex through a workspace on such a host.
 
 - **Sign in.** Add the connection in onboarding or in AI settings, then choose **Sign in with ChatGPT** to start a device-code sign-in. The credential lives in Muskeg Hub's own Codex profile, `<config dir>/codex/auth.json`, not in your personal Codex configuration.
 - **Model.** **Codex (account default)** uses your account's default model.
