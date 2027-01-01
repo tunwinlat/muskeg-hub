@@ -252,27 +252,30 @@ function launchRemoteAntigravityLogin(binary: string, fd: number) {
 }
 
 // Keep installer smoke execution behind the host gate and out of the vendor's real profile.
+const MANAGED_PROBE_CWD = '/tmp' // Inside the probe's private mount namespace.
 function managedProbeArgs(executable: string, command: string) {
   if (!supportsIsolation() || process.platform !== 'linux') throw new UnsupportedHost()
   const args = ['--die-with-parent', '--new-session', '--unshare-all', '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp']
   for (const location of ['/usr', '/bin', '/lib', '/lib64', '/etc/ld.so.cache']) {
     if (existsSync(location)) args.push('--ro-bind', location, location)
   }
-  args.push('--ro-bind', executable, '/native-agent', '--chdir', '/tmp', '--', '/native-agent', command)
+  args.push('--ro-bind', executable, '/native-agent', '--chdir', MANAGED_PROBE_CWD, '--', '/native-agent', command)
   return args
 }
 
 export function startManagedProbe(provider: NativeProvider, executable: string) {
-  return spawn('/usr/bin/bwrap', managedProbeArgs(executable, provider === 'muse' ? 'serve' : 'acp'), {
-    env: nativeEnvironment({}, '/tmp'), stdio: 'pipe', windowsHide: true,
+  const cwd = MANAGED_PROBE_CWD
+  const child = spawn('/usr/bin/bwrap', managedProbeArgs(executable, provider === 'muse' ? 'serve' : 'acp'), {
+    env: nativeEnvironment({}, cwd), stdio: 'pipe', windowsHide: true,
   })
+  return { child, cwd }
 }
 
 export async function probeManagedNative(executable: string, artifact: NativeArtifact, signal: AbortSignal) {
   const args = managedProbeArgs(executable, '--version')
   const output = await new Promise<string>((ok, fail) => {
     execFile('/usr/bin/bwrap', args, { signal, timeout: 15_000, killSignal: 'SIGKILL', maxBuffer: 16_384,
-      env: nativeEnvironment({}, '/tmp') }, (error, stdout) => error ? fail(error) : ok(stdout))
+      env: nativeEnvironment({}, MANAGED_PROBE_CWD) }, (error, stdout) => error ? fail(error) : ok(stdout))
   })
   if (!output.split(/\s+/).includes(artifact.version)) throw new Error('Unexpected native runtime version')
 }
