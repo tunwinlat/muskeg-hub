@@ -7,7 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { useRegisterModal } from '@/context/ModalContext'
 import { connectionSavePayload } from '@/lib/connection-save'
 import { isStaleNativeSetup } from './native-setup-target'
-import { mergeSetupReply, runtimeView, type SetupAction } from './native-runtime-view'
+import { mergeSetupReply, runtimeView, showRuntimeKind, type SetupAction } from './native-runtime-view'
 import { googleAuthorizationChallenge, googleRemoteLoginAvailable } from './native-google-auth'
 
 export const nativeAgentNames: Record<NativeProvider, string> = {
@@ -176,11 +176,11 @@ export function NativeAgentSetupDialog({ provider, attachment, host, remote, sec
         <p className="text-sm text-muted-foreground">{t('nativeAgent.accountScope')}</p>
         <p className="text-sm text-muted-foreground">{t('nativeAgent.modeRequirement')}</p>
         <div className="grid gap-1 text-sm" aria-live="polite">
-          <p>{t(`nativeAgent.runtime.${runtime.kind}`)}</p>
+          {showRuntimeKind(status) && <p>{t(`nativeAgent.runtime.${runtime.kind}`)}</p>}
           {status?.runtime?.installedVersion && <p>{t('nativeAgent.runtime.installedVersion', { version: status.runtime.installedVersion })}</p>}
           {status?.runtime?.availableVersion && <p>{t('nativeAgent.runtime.availableVersion', { version: status.runtime.availableVersion })}</p>}
           {runtime.phase && <p>{t(`nativeAgent.runtime.phase.${runtime.phase}`)}</p>}
-          {runtime.blocked && (runtime.kind !== 'external' || status?.runtime?.blockedReason === 'host-policy') && (
+          {status && runtime.blocked && (runtime.kind !== 'external' || status.runtime?.blockedReason === 'host-policy') && (
             <p>{t(status?.runtime?.blockedReason === 'host-policy'
               ? 'nativeAgent.runtime.hostPolicy' : 'nativeAgent.runtime.unavailable')}</p>
           )}

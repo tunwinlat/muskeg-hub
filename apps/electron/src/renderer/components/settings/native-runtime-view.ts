@@ -35,3 +35,9 @@ export function runtimeView(runtime?: NativeRuntimeStatus): {
     : !active && !runtime?.blockedReason && kind === 'managed' && runtime?.canUpdate === true ? 'update' : undefined
   return { kind, phase, active, action, blocked: !runtime || !!runtime.blockedReason || (!!rawPhase && !phase) }
 }
+
+/** Unsupported hosts cannot establish whether an executable is usable or absent. */
+export function showRuntimeKind(status?: NativeStatus): boolean {
+  if (!status?.runtime) return false
+  return status.state !== 'unsupported' && !['unsupported-isolation', 'unsupported-artifact'].includes(status.runtime.blockedReason ?? '')
+}

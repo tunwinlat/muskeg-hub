@@ -47,7 +47,7 @@ interface ProviderSelectStepProps {
  * Welcomes the user and asks them to pick their subscription / auth method.
  * Selecting a card immediately advances to the next step.
  */
-export function ProviderSelectStep({ onSelect, onSkip, nativeCodexAvailability = 'available' }: ProviderSelectStepProps) {
+export function ProviderSelectStep({ onSelect, onSkip, nativeCodexAvailability = 'pending' }: ProviderSelectStepProps) {
   const { t } = useTranslation()
 
   const codexDescriptions: Record<NativeCodexAvailability, string> = {
