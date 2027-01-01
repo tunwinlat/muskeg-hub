@@ -1,3 +1,6 @@
 # bun applies these patches byte for byte. Never convert line endings (core.autocrlf on Windows
 # would put CRLF on the added lines, so the patched file would differ between platforms).
 patches/*.patch -text
+
+# Bundle the same release notes bytes that the release workflow publishes.
+apps/electron/resources/release-notes/*.md text eol=lf
