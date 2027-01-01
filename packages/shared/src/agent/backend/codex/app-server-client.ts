@@ -60,6 +60,15 @@ const RESTRICTED_HOST_SETUP_RPC = new Set([
   'turn/interrupt', 'thread/unsubscribe', 'thread/backgroundTerminals/clean',
 ]);
 
+/** Platform qualification of the execution guard, not runtime or account readiness. */
+export function nativeCodexExecutionAvailability(platform: NodeJS.Platform = process.platform):
+  'available' | 'unavailable-windows' | 'unavailable-macos' | 'unknown' {
+  if (platform === 'win32') return 'unavailable-windows';
+  if (platform === 'darwin') return 'unavailable-macos';
+  if (platform === 'linux') return 'available';
+  return 'unknown';
+}
+
 export class CodexExecutionUnavailableError extends Error {
   constructor(platform: 'win32' | 'darwin') {
     super(platform === 'win32'
@@ -71,7 +80,7 @@ export class CodexExecutionUnavailableError extends Error {
 
 /** Refuse Windows session execution before starting the app-server or touching saved threads. */
 export function assertWindowsCodexExecutionAvailable(platform: NodeJS.Platform = process.platform): void {
-  if (platform === 'win32') throw new CodexExecutionUnavailableError('win32');
+  if (nativeCodexExecutionAvailability(platform) === 'unavailable-windows') throw new CodexExecutionUnavailableError('win32');
 }
 
 /** Private stdio transport for the Codex app-server; does not expose a listener. */
@@ -150,10 +159,11 @@ export class CodexAppServerClient {
     // Gate the transport, not a cached session setting: saved sessions, utility completions,
     // mode changes, and Private changes all share this boundary. Cleanup remains available.
     if (!RESTRICTED_HOST_SETUP_RPC.has(method)) {
-      if (process.platform === 'darwin') {
+      const availability = nativeCodexExecutionAvailability();
+      if (availability === 'unavailable-macos') {
         return Promise.reject(new CodexExecutionUnavailableError('darwin'));
       }
-      if (process.platform === 'win32') {
+      if (availability === 'unavailable-windows') {
         return Promise.reject(new CodexExecutionUnavailableError('win32'));
       }
     }

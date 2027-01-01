@@ -57,9 +57,16 @@ export async function runNativeCodexSignIn(
     if (!isCurrent()) return null
     if (!result.success) return { ok: false, error: result.error || messages.signInFailed }
     onConnectionSaved?.()
-    const test = await api.testLlmConnection(result.connectionSlug ?? 'chatgpt-codex-native')
+    let test: { success: boolean; error?: string }
+    try {
+      test = await api.testLlmConnection(result.connectionSlug ?? 'chatgpt-codex-native')
+    } catch (error) {
+      if (!isCurrent()) return null
+      const detail = error instanceof Error ? error.message.trim() : ''
+      return { ok: false, error: detail ? `${messages.notReady}: ${detail}` : messages.notReady }
+    }
     if (!isCurrent()) return null
-    return test.success ? { ok: true } : { ok: false, error: test.error || messages.notReady }
+    return test.success ? { ok: true } : { ok: false, error: test.error?.trim() ? `${messages.notReady}: ${test.error.trim()}` : messages.notReady }
   } catch (error) {
     // A cancelled attempt can still reject (e.g. the transport drops while the server tears the
     // flow down). The user already left that flow, so it must not surface as an error.
