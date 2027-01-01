@@ -1112,7 +1112,7 @@
   "onboarding.gitBash.alreadyInstalled": "已安装 Git?",
   "onboarding.gitBash.browse": "浏览...",
   "onboarding.gitBash.customPath": "如果 Git 安装在非标准位置，可以指定 bash.exe 的路径。",
-  "onboarding.gitBash.description": "Muskeg Hub 需要 Git Bash 在 Windows 上运行 shell 命令。未在系统中找到。",
+  "onboarding.gitBash.description": "Claude 需要此 Windows 工作区主机上的 Git Bash，但未找到。",
   "onboarding.gitBash.download": "下载 Git for Windows",
   "onboarding.gitBash.installDesc": "获取 Git Bash 最简单的方式。免费且包含所需一切。",
   "onboarding.gitBash.installTitle": "安装 Git for Windows",

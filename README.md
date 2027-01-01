@@ -72,6 +72,8 @@ The v1.0.5 release has six assets, including the Windows x64 NSIS installer and 
 
 The Windows installer is unsigned, so SmartScreen may warn on first launch. macOS distribution is deferred for v1.0.5. If a later release publishes signed and notarized Mac assets, download the DMG for Apple Silicon (`Muskeg-Hub-arm64.dmg`) or Intel (`Muskeg-Hub-x64.dmg`) and install each version manually.
 
+On a Windows workspace host, Pi connections can be set up without Git Bash. Pi shell commands need a usable Bash on that host; if none is found, install Git for Windows or make a supported Bash available on the host's PATH. A custom Git Bash path configured for Claude does not by itself configure Pi's shell.
+
 > The one-line installers hosted on `thecraftagents.com` install the upstream Craft Agents app. This repo's `scripts/install-app.sh` and `scripts/install-app.ps1` download from Muskeg Hub's GitHub Releases. If your platform has no published installer, see the source build instructions below.
 
 ### Prerequisites

@@ -26,7 +26,7 @@ interface GitBashWarningProps {
  * - Warning message explaining why Git Bash is needed
  * - Download link to Git for Windows
  * - Option to manually specify bash.exe path
- * - Option to skip and continue anyway
+ * - Return to provider selection
  */
 export function GitBashWarning({
   status,
@@ -97,6 +97,7 @@ export function GitBashWarning({
             <div className="mt-3 space-y-2">
               <Input
                 value={customPath}
+                aria-label={t("onboarding.gitBash.customPath")}
                 onChange={(e) => {
                   setCustomPath(e.target.value)
                   onClearError?.()
@@ -113,7 +114,7 @@ export function GitBashWarning({
                 {t("onboarding.gitBash.useThisPath")}
               </Button>
               {errorMessage && (
-                <p className="text-label-sm text-red-500">{errorMessage}</p>
+                <p role="alert" className="text-label-sm text-red-500">{errorMessage}</p>
               )}
             </div>
           ) : (

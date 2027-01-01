@@ -1090,6 +1090,7 @@ export default function AiSettingsPage() {
 
   // OnboardingWizard hook for editing API connection
   const apiSetupOnboarding = useOnboarding({
+    workspaceId: activeWorkspaceId,
     initialStep: 'provider-select',
     onConfigSaved: refreshLlmConnections,
     onComplete: () => {
@@ -1224,7 +1225,7 @@ export default function AiSettingsPage() {
     openApiSetup(connection.slug)
     setIsDirectEdit(true)
     const method = getApiKeyMethodForConnection(connection)
-    apiSetupOnboarding.jumpToCredentials(method)
+    apiSetupOnboarding.jumpToCredentials(method, (connection.providerType || connection.type) === 'anthropic')
   }, [apiSetupOnboarding, openApiSetup])
 
   const handleDeleteConnection = useCallback(async (slug: string) => {

@@ -1134,7 +1134,7 @@
   "onboarding.gitBash.alreadyInstalled": "Masz już zainstalowany Git?",
   "onboarding.gitBash.browse": "Przeglądaj...",
   "onboarding.gitBash.customPath": "Jeśli Git jest zainstalowany w niestandardowej lokalizacji, możesz podać ścieżkę do bash.exe.",
-  "onboarding.gitBash.description": "Muskeg Hub potrzebuje Git Bash do uruchamiania poleceń powłoki w systemie Windows. Nie znaleziono go w twoim systemie.",
+  "onboarding.gitBash.description": "Claude wymaga Git Bash na tym hoście obszaru roboczego Windows. Nie znaleziono go.",
   "onboarding.gitBash.download": "Pobierz Git dla Windows",
   "onboarding.gitBash.installDesc": "Najprostszy sposób na uzyskanie Git Bash. Jest bezpłatny i zawiera wszystko, czego potrzebujesz.",
   "onboarding.gitBash.installTitle": "Zainstaluj Git dla Windows",
