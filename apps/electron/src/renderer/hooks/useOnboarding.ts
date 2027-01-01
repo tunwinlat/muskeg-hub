@@ -291,8 +291,11 @@ export function useOnboarding({
     const result = await guardRef.current!.probe()
     if (operation !== gitBashOperation.current) return
     setState(s => ({ ...s, isCheckingGitBash: false }))
-    if (result.kind === 'stale') { retireStaleGitBash(operation); return }
-    if (result.kind === 'error') { setState(s => ({ ...s, credentialStatus: 'error', errorMessage: i18n.t('common.error') })); return }
+    if (!('witness' in result)) {
+      if (result.kind === 'stale') retireStaleGitBash(operation)
+      else setState(s => ({ ...s, credentialStatus: 'error', errorMessage: i18n.t('common.error') }))
+      return
+    }
     if (!await guardRef.current!.isCurrent(result.witness) || operation !== gitBashOperation.current) { retireStaleGitBash(operation); return }
     if (result.kind !== 'missing') return { witness: result.witness, operation } // Remote and unconfirmed hosts enforce their own prerequisites.
     pendingGitBashAction.current = { resume, witness: result.witness }
