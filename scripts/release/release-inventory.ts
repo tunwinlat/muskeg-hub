@@ -8,7 +8,7 @@ const WINDOWS_LINUX_INVENTORY = 'scripts/release/assets-windows-linux.txt'
 
 export function releasePlan(tag: string): { includeMacos: boolean; assetInventory: string } {
   if (tag !== tag.trim() || !parseReleaseTag(tag)) throw new Error('Expected an exact stable tag vX.Y.Z')
-  const includeMacos = tag !== 'v1.0.5'
+  const includeMacos = tag !== 'v1.0.5' && tag !== 'v1.0.6'
   return { includeMacos, assetInventory: includeMacos ? FULL_INVENTORY : WINDOWS_LINUX_INVENTORY }
 }
 

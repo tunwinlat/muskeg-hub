@@ -629,6 +629,10 @@ jobs:
           retention-days: 14
           compression-level: 0
 
+      - name: Report the Windows 11 acceptance gate in dry runs
+        if: github.event_name == 'workflow_dispatch' && env.TAG == 'v1.0.6'
+        run: echo "::notice::A signed Windows 11 installed acceptance receipt is required for the exact tagged build before v1.0.6 publication. This dry run produced rehearsal assets."
+
   publish:
     name: Publish GitHub release
     needs: [gate, assemble]
@@ -711,7 +715,18 @@ jobs:
             exit 1
           fi
 
-      # §6 step 3.2: provenance for all release assets. Only here, so dry runs create no attestations.
+      - name: Require signed Windows 11 installed acceptance
+        if: env.TAG == 'v1.0.6'
+        env:
+          WINDOWS_ACCEPTANCE_RECEIPT_B64: ${{ secrets.WINDOWS_ACCEPTANCE_RECEIPT_B64 }}
+          WINDOWS_ACCEPTANCE_SIGNATURE_B64: ${{ secrets.WINDOWS_ACCEPTANCE_SIGNATURE_B64 }}
+          WINDOWS_ACCEPTANCE_SIGNER_KEY: ${{ secrets.WINDOWS_ACCEPTANCE_SIGNER_KEY }}
+        run: |
+          set -euo pipefail
+          installer_sha256=$(sha256sum assets/Muskeg-Hub-x64.exe | cut -d' ' -f1)
+          bun scripts/release/windows-acceptance.ts "$SUMS_SHA256" "$installer_sha256"
+
+      # Provenance for all release assets. Only here, so dry runs create no attestations.
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
