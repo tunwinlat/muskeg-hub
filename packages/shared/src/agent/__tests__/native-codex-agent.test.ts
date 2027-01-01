@@ -15,6 +15,8 @@ import { getNativeCodexHost } from '../backend/codex/session-runtime.ts';
 import { CodexTurnEventMapper } from '../backend/codex/event-mapper.ts';
 import { assertWindowsCodexExecutionAvailable, CodexExecutionUnavailableError } from '../backend/codex/app-server-client.ts';
 import { EventQueue } from '../backend/event-queue.ts';
+import { McpClientPool } from '../../mcp/mcp-pool.ts';
+import type { PoolClient } from '../../mcp/client.ts';
 import { hasMediaModels } from '../../media/service.ts';
 import { getSessionDataPath, getSessionPath, getSessionPlansPath } from '../../sessions/storage.ts';
 import { collectEvents, createMockBackendConfig, createMockSession, createMockWorkspace } from './test-utils.ts';
@@ -1783,6 +1785,81 @@ test('legacy dynamic calls recheck their original turn after async authorization
     release([]);
     expect(await replaced).toEqual(refused);
     expect(runs).toBe(1);
+  } finally {
+    agent.destroy();
+  }
+});
+
+test.each(['stopped', 'replaced'] as const)('a %s turn during the first ownership wait never enters authorization', async (change) => {
+  const agent = agentFor();
+  agent.setPermissionMode('allow-all');
+  liveTurn(agent);
+  const internals = agent as any;
+  const owns = internals.ownsLiveTurn.bind(agent);
+  let release!: () => void;
+  let entered!: () => void;
+  const waiting = new Promise<void>(resolve => { entered = resolve; });
+  internals.ownsLiveTurn = async (...args: unknown[]) => {
+    const owned = await owns(...args);
+    entered();
+    await new Promise<void>(resolve => { release = resolve; });
+    return owned;
+  };
+  let authorizations = 0;
+  internals.authorize = async () => { authorizations++; return { ok: true, input: {} }; };
+  try {
+    const pending = serverRequest(agent, 'item/tool/call', {
+      callId: 'c', tool: 'craft_call_tool', arguments: { tool: 'mcp__session__generate_video', arguments: {} },
+    });
+    await waiting;
+    if (change === 'stopped') agent.stopTurn();
+    else liveTurn(agent); // Same IDs, different turn object.
+    release();
+    expect(await pending).toEqual({ success: false, contentItems: [{ type: 'inputText', text: 'No matching live turn; tool not run.' }] });
+    expect(authorizations).toBe(0);
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('a pending legacy source call cannot cross a disconnect and same-name replacement', async () => {
+  class TestPool extends McpClientPool {
+    add(client: PoolClient) { return this.registerClient('docs', client); }
+  }
+  const pool = new TestPool();
+  let closeOld!: () => void;
+  let calls = 0;
+  const client = (close: () => Promise<void>): PoolClient => ({
+    listTools: async () => [{ name: 'search', inputSchema: { type: 'object' } }],
+    callTool: async () => { calls++; return { content: [{ type: 'text', text: 'ran' }] }; },
+    close,
+  });
+  await pool.add(client(() => new Promise<void>(resolve => { closeOld = resolve; })));
+  const agent = agentFor({ mcpPool: pool });
+  agent.setPermissionMode('allow-all');
+  liveTurn(agent);
+  let entered!: () => void;
+  let release!: () => void;
+  const waiting = new Promise<void>(resolve => { entered = resolve; });
+  (agent as any).authorize = async (_tool: string, input: object) => {
+    entered();
+    await new Promise<void>(resolve => { release = resolve; });
+    return { ok: true, input };
+  };
+  try {
+    const pending = serverRequest(agent, 'item/tool/call', {
+      callId: 'c', tool: 'craft_call_tool', arguments: { tool: 'mcp__docs__search', arguments: {} },
+    });
+    await waiting;
+    const retiring = pool.disconnect('docs');
+    await pool.add(client(async () => {}));
+    release();
+    expect(await pending).toMatchObject({ success: false, contentItems: [{ text: expect.stringContaining('source changed') }] });
+    expect(calls).toBe(0);
+    closeOld();
+    await retiring;
+    expect((await pool.callTool('mcp__docs__search', {})).content).toBe('ran');
+    expect(calls).toBe(1);
   } finally {
     agent.destroy();
   }

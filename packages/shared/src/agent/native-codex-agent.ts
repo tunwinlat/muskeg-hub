@@ -1962,7 +1962,7 @@ export class NativeCodexAgent extends BaseAgent {
     // (app-server could not correlate one): its thread must still belong to the turn.
     const nullTurnOk = method === 'mcpServer/elicitation/request';
     const owner = this.active;
-    if (!owner || !(await this.ownsLiveTurn(params, nullTurnOk)) || this.active !== owner) return declined;
+    if (!owner || !(await this.ownsLiveTurn(params, nullTurnOk)) || !this.isOwnedActiveTurn(owner, params, nullTurnOk)) return declined;
     if (method === 'item/tool/call') {
       return this.runDynamicTool(params, () => this.isOwnedActiveTurn(owner, params));
     }

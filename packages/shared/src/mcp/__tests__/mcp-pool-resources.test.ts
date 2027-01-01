@@ -102,6 +102,123 @@ const BOTH: ServerCapabilities = { tools: {}, resources: {}, prompts: {} };
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
 
 describe('McpClientPool feature probe', () => {
+  test('disconnect revokes new calls immediately and late close cannot remove a replacement', async () => {
+    const pool = new TestPool();
+    let finishClose!: () => void;
+    let finishCall!: () => void;
+    let oldCalls = 0;
+    let newCalls = 0;
+    const old = fakeClient({ tools: [{ name: 'search', inputSchema: { type: 'object' } }] });
+    old.close = () => new Promise<void>((_resolve, reject) => { finishClose = () => reject(new Error('fixture close failure')); });
+    old.callTool = async () => {
+      oldCalls++;
+      await new Promise<void>(resolve => { finishCall = resolve; });
+      return { content: [{ type: 'text', text: 'old result' }] };
+    };
+    await pool.add('docs', old);
+    const priorIdentity = pool.proxyToolIdentity('mcp__docs__search');
+    const inFlight = pool.callTool('mcp__docs__search', {});
+    expect(oldCalls).toBe(1);
+
+    const retiring = pool.disconnect('docs');
+    expect(pool.isConnected('docs')).toBe(false);
+    expect(pool.isProxyTool('mcp__docs__search')).toBe(false);
+    expect(pool.proxyToolIdentity('mcp__docs__search')).toBeUndefined();
+    expect(pool.getProxyToolDefs()).toEqual([]);
+    expect((await pool.callTool('mcp__docs__search', {})).isError).toBe(true);
+    expect(oldCalls).toBe(1);
+
+    await pool.add('docs', fakeClient({
+      tools: [{ name: 'search', inputSchema: { type: 'object' } }],
+      callTool: () => { newCalls++; return { content: [{ type: 'text', text: 'new result' }] }; },
+    }));
+    const replacement = pool.proxyToolIdentity('mcp__docs__search');
+    expect(replacement).toBeDefined();
+    expect(replacement).not.toBe(priorIdentity);
+    finishClose();
+    await retiring;
+    expect(pool.proxyToolIdentity('mcp__docs__search')).toBe(replacement);
+    expect((await pool.callTool('mcp__docs__search', {})).content).toBe('new result');
+    expect(newCalls).toBe(1);
+    finishCall();
+    expect((await inFlight).content).toBe('old result');
+    await pool.disconnectAll();
+  });
+
+  test('disconnectAll revokes its snapshot and preserves a concurrent replacement', async () => {
+    const pool = new TestPool();
+    let finishClose!: () => void;
+    const old = fakeClient({ tools: [{ name: 'search', inputSchema: { type: 'object' } }] });
+    old.close = () => new Promise<void>(resolve => { finishClose = resolve; });
+    await pool.add('docs', old);
+    const retiring = pool.disconnectAll();
+    expect(pool.proxyToolIdentity('mcp__docs__search')).toBeUndefined();
+    expect((await pool.callTool('mcp__docs__search', {})).isError).toBe(true);
+    await pool.add('docs', fakeClient({ tools: [{ name: 'search', inputSchema: { type: 'object' } }] }));
+    const replacement = pool.proxyToolIdentity('mcp__docs__search');
+    finishClose();
+    await retiring;
+    expect(replacement).toBeDefined();
+    expect(pool.proxyToolIdentity('mcp__docs__search')).toBe(replacement);
+    await pool.disconnectAll();
+  });
+
+  test.each(['disconnect', 'disconnectAll'] as const)('%s invalidates a source still enumerating tools', async (operation) => {
+    const pool = new TestPool();
+    let finishList!: (tools: Tool[]) => void;
+    let closed = 0;
+    const old = fakeClient({});
+    old.listTools = () => new Promise<Tool[]>(resolve => { finishList = resolve; });
+    old.close = async () => { closed++; throw new Error('fixture close failure'); };
+    const opening = pool.add('docs', old).catch(error => error);
+    if (operation === 'disconnect') await pool.disconnect('docs');
+    else await pool.disconnectAll();
+    await pool.add('docs', fakeClient({
+      tools: [{ name: 'search', inputSchema: { type: 'object' } }],
+      callTool: () => ({ content: [{ type: 'text', text: 'new result' }] }),
+    }));
+    const replacement = pool.proxyToolIdentity('mcp__docs__search');
+    finishList([{ name: 'search', inputSchema: { type: 'object' } }]);
+    expect(await opening).toBeInstanceOf(Error);
+    expect(closed).toBe(1);
+    expect(pool.proxyToolIdentity('mcp__docs__search')).toBe(replacement);
+    expect((await pool.callTool('mcp__docs__search', {})).content).toBe('new result');
+    await pool.disconnectAll();
+  });
+
+  test('an older concurrent source enumeration cannot replace a newer registration', async () => {
+    const pool = new TestPool();
+    let finishList!: (tools: Tool[]) => void;
+    let closed = 0;
+    const old = fakeClient({});
+    old.listTools = () => new Promise<Tool[]>(resolve => { finishList = resolve; });
+    old.close = async () => { closed++; };
+    const opening = pool.add('docs', old).catch(error => error);
+    await pool.add('docs', fakeClient({ tools: [{ name: 'search', inputSchema: { type: 'object' } }] }));
+    const replacement = pool.proxyToolIdentity('mcp__docs__search');
+    finishList([{ name: 'search', inputSchema: { type: 'object' } }]);
+    expect(await opening).toBeInstanceOf(Error);
+    expect(closed).toBe(1);
+    expect(pool.proxyToolIdentity('mcp__docs__search')).toBe(replacement);
+    await pool.disconnectAll();
+  });
+
+  test('sync removal invalidates a source that has not finished enumerating', async () => {
+    const pool = new TestPool();
+    let finishList!: (tools: Tool[]) => void;
+    let closed = 0;
+    const old = fakeClient({});
+    old.listTools = () => new Promise<Tool[]>(resolve => { finishList = resolve; });
+    old.close = async () => { closed++; };
+    const opening = pool.add('docs', old).catch(error => error);
+    await pool.sync({}, {});
+    finishList([{ name: 'search', inputSchema: { type: 'object' } }]);
+    expect(await opening).toBeInstanceOf(Error);
+    expect(closed).toBe(1);
+    expect(pool.getProxyToolDefs()).toEqual([]);
+    expect(pool.isConnected('docs')).toBe(false);
+  });
+
   test('proxy identity changes when a same-name tool reconnects', async () => {
     const pool = new TestPool();
     const client = () => fakeClient({ tools: [{ name: 'search', inputSchema: { type: 'object' } }] });
