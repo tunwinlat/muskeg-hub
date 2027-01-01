@@ -11,6 +11,7 @@ const candidate = {
   runId: '1234567',
   sumsSha256: 'b'.repeat(64),
   installerSha256: 'c'.repeat(64),
+  manifestSha256: 'e'.repeat(64),
 }
 const receipt = {
   ...candidate,
@@ -19,6 +20,11 @@ const receipt = {
   kind: 'installed-windows11-acceptance',
   os: { caption: 'Microsoft Windows 11 Pro', build: 26100, productType: 1, architecture: 'x64' },
   baselineInstallerSha256: 'cc597aee745c2110a7eb3e975af24e6b00f071440b7c6ef33363fecdeb73e76b',
+  updater: {
+    feed: 'isolated-loopback',
+    downloadedInstallerSha256: candidate.installerSha256,
+    servedManifestSha256: candidate.manifestSha256,
+  },
   checks: Object.fromEntries(REQUIRED_CHECKS.map(id => [id, {
     result: 'pass', evidenceSha256: 'd'.repeat(64),
   }])),
@@ -56,6 +62,33 @@ describe('Windows 11 publication receipt', () => {
       }
       delete checks[id]
       expect(() => checkReceipt({ ...receipt, checks }, candidate)).toThrow('complete installed')
+    }
+  })
+
+  test('requires exact updater inputs and an isolated feed', () => {
+    for (const updater of [
+      undefined,
+      { ...receipt.updater, feed: 'production' },
+      { ...receipt.updater, downloadedInstallerSha256: 'f'.repeat(64) },
+      { ...receipt.updater, servedManifestSha256: 'f'.repeat(64) },
+    ]) {
+      expect(() => checkReceipt({ ...receipt, updater }, candidate)).toThrow('exact installer and manifest')
+    }
+  })
+
+  test('a completed turn cannot substitute for any native provider lifecycle observation', () => {
+    const required = [
+      'safe-install', 'safe-update', 'rollback', 'login', 'models', 'local-turn',
+      'cancel-descendant-drain', 'cold-resume', 'sign-out-cleanup',
+      'permission-modes', 'private-isolation', 'workspace-scope',
+    ]
+    for (const provider of ['codex', 'antigravity', 'muse']) {
+      for (const observation of required) {
+        const id = `${provider}-${observation}`
+        expect(Object.hasOwn(receipt.checks, id)).toBe(true)
+        const checks = { ...receipt.checks, [id]: { result: 'skip' } }
+        expect(() => checkReceipt({ ...receipt, checks }, candidate)).toThrow(id)
+      }
     }
   })
 

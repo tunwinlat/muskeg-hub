@@ -43,6 +43,7 @@ jobs:
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
       version: ${{ steps.tag.outputs.version }}
+      commit: ${{ steps.commit.outputs.sha }}
       include_macos: ${{ steps.inventory.outputs.include_macos }}
       asset_inventory: ${{ steps.inventory.outputs.asset_inventory }}
     steps:
@@ -97,6 +98,14 @@ jobs:
             echo "::error::$GITHUB_SHA (the tagged commit) is not in $DEFAULT_BRANCH's history. Release from $DEFAULT_BRANCH only."
             exit 1
           fi
+
+      - name: Record the checked-out release commit
+        id: commit
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse HEAD)
+          test "$sha" = "$GITHUB_SHA"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
       - name: release:check (tag, package versions, release notes)
         env:
@@ -657,6 +666,7 @@ jobs:
       ASSET_INVENTORY: ${{ needs.gate.outputs.asset_inventory }}
       SUMS_SHA256: ${{ needs.assemble.outputs.sums_sha256 }}
       GH_REPO: ${{ github.repository }}
+      GATE_COMMIT: ${{ needs.gate.outputs.commit }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -710,8 +720,8 @@ jobs:
             exit 1
           fi
           tag_sha="$obj_sha"
-          if [ "$tag_sha" != "$GITHUB_SHA" ]; then
-            echo "::error::$TAG resolves to $tag_sha, but this run built $GITHUB_SHA"
+          if [[ "$tag_sha" != "$GATE_COMMIT" || "$tag_sha" != "$GITHUB_SHA" || "$tag_sha" != "$(git rev-parse HEAD)" ]]; then
+            echo "::error::$TAG does not resolve to the commit checked by the gate and used by this run"
             exit 1
           fi
 
@@ -724,7 +734,8 @@ jobs:
         run: |
           set -euo pipefail
           installer_sha256=$(sha256sum assets/Muskeg-Hub-x64.exe | cut -d' ' -f1)
-          bun scripts/release/windows-acceptance.ts "$SUMS_SHA256" "$installer_sha256"
+          manifest_sha256=$(sha256sum assets/latest.yml | cut -d' ' -f1)
+          bun scripts/release/windows-acceptance.ts "$SUMS_SHA256" "$installer_sha256" "$manifest_sha256"
 
       # Provenance for all release assets. Only here, so dry runs create no attestations.
       - name: Attest build provenance

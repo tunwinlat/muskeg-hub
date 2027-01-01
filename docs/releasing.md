@@ -368,7 +368,7 @@ tag's run (section "Re-running" below). Concurrency is one run per ref, never ca
 has the exact assets with provenance attestations, and its body equals
 `apps/electron/resources/release-notes/X.Y.Z.md` at the tagged commit.
 
-### Owner's release steps
+### Owner's release steps for authorized publication
 
 1. Merge the version-bump PR (section 1: all 14 package.json files, `bun.lock`, `X.Y.Z.md`, `next.md`
    reset, README and issue-template version) into `main`. `validate.yml` must be green.
@@ -395,20 +395,28 @@ has the exact assets with provenance attestations, and its body equals
 
 ### v1.0.6 Windows 11 installed acceptance
 
+The branch rehearsal ends with artifacts. From the exact branch head, dispatch
+`gh workflow run release.yml -R tunwinlat/muskeg-hub --ref release/1.0.6` and confirm that the
+run's head SHA matches the intended commit. Use those artifacts to rehearse the checks on a
+disposable host. The resulting evidence applies to that branch build.
+
 Use an authorized disposable Windows 11 x64 workstation or VM. Collect `Caption`,
 `BuildNumber` and `ProductType` from `Get-CimInstance Win32_OperatingSystem`, and record
 the OS architecture. Windows Server can share the same build number, so the gate also requires
 the Windows 11 caption and workstation product type. A GitHub-hosted Windows Server dry run
 can produce fixture results and packaging evidence.
 
-1. Download `release-assets` from the **tag push run** after assembly. Compare the SHA-256
-   of its `SHA256SUMS` with the digest in the assembly summary, verify all payloads and
-   manifests, and record the candidate installer SHA-256. For branch rehearsal, dispatch
-   `gh workflow run release.yml -R tunwinlat/muskeg-hub --ref release/1.0.6` and confirm the
-   run head is the intended commit. The tagged run can produce different installer bytes.
+1. For an authorized release, download `release-assets` from the **tag push run** after
+   assembly. Compare the SHA-256 of its `SHA256SUMS` with the digest in the assembly
+   summary, verify all payloads and manifests, and record the SHA-256 of the installer
+   and `latest.yml`. The publish job resolves the exact remote tag through any annotated
+   tag objects and checks that the resulting commit is the gate commit and the publish checkout.
 2. Install the exact x64 NSIS candidate under a disposable standard user, with a clean profile,
    a normal embedded local workspace and no remote-server configuration. Run deterministic
-   fixtures with synthetic data and no real provider credentials. Repeat the upgrade path
+   fixtures with synthetic data and no real provider credentials. Use an approved fixture only
+   when it drives the production install, auth, model, or session path being checked, with the
+   normal sandbox, permissions and cleanup in effect. Independently qualify real vendor
+   interoperability when real-account testing is authorized. Repeat the upgrade path
    using the published v1.0.5 installer as the baseline and the exact candidate as the upgrade.
    Preserve redacted evidence for every row, including expected denials and absence of side effects.
    A provider unavailable in the tagged commit leaves its positive acceptance row incomplete.
@@ -416,18 +424,54 @@ can produce fixture results and packaging evidence.
    | Receipt row | Evidence |
    |---|---|
    | `clean-standalone-install` | Per-user install, version, normal UI and embedded local workspace |
-   | `claude-local-turn`, `pi-local-turn`, `codex-local-turn`, `antigravity-local-turn`, `muse-local-turn` | A completed deterministic turn per provider through the installed app. Account status, utility calls and expected-denial fixtures are supplementary |
-   | `permission-modes` | Allowed and refused operations in each mode applicable to the providers |
+   | `claude-local-turn`, `pi-local-turn` | A completed deterministic turn per provider through the installed app |
+   | `permission-modes` | Allowed and refused operations in each permission mode |
    | `private-isolation` | Private access while authorized and denial across lock, scope changes and restart where supported |
    | `workspace-scope` | Local scope admission, refusal across workspace boundaries and correct behavior after workspace switches |
-   | `upgrade-from-v1.0.5` | Upgrade from the published installer, persisted workspace and history, qualified behavior after restart, one uninstall entry, clean shutdown |
+   | `app-updater-download-and-integrity` | Published v1.0.5 downloads the exact candidate in-app. Record the pending installer's SHA-256 and the exact served manifest SHA-256; compare the pending file's SHA-512 with that manifest |
+   | `app-updater-rejects-invalid-download` | Same updater rejects bytes that fail the candidate manifest's integrity check without installing; the baseline still launches with its data intact |
+   | `app-updater-restart-and-state` | **Restart to update** runs NSIS, relaunches from the same install path at the candidate version, retains settings, workspaces and history, shows the bundled notes and leaves one uninstall entry |
+   | `app-updater-up-to-date` | The candidate recognizes the same local feed version as current and shuts down cleanly |
+
+   For **each** native provider, prefix every row below with `codex-`, `antigravity-` or
+   `muse-`. Record outcome and exact runtime version. Account status and denial fixtures are
+   supplementary to completed installed turns.
+
+   | Receipt row suffix | Evidence |
+   |---|---|
+   | `safe-install` | Normal local setup verifies and stages the pinned executable under its permitted scope; invalid or untrusted inputs are refused |
+   | `safe-update`, `rollback` | Successful managed update; rejected or interrupted update leaves or restores a usable verified installation and refuses unverified bytes |
+   | `login`, `models` | Synthetic sign-in reaches the installed provider bridge through the normal auth path, then the saved connection lists and selects models |
+   | `local-turn` | A completed deterministic turn through the installed app, without remote workspace configuration |
+   | `cancel-descendant-drain` | Stop reaches the provider and independent process observations show its child processes exit within the deadline |
+   | `cold-resume` | A normal new app process resumes the exact saved conversation |
+   | `sign-out-cleanup` | Sign-out removes the synthetic account state, drains provider processes and refuses subsequent account-dependent work |
+   | `permission-modes`, `private-isolation`, `workspace-scope` | The provider respects allowed and denied operations, Private lock and access lifetime, and workspace switches and boundaries |
+
+   For the app updater rows, serve the **exact** Windows binaries and `latest.yml` over
+   loopback in the disposable Windows guest with external egress blocked. For example, point
+   `python -m http.server 9238 --bind 127.0.0.1 --directory <isolated-assets>` at a copy
+   of the verified artifacts. On the disposable installed baseline, save its original
+   `resources/app-update.yml`. In that installed copy set `provider: generic`,
+   `url: http://127.0.0.1:9238/` and `updaterCacheDirName: muskeg-hub-updater` before the
+   updater check. Exercise the real app updater through **Check for updates** and
+   **Restart to update**. Compare its pending download to the candidate before accepting
+   the update. Run the corrupt-response case from a separate clean baseline profile
+   with the same manifest and different served installer bytes. For the up-to-date check
+   point the disposable installed candidate at the same loopback feed after verifying its
+   original packaged feed. Restore original feed files on retained installations. This
+   procedure exercises the in-app NSIS update path and full download using exact installer
+   bytes, with GitHub feed verification covered by the package checks and the post-release
+   verification.
 
 3. The release owner reviews the exact candidate, the supported provider matrix and the
    retained evidence before authorizing the acceptance signer. The signer prepares a UTF-8 JSON
    receipt with `schema: 1`, `tag: "v1.0.6"`, `kind: "installed-windows11-acceptance"`,
-   `repository`, `commit`, `runId` (as a string), `installerSha256`, `sumsSha256`, and
+   `repository`, `commit`, `runId` (as a string), `installerSha256`, `manifestSha256`, `sumsSha256`, and
    `baselineInstallerSha256`. Include an `os` object with `caption`, `build` and
-   `productType` as numbers for the latter two, and `architecture: "x64"`. Under `checks`,
+   `productType` as numbers for the latter two, and `architecture: "x64"`. In `updater`
+   include `feed: "isolated-loopback"`, `downloadedInstallerSha256` from the observed
+   updater download and `servedManifestSha256` from the loopback feed. Under `checks`,
    include each named row with `result: "pass"` and the lowercase `evidenceSha256` of its
    retained evidence. Incomplete, skipped, failed or unverified coverage blocks publication.
 4. Sign the reviewed file with the authorized Ed25519 acceptance key using

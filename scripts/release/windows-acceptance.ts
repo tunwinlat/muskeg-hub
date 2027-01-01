@@ -4,17 +4,34 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+const NATIVE_PROVIDERS = ['codex', 'antigravity', 'muse'] as const
+const NATIVE_CHECKS = [
+  'safe-install',
+  'safe-update',
+  'rollback',
+  'login',
+  'models',
+  'local-turn',
+  'cancel-descendant-drain',
+  'cold-resume',
+  'sign-out-cleanup',
+  'permission-modes',
+  'private-isolation',
+  'workspace-scope',
+] as const
+
 export const REQUIRED_CHECKS = [
   'clean-standalone-install',
   'claude-local-turn',
   'pi-local-turn',
-  'codex-local-turn',
-  'antigravity-local-turn',
-  'muse-local-turn',
   'permission-modes',
   'private-isolation',
   'workspace-scope',
-  'upgrade-from-v1.0.5',
+  'app-updater-download-and-integrity',
+  'app-updater-rejects-invalid-download',
+  'app-updater-restart-and-state',
+  'app-updater-up-to-date',
+  ...NATIVE_PROVIDERS.flatMap(provider => NATIVE_CHECKS.map(check => `${provider}-${check}` as const)),
 ] as const
 
 export const RECEIPT_NAMESPACE = 'windows-acceptance@muskeg-hub'
@@ -29,6 +46,7 @@ interface Candidate {
   runId: string
   sumsSha256: string
   installerSha256: string
+  manifestSha256: string
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -52,6 +70,12 @@ export function checkReceipt(receipt: unknown, candidate: Candidate) {
   }
   if (receipt.baselineInstallerSha256 !== BASELINE_INSTALLER_SHA256) {
     throw new Error('Receipt must use the published v1.0.5 installer for upgrade')
+  }
+  const updater = receipt.updater
+  if (!isRecord(updater) || updater.feed !== 'isolated-loopback' ||
+      updater.downloadedInstallerSha256 !== candidate.installerSha256 ||
+      updater.servedManifestSha256 !== candidate.manifestSha256) {
+    throw new Error('Updater evidence must match the exact installer and manifest served in the isolated rehearsal')
   }
 
   const checks = receipt.checks
@@ -100,11 +124,11 @@ export function verifyReceipt(receipt: string, signature: string, signerKey: str
 }
 
 if (import.meta.main) {
-  const [sumsSha256, installerSha256, ...rest] = process.argv.slice(2)
+  const [sumsSha256, installerSha256, manifestSha256, ...rest] = process.argv.slice(2)
   const { GITHUB_REPOSITORY, GITHUB_SHA, GITHUB_RUN_ID } = process.env
   try {
     if (rest.length || !sumsSha256 || !SHA256.test(sumsSha256) ||
-        !installerSha256 || !SHA256.test(installerSha256) ||
+        !installerSha256 || !SHA256.test(installerSha256) || !manifestSha256 || !SHA256.test(manifestSha256) ||
         !GITHUB_REPOSITORY || !GITHUB_SHA || !GITHUB_RUN_ID) {
       throw new Error('Missing exact build context for Windows 11 acceptance')
     }
@@ -115,7 +139,7 @@ if (import.meta.main) {
       process.env.WINDOWS_ACCEPTANCE_SIGNER_KEY ?? '',
       {
         repository: GITHUB_REPOSITORY, commit: GITHUB_SHA, runId: GITHUB_RUN_ID,
-        sumsSha256, installerSha256,
+        sumsSha256, installerSha256, manifestSha256,
       },
     )
     const receiptSha256 = createHash('sha256').update(receipt).digest('hex')

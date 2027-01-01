@@ -54,6 +54,9 @@ describe('release workflow platform selection', () => {
     expect(workflow.on.workflow_dispatch).toBeNull()
     expect(jobs.gate.outputs.include_macos).toBe('${{ steps.inventory.outputs.include_macos }}')
     expect(jobs.gate.outputs.asset_inventory).toBe('${{ steps.inventory.outputs.asset_inventory }}')
+    expect(jobs.gate.outputs.commit).toBe('${{ steps.commit.outputs.sha }}')
+    expect(jobs.gate.steps.find((step: { id?: string }) => step.id === 'commit').run)
+      .toContain('test "$sha" = "$GITHUB_SHA"')
     expect(jobs.gate.steps.find((step: { id?: string }) => step.id === 'inventory').run)
       .toContain('bun scripts/release/release-inventory.ts plan "$TAG"')
     for (const job of [jobs.assemble, jobs.publish, jobs['post-release']]) {
@@ -153,8 +156,16 @@ describe('release workflow platform selection', () => {
     }
     expect(steps[receipt].if).toBe("env.TAG == 'v1.0.6'")
     expect(steps[receipt]['continue-on-error']).toBeUndefined()
+    expect(jobs.publish.env.GATE_COMMIT).toBe('${{ needs.gate.outputs.commit }}')
+    const tagCheck = steps[index('Tag points at this commit')].run
+    expect(tagCheck).toContain('gh api "repos/$GH_REPO/git/ref/tags/$TAG"')
+    expect(tagCheck).toContain('while [ "$obj_type" = "tag" ]')
+    expect(tagCheck).toContain('"$tag_sha" != "$GATE_COMMIT"')
+    expect(tagCheck).toContain('"$tag_sha" != "$GITHUB_SHA"')
+    expect(tagCheck).toContain('"$tag_sha" != "$(git rev-parse HEAD)"')
     expect(steps[receipt].run).toContain('sha256sum assets/Muskeg-Hub-x64.exe')
-    expect(steps[receipt].run).toContain('windows-acceptance.ts "$SUMS_SHA256" "$installer_sha256"')
+    expect(steps[receipt].run).toContain('sha256sum assets/latest.yml')
+    expect(steps[receipt].run).toContain('windows-acceptance.ts "$SUMS_SHA256" "$installer_sha256" "$manifest_sha256"')
     expect(steps[receipt].env).toEqual({
       WINDOWS_ACCEPTANCE_RECEIPT_B64: '${{ secrets.WINDOWS_ACCEPTANCE_RECEIPT_B64 }}',
       WINDOWS_ACCEPTANCE_SIGNATURE_B64: '${{ secrets.WINDOWS_ACCEPTANCE_SIGNATURE_B64 }}',
