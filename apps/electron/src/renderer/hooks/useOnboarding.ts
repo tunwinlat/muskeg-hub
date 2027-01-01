@@ -849,7 +849,14 @@ export function useOnboarding({
 
   // Git Bash handlers (Windows only)
   const handleBrowseGitBash = useCallback(async () => {
-    return window.electronAPI.browseForGitBash()
+    const operation = ++gitBashOperation.current
+    const before = await guardRef.current!.probe()
+    if (operation !== gitBashOperation.current || before.kind !== 'missing') return null
+    let selected: string | null
+    try { selected = await window.electronAPI.browseForGitBash() } catch { return null }
+    if (operation !== gitBashOperation.current) return null
+    const after = await guardRef.current!.probe()
+    return operation === gitBashOperation.current && after.kind === 'missing' ? selected : null
   }, [])
 
   const handleUseGitBashPath = useCallback(async (path: string) => {

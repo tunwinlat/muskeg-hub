@@ -30,19 +30,20 @@ const { useOnboarding } = await import('./useOnboarding')
 const tick = () => new Promise(resolve => setTimeout(resolve, 15))
 
 describe('provider-scoped Git Bash onboarding', () => {
-  let checks: number, claude: number, copilot: number, found: boolean
+  let checks: number, claude: number, copilot: number, browses: number, paths: number, found: boolean
   let mode: 'local' | 'remote', token: string | undefined
   let routeListener: ((state: any) => void) | undefined
   const route = () => ({ mode, status: 'connected', url: 'ws://example.test', nativeSetupWorkspaceId: token ? 'workspace' : undefined, nativeSetupAttachment: token })
   const render = () => { cursor = 0; return useOnboarding({ workspaceId: 'workspace', onComplete: () => {} }) }
 
   beforeEach(() => {
-    slots = []; cursor = 0; checks = claude = copilot = 0; found = false; mode = 'local'; token = 'one'; routeListener = undefined
+    slots = []; cursor = 0; checks = claude = copilot = browses = paths = 0; found = false; mode = 'local'; token = 'one'; routeListener = undefined
     ;(globalThis as any).window = { electronAPI: {
       getTransportConnectionState: async () => route(),
       onTransportConnectionStateChanged: (cb: any) => { routeListener = cb; cb(route()); return () => {} },
       checkGitBash: async () => { checks++; return { platform: 'win32', found, path: found ? 'C:\\Git\\bin\\bash.exe' : null } },
-      setGitBashPath: async () => { found = true; return { success: true } },
+      browseForGitBash: async () => { browses++; return 'C:\\Git\\bin\\bash.exe' },
+      setGitBashPath: async () => { paths++; found = true; return { success: true } },
       startClaudeOAuth: async () => { claude++; return { success: true } },
       onCopilotDeviceCode: () => () => {},
       startCopilotOAuth: async () => { copilot++; return { success: false } },
@@ -91,6 +92,9 @@ describe('provider-scoped Git Bash onboarding', () => {
     token = undefined
     render().handleSelectProvider('claude'); await tick()
     expect(render().state.step).toBe('credentials'); expect(checks).toBe(0); expect(claude).toBe(1)
+    expect(await render().handleBrowseGitBash()).toBeNull()
+    render().handleUseGitBashPath('C:\\Git\\bin\\bash.exe'); await tick()
+    expect(browses).toBe(0); expect(paths).toBe(0)
   })
   test('a remote workspace is never gated by the local desktop probe', async () => {
     mode = 'remote'
@@ -129,5 +133,14 @@ describe('provider-scoped Git Bash onboarding', () => {
     token = 'two'; routeListener?.(route())
     result.resolve({ success: true }); await tick()
     expect(render().state.step).toBe('provider-select'); expect(claude).toBe(0)
+  })
+  test('a route switch while browsing discards the selected local path', async () => {
+    render().handleSelectProvider('claude'); await tick()
+    const dialog = Promise.withResolvers<string | null>()
+    ;(window.electronAPI as any).browseForGitBash = () => dialog.promise
+    const selection = render().handleBrowseGitBash(); await tick()
+    token = 'two'; routeListener?.(route())
+    dialog.resolve('C:\\Git\\bin\\bash.exe')
+    expect(await selection).toBeNull(); expect(paths).toBe(0)
   })
 })
