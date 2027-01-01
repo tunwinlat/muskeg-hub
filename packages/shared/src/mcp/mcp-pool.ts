@@ -268,6 +268,7 @@ export class McpClientPool {
     try { tools = await client.listTools(); }
     catch (error) {
       if (this.pendingRegistrations.get(slug) === token) this.pendingRegistrations.delete(slug);
+      try { await client.close(); } catch { /* Preserve the enumeration error. */ }
       throw error;
     }
     if (this.pendingRegistrations.get(slug) !== token) {

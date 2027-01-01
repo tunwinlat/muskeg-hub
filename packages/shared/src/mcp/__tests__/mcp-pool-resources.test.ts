@@ -102,6 +102,50 @@ const BOTH: ServerCapabilities = { tools: {}, resources: {}, prompts: {} };
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
 
 describe('McpClientPool feature probe', () => {
+  test('disconnect followed by enumeration failure closes the unpublished candidate', async () => {
+    const pool = new TestPool();
+    let rejectList!: (error: Error) => void;
+    let closes = 0;
+    const failure = new Error('fixture enumeration failure');
+    const candidate = fakeClient({});
+    candidate.listTools = () => new Promise<Tool[]>((_resolve, reject) => { rejectList = reject; });
+    candidate.close = async () => { closes++; };
+    const opening = pool.add('docs', candidate).catch(error => error);
+    await pool.disconnect('docs');
+    rejectList(failure);
+    expect(await opening).toBe(failure);
+    expect(closes).toBe(1);
+    expect(pool.isConnected('docs')).toBe(false);
+    expect(pool.getProxyToolDefs()).toEqual([]);
+  });
+
+  test('failed candidate cleanup preserves the enumeration error and a replacement', async () => {
+    const pool = new TestPool();
+    let rejectList!: (error: Error) => void;
+    let rejectClose!: (error: Error) => void;
+    let closes = 0;
+    const failure = new Error('fixture enumeration failure');
+    const old = fakeClient({});
+    old.listTools = () => new Promise<Tool[]>((_resolve, reject) => { rejectList = reject; });
+    old.close = () => { closes++; return new Promise<void>((_resolve, reject) => { rejectClose = reject; }); };
+    const opening = pool.add('docs', old).catch(error => error);
+    await pool.disconnect('docs');
+    await pool.add('docs', fakeClient({
+      tools: [{ name: 'search', inputSchema: { type: 'object' } }],
+      callTool: () => ({ content: [{ type: 'text', text: 'new result' }] }),
+    }));
+    const replacement = pool.proxyToolIdentity('mcp__docs__search');
+    rejectList(failure);
+    await Promise.resolve();
+    expect(closes).toBe(1);
+    expect((await pool.callTool('mcp__docs__search', {})).content).toBe('new result');
+    rejectClose(new Error('fixture close failure'));
+    expect(await opening).toBe(failure);
+    expect(pool.proxyToolIdentity('mcp__docs__search')).toBe(replacement);
+    expect((await pool.callTool('mcp__docs__search', {})).content).toBe('new result');
+    await pool.disconnectAll();
+  });
+
   test('disconnect revokes new calls immediately and late close cannot remove a replacement', async () => {
     const pool = new TestPool();
     let finishClose!: () => void;
