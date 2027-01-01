@@ -238,6 +238,7 @@ export function useOnboarding({
   if (!guardRef.current) guardRef.current = createGitBashGuard(window.electronAPI, isWebUI, () => workspaceRef.current)
   const pendingGitBashAction = useRef<(() => void) | undefined>()
   const gitBashOperation = useRef(0)
+  const settingGitBashPath = useRef(false)
   const cancelGitBash = useCallback(() => {
     gitBashOperation.current++
     guardRef.current?.invalidate()
@@ -251,7 +252,10 @@ export function useOnboarding({
       const key = JSON.stringify([next.status, next.mode, next.url, next.nativeSetupWorkspaceId ?? null, next.nativeSetupAttachment ?? null])
       if (route !== undefined && route !== key) {
         cancelGitBash()
-        setState(s => ({ ...s, isCheckingGitBash: false, isRecheckingGitBash: false, ...(s.step === 'git-bash' ? { step: 'provider-select' as const } : {}) }))
+        setState(s => ({ ...s, isCheckingGitBash: false, isRecheckingGitBash: false,
+          ...(s.step === 'git-bash' ? { step: 'provider-select' as const } : {}),
+          ...(s.apiSetupMethod === 'claude_oauth' && s.credentialStatus === 'validating' ? { credentialStatus: 'idle' as const } : {}),
+        }))
       }
       route = key
     })
@@ -582,6 +586,7 @@ export function useOnboarding({
   // Start OAuth flow (Claude or ChatGPT depending on selected method)
   const startOAuth = useCallback(async (methodOverride?: ApiSetupMethod, connectionSlugOverride?: string, options?: StartOAuthOptions) => {
     const effectiveMethod = methodOverride ?? state.apiSetupMethod
+    const operation = gitBashOperation.current
 
     if (methodOverride && methodOverride !== state.apiSetupMethod) {
       setState(s => ({
@@ -710,6 +715,7 @@ export function useOnboarding({
       }
 
       const result = await window.electronAPI.startClaudeOAuth()
+      if (operation !== gitBashOperation.current) return
 
       if (result.success) {
         // Browser opened successfully, now waiting for user to copy the code
@@ -723,6 +729,7 @@ export function useOnboarding({
         }))
       }
     } catch (error) {
+      if (effectiveMethod === 'claude_oauth' && operation !== gitBashOperation.current) return
       setState(s => ({
         ...s,
         credentialStatus: 'error',
@@ -860,44 +867,50 @@ export function useOnboarding({
   }, [])
 
   const handleUseGitBashPath = useCallback(async (path: string) => {
-    const operation = ++gitBashOperation.current
-    const before = await guardRef.current!.probe()
-    if (operation !== gitBashOperation.current) return
-    if (before.kind === 'ready') {
-      setState(s => ({ ...s, step: 'credentials' }))
-      const resume = pendingGitBashAction.current
-      pendingGitBashAction.current = undefined
-      resume?.()
-      return
-    }
-    if (before.kind !== 'missing') return
-    let result: { success: boolean; error?: string }
-    try { result = await window.electronAPI.setGitBashPath(path) }
-    catch {
-      if (operation === gitBashOperation.current) setState(s => ({ ...s, errorMessage: i18n.t('common.error') }))
-      return
-    }
-    if (operation !== gitBashOperation.current) return
-    if (result.success) {
-      const status = await guardRef.current!.probe()
-      if (operation !== gitBashOperation.current || status.kind === 'stale') return
-      if (status.kind !== 'ready') {
-        setState(s => ({ ...s, errorMessage: i18n.t('common.error') }))
+    if (settingGitBashPath.current) return
+    settingGitBashPath.current = true
+    try {
+      const operation = ++gitBashOperation.current
+      const before = await guardRef.current!.probe()
+      if (operation !== gitBashOperation.current) return
+      if (before.kind === 'ready') {
+        setState(s => ({ ...s, step: 'credentials' }))
+        const resume = pendingGitBashAction.current
+        pendingGitBashAction.current = undefined
+        resume?.()
         return
       }
-      setState(s => ({
-        ...s,
-        gitBashStatus: { ...s.gitBashStatus!, found: true, path },
-        step: 'credentials',
-      }))
-      const resume = pendingGitBashAction.current
-      pendingGitBashAction.current = undefined
-      resume?.()
-    } else {
-      setState(s => ({
-        ...s,
-        errorMessage: result.error || 'Invalid path',
-      }))
+      if (before.kind !== 'missing') return
+      let result: { success: boolean; error?: string }
+      try { result = await window.electronAPI.setGitBashPath(path) }
+      catch {
+        if (operation === gitBashOperation.current) setState(s => ({ ...s, errorMessage: i18n.t('common.error') }))
+        return
+      }
+      if (operation !== gitBashOperation.current) return
+      if (result.success) {
+        const status = await guardRef.current!.probe()
+        if (operation !== gitBashOperation.current || status.kind === 'stale') return
+        if (status.kind !== 'ready') {
+          setState(s => ({ ...s, errorMessage: i18n.t('common.error') }))
+          return
+        }
+        setState(s => ({
+          ...s,
+          gitBashStatus: { ...s.gitBashStatus!, found: true, path },
+          step: 'credentials',
+        }))
+        const resume = pendingGitBashAction.current
+        pendingGitBashAction.current = undefined
+        resume?.()
+      } else {
+        setState(s => ({
+          ...s,
+          errorMessage: result.error || 'Invalid path',
+        }))
+      }
+    } finally {
+      settingGitBashPath.current = false
     }
   }, [])
 

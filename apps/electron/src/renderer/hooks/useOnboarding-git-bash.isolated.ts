@@ -143,4 +143,25 @@ describe('provider-scoped Git Bash onboarding', () => {
     dialog.resolve('C:\\Git\\bin\\bash.exe')
     expect(await selection).toBeNull(); expect(paths).toBe(0)
   })
+  test('a late Claude OAuth reply cannot update a switched workspace', async () => {
+    found = true
+    const login = Promise.withResolvers<any>()
+    ;(window.electronAPI as any).startClaudeOAuth = () => login.promise
+    render().handleSelectProvider('claude'); await tick()
+    token = 'two'; routeListener?.(route())
+    login.resolve({ success: true }); await tick()
+    const hook = render()
+    expect(hook.isWaitingForCode).toBe(false)
+    expect(hook.state.credentialStatus).toBe('idle')
+  })
+  test('a duplicate custom-path submission does not dispatch a second write', async () => {
+    render().handleSelectProvider('claude'); await tick()
+    const pending = Promise.withResolvers<any>()
+    ;(window.electronAPI as any).setGitBashPath = () => { paths++; return pending.promise }
+    render().handleUseGitBashPath('C:\\Git\\bin\\bash.exe'); await tick()
+    render().handleUseGitBashPath('C:\\Git\\bin\\bash.exe'); await tick()
+    expect(paths).toBe(1)
+    found = true; pending.resolve({ success: true }); await tick()
+    expect(render().state.step).toBe('credentials'); expect(claude).toBe(1)
+  })
 })
