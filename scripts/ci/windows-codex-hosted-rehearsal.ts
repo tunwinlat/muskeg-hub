@@ -67,7 +67,7 @@ async function productionStdio() {
   const client = await CodexAppServerClient.start({ executable, cwd, env });
   try {
     const account = await client.request('account/read', { refreshToken: false }) as { account: unknown };
-    assert.equal(account.account, null);
+    assert(account.account === null, 'Expected an isolated signed-out Codex account');
     await assert.rejects(client.request('thread/start', { cwd }), CodexExecutionUnavailableError);
   } finally {
     await client.closeAndWait();
@@ -116,9 +116,10 @@ base_url = "http://127.0.0.1:${model.port}/v1"
     child.stdin.on('error', () => child.kill());
     const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
     let reply = false;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
       await new Promise<void>((resolveTurn, reject) => {
-        const timeout = setTimeout(() => reject(new Error('Vendor stdio turn timed out')), 30_000);
+        timeout = setTimeout(() => reject(new Error('Vendor stdio turn timed out')), 30_000);
         const send = (method: string, params?: object, id?: number) => {
           child.stdin.write(JSON.stringify({ id, method, params }) + '\n');
         };
@@ -142,17 +143,16 @@ base_url = "http://127.0.0.1:${model.port}/v1"
             if (event.method === 'turn/completed') {
               assert.equal(event.params.turn.status, 'completed');
               assert(reply && modelRequests === 1, 'Missing exact loopback model response');
-              clearTimeout(timeout);
               resolveTurn();
             }
           } catch {
-            clearTimeout(timeout);
             reject(new Error('Vendor stdio protocol or model assertion failed'));
           }
         });
         send('initialize', { clientInfo: { name: 'hosted_fixture', version: '1' } }, 1);
       });
     } finally {
+      clearTimeout(timeout);
       lines.close();
       child.kill();
       await closed;
@@ -184,14 +184,19 @@ ${JSON.stringify(denyPath)} = "deny"
 enabled = false
 `);
   const sandbox = (name: string) => command(executable, [
-    '-c', 'windows.sandbox="mxc"', 'sandbox', 'windows', '--', cmd, ...args(name),
+    '-c', 'windows.sandbox="mxc"', 'sandbox', 'windows',
+    '--permission-profile', 'fixture', '--include-managed-config', '--', cmd, ...args(name),
   ]);
   const positive = sandbox('allowed.txt');
   if (positive.status !== 0) {
     const result = positive.stdout + positive.stderr;
     const hresult = result.match(/CreateProcessSecurityEnvironment[^\r\n]*?(0x[0-9a-f]{8})/i)?.[1];
-    if (hresult || /(?:MXC.*(?:unavailable|not available|not supported)|(?:PSEC|ProcessContainer).*unavailable)/i.test(result)) {
-      console.log(JSON.stringify({ phase: 'strict-mxc', result: 'host-capability-blocked', exit: positive.status, hresult }));
+    const reason = hresult ? 'CreateProcessSecurityEnvironment failed'
+      : /native MXC is unavailable on this Windows build/i.test(result) ? 'native MXC is unavailable on this Windows build'
+      : undefined;
+    if (reason) {
+      console.log(JSON.stringify({ phase: 'strict-mxc', result: 'blocked', reason, exit: positive.status, hresult }));
+      console.log('::warning::Strict MXC workload did not execute on this hosted image');
       return;
     }
     console.error(JSON.stringify({ phase: 'strict-mxc', result: 'unexpected-launch-failure', exit: positive.status }));
@@ -208,6 +213,7 @@ try {
   mkdirSync(codexHome, { recursive: true });
   mkdirSync(env.APPDATA, { recursive: true });
   mkdirSync(cwd);
+  writeFileSync(config, 'analytics.enabled = false\n');
   const version = command(executable, ['--version']);
   assert(version.status === 0 && version.stdout.trim() === 'codex-cli 0.180.0', 'Unexpected runtime version');
   const failures = [];

@@ -24,6 +24,8 @@ jobs:
           Get-CimInstance Win32_OperatingSystem |
             Select-Object Caption, Version, BuildNumber, ProductType, OSArchitecture |
             ConvertTo-Json -Compress
+          $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+          Write-Host "Token has enabled Administrators role: $($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))"
       - name: Install locked runtime without lifecycle scripts
         run: bun install --frozen-lockfile --ignore-scripts
       - name: Run portable stdio and strict MXC phases
