@@ -1112,7 +1112,7 @@
   "onboarding.gitBash.alreadyInstalled": "Gitはすでにインストール済みですか？",
   "onboarding.gitBash.browse": "参照...",
   "onboarding.gitBash.customPath": "Gitが標準以外の場所にインストールされている場合は、bash.exeのパスを指定できます。",
-  "onboarding.gitBash.description": "Muskeg HubはWindows上でShellコマンドを実行するためにGit Bashが必要です。システム上で見つかりませんでした。",
+  "onboarding.gitBash.description": "このWindowsワークスペースホストでClaudeを使うにはGit Bashが必要ですが、見つかりませんでした。",
   "onboarding.gitBash.download": "Git for Windowsをダウンロード",
   "onboarding.gitBash.installDesc": "Git Bashを入手する最も簡単な方法です。無料で必要なものがすべて含まれています。",
   "onboarding.gitBash.installTitle": "Git for Windowsをインストール",

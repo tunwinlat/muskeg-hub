@@ -22,8 +22,12 @@ import type { CustomEndpointConfig } from '@config/llm-connections'
 import type { SetupNeeds, LlmConnectionSetup, ClaudeOAuthIdentityDto } from '../../shared/types'
 import i18n from 'i18next'
 import { runNativeCodexSignIn, signOutOfNativeCodex } from '@/lib/native-codex-auth'
+import { createGitBashGuard } from './git-bash-guard'
+import { isWebUI } from '@/lib/platform'
 
 interface UseOnboardingOptions {
+  /** The workspace whose host will run the provider. */
+  workspaceId?: string | null
   /** Called when onboarding is complete */
   onComplete: () => void
   /** Initial setup needs from auth state check */
@@ -91,7 +95,7 @@ interface UseOnboardingReturn {
   handleCancel: () => void
 
   // Direct edit (skip method selection, jump to credentials)
-  jumpToCredentials: (method: ApiSetupMethod) => void
+  jumpToCredentials: (method: ApiSetupMethod, claudeProvider?: boolean) => void
 
   // Reset
   reset: () => void
@@ -205,6 +209,7 @@ export function apiSetupMethodToConnectionSetup(
 }
 
 export function useOnboarding({
+  workspaceId,
   onComplete,
   initialSetupNeeds,
   initialStep = 'provider-select',
@@ -224,29 +229,51 @@ export function useOnboarding({
     isExistingUser: initialSetupNeeds?.needsBillingConfig ?? false,
     gitBashStatus: undefined,
     isRecheckingGitBash: false,
-    isCheckingGitBash: true, // Start as true until check completes
+    isCheckingGitBash: false,
   })
 
-  // Check Git Bash on Windows at mount. If missing, redirect to git-bash step
-  // regardless of the initial step (provider-select skips the welcome gate).
+  const guardRef = useRef<ReturnType<typeof createGitBashGuard>>()
+  const workspaceRef = useRef(workspaceId)
+  workspaceRef.current = workspaceId
+  if (!guardRef.current) guardRef.current = createGitBashGuard(window.electronAPI, isWebUI, () => workspaceRef.current)
+  const pendingGitBashAction = useRef<(() => void) | undefined>()
+  const gitBashOperation = useRef(0)
+  const cancelGitBash = useCallback(() => {
+    gitBashOperation.current++
+    guardRef.current?.invalidate()
+    pendingGitBashAction.current = undefined
+  }, [])
+
+  // Retire checks and pending continuation when the workspace route changes or the hook unmounts.
   useEffect(() => {
-    const checkGitBash = async () => {
-      try {
-        const status = await window.electronAPI.checkGitBash()
-        setState(s => ({
-          ...s,
-          gitBashStatus: status,
-          isCheckingGitBash: false,
-          // Redirect to git-bash step when missing on Windows
-          ...(status.platform === 'win32' && !status.found ? { step: 'git-bash' as const } : {}),
-        }))
-      } catch (error) {
-        console.error('[Onboarding] Failed to check Git Bash:', error)
-        // Even on error, allow continuing (will skip git-bash step)
-        setState(s => ({ ...s, isCheckingGitBash: false }))
+    let route: string | undefined
+    const unsubscribe = window.electronAPI.onTransportConnectionStateChanged?.(next => {
+      const key = JSON.stringify([next.status, next.mode, next.url, next.nativeSetupWorkspaceId ?? null, next.nativeSetupAttachment ?? null])
+      if (route !== undefined && route !== key) {
+        cancelGitBash()
+        setState(s => ({ ...s, isCheckingGitBash: false, isRecheckingGitBash: false, ...(s.step === 'git-bash' ? { step: 'provider-select' as const } : {}) }))
       }
-    }
-    checkGitBash()
+      route = key
+    })
+    return () => { unsubscribe?.(); cancelGitBash() }
+  }, [cancelGitBash])
+
+  useEffect(() => {
+    setState(s => s.step === 'git-bash' ? { ...s, step: 'provider-select', isRecheckingGitBash: false } : s)
+    return () => { cancelGitBash() }
+  }, [workspaceId, cancelGitBash])
+
+  const requireClaudeGitBash = useCallback(async (resume: () => void): Promise<boolean> => {
+    const operation = ++gitBashOperation.current
+    setState(s => ({ ...s, isCheckingGitBash: true }))
+    const result = await guardRef.current!.probe()
+    if (operation !== gitBashOperation.current) return false
+    setState(s => ({ ...s, isCheckingGitBash: false }))
+    if (result.kind === 'stale') return false
+    if (result.kind !== 'missing') return true // Remote hosts enforce their own prerequisites; preserve legacy failure behavior.
+    pendingGitBashAction.current = resume
+    setState(s => ({ ...s, gitBashStatus: result.status, step: 'git-bash', errorMessage: undefined }))
+    return false
   }, [])
 
   // Save configuration using the new unified LLM connection API
@@ -332,12 +359,7 @@ export function useOnboarding({
         break
 
       case 'welcome':
-        // On Windows, check if Git Bash is needed
-        if (state.gitBashStatus?.platform === 'win32' && !state.gitBashStatus?.found) {
-          setState(s => ({ ...s, step: 'git-bash' }))
-        } else {
-          setState(s => ({ ...s, step: 'provider-select' }))
-        }
+        setState(s => ({ ...s, step: 'provider-select' }))
         break
 
       case 'git-bash':
@@ -360,23 +382,19 @@ export function useOnboarding({
 
   // Go back to previous step. If at the initial step, call onDismiss instead.
   const handleBack = useCallback(() => {
+    cancelGitBash()
+    setState(s => ({ ...s, isCheckingGitBash: false, isRecheckingGitBash: false }))
     if (state.step === initialStep && onDismiss) {
       onDismiss()
       return
     }
     switch (state.step) {
       case 'git-bash':
-        if (onDismiss) {
-          onDismiss()
-        }
+        if (editingSlug && onDismiss) onDismiss()
+        else setState(s => ({ ...s, step: 'provider-select', errorMessage: undefined }))
         break
       case 'provider-select':
-        // If on Windows and Git Bash was needed, go back to git-bash step
-        if (state.gitBashStatus?.platform === 'win32' && state.gitBashStatus?.found === false) {
-          setState(s => ({ ...s, step: 'git-bash' }))
-        } else if (onDismiss) {
-          onDismiss()
-        }
+        if (onDismiss) onDismiss()
         break
       case 'credentials':
         setState(s => ({ ...s, step: 'provider-select', credentialStatus: 'idle', errorMessage: undefined }))
@@ -385,7 +403,7 @@ export function useOnboarding({
         setState(s => ({ ...s, step: 'provider-select', credentialStatus: 'idle', errorMessage: undefined }))
         break
     }
-  }, [state.step, state.gitBashStatus, initialStep, onDismiss])
+  }, [state.step, initialStep, onDismiss, editingSlug, cancelGitBash])
 
   // Select API setup method (legacy — kept for direct edit flows)
   const handleSelectApiSetupMethod = useCallback((method: ApiSetupMethod) => {
@@ -562,7 +580,7 @@ export function useOnboarding({
   useEffect(() => abandonCodexSignIn, [abandonCodexSignIn])
 
   // Start OAuth flow (Claude or ChatGPT depending on selected method)
-  const handleStartOAuth = useCallback(async (methodOverride?: ApiSetupMethod, connectionSlugOverride?: string, options?: StartOAuthOptions) => {
+  const startOAuth = useCallback(async (methodOverride?: ApiSetupMethod, connectionSlugOverride?: string, options?: StartOAuthOptions) => {
     const effectiveMethod = methodOverride ?? state.apiSetupMethod
 
     if (methodOverride && methodOverride !== state.apiSetupMethod) {
@@ -713,8 +731,19 @@ export function useOnboarding({
     }
   }, [state.apiSetupMethod, saveAndValidateConnection, editingSlug, existingSlugs, onConfigSaved])
 
+  const handleStartOAuth = useCallback(async (methodOverride?: ApiSetupMethod, connectionSlugOverride?: string, options?: StartOAuthOptions) => {
+    const method = methodOverride ?? state.apiSetupMethod
+    if (method === 'claude_oauth') {
+      const resume = () => { void startOAuth(methodOverride, connectionSlugOverride, options) }
+      if (!await requireClaudeGitBash(resume)) return
+    }
+    await startOAuth(methodOverride, connectionSlugOverride, options)
+  }, [state.apiSetupMethod, startOAuth, requireClaudeGitBash])
+
   // Map ProviderChoice → ApiSetupMethod and navigate to the right step
   const handleSelectProvider = useCallback((choice: ProviderChoice) => {
+    cancelGitBash()
+    setState(s => ({ ...s, isCheckingGitBash: false, isRecheckingGitBash: false }))
     const CHOICE_TO_METHOD: Record<Exclude<ProviderChoice, 'local'>, ApiSetupMethod> = {
       claude: 'claude_oauth',
       chatgpt: 'pi_chatgpt_oauth',
@@ -741,9 +770,10 @@ export function useOnboarding({
     // OAuth methods start immediately
     if (choice === 'claude' || choice === 'chatgpt' || choice === 'copilot' || choice === 'codex_native') {
       // Defer to next tick so state is updated before handleStartOAuth reads it
-      setTimeout(() => handleStartOAuth(method), 0)
+      const operation = gitBashOperation.current
+      setTimeout(() => { if (operation === gitBashOperation.current) void handleStartOAuth(method) }, 0)
     }
-  }, [handleStartOAuth])
+  }, [handleStartOAuth, cancelGitBash])
 
   // Submit authorization code (second step of OAuth flow)
   const handleSubmitAuthCode = useCallback(async (code: string) => {
@@ -823,14 +853,39 @@ export function useOnboarding({
   }, [])
 
   const handleUseGitBashPath = useCallback(async (path: string) => {
-    const result = await window.electronAPI.setGitBashPath(path)
+    const operation = ++gitBashOperation.current
+    const before = await guardRef.current!.probe()
+    if (operation !== gitBashOperation.current) return
+    if (before.kind === 'ready') {
+      setState(s => ({ ...s, step: 'credentials' }))
+      const resume = pendingGitBashAction.current
+      pendingGitBashAction.current = undefined
+      resume?.()
+      return
+    }
+    if (before.kind !== 'missing') return
+    let result: { success: boolean; error?: string }
+    try { result = await window.electronAPI.setGitBashPath(path) }
+    catch {
+      if (operation === gitBashOperation.current) setState(s => ({ ...s, errorMessage: i18n.t('common.error') }))
+      return
+    }
+    if (operation !== gitBashOperation.current) return
     if (result.success) {
-      // Update state to mark Git Bash as found and continue
+      const status = await guardRef.current!.probe()
+      if (operation !== gitBashOperation.current || status.kind === 'stale') return
+      if (status.kind !== 'ready') {
+        setState(s => ({ ...s, errorMessage: i18n.t('common.error') }))
+        return
+      }
       setState(s => ({
         ...s,
         gitBashStatus: { ...s.gitBashStatus!, found: true, path },
-        step: 'provider-select',
+        step: 'credentials',
       }))
+      const resume = pendingGitBashAction.current
+      pendingGitBashAction.current = undefined
+      resume?.()
     } else {
       setState(s => ({
         ...s,
@@ -840,19 +895,18 @@ export function useOnboarding({
   }, [])
 
   const handleRecheckGitBash = useCallback(async () => {
+    const operation = ++gitBashOperation.current
     setState(s => ({ ...s, isRecheckingGitBash: true }))
-    try {
-      const status = await window.electronAPI.checkGitBash()
-      setState(s => ({
-        ...s,
-        gitBashStatus: status,
-        isRecheckingGitBash: false,
-        // If found, automatically continue to next step
-        step: status.found ? 'provider-select' : s.step,
-      }))
-    } catch (error) {
-      console.error('[Onboarding] Failed to recheck Git Bash:', error)
-      setState(s => ({ ...s, isRecheckingGitBash: false }))
+    const status = await guardRef.current!.probe()
+    if (operation !== gitBashOperation.current || status.kind === 'stale') return
+    setState(s => ({ ...s, isRecheckingGitBash: false,
+      ...(status.kind === 'missing' ? { gitBashStatus: status.status } : {}),
+      ...(status.kind === 'ready' ? { step: 'credentials' as const } : {}),
+    }))
+    if (status.kind === 'ready') {
+      const resume = pendingGitBashAction.current
+      pendingGitBashAction.current = undefined
+      resume?.()
     }
   }, [])
 
@@ -862,13 +916,14 @@ export function useOnboarding({
 
   // Skip setup — user chose "Setup later"
   const handleSkipSetup = useCallback(async () => {
+    cancelGitBash()
     try {
       await window.electronAPI.deferSetup()
     } catch (error) {
       console.error('[Onboarding] Failed to defer setup:', error)
     }
     onComplete()
-  }, [onComplete])
+  }, [onComplete, cancelGitBash])
 
   // Finish onboarding
   const handleFinish = useCallback(() => {
@@ -877,22 +932,27 @@ export function useOnboarding({
 
   // Cancel onboarding
   const handleCancel = useCallback(() => {
+    cancelGitBash()
     setState(s => ({ ...s, step: 'welcome' }))
-  }, [])
+  }, [cancelGitBash])
 
   // Jump directly to credentials step with a pre-set method (for editing existing connections)
-  const jumpToCredentials = useCallback((method: ApiSetupMethod) => {
-    setState(s => ({
+  const jumpToCredentials = useCallback(async (method: ApiSetupMethod, claudeProvider = false) => {
+    cancelGitBash()
+    const resume = () => setState(s => ({
       ...s,
       step: 'credentials' as const,
       apiSetupMethod: method,
       credentialStatus: 'idle' as const,
       errorMessage: undefined,
     }))
-  }, [])
+    if (claudeProvider && !await requireClaudeGitBash(resume)) return
+    resume()
+  }, [requireClaudeGitBash, cancelGitBash])
 
   // Reset onboarding to initial state (used after logout or modal close)
   const reset = useCallback(() => {
+    cancelGitBash()
     setState({
       step: initialStep,
       loginStatus: 'idle',
@@ -908,7 +968,7 @@ export function useOnboarding({
     window.electronAPI.clearClaudeOAuthState().catch(() => {
       // Ignore errors - state may not exist
     })
-  }, [initialStep, initialApiSetupMethod, abandonCodexSignIn])
+  }, [initialStep, initialApiSetupMethod, abandonCodexSignIn, cancelGitBash])
 
   return {
     state,
