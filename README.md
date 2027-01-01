@@ -11,7 +11,7 @@ Muskeg Hub is a community fork of [Craft Agents](https://github.com/craft-ai-age
 
 The name comes from muskeg, the northern Canadian peatland of black spruce, moss and open water. A few internal names still carry the upstream name, such as the `~/.craft-agent` data folder and the `CRAFT_*` environment variables (`MUSKEG_*` works as an alias). See [Names kept from upstream](#names-kept-from-upstream).
 
-The source version is 1.0.5. Muskeg Hub includes changes through Craft Agents 0.16.4 and uses its own version numbers. See the [1.0.5 release notes](apps/electron/resources/release-notes/1.0.5.md) for changes and [GitHub Releases](https://github.com/tunwinlat/muskeg-hub/releases) for published downloads.
+The source version is 1.0.6. Muskeg Hub includes changes through Craft Agents 0.16.4 and uses its own version numbers. See the [1.0.6 release notes](apps/electron/resources/release-notes/1.0.6.md) for changes and [GitHub Releases](https://github.com/tunwinlat/muskeg-hub/releases) for published downloads.
 
 ![A chat session with the session list on the left and the conversation and tool activity on the right](docs/images/chat-session.png)
 
@@ -39,7 +39,7 @@ The source version is 1.0.5. Muskeg Hub includes changes through Craft Agents 0.
 
 ## What's different from upstream
 
-The [1.0.5 release notes](apps/electron/resources/release-notes/1.0.5.md) cover changes since [v1.0.4](https://github.com/tunwinlat/muskeg-hub/releases/tag/v1.0.4).
+The [1.0.6 release notes](apps/electron/resources/release-notes/1.0.6.md) cover changes since [v1.0.5](https://github.com/tunwinlat/muskeg-hub/releases/tag/v1.0.5).
 
 To see the fork’s full history against upstream, run `git log --oneline --no-merges upstream/main..origin/main` after you [add the upstream remote](#syncing-with-upstream).
 
