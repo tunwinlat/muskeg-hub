@@ -34,7 +34,11 @@ describe('provider-scoped Git Bash onboarding', () => {
   let mode: 'local' | 'remote', token: string | undefined
   let routeListener: ((state: any) => void) | undefined
   const route = () => ({ mode, status: 'connected', url: 'ws://example.test', nativeSetupWorkspaceId: token ? 'workspace' : undefined, nativeSetupAttachment: token })
-  const render = () => { cursor = 0; return useOnboarding({ workspaceId: 'workspace', onComplete: () => {} }) }
+  const render = () => {
+    cursor = 0
+    // eslint-disable-next-line react-hooks/rules-of-hooks -- The isolated host above supplies the mocked React hooks.
+    return useOnboarding({ workspaceId: 'workspace', onComplete: () => {} })
+  }
 
   beforeEach(() => {
     slots = []; cursor = 0; checks = claude = copilot = browses = paths = exchanges = saves = 0; found = false; mode = 'local'; token = 'one'; routeListener = undefined
