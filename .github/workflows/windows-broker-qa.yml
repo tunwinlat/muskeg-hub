@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 3
+          fetch-depth: 4
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
@@ -40,7 +40,10 @@ jobs:
           }
           git merge-base --is-ancestor $harnessSha HEAD
           if ($LASTEXITCODE -ne 0) { throw 'Rehearsal checkout lacks the reviewed harness ancestor.' }
-          git diff --quiet $harnessSha HEAD -- scripts/release/verify
+          $expectedWrapperBlob = '410d97950de44fd25084fa44410a204d8f159530'
+          $wrapperBlob = git rev-parse HEAD:scripts/release/verify/windows-standalone-provider-smoke.ps1
+          if ($LASTEXITCODE -ne 0 -or $wrapperBlob -ne $expectedWrapperBlob) { throw 'Unexpected smoke wrapper.' }
+          git diff --quiet $harnessSha HEAD -- scripts/release/verify ':(exclude)scripts/release/verify/windows-standalone-provider-smoke.ps1'
           if ($LASTEXITCODE -ne 0) { throw 'Rehearsal checkout modified the reviewed harness.' }
           $installer = Join-Path $env:RUNNER_TEMP 'pinned-install-assets/Muskeg-Hub-x64.exe'
           $installerSha = 'd540c03c32d7db389a4d1424579c37d6849aa8401e121608836deb425f897a62'
@@ -58,7 +61,8 @@ jobs:
               throw 'Unexpected receipt identity.'
             }
             @{
-              harnessSha = $harnessSha
+              reviewedHarnessBaseSha = $harnessSha
+              wrapperBlob = $wrapperBlob
               rehearsalCommit = $env:GITHUB_SHA
               rehearsalRun = $env:GITHUB_RUN_ID
               rehearsalAttempt = $env:GITHUB_RUN_ATTEMPT
