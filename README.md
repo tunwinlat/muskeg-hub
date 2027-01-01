@@ -11,7 +11,7 @@ Muskeg Hub is a community fork of [Craft Agents](https://github.com/craft-ai-age
 
 The name comes from muskeg, the northern Canadian peatland of black spruce, moss and open water. A few internal names still carry the upstream name, such as the `~/.craft-agent` data folder and the `CRAFT_*` environment variables (`MUSKEG_*` works as an alias). See [Names kept from upstream](#names-kept-from-upstream).
 
-The current version is 1.0.4. It includes changes from upstream 0.16.4, and Muskeg Hub versions are numbered independently. See [docs/releasing.md](docs/releasing.md) for how releases are made.
+The source version is 1.0.5. Muskeg Hub includes changes through Craft Agents 0.16.4 and uses its own version numbers. See the [1.0.5 release notes](apps/electron/resources/release-notes/1.0.5.md) for changes and [GitHub Releases](https://github.com/tunwinlat/muskeg-hub/releases) for published downloads.
 
 ![A chat session with the session list on the left and the conversation and tool activity on the right](docs/images/chat-session.png)
 
@@ -19,13 +19,16 @@ The current version is 1.0.4. It includes changes from upstream 0.16.4, and Musk
 
 - [What's different from upstream](#whats-different-from-upstream)
 - [Getting started](#getting-started)
+  - [Desktop installers and updates](#desktop-installers-and-updates)
   - [Desktop app (Electron)](#desktop-app-electron)
   - [Headless server](#headless-server)
   - [Web UI](#web-ui)
   - [CLI](#cli)
   - [Docker](#docker)
 - [Fork features](#fork-features)
+  - [Native Codex provider](#native-codex-provider)
 - [Core features](#core-features)
+  - [Pi models and idle sessions](#pi-models-and-idle-sessions)
 - [Configuration](#configuration)
 - [Architecture](#architecture)
 - [Development](#development)
@@ -36,13 +39,19 @@ The current version is 1.0.4. It includes changes from upstream 0.16.4, and Musk
 
 ## What's different from upstream
 
-Each item below is a pull request merged into this fork's `main`. To list every change, run `git log --oneline --no-merges upstream/main..origin/main` after you [add the upstream remote](#syncing-with-upstream).
+The [1.0.5 release notes](apps/electron/resources/release-notes/1.0.5.md) cover changes since [v1.0.4](https://github.com/tunwinlat/muskeg-hub/releases/tag/v1.0.4).
+
+To see the fork’s full history against upstream, run `git log --oneline --no-merges upstream/main..origin/main` after you [add the upstream remote](#syncing-with-upstream).
+
+- **Linked projects.** Link orchestration projects in the same workspace, review briefs for directly linked peers, submit replies manually, and confirm completion from the hub after all required replies arrive.
+- **Chat and queue recovery.** Reopen running or restored chats with their history and live updates, and recover missed Web UI updates after a reconnect or tab resume. Queued prompts advance in order, and **Stop** returns pending prompts to the composer. Tapping outside the logo menu dismisses it on touch WebKit.
+- **Project Map.** Opening the Map refreshes assignments. The view keeps late-arriving assignments in frame until you navigate the canvas, and Team Activity follows the Map’s worker visibility.
 
 | Change | Pull requests |
 |--------|---------------|
-| **Native Codex provider.** Runs OpenAI's Codex agent as a regular session backend, with ChatGPT sign-in, a bundled Codex binary, sub-agents shown inside the session, steering and plan-usage display | [#3](https://github.com/tunwinlat/muskeg-hub/pull/3), [#4](https://github.com/tunwinlat/muskeg-hub/pull/4) |
-| **Codex permission modes.** Maps Explore, Ask to Edit, Guarded and Execute onto Codex sandbox profiles that deny reads of the app's secrets | [#49](https://github.com/tunwinlat/muskeg-hub/pull/49), [#53](https://github.com/tunwinlat/muskeg-hub/pull/53), [#57](https://github.com/tunwinlat/muskeg-hub/pull/57) |
-| **Pi SDK 1.9.0.** Upgrades the `@earendil-works/pi-*` dependencies | [#2](https://github.com/tunwinlat/muskeg-hub/pull/2) |
+| **Native Codex provider.** Runs OpenAI’s Codex agent on a supported Linux workspace host, with ChatGPT sign-in, in-session sub-agents, steering and plan usage | [#3](https://github.com/tunwinlat/muskeg-hub/pull/3), [#4](https://github.com/tunwinlat/muskeg-hub/pull/4) |
+| **Codex permission modes.** Uses sandbox profiles with protected-path rules in Explore, Ask to Edit and Guarded. Execute runs unsandboxed | [#49](https://github.com/tunwinlat/muskeg-hub/pull/49), [#53](https://github.com/tunwinlat/muskeg-hub/pull/53), [#57](https://github.com/tunwinlat/muskeg-hub/pull/57) |
+| **Pi backend.** Bundles Pi SDK 1.11.0, discovers models for supported connections, and retires eligible idle subprocesses | [#249](https://github.com/tunwinlat/muskeg-hub/pull/249), [#250](https://github.com/tunwinlat/muskeg-hub/pull/250), [#277](https://github.com/tunwinlat/muskeg-hub/pull/277) |
 | **Image and video generation.** Generates media through any OpenAI-style or Venice-style media API, with a per-chat model picker and hardened downloads | [#5](https://github.com/tunwinlat/muskeg-hub/pull/5), [#58](https://github.com/tunwinlat/muskeg-hub/pull/58) |
 | **Automation runs and Private lists.** Gives automation sessions their own sidebar list and adds a PIN-protected Private list that the server enforces | [#6](https://github.com/tunwinlat/muskeg-hub/pull/6), [#53](https://github.com/tunwinlat/muskeg-hub/pull/53), [#55](https://github.com/tunwinlat/muskeg-hub/pull/55) |
 | **Agent teams.** Adds team profiles with a lead and members. A chief session routes work to teams, and delegated sessions report back | [#7](https://github.com/tunwinlat/muskeg-hub/pull/7), [#8](https://github.com/tunwinlat/muskeg-hub/pull/8), [#44](https://github.com/tunwinlat/muskeg-hub/pull/44), [#46](https://github.com/tunwinlat/muskeg-hub/pull/46), [#47](https://github.com/tunwinlat/muskeg-hub/pull/47), [#48](https://github.com/tunwinlat/muskeg-hub/pull/48), [#55](https://github.com/tunwinlat/muskeg-hub/pull/55) |
@@ -52,18 +61,18 @@ Each item below is a pull request merged into this fork's `main`. To list every 
 
 ## Getting started
 
-Choose the installer for your computer from [GitHub Releases](https://github.com/tunwinlat/muskeg-hub/releases).
+### Desktop installers and updates
 
-| Platform | Installer |
-|---|---|
-| macOS, Apple Silicon | `Muskeg-Hub-arm64.dmg` on Mac-enabled releases |
-| macOS, Intel | `Muskeg-Hub-x64.dmg` on Mac-enabled releases |
-| Windows, x64 | `Muskeg-Hub-x64.exe` |
-| Linux, x64 | `Muskeg-Hub-x86_64.AppImage` |
+The v1.0.5 release has six assets, including the Windows x64 NSIS installer and the Linux x64 AppImage. Look for your installer in [GitHub Releases](https://github.com/tunwinlat/muskeg-hub/releases) after publication.
 
-Releases through v1.0.4 offer Windows and Linux installers. The Windows installer is unsigned, so SmartScreen may warn on first launch.
+| Platform | Installer | Updates |
+|---|---|---|
+| Windows, x64 | `Muskeg-Hub-x64.exe` | In-app for NSIS installs |
+| Linux, x64 | `Muskeg-Hub-x86_64.AppImage` | In-app when running from the mounted AppImage |
 
-> **Upstream installers install upstream, not this fork.** The one-line installers hosted on `thecraftagents.com` and the official downloads install the upstream Craft Agents app. This repo's own `scripts/install-app.sh` and `scripts/install-app.ps1` download from this fork's GitHub Releases. Until a release is published there, they stop with a "build from source" message.
+The Windows installer is unsigned, so SmartScreen may warn on first launch. macOS distribution is deferred for v1.0.5. If a later release publishes signed and notarized Mac assets, download the DMG for Apple Silicon (`Muskeg-Hub-arm64.dmg`) or Intel (`Muskeg-Hub-x64.dmg`) and install each version manually.
+
+> The one-line installers hosted on `thecraftagents.com` install the upstream Craft Agents app. This repo's `scripts/install-app.sh` and `scripts/install-app.ps1` download from Muskeg Hub's GitHub Releases. If your platform has no published installer, see the source build instructions below.
 
 ### Prerequisites
 
@@ -100,11 +109,11 @@ To build an installer, run `bun run electron:dist:mac`, `electron:dist:win` or `
 
 > **Document tools need `uv`.** The built-in document tools (`markitdown`, `pdf-tool`, `docx-tool`, `xlsx-tool`, `pptx-tool`, `img-tool`, `doc-diff`, `ical-tool`) run Python through [uv](https://docs.astral.sh/uv/getting-started/installation/), which the installers don't include. Install `uv` and restart the app; on Linux and macOS, start it from a session that has `uv` on its `PATH`. The first run downloads Python 3.12 and the tools' packages, so it needs network access.
 
-> **Linux AppImage.** Starting with 1.0.3, the static runtime runs on FUSE 3 hosts without `libfuse2` (for example Ubuntu 24.04 and later). AppImages from 1.0.2 and earlier need `libfuse2` or `APPIMAGE_EXTRACT_AND_RUN=1`: see [Older AppImages need libfuse2](#older-appimages-need-libfuse2). If you already run an older AppImage and in-app updates are on, it can update itself to this version; if it won't start, install `libfuse2` once first. It runs with Chromium's sandbox on. On Ubuntu 23.10 and later (including 24.04), AppArmor blocks the user namespaces the sandbox needs until you allow the app. See [Linux AppImage and the Chromium sandbox](#linux-appimage-and-the-chromium-sandbox).
+> **Linux AppImage.** Starting with 1.0.3, the static runtime runs on FUSE 3 hosts without `libfuse2` (for example Ubuntu 24.04 and later). AppImages from 1.0.2 and earlier need `libfuse2` or `APPIMAGE_EXTRACT_AND_RUN=1`: see [Older AppImages need libfuse2](#older-appimages-need-libfuse2). With in-app updates enabled, an older AppImage can update to a newer published AppImage. If the older AppImage needs FUSE 2 to start, install `libfuse2` first. It runs with Chromium's sandbox on. On Ubuntu 23.10 and later (including 24.04), AppArmor blocks the user namespaces the sandbox needs until you allow the app. See [Linux AppImage and the Chromium sandbox](#linux-appimage-and-the-chromium-sandbox).
 
 On first launch:
 
-1. Add an AI connection, for example Anthropic (API key or Claude subscription), ChatGPT Codex (native), Google AI Studio or GitHub Copilot.
+1. Add an [AI connection](#llm-connections), such as Anthropic, Google AI Studio or GitHub Copilot. For ChatGPT Codex (native), check [workspace host requirements](#native-codex-provider).
 2. Create a workspace.
 3. Optionally connect sources (MCP servers, REST APIs or local folders).
 4. Start a session.
@@ -324,11 +333,19 @@ docker run -d -p 9100:9100 \
 
 ### Native Codex provider
 
-**ChatGPT Codex (native)** runs OpenAI's Codex agent with your ChatGPT plan as a full session backend. Codex sub-agents appear inside the session the same way Claude subagents do. You can steer a running turn, and the composer shows the plan usage next to the permission mode.
+**ChatGPT Codex (native)** runs OpenAI’s Codex agent as a session backend with your ChatGPT plan. You can see its sub-agents in the transcript, steer a running turn, and view plan usage in the composer.
 
-- **Sign in.** Add the connection in onboarding or in AI settings, then choose **Sign in with ChatGPT** to start a device-code sign-in. The credential lives in Muskeg Hub's own Codex profile, `<config dir>/codex/auth.json`, not in your personal Codex configuration.
-- **Model.** **Codex (account default)** uses your account's default model.
-- **Bundled binary.** The Codex binary is bundled through the `@openai/codex` package for macOS, Linux and Windows on x64 and arm64. Server builds include the platform binary.
+| Workspace host | Native Codex in 1.0.5 |
+|---|---|
+| Supported Linux | Runs sessions with a working Bubblewrap sandbox and unprivileged user namespaces on the host |
+| macOS | Account status, sign-in, sign-out and model listing are available. Local turns are unavailable |
+| Windows | Account status remains available. Local turns are unavailable |
+
+Existing chats remain readable. Desktop and Web UI clients can run Native Codex sessions through a remote workspace on a supported Linux host. Choose **ChatGPT Plus** in desktop setup to connect a ChatGPT subscription through Pi’s Codex OAuth flow.
+
+- **Sign in.** On a supported workspace host, add the connection in onboarding or AI settings and choose **Sign in with ChatGPT** to start device-code sign-in. Muskeg Hub stores the credential in its own Codex profile at `<config dir>/codex/auth.json`.
+- **Model.** **Codex (account default)** uses your account’s default model.
+- **Bundled binary.** The bundled Codex CLI is 0.180.0. Desktop packages and server builds use the matching platform binary from `@openai/codex`. The workspace host capability determines which operations are available.
 - **Live sign-in changes.** Signing in or out applies to live sessions. A running turn stops with a notice, and the next message resumes the thread in a fresh Codex process.
 
 Muskeg Hub's permission modes map onto Codex sandbox profiles:
@@ -340,11 +357,11 @@ Muskeg Hub's permission modes map onto Codex sandbox profiles:
 | Guarded | `muskeg-workspace` | Same sandbox as Ask to Edit. Commands go through Guarded's risk check instead of a prompt |
 | Execute | `:danger-full-access` | No sandbox. Commands can read anything, including Muskeg Hub's own secrets |
 
-In every mode except Execute, Muskeg Hub's credentials, the Codex profile, the Docker socket and user-runtime sockets are denied. Commands that need to write outside the working directory need Execute. Examples are global installs, `git init` or `git commit`, `sudo`, `docker` and `ssh-agent`.
+Explore, Ask to Edit and Guarded deny access to Muskeg Hub’s credentials, the Codex profile, the Docker socket and user-runtime sockets. In Ask to Edit and Guarded, you can separately approve an escalated command with wider write access. Protected-path denies still apply. Explore refuses escalation. Execute runs unsandboxed.
 
 The design and the known limits are documented in [`packages/shared/src/agent/backend/codex/README.md`](packages/shared/src/agent/backend/codex/README.md).
 
-Muskeg Hub's session and source tools reach Codex through a built-in MCP server named `muskeg`, so Codex shows them as `mcp__muskeg__<tool>`. Threads started before this release resume normally: the profile names above are applied on resume, and Muskeg Hub adds a short note telling Codex that its earlier `mcp__craft__<tool>` calls are now `mcp__muskeg__<tool>`. A Codex MCP server you named `craft` yourself is treated as your own server.
+Muskeg Hub's session and source tools reach Codex through a built-in MCP server named `muskeg`, so Codex shows them as `mcp__muskeg__<tool>`. On supported hosts, older threads can resume with their original conversation: the profile names above are applied on resume, and Muskeg Hub adds a short note telling Codex that its earlier `mcp__craft__<tool>` calls are now `mcp__muskeg__<tool>`. A Codex MCP server you named `craft` yourself is treated as your own server.
 
 | Variable | Effect |
 |----------|--------|
@@ -394,7 +411,7 @@ A team is one **lead** plus **members**. Each member is a profile with its own m
 
 **Routing check.** Optionally, turn on **Settings → AI → Team routing**. Before each chief turn, the decision model then compares your message with your teams and adds an advisory reminder. Nothing is assigned automatically.
 
-**Delegation.** Leads use `delegate_to_member`, and `handover_to_team` passes work to another team. Each delegated session's final message is delivered back to the parent session, which wakes up to handle it. `check_delegations` shows progress and flags failed or stalled teams. A delegated session blocked on a permission prompt shows **Needs approval**.
+**Delegation.** Leads use `delegate_to_member`, and `handover_to_team` passes work to another team. A delegated session reports back to its parent, which can wake to handle the report. If a lead is waiting on a member's report that reaches the automatic wake limit, send the lead a message to continue with the held report. `check_delegations` shows progress and flags failed or stalled teams. A delegated session blocked on a permission prompt shows **Needs approval**.
 
 **Permissions.** An Ask to Edit session asks before it starts a team in a looser mode (Guarded or Execute). The delegation tools are blocked in Explore.
 
@@ -431,8 +448,14 @@ These features come from upstream and work the same in this fork:
 |------------|------|---------|
 | Anthropic | API key or Claude subscription | Claude Agent SDK |
 | OpenRouter, Vercel AI Gateway, Ollama, custom Anthropic- or OpenAI-compatible endpoints | API key, or none for local models | Claude Agent SDK (custom base URL) |
-| ChatGPT Codex (native) | ChatGPT device sign-in | Native Codex app-server (this fork) |
+| [ChatGPT Codex (native)](#native-codex-provider) | ChatGPT device sign-in | Native Codex app-server on supported Linux workspace hosts |
 | ChatGPT Plus/Pro (Codex OAuth), OpenAI API key, Google AI Studio, GitHub Copilot | OAuth or API key | Pi SDK |
+
+### Pi models and idle sessions
+
+Muskeg Hub bundles Pi SDK 1.11.0 and automatically refreshes model availability for direct Anthropic and OpenAI API-key connections. In **Settings → AI**, choose **Refresh Models** from a saved Pi connection’s menu to refresh on demand. Saved tiers and the default model are preserved. If discovery fails, cached or bundled choices are available.
+
+The workspace host retires eligible Pi subprocesses after 10 minutes idle. Each workspace host process retains up to eight in its eligible idle pool and offers retirement to the least recently used first when the pool fills. Active work and subprocesses that decline shutdown stay outside that limit. The next message starts a new subprocess after retirement and resumes the exact saved Pi conversation.
 
 ## Configuration
 
@@ -634,9 +657,11 @@ Changes that are not specific to this fork are best proposed upstream, so everyo
 
 ## Security
 
-- **Secrets out of subprocesses.** Server secrets never reach agents, MCP servers or scripts. See [Keeping the token away from agents](#keeping-the-token-away-from-agents).
+- **Server secret environment.** The server consumes its token and Web UI secret environment variables at startup and removes them from the environment inherited by child processes. See [Keeping the token away from agents](#keeping-the-token-away-from-agents).
 - **Local MCP server environment.** Local (stdio) MCP servers start with sensitive variables filtered out, such as `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, AWS keys, `GITHUB_TOKEN`, `GH_TOKEN`, `OPENAI_API_KEY`, `GOOGLE_API_KEY`, `STRIPE_SECRET_KEY` and `NPM_TOKEN`. To pass a variable to one server, use the `env` field in that source's config.
-- **Codex sandbox.** Native Codex commands run under sandbox profiles that deny Muskeg Hub's credentials, as described in [Native Codex provider](#native-codex-provider).
+- **Codex sandbox.** On supported Linux hosts, the Explore, Ask to Edit and Guarded profiles deny access to protected credential paths. Execute runs unsandboxed. On supported hosts, Codex utility requests use isolated ephemeral threads with no dynamic tools or environments attached. Muskeg Hub runs the utility turn only after the runtime acknowledges isolation. See [Native Codex provider](#native-codex-provider).
+- **Desktop links.** Review and revoke saved external link schemes in **Settings → App → Allowed link schemes**. Choices are saved on this device per server. Revoked schemes and schemes covered by older saved choices prompt again.
+- **Remote workspace access.** The desktop main process keeps saved remote server tokens out of workspace UI data and enforces saved TLS certificate pins for pinned connections. Workspace image reads validate resolved paths and recheck Private access where applicable. Desktop resource transfers verify that the source workspace is active and the destination is registered.
 - **Web UI protection.** The Web UI enforces the WebSocket Origin check and login rate limiting described in [Web UI behind a reverse proxy](#web-ui-behind-a-reverse-proxy).
 
 To report a vulnerability, see [SECURITY.md](SECURITY.md).
