@@ -4,6 +4,7 @@ import { homedir } from 'os'
 import { execSync } from 'child_process'
 import { stat } from 'node:fs/promises'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
+import { nativeCodexExecutionAvailability } from '@craft-agent/shared/agent/codex'
 import { getWorkspaceByNameOrId, getGitBashPath, setGitBashPath, clearGitBashPath } from '@craft-agent/shared/config'
 import { classifyExternalUrl, formatBlockedUrlError } from '@craft-agent/shared/utils/url-safety'
 import { LEGACY_DEEPLINK_SCHEMES, getPrimaryDeepLinkScheme, isAppDeepLinkProtocol } from '@craft-agent/shared/branding'
@@ -217,7 +218,7 @@ export function registerSystemCoreHandlers(server: RpcServer, deps: HandlerDeps)
       node: process.versions.node,
       chrome: process.versions.chrome ?? undefined,
       electron: process.versions.electron ?? undefined,
-      ...(process.platform === 'win32' ? { nativeCodexExecution: 'unavailable-windows' as const } : {}),
+      nativeCodexExecution: nativeCodexExecutionAvailability(),
     }
   })
 
