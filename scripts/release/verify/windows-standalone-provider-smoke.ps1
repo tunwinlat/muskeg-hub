@@ -17,7 +17,7 @@ if (Get-Process -Name 'Muskeg Hub' -ErrorAction SilentlyContinue) { throw 'An ap
 $existing = @(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object DisplayName -EQ 'Muskeg Hub')
 if ($existing.Count -or (Test-Path (Join-Path $env:LOCALAPPDATA 'Programs\muskeg-hub'))) { throw 'Existing install; use a disposable user.' }
 if (Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue) { throw 'CDP port is already in use.' }
-$node = (Get-Command node -CommandType Application -ErrorAction Stop).Source
+$node = (Get-Command node -CommandType Application -TotalCount 1 -ErrorAction Stop).Source
 & $node -e 'if (+process.versions.node.split(".")[0] < 22) process.exit(1)'
 if ($LASTEXITCODE -ne 0) { throw 'Node 22 or newer is required.' }
 $Installer = (Resolve-Path -LiteralPath $Installer).Path

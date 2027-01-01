@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 4
+          fetch-depth: 0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
@@ -40,7 +40,7 @@ jobs:
           }
           git merge-base --is-ancestor $harnessSha HEAD
           if ($LASTEXITCODE -ne 0) { throw 'Rehearsal checkout lacks the reviewed harness ancestor.' }
-          $expectedWrapperBlob = '410d97950de44fd25084fa44410a204d8f159530'
+          $expectedWrapperBlob = 'af587c3471b6887bd08590ef4fe3d90cbbd8bd1c'
           $wrapperBlob = git rev-parse HEAD:scripts/release/verify/windows-standalone-provider-smoke.ps1
           if ($LASTEXITCODE -ne 0 -or $wrapperBlob -ne $expectedWrapperBlob) { throw 'Unexpected smoke wrapper.' }
           git diff --quiet $harnessSha HEAD -- scripts/release/verify ':(exclude)scripts/release/verify/windows-standalone-provider-smoke.ps1'
