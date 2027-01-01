@@ -898,7 +898,7 @@ export class NativeCodexAgent extends BaseAgent {
       const tmpDir = mkdtempSync(join(tmpdir(), 'craft-codex-'));
       let client: CodexAppServerClient;
       try {
-        client = await startCodexSessionClient(sessionHost, cwd, (method, params) => this.handleServerRequest(method, params), {
+        client = await startCodexSessionClient(sessionHost, cwd, (method, params, origin) => this.handleServerRequest(method, params, () => this.client === origin && !origin.isClosed), {
           restricted: profile === 'restricted', tmpDir, signal: startAbort.signal,
         });
       } catch (error) {
@@ -1955,22 +1955,26 @@ export class NativeCodexAgent extends BaseAgent {
   // Server requests: approvals and Craft tool calls
   // ============================================================
 
-  private async handleServerRequest(method: string, raw: unknown): Promise<unknown> {
+  private async handleServerRequest(method: string, raw: unknown, originCurrent: () => boolean = () => true): Promise<unknown> {
     const params = object(raw) ?? {};
     const declined = TURN_REQUEST_DECLINED.get(method);
+    if (!originCurrent()) {
+      if (declined) return declined;
+      throw new Error('Codex app-server is no longer active');
+    }
     if (!declined) return this.answerServerRequest(method, params);
     // Only for the live, unstopped turn (or its sub-agents). An elicitation's turnId may be null
     // (app-server could not correlate one): its thread must still belong to the turn.
     const nullTurnOk = method === 'mcpServer/elicitation/request';
     const owner = this.active;
-    if (!owner || !(await this.ownsLiveTurn(params, nullTurnOk)) || !this.isOwnedActiveTurn(owner, params, nullTurnOk)) return declined;
+    if (!originCurrent() || !owner || !(await this.ownsLiveTurn(params, nullTurnOk)) || !originCurrent() || !this.isOwnedActiveTurn(owner, params, nullTurnOk)) return declined;
     if (method === 'item/tool/call') {
-      return this.runDynamicTool(params, () => this.isOwnedActiveTurn(owner, params));
+      return this.runDynamicTool(params, () => originCurrent() && this.isOwnedActiveTurn(owner, params));
     }
     const answer = await this.answerServerRequest(method, params);
     // Approvals are checked again after Craft decided: a stop while the user or guarded check
     // decided must not let the action run.
-    return (await this.ownsLiveTurn(params, nullTurnOk)) && this.active === owner ? answer : declined;
+    return (await this.ownsLiveTurn(params, nullTurnOk)) && originCurrent() && this.active === owner ? answer : declined;
   }
 
   /** A turn is running in Codex and has not been stopped (waits for a turn ID still in flight). */

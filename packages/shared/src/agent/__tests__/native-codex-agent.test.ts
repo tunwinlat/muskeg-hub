@@ -1748,6 +1748,26 @@ test('#18 review: Craft tool calls and MCP elicitations run only for the live, u
   }
 });
 
+test('dynamic call refuses a replaced stdio origin during authorization', async () => {
+  let release!: (folders: string[]) => void;
+  let entered!: () => void;
+  const waiting = new Promise<void>(resolve => { entered = resolve; });
+  const agent = agentFor({ getPrivateToolFolders: () => new Promise<string[]>(resolve => { release = resolve; entered(); }) });
+  agent.setPermissionMode('allow-all');
+  let runs = 0;
+  (agent as any).executeSessionTool = async () => { runs++; return { content: 'ran', isError: false }; };
+  let current = true;
+  try {
+    liveTurn(agent);
+    const pending = (agent as any).handleServerRequest('item/tool/call', { threadId: THREAD, turnId: TURN, callId: 'c', tool: 'craft_call_tool', arguments: { tool: 'mcp__session__generate_video', arguments: { prompt: 'fixture' } } }, () => current);
+    await waiting;
+    current = false;
+    release([]);
+    expect(await pending).toMatchObject({ success: false });
+    expect(runs).toBe(0);
+  } finally { agent.destroy(); }
+});
+
 test('legacy dynamic calls recheck their original turn after async authorization', async () => {
   let release!: (folders: string[]) => void;
   let entered!: () => void;

@@ -15,7 +15,7 @@ afterEach(async () => {
   home = undefined;
 });
 
-async function startFixture(disabledFeatures?: readonly string[]) {
+async function startFixture(disabledFeatures?: readonly string[], onServerRequest?: import("./app-server-client.ts").CodexServerRequestHandler) {
   home = mkdtempSync(join(tmpdir(), 'craft-codex-rpc-test-'));
   const executable = process.execPath;
   writeFileSync(join(home, 'app-server'), String.raw`
@@ -54,13 +54,20 @@ createInterface({ input: process.stdin }).on('line', line => {
   }
 });
 `);
-  client = await CodexAppServerClient.start({ executable, cwd: home, env: { CODEX_HOME: home, ...(process.env.SystemRoot && { SystemRoot: process.env.SystemRoot }) }, disabledFeatures });
+  client = await CodexAppServerClient.start({ executable, cwd: home, env: { CODEX_HOME: home, ...(process.env.SystemRoot && { SystemRoot: process.env.SystemRoot }) }, disabledFeatures, onServerRequest });
   return client;
 }
 
 test('initializes stdio, uses the supplied profile, and refuses server permission requests', async () => {
   const rpc = await startFixture();
   expect(await rpc.request('model/list', { fixture: 'check' })).toEqual({ initialized: true, denied: true, home });
+});
+
+test('server requests carry the actual stdio client identity', async () => {
+  let origin: CodexAppServerClient | undefined;
+  const rpc = await startFixture(undefined, (_method, _params, sender) => { origin = sender; return {}; });
+  await rpc.request('model/list', { fixture: 'check' });
+  expect(origin).toBe(rpc);
 });
 
 test('Windows refuses all operational and unknown requests before dispatch, including Execute, while allowing setup and cleanup', async () => {
