@@ -43,6 +43,8 @@ jobs:
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
       version: ${{ steps.tag.outputs.version }}
+      include_macos: ${{ steps.inventory.outputs.include_macos }}
+      asset_inventory: ${{ steps.inventory.outputs.asset_inventory }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -69,9 +71,12 @@ jobs:
               exit 1
             fi
             TAG="$REF_NAME"
-          else
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             TAG="v$(jq -r .version package.json)"
             echo "::notice title=Dry run::Building $TAG from $REF_NAME. No release, no attestation, no release environment."
+          else
+            echo "::error::Unsupported release event: $EVENT_NAME"
+            exit 1
           fi
           # release:check validates the tag fully; this only keeps the job outputs well-formed.
           if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -100,6 +105,20 @@ jobs:
           set -euo pipefail
           bun run --silent release:check "$TAG" > release-notes.md
           test -s release-notes.md
+
+      - name: Select the release asset inventory
+        id: inventory
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          plan=$(bun scripts/release/release-inventory.ts plan "$TAG")
+          case "$plan" in
+            $'include_macos=false\nasset_inventory=scripts/release/assets-windows-linux.txt'|\
+            $'include_macos=true\nasset_inventory=scripts/release/assets.txt') ;;
+            *) echo "::error::Invalid release asset plan"; exit 1 ;;
+          esac
+          printf '%s\n' "$plan" >> "$GITHUB_OUTPUT"
 
       - name: Upload release notes
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -303,7 +322,7 @@ jobs:
   mac-signing-prerequisite:
     name: Authorize exact Mac signing tag
     needs: gate
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    if: needs.gate.outputs.include_macos == 'true' && github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
@@ -331,7 +350,7 @@ jobs:
   mac-dry-run:
     name: Build Mac dry run (${{ matrix.arch }})
     needs: gate
-    if: github.event_name == 'workflow_dispatch'
+    if: needs.gate.outputs.include_macos == 'true' && github.event_name == 'workflow_dispatch'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 75
     permissions:
@@ -498,7 +517,7 @@ jobs:
   mac-sign:
     name: Sign Mac release (${{ matrix.arch }})
     needs: [gate, mac-signing-prerequisite]
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    if: needs.gate.outputs.include_macos == 'true' && github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     permissions:
@@ -510,11 +529,20 @@ jobs:
 
   assemble:
     name: Assemble and verify release assets
-    needs: [gate, build, mac-dry-run, mac-sign]
+    needs: [gate, build, mac-signing-prerequisite, mac-dry-run, mac-sign]
+    # Skipped Mac jobs are valid only for the tag's selected inventory and event.
     if: >-
       !cancelled() && needs.gate.result == 'success' && needs.build.result == 'success' &&
-      ((github.event_name == 'workflow_dispatch' && needs.mac-dry-run.result == 'success') ||
-       (github.event_name == 'push' && needs.mac-sign.result == 'success'))
+      ((needs.gate.outputs.include_macos == 'false' &&
+        needs.gate.outputs.asset_inventory == 'scripts/release/assets-windows-linux.txt' &&
+        (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref_type == 'tag')) &&
+        needs.mac-signing-prerequisite.result == 'skipped' &&
+        needs.mac-dry-run.result == 'skipped' && needs.mac-sign.result == 'skipped') ||
+       (needs.gate.outputs.include_macos == 'true' && needs.gate.outputs.asset_inventory == 'scripts/release/assets.txt' &&
+        ((github.event_name == 'workflow_dispatch' && needs.mac-dry-run.result == 'success' &&
+          needs.mac-signing-prerequisite.result == 'skipped' && needs.mac-sign.result == 'skipped') ||
+         (github.event_name == 'push' && github.ref_type == 'tag' && needs.mac-signing-prerequisite.result == 'success' &&
+          needs.mac-sign.result == 'success' && needs.mac-dry-run.result == 'skipped'))))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -523,6 +551,8 @@ jobs:
       sums_sha256: ${{ steps.assemble.outputs.sums_sha256 }}
     env:
       TAG: ${{ needs.gate.outputs.tag }}
+      INCLUDE_MACOS: ${{ needs.gate.outputs.include_macos }}
+      ASSET_INVENTORY: ${{ needs.gate.outputs.asset_inventory }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -549,6 +579,7 @@ jobs:
 
       # Keep stable artifact names so a failed-job retry can reuse the successful Mac build.
       - name: Download the Apple Silicon build
+        if: needs.gate.outputs.include_macos == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: build-macos-arm64
@@ -556,6 +587,7 @@ jobs:
           skip-decompress: true
 
       - name: Download the Intel build
+        if: needs.gate.outputs.include_macos == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: build-macos-x64
@@ -567,11 +599,14 @@ jobs:
         run: |
           set -euo pipefail
           bun run --silent release:check "$TAG" --manifest assets/latest.yml --manifest assets/latest-linux.yml > /dev/null
-          python3 scripts/release/stage-macos-assets.py mac-stage assets
-          bun scripts/release/macos-manifest.ts write assets "${TAG#v}"
-          mapfile -t payloads < <(grep -vxF SHA256SUMS scripts/release/assets.txt)
+          if [[ "$INCLUDE_MACOS" == true ]]; then
+            python3 scripts/release/stage-macos-assets.py mac-stage assets
+            bun scripts/release/macos-manifest.ts write assets "${TAG#v}"
+          fi
+          payload_names=$(grep -vxF SHA256SUMS "$ASSET_INVENTORY")
+          mapfile -t payloads <<< "$payload_names"
           (cd assets && sha256sum "${payloads[@]}" > SHA256SUMS)
-          diff -u scripts/release/assets.txt <(cd assets && find . -mindepth 1 -printf '%P\n' | LC_ALL=C sort)
+          bun scripts/release/release-inventory.ts check "$TAG" assets
           sums_sha256=$(sha256sum assets/SHA256SUMS | cut -d' ' -f1)
           echo "sums_sha256=$sums_sha256" >> "$GITHUB_OUTPUT"
           {
@@ -598,7 +633,10 @@ jobs:
     name: Publish GitHub release
     needs: [gate, assemble]
     # Tag pushes only. A workflow_dispatch dry run never reaches the release environment.
-    if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')
+    # Check direct results explicitly because the selected path may skip upstream Mac jobs.
+    if: >-
+      !cancelled() && needs.gate.result == 'success' && needs.assemble.result == 'success' &&
+      github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment:
@@ -611,6 +649,8 @@ jobs:
     env:
       TAG: ${{ needs.gate.outputs.tag }}
       VERSION: ${{ needs.gate.outputs.version }}
+      INCLUDE_MACOS: ${{ needs.gate.outputs.include_macos }}
+      ASSET_INVENTORY: ${{ needs.gate.outputs.asset_inventory }}
       SUMS_SHA256: ${{ needs.assemble.outputs.sums_sha256 }}
       GH_REPO: ${{ github.repository }}
     steps:
@@ -643,10 +683,12 @@ jobs:
           set -euo pipefail
           # SHA256SUMS must be the one assemble wrote (its digest is a job output, not an artifact).
           echo "$SUMS_SHA256  assets/SHA256SUMS" | sha256sum -c -
-          (cd assets && sha256sum -c SHA256SUMS)
+          bun scripts/release/release-inventory.ts check "$TAG" assets
+          (cd assets && sha256sum --strict -c SHA256SUMS)
           bun run --silent release:check "$TAG" --manifest assets/latest.yml --manifest assets/latest-linux.yml > /dev/null
-          bun scripts/release/macos-manifest.ts check assets "$VERSION"
-          diff -u scripts/release/assets.txt <(cd assets && find . -mindepth 1 -printf '%P\n' | LC_ALL=C sort)
+          if [[ "$INCLUDE_MACOS" == true ]]; then
+            bun scripts/release/macos-manifest.ts check assets "$VERSION"
+          fi
           test -s notes/release-notes.md
 
       - name: Tag points at this commit
@@ -691,7 +733,7 @@ jobs:
             gh release edit "$TAG" --title "$title" --notes-file notes/release-notes.md
             # Drop anything a previous attempt left that is not in the release inventory.
             gh release view "$TAG" --json assets --jq '.assets[].name' | while IFS= read -r name; do
-              if ! grep -Fxq -- "$name" scripts/release/assets.txt; then
+              if ! grep -Fxq -- "$name" "$ASSET_INVENTORY"; then
                 echo "Deleting stray draft asset $name"
                 gh release delete-asset "$TAG" "$name" --yes
               fi
@@ -709,8 +751,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          mapfile -t files < <(sed 's|^|assets/|' scripts/release/assets.txt)
-          gh release upload "$TAG" --clobber "${files[@]}"
+          mapfile -t files < "$ASSET_INVENTORY"
+          (cd assets && gh release upload "$TAG" --clobber "${files[@]}")
 
 
       # §6 step 3.6: verify what GitHub serves, not what we uploaded.
@@ -722,12 +764,14 @@ jobs:
           rm -rf verify
           gh release download "$TAG" -D verify
           echo "$SUMS_SHA256  verify/SHA256SUMS" | sha256sum -c -
-          (cd verify && sha256sum -c SHA256SUMS)
+          bun scripts/release/release-inventory.ts check "$TAG" verify
+          (cd verify && sha256sum --strict -c SHA256SUMS)
           cmp verify/SHA256SUMS assets/SHA256SUMS
           bun run --silent release:check "$TAG" --manifest verify/latest.yml --manifest verify/latest-linux.yml > /dev/null
-          bun scripts/release/macos-manifest.ts check verify "$VERSION"
-          gh release view "$TAG" --json assets --jq '.assets[].name' | LC_ALL=C sort | diff -u scripts/release/assets.txt -
-          diff -u scripts/release/assets.txt <(cd verify && find . -mindepth 1 -printf '%P\n' | LC_ALL=C sort)
+          if [[ "$INCLUDE_MACOS" == true ]]; then
+            bun scripts/release/macos-manifest.ts check verify "$VERSION"
+          fi
+          gh release view "$TAG" --json assets --jq '.assets[].name' | LC_ALL=C sort | diff -u "$ASSET_INVENTORY" -
           is_draft=$(gh release view "$TAG" --json isDraft --jq .isDraft)
           if [ "$is_draft" != "true" ]; then echo "::error::$TAG is no longer a draft"; exit 1; fi
           body=$(gh release view "$TAG" --json body --jq .body)
@@ -745,6 +789,9 @@ jobs:
   post-release:
     name: Post-release checks
     needs: [gate, assemble, publish]
+    if: >-
+      !cancelled() && needs.gate.result == 'success' && needs.assemble.result == 'success' &&
+      needs.publish.result == 'success' && github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -752,6 +799,8 @@ jobs:
       attestations: read # gh attestation verify
     env:
       TAG: ${{ needs.gate.outputs.tag }}
+      INCLUDE_MACOS: ${{ needs.gate.outputs.include_macos }}
+      ASSET_INVENTORY: ${{ needs.gate.outputs.asset_inventory }}
       GH_REPO: ${{ github.repository }}
       SUMS_SHA256: ${{ needs.assemble.outputs.sums_sha256 }}
     steps:
@@ -787,7 +836,7 @@ jobs:
           set -euo pipefail
           gh api "repos/$GH_REPO/releases/tags/$TAG" --jq '{tag_name, draft, prerelease, immutable, assets: [.assets[].name]}' | tee release.json
           jq -e '.draft == false and .prerelease == false' release.json > /dev/null
-          jq -r '.assets[]' release.json | LC_ALL=C sort | diff -u scripts/release/assets.txt -
+          jq -r '.assets[]' release.json | LC_ALL=C sort | diff -u "$ASSET_INVENTORY" -
           latest=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)
           if [ "$latest" != "$TAG" ]; then echo "::error::API latest is $latest, not $TAG"; exit 1; fi
 
@@ -801,15 +850,17 @@ jobs:
           while IFS= read -r f; do
             curl --fail --silent --show-error --location --retry 3 \
               --output "verify/$f" "$GITHUB_SERVER_URL/$GH_REPO/releases/download/$TAG/$f"
-          done < scripts/release/assets.txt
+          done < "$ASSET_INVENTORY"
           echo "$SUMS_SHA256  verify/SHA256SUMS" | sha256sum -c -
-          (cd verify && sha256sum -c SHA256SUMS)
+          bun scripts/release/release-inventory.ts check "$TAG" verify
+          (cd verify && sha256sum --strict -c SHA256SUMS)
           bun run --silent release:check "$TAG" --manifest verify/latest.yml --manifest verify/latest-linux.yml > /dev/null
-          bun scripts/release/macos-manifest.ts check verify "${TAG#v}"
-          diff -u scripts/release/assets.txt <(cd verify && find . -mindepth 1 -printf '%P\n' | LC_ALL=C sort)
+          if [[ "$INCLUDE_MACOS" == true ]]; then
+            bun scripts/release/macos-manifest.ts check verify "${TAG#v}"
+          fi
           while IFS= read -r f; do
             gh attestation verify "verify/$f" -R "$GH_REPO" \
               --signer-workflow "$GH_REPO/.github/workflows/release.yml" \
               --source-ref "refs/tags/$TAG" \
               --deny-self-hosted-runners
-          done < scripts/release/assets.txt
+          done < "$ASSET_INVENTORY"

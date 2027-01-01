@@ -1,0 +1,6 @@
+Muskeg-Hub-x64.exe
+Muskeg-Hub-x64.exe.blockmap
+Muskeg-Hub-x86_64.AppImage
+SHA256SUMS
+latest-linux.yml
+latest.yml

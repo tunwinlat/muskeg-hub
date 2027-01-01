@@ -63,18 +63,16 @@ To see the fork’s full history against upstream, run `git log --oneline --no-m
 
 ### Desktop installers and updates
 
-Choose a [published GitHub release](https://github.com/tunwinlat/muskeg-hub/releases) that includes the installer for your platform.
+The v1.0.5 release has six assets, including the Windows x64 NSIS installer and the Linux x64 AppImage. Look for your installer in [GitHub Releases](https://github.com/tunwinlat/muskeg-hub/releases) after publication.
 
 | Platform | Installer | Updates |
 |---|---|---|
 | Windows, x64 | `Muskeg-Hub-x64.exe` | In-app for NSIS installs |
 | Linux, x64 | `Muskeg-Hub-x86_64.AppImage` | In-app when running from the mounted AppImage |
-| macOS, Apple Silicon | `Muskeg-Hub-arm64.dmg` when included | Download and install each version manually |
-| macOS, Intel | `Muskeg-Hub-x64.dmg` when included | Download and install each version manually |
 
-Releases through v1.0.4 offered Windows and Linux installers. The Windows installer is unsigned, so SmartScreen may warn on first launch.
+The Windows installer is unsigned, so SmartScreen may warn on first launch. macOS distribution is deferred for v1.0.5. If a later release publishes signed and notarized Mac assets, download the DMG for Apple Silicon (`Muskeg-Hub-arm64.dmg`) or Intel (`Muskeg-Hub-x64.dmg`) and install each version manually.
 
-> **Upstream installers install upstream, not this fork.** The one-line installers hosted on `thecraftagents.com` and the official downloads install the upstream Craft Agents app. This repo's own `scripts/install-app.sh` and `scripts/install-app.ps1` download from this fork's GitHub Releases. Until a release is published there, they stop with a "build from source" message.
+> The one-line installers hosted on `thecraftagents.com` install the upstream Craft Agents app. This repo's `scripts/install-app.sh` and `scripts/install-app.ps1` download from Muskeg Hub's GitHub Releases. If your platform has no published installer, see the source build instructions below.
 
 ### Prerequisites
 
@@ -413,7 +411,7 @@ A team is one **lead** plus **members**. Each member is a profile with its own m
 
 **Routing check.** Optionally, turn on **Settings → AI → Team routing**. Before each chief turn, the decision model then compares your message with your teams and adds an advisory reminder. Nothing is assigned automatically.
 
-**Delegation.** Leads use `delegate_to_member`, and `handover_to_team` passes work to another team. Each delegated session's final message is delivered back to the parent session, which wakes up to handle it. `check_delegations` shows progress and flags failed or stalled teams. A delegated session blocked on a permission prompt shows **Needs approval**.
+**Delegation.** Leads use `delegate_to_member`, and `handover_to_team` passes work to another team. A delegated session reports back to its parent, which can wake to handle the report. If a lead is waiting on a member's report that reaches the automatic wake limit, send the lead a message to continue with the held report. `check_delegations` shows progress and flags failed or stalled teams. A delegated session blocked on a permission prompt shows **Needs approval**.
 
 **Permissions.** An Ask to Edit session asks before it starts a team in a looser mode (Guarded or Execute). The delegation tools are blocked in Explore.
 
