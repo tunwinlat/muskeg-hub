@@ -172,6 +172,7 @@ interface SteerInFlight extends PendingSteer {
 interface PendingPermission {
   resolve: (allowed: boolean) => void;
   remember?: PermissionRemember;
+  mayProceed?: () => boolean;
   /** Collects an "Always Allow" answer instead of applying it (applied once the whole request passes). */
   deferRemember?: PermissionRemember[];
 }
@@ -2139,13 +2140,15 @@ export class NativeCodexAgent extends BaseAgent {
     // Bind legacy dynamic calls to the source registration being authorized. A source
     // activated by this authorization has no prior registration and is checked below.
     const sourceIdentity = mayDispatch && !isSessionTool ? this.config.mcpPool?.proxyToolIdentity(toolName) : undefined;
+    const mayProceed = mayDispatch ? () => mayDispatch() &&
+      (!sourceIdentity || this.config.mcpPool?.proxyToolIdentity(toolName) === sourceIdentity) : undefined;
     const intent = typeof input._intent === 'string' ? input._intent : undefined;
-    const auth = await this.authorize(isSessionTool ? `mcp__session__${bare}` : toolName, input, { escalation: false });
+    const auth = await this.authorize(isSessionTool ? `mcp__session__${bare}` : toolName, input, { escalation: false, mayProceed });
     if (mayDispatch && !mayDispatch()) return { text: 'No matching live turn; tool not run.', isError: true };
-    if (!auth.ok) return { text: auth.reason, isError: true };
     if (sourceIdentity && this.config.mcpPool?.proxyToolIdentity(toolName) !== sourceIdentity) {
       return { text: 'The source changed while the tool was being authorized; retry the call.', isError: true };
     }
+    if (!auth.ok) return { text: auth.reason, isError: true };
     const args = { ...auth.input };
     delete args._intent;
     delete args._displayName;
@@ -2167,8 +2170,12 @@ export class NativeCodexAgent extends BaseAgent {
   /** Craft's pre-tool pipeline: mode rules, source activation, prerequisites, guarded check, prompts. */
   private async authorize(
     toolName: string, input: Record<string, unknown>,
-    options: { escalation: boolean; cwd?: string; promptNote?: string; fileOperation?: FileOperation; deferRemember?: PermissionRemember[] }, depth = 0,
+    options: { escalation: boolean; cwd?: string; promptNote?: string; fileOperation?: FileOperation; deferRemember?: PermissionRemember[]; mayProceed?: () => boolean }, depth = 0,
   ): Promise<Authorization> {
+    const stale = (): Authorization | undefined => options.mayProceed && !options.mayProceed()
+      ? { ok: false, reason: 'No matching live turn; tool not run.' } : undefined;
+    const initiallyStale = stale();
+    if (initiallyStale) return initiallyStale;
     // A decision made under a looser mode must not survive a switch to a stricter one while this
     // call waited (source activation, the guarded check, the user's answer): decide again under the
     // live mode. The rank can only drop a bounded number of times, so this terminates.
@@ -2210,6 +2217,8 @@ export class NativeCodexAgent extends BaseAgent {
       mode: this.permissionManager.getPermissionMode(),
     });
     const privateDenial = await checkPrivate();
+    const afterPrivate = stale();
+    if (afterPrivate) return afterPrivate;
     if (privateDenial) return { ok: false, reason: privateDenial };
     if (dropped()) return again();
 
@@ -2228,6 +2237,8 @@ export class NativeCodexAgent extends BaseAgent {
       } catch (error) {
         return { ok: false, reason: `Source "${sourceSlug}" could not be activated: ${error instanceof Error ? error.message : error}` };
       }
+      const afterActivation = stale();
+      if (afterActivation) return afterActivation;
       if (dropped()) return again();
       check = runPreToolUseChecks(buildInput());
       if (check.type === 'source_activation_needed') return { ok: false, reason: `Source "${sourceSlug}" is still not active.` };
@@ -2236,6 +2247,8 @@ export class NativeCodexAgent extends BaseAgent {
     if (needsGuardedModeCheck(check, { sessionId, toolName }, this.guardedModeCheck)) {
       check = await applyGuardedModeCheck(check, buildInput(), this.guardedModeCheck);
       const privateDenial = await checkPrivate();
+      const afterGuard = stale();
+      if (afterGuard) return afterGuard;
       if (privateDenial) return { ok: false, reason: privateDenial };
       if (dropped()) return again();
     }
@@ -2255,7 +2268,7 @@ export class NativeCodexAgent extends BaseAgent {
         if (!this.onPermissionRequest) return { ok: false, reason: 'Permission required, but nobody can answer the prompt. Denied for safety.' };
         const requestId = `codex-perm-${Date.now()}-${++this.permissionCounter}`;
         const allowed = await new Promise<boolean>(resolve => {
-          this.pendingPermissions.set(requestId, { resolve, remember: check.remember, deferRemember: options.deferRemember });
+          this.pendingPermissions.set(requestId, { resolve, remember: check.remember, deferRemember: options.deferRemember, mayProceed: options.mayProceed });
           this.onPermissionRequest!({
             requestId,
             toolName,
@@ -2274,6 +2287,8 @@ export class NativeCodexAgent extends BaseAgent {
         });
         if (!allowed) return { ok: false, reason: 'Permission denied by the user.' };
         const privateDenial = await checkPrivate();
+        const afterPrompt = stale();
+        if (afterPrompt) return afterPrompt;
         if (privateDenial) return { ok: false, reason: privateDenial };
         if (dropped()) return again();
         return { ok: true, input: check.modifiedInput && !options.escalation ? check.modifiedInput : input };
@@ -2287,6 +2302,7 @@ export class NativeCodexAgent extends BaseAgent {
     const pending = this.pendingPermissions.get(requestId);
     if (!pending) return;
     this.pendingPermissions.delete(requestId);
+    if (pending.mayProceed && !pending.mayProceed()) allowed = false;
     if (alwaysAllow && allowed && pending.remember) {
       if (pending.deferRemember) pending.deferRemember.push(pending.remember);
       else this.permissionManager.remember(pending.remember);

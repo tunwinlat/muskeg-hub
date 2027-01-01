@@ -1822,6 +1822,102 @@ test.each(['stopped', 'replaced'] as const)('a %s turn during the first ownershi
   }
 });
 
+test('a stale legacy call cannot open a prompt after the private-path check', async () => {
+  let release!: (folders: string[]) => void;
+  let entered!: () => void;
+  const waiting = new Promise<void>(resolve => { entered = resolve; });
+  const agent = agentFor({ getPrivateToolFolders: () => new Promise<string[]>(resolve => { release = resolve; entered(); }) });
+  agent.setPermissionMode('ask');
+  liveTurn(agent);
+  let prompts = 0;
+  agent.onPermissionRequest = () => { prompts++; };
+  try {
+    const pending = serverRequest(agent, 'item/tool/call', {
+      callId: 'c', tool: 'craft_call_tool', arguments: { tool: 'mcp__session__generate_video', arguments: { prompt: 'fixture' } },
+    });
+    await waiting;
+    liveTurn(agent);
+    release([]);
+    expect(await pending).toEqual({ success: false, contentItems: [{ type: 'inputText', text: 'No matching live turn; tool not run.' }] });
+    expect(prompts).toBe(0);
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('a stale legacy permission reply cannot remember an approval', async () => {
+  const agent = agentFor();
+  agent.setPermissionMode('ask');
+  liveTurn(agent);
+  let requested!: () => void;
+  const prompted = new Promise<void>(resolve => { requested = resolve; });
+  let requestId = '';
+  let canRemember = false;
+  let remembered = 0;
+  (agent as any).permissionManager.remember = () => { remembered++; };
+  agent.onPermissionRequest = req => { requestId = req.requestId; canRemember = !!req.canRemember; requested(); };
+  try {
+    const pending = serverRequest(agent, 'item/tool/call', {
+      callId: 'c', tool: 'craft_call_tool', arguments: { tool: 'mcp__session__generate_image', arguments: { prompt: 'fixture', model: 'z-image-turbo' } },
+    });
+    await prompted;
+    expect(canRemember).toBe(true);
+    liveTurn(agent);
+    agent.respondToPermission(requestId, true, true);
+    expect(await pending).toEqual({ success: false, contentItems: [{ type: 'inputText', text: 'No matching live turn; tool not run.' }] });
+    expect(remembered).toBe(0);
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('a replaced source cannot receive or remember a legacy tool approval', async () => {
+  let identity = Symbol();
+  let calls = 0;
+  let remembered = 0;
+  const pool = {
+    proxyToolIdentity: () => identity,
+    isProxyTool: () => true,
+    callTool: async () => { calls++; return { content: 'ran', isError: false }; },
+    disconnectAll: async () => {},
+  };
+  const agent = agentFor({ mcpPool: pool });
+  agent.setPermissionMode('ask');
+  liveTurn(agent);
+  const internals = agent as any;
+  internals.sourceManager.getActiveSlugs = () => new Set(['fixture']);
+  internals.sourceManager.getAllSources = () => [{ config: { slug: 'fixture' } }];
+  internals.permissionManager.remember = () => { remembered++; };
+  let requested!: () => void;
+  let prompted = new Promise<void>(resolve => { requested = resolve; });
+  let requestId = '';
+  let canRemember = false;
+  agent.onPermissionRequest = req => { requestId = req.requestId; canRemember = !!req.canRemember; requested(); };
+  try {
+    const pending = serverRequest(agent, 'item/tool/call', {
+      callId: 'c', tool: 'craft_call_tool', arguments: { tool: 'mcp__fixture__createIssue', arguments: {} },
+    });
+    await prompted;
+    expect(canRemember).toBe(true);
+    identity = Symbol();
+    agent.respondToPermission(requestId, true, true);
+    expect(await pending).toMatchObject({ success: false, contentItems: [{ text: expect.stringContaining('source changed') }] });
+    expect(remembered).toBe(0);
+    expect(calls).toBe(0);
+    prompted = new Promise<void>(resolve => { requested = resolve; });
+    const fresh = serverRequest(agent, 'item/tool/call', {
+      callId: 'new', tool: 'craft_call_tool', arguments: { tool: 'mcp__fixture__createIssue', arguments: {} },
+    });
+    await prompted;
+    agent.respondToPermission(requestId, true, true);
+    expect(await fresh).toEqual({ success: true, contentItems: [{ type: 'inputText', text: 'ran' }] });
+    expect(remembered).toBe(1);
+    expect(calls).toBe(1);
+  } finally {
+    agent.destroy();
+  }
+});
+
 test('a pending legacy source call cannot cross a disconnect and same-name replacement', async () => {
   class TestPool extends McpClientPool {
     add(client: PoolClient) { return this.registerClient('docs', client); }
