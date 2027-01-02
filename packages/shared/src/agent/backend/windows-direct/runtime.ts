@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { realpathSync, statSync } from 'node:fs'
 import { mkdtemp, realpath, rmdir, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { win32 } from 'node:path'
@@ -11,6 +12,15 @@ export type { WindowsDirectOperation, WindowsDirectProvider, WindowsDirectRuntim
 const run = promisify(execFile)
 const local = (path: string) => /^[a-z]:\\/i.test(path) && !/[\x00-\x1f]/.test(path)
 let lastHostProbe: { launcher: string; result: Promise<unknown> } | undefined
+
+/** The issuer's canonical directory and bigint device/inode are both required. */
+export function isWindowsDirectCwdCurrent(cwd: string, expected: string | undefined, identity: string | undefined): boolean {
+  try {
+    if (!expected || !identity || cwd !== expected || windowsDosPath(realpathSync(cwd)) !== expected) return false
+    const info = statSync(cwd, { bigint: true })
+    return info.isDirectory() && info.ino !== 0n && `${info.dev}:${info.ino}` === identity
+  } catch { return false }
+}
 
 function installedDirectLauncher(): { launcher: string; resources: string } | undefined {
   const resources = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath
@@ -85,7 +95,7 @@ export async function prepareWindowsDirectRuntime(grant: WindowsDirectRuntimeGra
   const host = installedDirectLauncher()
   if (!host || !grant || grant.provider !== provider || grant.operation !== operation ||
       !grant.workspaceId || !grant.attachmentId || !grant.policyGeneration || !grant.approvalIdentity ||
-      operation === 'turn' && !grant.sessionId ||
+      operation === 'turn' && (!grant.sessionId || !grant.expectedCwd || !grant.expectedCwdIdentity) ||
       grant.privacy !== 'public' && (grant.privacy !== 'standard-private' || operation !== 'turn')) {
     throw new Error('Windows direct provider authority is unavailable.')
   }
@@ -96,7 +106,8 @@ export async function prepareWindowsDirectRuntime(grant: WindowsDirectRuntimeGra
     grant.workspaceRoot === approvedGrant.workspaceRoot && grant.attachmentId === approvedGrant.attachmentId &&
     grant.policyGeneration === approvedGrant.policyGeneration && grant.privacy === approvedGrant.privacy &&
     grant.sessionId === approvedGrant.sessionId && grant.signal === approvedGrant.signal &&
-    grant.approvalIdentity === approvedGrant.approvalIdentity &&
+    grant.approvalIdentity === approvedGrant.approvalIdentity && grant.expectedCwd === approvedGrant.expectedCwd &&
+    grant.expectedCwdIdentity === approvedGrant.expectedCwdIdentity &&
     isWindowsDirectApprovalIdentityCurrent(provider, approvedGrant.approvalIdentity) && grant.isCurrent()
   if (!authorized()) throw new Error('Windows direct provider authority expired.')
   const env = windowsDirectChildEnvironment(process.env)
@@ -104,15 +115,19 @@ export async function prepareWindowsDirectRuntime(grant: WindowsDirectRuntimeGra
   const approved = await getTrustedWindowsDirectExecutable(provider)
   if (!approved || `${provider}:${approved.approvalId}` !== approvedGrant.approvalIdentity) throw new Error('Approve this provider executable in local Desktop settings.')
   if (!local(launcher) || !local(approved.executable)) throw new Error('Windows direct provider launcher is unavailable.')
-  const isCurrent = () => authorized() && isWindowsDirectTrustCurrent(provider, approved)
+  let turnCwd: string | undefined
+  const isCurrent = () => authorized() && isWindowsDirectTrustCurrent(provider, approved) &&
+    (operation !== 'turn' || isWindowsDirectCwdCurrent(turnCwd ?? approvedGrant.expectedCwd!, approvedGrant.expectedCwd, approvedGrant.expectedCwdIdentity))
   if (!isCurrent()) throw new Error('Windows direct provider authority expired.')
   try {
     await run(launcher, ['--probe'], { cwd: resources, env, windowsHide: true, timeout: 5000, maxBuffer: 4096, signal })
   } catch {
     throw new Error('Windows direct providers require a non-elevated interactive desktop and the packaged launcher.')
   }
+  if (!isCurrent()) throw new Error('Windows direct provider authority expired.')
 
   const root = await canonicalDirectory(approvedGrant.workspaceRoot)
+  if (!isCurrent()) throw new Error('Windows direct provider authority expired.')
   let temporary: string | undefined
   const dispose = async () => {
     if (!temporary) return
@@ -127,6 +142,8 @@ export async function prepareWindowsDirectRuntime(grant: WindowsDirectRuntimeGra
     if (operation !== 'turn' && tempRoot) temporary = await mkdtemp(win32.join(tempRoot, 'muskeg-provider-account-'))
     const cwd = await canonicalDirectory(operation === 'turn' ? requestedCwd ?? approvedGrant.workspaceRoot : temporary!)
     if (operation === 'turn') {
+      turnCwd = cwd
+      if (!isCurrent()) throw new Error('Windows direct provider working directory changed.')
       const relative = win32.relative(root, cwd)
       if (win32.isAbsolute(relative) || relative === '..' || relative.startsWith('..\\')) {
         throw new Error('Windows direct provider working directory is outside the granted workspace.')
