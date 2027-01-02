@@ -310,13 +310,41 @@ std::unique_ptr<StatusOperation> StartStatusOperation(std::unique_ptr<AdmittedIm
   if (!process) return nullptr;
   return std::unique_ptr<StatusOperation>(new StatusOperation(std::move(process)));
 }
-std::string HandleNativeStatusControl(StatusControlHandler& handler, StatusOperation& operation,
-                                     std::string_view frame) {
+std::string BoundStatusOperation::handle(std::string_view frame) {
   struct Owner {
     StatusOperation& operation;
     void revoke() { operation.revoke(); }
     bool drain() { return operation.drain() == StatusRetirement::Drained; }
-  } owner{operation};
-  return handler.handle(owner, frame);
+  } owner{*operation_};
+  return handler_.handle(owner, frame);
+}
+
+static std::string strictUtf8(const std::wstring& value) {
+  if (value.empty() || value.size() > 32767) return {};
+  const int length = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value.data(),
+      static_cast<int>(value.size()), nullptr, 0, nullptr, nullptr);
+  if (!length) return {};
+  std::string result(static_cast<size_t>(length), '\0');
+  if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value.data(), static_cast<int>(value.size()),
+      result.data(), length, nullptr, nullptr) != length) return {};
+  return result;
+}
+
+std::unique_ptr<BoundStatusOperation> StartBoundStatusOperation(const HostStatusGrant& grant,
+    std::unique_ptr<AdmittedImage> image, std::unique_ptr<PreparedScope> scope, LaunchStatus& status) {
+  status = LaunchStatus::InvalidInput;
+  if (!scope) return nullptr;
+  auto refuse = [&]() -> std::unique_ptr<BoundStatusOperation> {
+    status = scope->deleteProfileAfterDrain() ? LaunchStatus::FailedCleanupComplete : LaunchStatus::FailedCleanupIncomplete;
+    return nullptr;
+  };
+  if (!image || image->vendor() != grant.provider || scope->workspaceId() != grant.workspaceId ||
+      scope->launchId() != grant.launchId) return refuse();
+  StatusControlBinding binding{grant.peerInstance, grant.provider == Vendor::Muse ? "muse" : "antigravity",
+      strictUtf8(scope->workspace()), strictUtf8(scope->providerProfile()), grant.attachment, strictUtf8(scope->launchId())};
+  if (statusControlFrame(binding, "revoke").empty()) return refuse();
+  auto operation = StartStatusOperation(std::move(image), std::move(scope), status);
+  if (!operation) return nullptr;
+  return std::unique_ptr<BoundStatusOperation>(new BoundStatusOperation(std::move(operation), std::move(binding)));
 }
 }  // namespace muskeg::windows

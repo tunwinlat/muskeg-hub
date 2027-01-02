@@ -296,6 +296,8 @@ struct PreparedScope::State {
   std::wstring workspace;
   std::wstring providerProfile;
   std::wstring callerLocalAppData;
+  std::wstring workspaceId;
+  std::wstring launchId;
   PSID sid = nullptr;
   PSID userSid = nullptr;
   bool profileLive = false;
@@ -311,6 +313,8 @@ PreparedScope::~PreparedScope() = default;
 const std::wstring& PreparedScope::workspace() const { return state_->workspace; }
 const std::wstring& PreparedScope::providerProfile() const { return state_->providerProfile; }
 const std::wstring& PreparedScope::callerLocalAppData() const { return state_->callerLocalAppData; }
+const std::wstring& PreparedScope::workspaceId() const { return state_->workspaceId; }
+const std::wstring& PreparedScope::launchId() const { return state_->launchId; }
 PSID PreparedScope::packageSid() const { return state_->sid; }
 PSID PreparedScope::userSid() const { return state_->userSid; }
 
@@ -336,6 +340,8 @@ std::unique_ptr<PreparedScope> AdmitPreparedScope(const std::wstring& workspaceI
   auto scope = std::unique_ptr<PreparedScope>(new PreparedScope(
       std::make_unique<PreparedScope::State>()));
   auto& state = *scope->state_;
+  state.workspaceId = workspaceId;
+  state.launchId = id;
   state.userSid = CopyUserSid(token.get());
   if (!state.userSid) return {};
   const auto user = SidString(state.userSid);
