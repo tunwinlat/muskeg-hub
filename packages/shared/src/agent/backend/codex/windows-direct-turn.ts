@@ -15,11 +15,36 @@ import { nativeCodexSessionHost, type NativeCodexHost } from './session-runtime.
 export const DIRECT_CODEX_ID_PREFIX = 'codex-windows-direct:';
 const UUID = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
 const heldSessions = new Set<string>();
+const PRIVATE_DISABLED_FEATURES = ['hooks', 'memories', 'external_agent_memory_import',
+  'apps', 'plugins', 'remote_plugin', 'browser_use', 'computer_use'];
+
+/** Closed until installed Windows, managed policy, and consent-route binding are qualified. */
+export function windowsDirectPrivateCodexQualified(): boolean { return false; }
 
 type RecordValue = Record<string, unknown>;
 const object = (value: unknown): RecordValue | undefined => value && typeof value === 'object' && !Array.isArray(value)
   ? value as RecordValue : undefined;
 const pathIdentity = (path: string) => process.platform === 'win32' ? windowsDosPath(path).toLowerCase() : path;
+
+/** The pinned server must explicitly acknowledge the isolated tool catalog and reviewer. */
+export function confirmDirectPrivateThread(reply: unknown, expected: { cwd: string; model: string; provider: string }): string {
+  const result = object(reply);
+  const thread = object(result?.thread);
+  const id = thread?.id;
+  const sandbox = object(result?.sandbox);
+  if (typeof id !== 'string' || !UUID.test(id) || result?.approvalsReviewer !== 'user' ||
+      result?.isolatedDynamicTools !== true || thread?.ephemeral !== true || thread.path !== null ||
+      thread.forkedFromId !== null || thread.parentThreadId !== null || !Array.isArray(thread.turns) || thread.turns.length !== 0 ||
+      typeof thread.cwd !== 'string' || pathIdentity(thread.cwd) !== pathIdentity(expected.cwd) ||
+      typeof result?.cwd !== 'string' || pathIdentity(result.cwd) !== pathIdentity(expected.cwd) ||
+      thread.model !== expected.model || result.model !== expected.model ||
+      thread.modelProvider !== expected.provider || result.modelProvider !== expected.provider ||
+      result.approvalPolicy !== 'untrusted' || sandbox?.type !== 'readOnly' || sandbox.networkAccess !== false ||
+      !Array.isArray(result.instructionSources) || result.instructionSources.length !== 0) {
+    throw new Error('Codex did not confirm the private thread and restricted policy.');
+  }
+  return id;
+}
 
 async function commitNewFile(path: string, content: string) {
   // An interrupted first-start or binding file is never replaced by another launch.
@@ -40,6 +65,8 @@ interface DirectTurnOptions {
   workspaceId: string;
   sessionId: string;
   savedId: string | null;
+  /** Server-owned first-start claim; absence selects the existing public path. */
+  privateFirstStart?: () => Promise<boolean>;
   text: string;
   model?: string;
   stop: AbortSignal;
@@ -88,6 +115,7 @@ async function runOwnedWindowsDirectCodex(options: DirectTurnOptions, retainUnti
   const live = () => !stop.aborted && current();
   const requireLive = () => { if (!live()) throw new Error('The Windows Codex turn is no longer authorized.'); };
   requireLive();
+  if (options.privateFirstStart && options.savedId !== null) throw new Error('Private Codex cannot resume a previous thread.');
   if (options.savedId !== null && (!options.savedId.startsWith(DIRECT_CODEX_ID_PREFIX) ||
       !UUID.test(options.savedId.slice(DIRECT_CODEX_ID_PREFIX.length)))) {
     throw new Error('The saved session is not a Windows direct Codex conversation.');
@@ -171,17 +199,30 @@ async function runOwnedWindowsDirectCodex(options: DirectTurnOptions, retainUnti
     watching.unref?.();
     timeout = setTimeout(authorityLost, 60 * 60_000);
     timeout.unref?.();
+    if (options.privateFirstStart) {
+      if (!await options.privateFirstStart()) throw new Error('Private Codex first start is unavailable.');
+      requireLive();
+    }
     const directory = join(profile, 'muskeg-hub-direct-threads');
-    try { await mkdir(directory, { mode: 0o700 }); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
-    if (pathIdentity(await realpath(directory)) !== pathIdentity(directory)) throw new Error('Codex thread storage is unavailable.');
+    if (!options.privateFirstStart) {
+      try { await mkdir(directory, { mode: 0o700 }); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+      if (pathIdentity(await realpath(directory)) !== pathIdentity(directory)) throw new Error('Codex thread storage is unavailable.');
+    }
     requireLive();
     client = await startCodexSessionClient(
-      nativeCodexSessionHost({ ...host, executable: runtime.executable, profileDir: profile }, {
-        worker: true, extraDisabled: ['memories', 'external_agent_memory_import'],
+      nativeCodexSessionHost({ ...host, executable: runtime.executable, profileDir: profile,
+        ...(options.privateFirstStart && { enabledFeatures: host.enabledFeatures?.filter(feature =>
+          !PRIVATE_DISABLED_FEATURES.includes(feature)) }),
+      }, {
+        worker: true, extraDisabled: options.privateFirstStart ? PRIVATE_DISABLED_FEATURES : ['memories', 'external_agent_memory_import'],
       }),
       runtime.cwd,
       async (method, raw, origin) => {
+        if (options.privateFirstStart) {
+          if (['item/commandExecution/requestApproval', 'item/fileChange/requestApproval'].includes(method)) return { decision: 'decline' };
+          throw new Error('This request is unavailable in private Codex turns.');
+        }
         if (!['item/commandExecution/requestApproval', 'item/fileChange/requestApproval'].includes(method)) {
           throw new Error('This request is unavailable in direct Codex sessions.');
         }
@@ -245,7 +286,19 @@ async function runOwnedWindowsDirectCodex(options: DirectTurnOptions, retainUnti
       runtime.runtimeIdentity, identity, configIdentity]);
     requireLive();
 
-    if (options.savedId !== null) {
+    if (options.privateFirstStart) {
+      const provider = effectiveConfig.model_provider;
+      if (typeof options.model !== 'string' || !options.model || typeof provider !== 'string' || !provider) {
+        throw new Error('Private Codex requires an explicit model and provider.');
+      }
+      const result = await client.request('thread/start', {
+        ...settings, ephemeral: true, approvalPolicy: 'untrusted', sandbox: 'read-only',
+        isolatedDynamicTools: true, dynamicTools: [], environments: [],
+        baseInstructions: 'You are a helpful assistant.', developerInstructions: '',
+      }, 60_000);
+      threadId = confirmDirectPrivateThread(result, { cwd: runtime.cwd, model: options.model, provider });
+      requireLive();
+    } else if (options.savedId !== null) {
       const expected = options.savedId.startsWith(DIRECT_CODEX_ID_PREFIX) && options.savedId.slice(DIRECT_CODEX_ID_PREFIX.length);
       if (!expected || !UUID.test(expected) || await readOwnedFile(claim) !== scope ||
           await readOwnedFile(binding) !== JSON.stringify([scope, expected])) {
@@ -275,6 +328,7 @@ async function runOwnedWindowsDirectCodex(options: DirectTurnOptions, retainUnti
     turnIssued = true;
     const result = object(await client.request('turn/start', {
       threadId, approvalsReviewer: 'user', input: [{ type: 'text', text: options.text, text_elements: [] }],
+      ...(options.privateFirstStart && { approvalPolicy: 'untrusted', sandboxPolicy: { type: 'readOnly', networkAccess: false } }),
     }, 60_000));
     const returnedTurn = object(result?.turn)?.id;
     if (typeof returnedTurn !== 'string' || !UUID.test(returnedTurn)) throw new Error('Codex did not return the turn identity.');

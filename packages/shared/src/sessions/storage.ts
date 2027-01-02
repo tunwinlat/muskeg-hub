@@ -41,7 +41,7 @@ import type { Plan } from '../agent/plan-types.ts';
 import { validateSessionStatus } from '../statuses/validation.ts';
 import { debug } from '../utils/debug.ts';
 import { getStatusCategory } from '../statuses/storage.ts';
-import { readSessionHeader, readSessionHeaderAsync, readSessionJsonl } from './jsonl.ts';
+import { readSessionHeader, readSessionHeaderAsync, readSessionJsonl, writeSessionJsonl } from './jsonl.ts';
 import { mapWithConcurrency } from '../utils/async.ts';
 import { sessionPersistenceQueue } from './persistence-queue.ts';
 import { recoverSessionFolder, recoverSessionFolderAsync } from './recovery.ts';
@@ -205,6 +205,8 @@ export async function createSession(
     privateMuseBirthId?: string;
     /** Host-only enrollment before the first header is published. */
     beforeFirstPublish?: (sessionId: string) => Promise<void>;
+    /** Recheck live host authority synchronously at the first header rename. */
+    beforeFirstCommit?: () => void;
   }
 ): Promise<SessionConfig> {
   ensureSessionsDir(workspaceRootPath);
@@ -277,7 +279,16 @@ export async function createSession(
       costUsd: 0,
     },
   };
-  await saveSession(storedSession);
+  if (options?.beforeFirstCommit) {
+    if (!options.beforeFirstPublish) throw new Error('Initial publication requires a reservation');
+    writeSessionJsonl(getSessionFilePath(workspaceRootPath, sessionId), {
+      ...storedSession,
+      workspaceRootPath: toPortablePath(storedSession.workspaceRootPath),
+      workingDirectory: storedSession.workingDirectory ? toPortablePath(storedSession.workingDirectory) : undefined,
+      sdkCwd: storedSession.sdkCwd ? toPortablePath(storedSession.sdkCwd) : undefined,
+      lastUsedAt: Date.now(),
+    }, options.beforeFirstCommit);
+  } else await saveSession(storedSession);
 
   return session;
 }

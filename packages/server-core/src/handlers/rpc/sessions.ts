@@ -2,7 +2,7 @@ import { readFile, writeFile, stat, realpath } from 'fs/promises'
 import { join, relative, resolve, isAbsolute, sep } from 'path'
 import { RPC_CHANNELS, type FileAttachment, type SendMessageOptions, type SessionEvent, type SessionSearchOptions } from '@craft-agent/shared/protocol'
 import type { StoredAttachment } from '@craft-agent/core/types'
-import { getWorkspaceByNameOrId } from '@craft-agent/shared/config'
+import { getWorkspaceByNameOrId, getLlmConnection } from '@craft-agent/shared/config'
 import { isTaskPrivate } from '@craft-agent/shared/tasks'
 import { perf } from '@craft-agent/shared/utils'
 import { isValidThinkingLevel, THINKING_LEVEL_IDS } from '@craft-agent/shared/agent/thinking-levels'
@@ -20,7 +20,7 @@ import { setTransferableHandler } from './transfer'
 import { projectMoveDestination, projectMoveSelection, projectRestoreStates } from '../../sessions/project-move'
 import { getRecoveryWorkspaceRoot, isSessionStorageAbsent } from '../../sessions/recovery-absence'
 import { attachmentConsent, hasManagedPiConsent, managedPiBinding, managedPiHostReadiness } from '../../sessions/private-policy/managed-pi'
-import { museConsentBinding, WINDOWS_STANDARD_MUSE_ADMISSION_READY } from '../../sessions/private-policy/muse-consent'
+import { directConsentBinding, standardDirectAdmissionReady } from '../../sessions/private-policy/muse-consent'
 import { captureNativeAccount } from '../../domain/native-account-revision'
 import {
   assertCanSeeSession,
@@ -212,17 +212,23 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
     first = binding
     }
   }
-  const musePolicyAuthority = (ctx: RequestContext, scope: LocalNativeWorkspaceAuthority | undefined) => {
+  const musePolicyAuthority = (ctx: RequestContext, scope: LocalNativeWorkspaceAuthority | undefined,
+    selection?: { receiptId: unknown }) => {
     let first: string | undefined
     return (workspaceId: string, slug: string, model: string) => {
-      if (!WINDOWS_STANDARD_MUSE_ADMISSION_READY) throw new Error('Private Muse admission is unavailable')
+      const provider = getLlmConnection(slug)?.providerType
+      if ((provider !== 'muse' && provider !== 'codex') || !standardDirectAdmissionReady(provider)) throw new Error('Private direct admission is unavailable')
       const workspace = getWorkspaceByNameOrId(workspaceId)
       const attachment = ctx.workspaceAttachment
       if (!workspace || workspace.id !== workspaceId || !attachment || !privateUnlocks.isUnlocked(ctx.clientId, workspaceId)) {
         throw privateLockedError()
       }
-      const binding = museConsentBinding(ctx, scope, workspaceId, workspace.rootPath, slug, model)
+      const binding = directConsentBinding(ctx, scope, workspaceId, workspace.rootPath, slug, model, provider)
       if (!binding || !attachmentConsent.has(attachment, binding)) throw new Error('Private Muse consent is unavailable or expired')
+      if (selection && (typeof selection.receiptId !== 'string' || selection.receiptId.length !== 43 ||
+          attachmentConsent.receiptId(attachment, binding) !== selection.receiptId)) {
+        throw new Error('Private consent selection is unavailable or expired')
+      }
       const current = JSON.stringify(binding)
       if (first !== undefined && first !== current) throw new Error('Private Muse consent changed')
       first = current
@@ -428,7 +434,8 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
     const session = await sessionManager.createSession(workspaceId, options, { emitCreatedEvent: false, wireRequest: true, authorizeBranchSource,
       ...(directAccountSnapshot && { directAccountSnapshot }),
       authorizePrivatePolicy: privatePolicyAuthority(ctx), ...(nativeWorkspaceAuthority && { nativeWorkspaceAuthority,
-        authorizeMusePolicy: musePolicyAuthority(ctx, nativeWorkspaceAuthority) }) })
+        authorizeMusePolicy: musePolicyAuthority(ctx, nativeWorkspaceAuthority,
+          options?.isPrivate === true ? { receiptId: options.windowsDirect?.consentReceiptId } : undefined) }) })
     // The caller adds the session from this return value (App.tsx handleCreateSession), so it skips
     // the announcement and its hydrate round-trip; every other client of the workspace (another
     // window, Crafty, another device on this server) needs it to list the session.

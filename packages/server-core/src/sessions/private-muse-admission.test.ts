@@ -48,6 +48,20 @@ test('independent processes cannot both claim', async () => {
   expect(await new PrivateMuseAdmission(profile).claim(identity)).toBe('spent')
 })
 
+test('Codex enrollment shares the existing floor without accepting a Muse identity', async () => {
+  const { identity, store } = await fixture()
+  const codex = { ...identity, sessionId: 'codex-session', birthId: randomUUID(), connectionSlug: 'codex',
+    model: 'codex/model', approvalIdentity: 'codex:approval' }
+  expect(await store.enroll(identity)).toBe(true)
+  expect(await store.enroll(codex)).toBe(true)
+  expect(await store.claim({ ...codex, approvalIdentity: 'muse:approval' })).toBe('unknown')
+  expect(await store.claim({ ...codex, sessionId: identity.sessionId })).toBe('unknown')
+  expect(await store.claim(codex)).toBe('claimed')
+  expect(await store.claim(codex)).toBe('spent')
+  expect(await store.claim(identity)).toBe('claimed')
+  expect(await store.workspaceEvidence(identity.workspaceId)).toBe('present')
+})
+
 test('partial enrollment, corrupt store, and orphan sidecars fail closed', async () => {
   const { profile, identity, store, path } = await fixture()
   await mkdir(join(profile, PRIVATE_CODEX_ADMISSION_DIRECTORY), { recursive: true })

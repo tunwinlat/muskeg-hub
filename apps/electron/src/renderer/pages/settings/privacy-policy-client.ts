@@ -18,10 +18,10 @@ export function parsePrivacyPolicy(value: unknown): WorkspacePrivacyPolicy | und
           !['unsupported', 'limited'].includes(row.availability as string) || row.providerHistory !== true || row.outsideWorkspace !== true ||
           typeof row.canCreatePublic !== 'boolean' || typeof row.canCreateStandard !== 'boolean' ||
           (row.availability !== 'limited' && (row.canCreatePublic || row.canCreateStandard)) ||
-          (row.provider !== 'muse' && row.canCreateStandard) ||
           (row.acknowledged !== undefined && typeof row.acknowledged !== 'boolean') ||
           (row.acknowledgementToken !== undefined && (typeof row.acknowledgementToken !== 'string' || !row.acknowledgementToken)) ||
-          ((row.acknowledged !== undefined || row.acknowledgementToken !== undefined) && (row.provider !== 'muse' || row.availability !== 'limited')) ||
+          ((row.acknowledged !== undefined || row.acknowledgementToken !== undefined) && row.availability !== 'limited') ||
+          (row.consentReceiptId !== undefined && (typeof row.consentReceiptId !== 'string' || !row.consentReceiptId || row.acknowledged !== true || row.availability !== 'limited')) ||
           (row.canCreateStandard && row.acknowledged !== true) ||
           (row.reason !== undefined && typeof row.reason !== 'string')) return
       const identity = JSON.stringify([row.connectionSlug, row.provider, row.model])

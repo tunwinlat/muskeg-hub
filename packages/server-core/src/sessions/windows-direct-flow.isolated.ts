@@ -1,7 +1,7 @@
 import { expect, it, mock, spyOn } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 
 if (!process.env.DIRECT_FLOW_CHILD) {
   it('exercises a synthetic selected direct foreground route', async () => {
@@ -48,6 +48,10 @@ if (!process.env.DIRECT_FLOW_CHILD) {
     const workspace = config.addWorkspace({ name: 'Fixture', rootPath: join(process.env.HOME!, 'workspace') })
     expect(config.addLlmConnection({ slug: 'fixture-muse', name: 'Fixture', providerType: 'muse', authType: 'none',
       models: ['fixture-model'], defaultModel: 'fixture-model', createdAt: 1 })).toBe(true)
+    for (const provider of ['codex', 'antigravity'] as const) {
+      expect(config.addLlmConnection({ slug: `fixture-${provider}`, name: provider, providerType: provider, authType: 'none',
+        models: ['fixture-model'], defaultModel: 'fixture-model', createdAt: 1 })).toBe(true)
+    }
     const platform = { logger: { info() {}, warn() {}, error() {}, debug() {} }, appRootPath: process.env.HOME!,
       resourcesPath: process.env.HOME!, isPackaged: false }
     setSessionPlatform(platform as never)
@@ -127,9 +131,28 @@ if (!process.env.DIRECT_FLOW_CHILD) {
       expect((await handlers.get(RPC_CHANNELS.workspace.PRIVATE_UNLOCK)(ctx, workspace.id, '123456')).ok).toBe(true)
       const getPolicy = handlers.get(RPC_CHANNELS.privacy.GET_WORKSPACE_POLICY)
       const before = await getPolicy(ctx, workspace.id)
+      const { bindLocalNativeWorkspace } = await import('../domain/native-workspace-authority')
+      const scope = bindLocalNativeWorkspace(ctx as never, () => true)
+      expect(museConsent.museConsentBinding(ctx as never, scope, workspace.id, workspace.rootPath,
+        'fixture-muse', 'fixture-model')).toBeDefined()
+      expect(museConsent.directConsentBinding(ctx as never, scope, workspace.id, workspace.rootPath,
+        'fixture-muse', 'fixture-model', 'muse')).toEqual(museConsent.museConsentBinding(ctx as never, scope,
+          workspace.id, workspace.rootPath, 'fixture-muse', 'fixture-model'))
+      for (const provider of ['codex', 'antigravity'] as const) {
+        const row = before.windowsDirect.find((item: any) => item.provider === provider)
+        expect(row.canCreateStandard).toBe(false)
+        expect(row.acknowledgementToken).toBeUndefined()
+        expect(await museConsent.qualifiedDirectConsent(ctx as never, scope, workspace.id, workspace.rootPath,
+          `fixture-${provider}`, 'fixture-model', provider)).toBeUndefined()
+        await expect(create(ctx, workspace.id, { ...options, windowsDirect: { provider },
+          llmConnection: `fixture-${provider}`, isPrivate: true, privacyMode: 'standard' })).rejects.toThrow()
+      }
       const offer = before.windowsDirect.find((row: any) => row.provider === 'muse' && row.model === 'fixture-model')
       expect(offer.acknowledgementToken).toBeTruthy()
       const acknowledge = handlers.get(RPC_CHANNELS.privacy.ACKNOWLEDGE_PROVIDER)
+      const wrongProviderOffer = (await getPolicy(ctx, workspace.id)).windowsDirect.find((row: any) => row.provider === 'muse')
+      await expect(acknowledge(ctx, workspace.id, 'fixture-codex', before.policyVersion,
+        wrongProviderOffer.acknowledgementToken)).rejects.toThrow()
       const otherAttachment = new AbortController()
       await expect(acknowledge({ ...ctx, workspaceAttachment: { id: 'other', signal: otherAttachment.signal } },
         workspace.id, 'fixture-muse', before.policyVersion, offer.acknowledgementToken)).rejects.toThrow()
@@ -144,26 +167,103 @@ if (!process.env.DIRECT_FLOW_CHILD) {
       beginNativeAccountMutation('muse')
       const accountChanged = (await getPolicy(ctx, workspace.id)).windowsDirect.find((row: any) => row.provider === 'muse')
       expect(accountChanged.acknowledged).toBe(false)
+      const parallelOffer = (await getPolicy(ctx, workspace.id)).windowsDirect.find((row: any) => row.provider === 'muse')
+      const delayedOffer = (await getPolicy(ctx, workspace.id)).windowsDirect.find((row: any) => row.provider === 'muse')
       await acknowledge(ctx, workspace.id, 'fixture-muse', before.policyVersion, accountChanged.acknowledgementToken)
+      const oldSelection = (await getPolicy(ctx, workspace.id)).windowsDirect.find((row: any) => row.provider === 'muse')
+      await acknowledge(ctx, workspace.id, 'fixture-muse', before.policyVersion, parallelOffer.acknowledgementToken)
+      const selected = (await getPolicy(ctx, workspace.id)).windowsDirect.find((row: any) => row.provider === 'muse')
+      expect(selected.consentReceiptId).toBeTruthy()
+      expect(selected.consentReceiptId).not.toBe(oldSelection.consentReceiptId)
+      let privateOptions = { ...options, windowsDirect: { provider: 'muse', consentReceiptId: selected.consentReceiptId },
+        isPrivate: true, privacyMode: 'standard' }
+      await expect(create(ctx, workspace.id, { ...privateOptions, windowsDirect: { provider: 'muse',
+        consentReceiptId: oldSelection.consentReceiptId } })).rejects.toThrow('consent selection')
+      await expect(create(ctx, workspace.id, { ...options, isPrivate: true, privacyMode: 'standard' })).rejects.toThrow('consent selection')
+      await expect(create(ctx, workspace.id, { ...privateOptions, windowsDirect: { ...privateOptions.windowsDirect,
+        consentReceiptId: 'x'.repeat(43) } })).rejects.toThrow('consent selection')
       const { PrivateMuseAdmission } = await import('./private-muse-admission')
+      const evidenceEntered = Promise.withResolvers<void>()
+      const releaseEvidence = Promise.withResolvers<void>()
+      const heldEvidence = spyOn(PrivateMuseAdmission.prototype, 'workspaceEvidence').mockImplementation(async () => {
+        evidenceEntered.resolve()
+        await releaseEvidence.promise
+        return 'absent'
+      })
+      try {
+        const pendingPrivate = create(ctx, workspace.id, privateOptions)
+        await evidenceEntered.promise
+        await acknowledge(ctx, workspace.id, 'fixture-muse', before.policyVersion, delayedOffer.acknowledgementToken)
+        releaseEvidence.resolve()
+        await expect(pendingPrivate).rejects.toThrow('consent selection')
+      } finally { heldEvidence.mockRestore() }
+      const currentSelection = (await getPolicy(ctx, workspace.id)).windowsDirect.find((row: any) => row.provider === 'muse')
+      privateOptions = { ...privateOptions, windowsDirect: { provider: 'muse', consentReceiptId: currentSelection.consentReceiptId } }
+      const { sessionPublicationTestHooks } = await import('../../../shared/src/sessions/session-publication')
+      const { recoverSessionFolder } = await import('../../../shared/src/sessions/recovery')
+      const { assertSessionArtifactReadable } = await import('../handlers/file-access')
+      const { attachmentConsent, revokeAttachmentConsent } = await import('./private-policy/managed-pi')
+      const denyFirstCommit = async (request: typeof ctx, selection: typeof privateOptions, revoke: () => void) => {
+        let target = ''
+        sessionPublicationTestHooks.beforeSyncClaim = file => {
+          sessionPublicationTestHooks.beforeSyncClaim = undefined
+          target = file
+          expect(existsSync(file)).toBe(false)
+          const temporary = readdirSync(dirname(file)).find(name => name.startsWith('session.jsonl.unpublished-'))
+          expect(temporary).toBeTruthy()
+          expect(() => assertSessionArtifactReadable(join(dirname(file), temporary!))).toThrow()
+          revoke()
+        }
+        try { await expect(create(request, workspace.id, selection)).rejects.toThrow() }
+        finally { sessionPublicationTestHooks.beforeSyncClaim = undefined }
+        expect(target).toBeTruthy()
+        expect(existsSync(target)).toBe(false)
+        expect(recoverSessionFolder(dirname(target)).outcome).toBe('none')
+        expect(manager.getSessionSnapshot(basename(dirname(target)))).toBeFalsy()
+        expect(await new PrivateMuseAdmission(config.CONFIG_DIR).workspaceEvidence(workspace.id)).toBe('present')
+      }
+      await denyFirstCommit(ctx, privateOptions, () => {
+        unlocks.lock(ctx.clientId, workspace.id)
+        revokeAttachmentConsent(ctx.workspaceAttachment.signal, workspace.id)
+      })
+      expect((await handlers.get(RPC_CHANNELS.workspace.PRIVATE_UNLOCK)(ctx, workspace.id, '123456')).ok).toBe(true)
+      const relockOffer = (await getPolicy(ctx, workspace.id)).windowsDirect.find((row: any) => row.provider === 'muse')
+      await acknowledge(ctx, workspace.id, 'fixture-muse', before.policyVersion, relockOffer.acknowledgementToken)
+      let exact = (await getPolicy(ctx, workspace.id)).windowsDirect.find((row: any) => row.provider === 'muse')
+      privateOptions = { ...privateOptions, windowsDirect: { provider: 'muse', consentReceiptId: exact.consentReceiptId } }
+      const binding = museConsent.museConsentBinding(ctx as never, scope, workspace.id, workspace.rootPath, 'fixture-muse', 'fixture-model')!
+      const sameTupleOffer = attachmentConsent.offer(ctx.workspaceAttachment, binding)
+      await denyFirstCommit(ctx, privateOptions, () => attachmentConsent.acknowledge(ctx.workspaceAttachment, sameTupleOffer, binding))
+      exact = (await getPolicy(ctx, workspace.id)).windowsDirect.find((row: any) => row.provider === 'muse')
+      privateOptions = { ...privateOptions, windowsDirect: { provider: 'muse', consentReceiptId: exact.consentReceiptId } }
+      const disconnected = new AbortController()
+      const disconnectedCtx = { ...ctx, workspaceAttachment: { id: 'reconnected-fixture', signal: disconnected.signal } }
+      const reconnectOffer = (await getPolicy(disconnectedCtx, workspace.id)).windowsDirect.find((row: any) => row.provider === 'muse')
+      await acknowledge(disconnectedCtx, workspace.id, 'fixture-muse', before.policyVersion, reconnectOffer.acknowledgementToken)
+      const reconnectRow = (await getPolicy(disconnectedCtx, workspace.id)).windowsDirect.find((row: any) => row.provider === 'muse')
+      const reattached = new AbortController()
+      await denyFirstCommit(disconnectedCtx, { ...privateOptions, windowsDirect: { provider: 'muse', consentReceiptId: reconnectRow.consentReceiptId } },
+        () => { disconnected.abort(); disconnectedCtx.workspaceAttachment = { id: 'replacement-fixture', signal: reattached.signal } })
+      reattached.abort()
       const uncertainLedger = spyOn(PrivateMuseAdmission.prototype, 'workspaceEvidence').mockResolvedValue('unknown')
       try {
         expect((await getPolicy(ctx, workspace.id)).windowsDirect.find((row: any) => row.provider === 'muse').canCreateStandard).toBe(false)
-        await expect(create(ctx, workspace.id, { ...options, isPrivate: true, privacyMode: 'standard' })).rejects.toThrow('enrollment is unavailable')
+        await expect(create(ctx, workspace.id, privateOptions)).rejects.toThrow('enrollment is unavailable')
       } finally { uncertainLedger.mockRestore() }
       const nativeScope = config.getWindowsNativeScopePolicy()!
-      const privateSession = await create(ctx, workspace.id, { ...options, isPrivate: true, privacyMode: 'standard' })
+      const privateSession = await create(ctx, workspace.id, privateOptions)
       expect(nativeScope.signal.aborted).toBe(true)
       const persisted = loadSession(workspace.rootPath, privateSession.id)!
       expect(persisted).toMatchObject({ isPrivate: true, privacyMode: 'standard', windowsDirectRoute: { provider: 'muse' } })
       expect(persisted.privateMuseBirthId).toBeTruthy()
+      expect(JSON.stringify(persisted)).not.toContain(privateOptions.windowsDirect.consentReceiptId)
       expect((await getPolicy(ctx, workspace.id)).windowsDirect.find((row: any) => row.provider === 'muse').acknowledged).toBe(true)
       const privateAccepted = await send(ctx, privateSession.id, 'private first turn')
       expect(privateAccepted.accepted).toBe(true)
       for (let i = 0; i < 200 && !museClaimed; i++) await Bun.sleep(10)
       expect(museClaimed).toBe(true)
       await expect(send(ctx, privateSession.id, 'private second turn')).rejects.toThrow()
-      const claimRace = await create(ctx, workspace.id, { ...options, isPrivate: true, privacyMode: 'standard' })
+      const claimRace = await create(ctx, workspace.id, privateOptions)
       const claimEntered = Promise.withResolvers<void>()
       const releaseClaim = Promise.withResolvers<void>()
       const claimFinished = Promise.withResolvers<void>()

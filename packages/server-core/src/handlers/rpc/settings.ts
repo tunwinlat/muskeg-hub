@@ -23,7 +23,7 @@ import { isWindowsDirectPublicReady } from '../../sessions/windows-direct-grant'
 import { windowsDirectProviderReport, type WindowsDirectProvider } from '@craft-agent/shared/agent/windows-direct'
 import { readWindowsDirectApproval, isWindowsDirectTrustCurrent } from '@craft-agent/shared/agent/windows-direct-trust'
 import { getManagedConnectionEpoch, managedConnectionAuthorityFingerprint, readWorkspaceRecoveryRegistrations } from '@craft-agent/shared/config/storage'
-import { museConsentBinding, qualifiedMuseConsent, WINDOWS_STANDARD_MUSE_ADMISSION_READY } from '../../sessions/private-policy/muse-consent'
+import { directConsentBinding, qualifiedDirectConsent, standardDirectAdmissionReady, WINDOWS_STANDARD_MUSE_ADMISSION_READY } from '../../sessions/private-policy/muse-consent'
 
 export const HANDLED_CHANNELS = [
   RPC_CHANNELS.workspace.SETTINGS_GET,
@@ -254,20 +254,21 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
           const models = [...new Set([...(connection.models ?? []).map(m => typeof m === 'string' ? m : m.id), connection.defaultModel]
             .filter((model): model is string => typeof model === 'string' && !!model && model !== 'fast' && model !== 'default'))]
           return Promise.all(models.map(async model => {
-            const binding = provider === 'muse' && limited && WINDOWS_STANDARD_MUSE_ADMISSION_READY &&
+            const binding = limited && standardDirectAdmissionReady(provider) &&
               privateUnlocks.isUnlocked(ctx.clientId, current.workspace.id)
-              ? await qualifiedMuseConsent(ctx, directScope, current.workspace.id, current.workspace.rootPath, connection.slug, model)
+              ? await qualifiedDirectConsent(ctx, directScope, current.workspace.id, current.workspace.rootPath, connection.slug, model, provider)
               : undefined
-            const acknowledged = !!binding && privateUnlocks.isUnlocked(ctx.clientId, current.workspace.id) &&
-              attachmentConsent.has(ctx.workspaceAttachment!, binding)
+            const receiptId = binding && privateUnlocks.isUnlocked(ctx.clientId, current.workspace.id)
+              ? attachmentConsent.receiptId(ctx.workspaceAttachment!, binding) : undefined
+            const acknowledged = !!receiptId
             return { connectionSlug: connection.slug, provider, model,
               availability: limited ? 'limited' as const : 'unsupported' as const,
               providerHistory: true as const, outsideWorkspace: true as const,
               canCreatePublic: limited && isWindowsDirectPublicReady(provider),
-              canCreateStandard: !!binding && acknowledged && !!current.config.privateSessions && WINDOWS_STANDARD_MUSE_ADMISSION_READY && museStorageEvidence !== 'unknown',
+              canCreateStandard: !!binding && acknowledged && !!current.config.privateSessions && standardDirectAdmissionReady(provider) && museStorageEvidence !== 'unknown',
               _approval: approval, _binding: binding,
               _epoch: epoch, _accountRevision: accountRevision, _fingerprint: fingerprint,
-              ...(binding && { acknowledged }), ...(binding && !acknowledged && privateUnlocks.isUnlocked(ctx.clientId, current.workspace.id)
+              ...(binding && { acknowledged }), ...(receiptId && { consentReceiptId: receiptId }), ...(binding && !acknowledged && privateUnlocks.isUnlocked(ctx.clientId, current.workspace.id)
                 ? { acknowledgementToken: attachmentConsent.offer(ctx.workspaceAttachment!, binding) } : {}),
               ...(!limited ? { reason: 'provider_unavailable' } : !isWindowsDirectPublicReady(provider) ? { reason: 'admission_unavailable' } : {}) }
           }))
@@ -276,13 +277,14 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
           if (nativeAccountBusy(row.provider) || !_approval || !isWindowsDirectTrustCurrent(row.provider, _approval) || !latest ||
               getManagedConnectionEpoch(row.connectionSlug) !== _epoch || nativeAccountRevision(row.provider) !== _accountRevision ||
               managedConnectionAuthorityFingerprint(latest) !== _fingerprint) {
-            const { acknowledgementToken: _token, acknowledged: _ack, ...safe } = row
+            const { acknowledgementToken: _token, acknowledged: _ack, consentReceiptId: _receipt, ...safe } = row
             return { ...safe, availability: 'unsupported' as const, canCreatePublic: false, canCreateStandard: false, reason: 'provider_unavailable' }
           }
           if (_binding) {
-            const latest = museConsentBinding(ctx, directScope, current.workspace.id, current.workspace.rootPath, row.connectionSlug, row.model)
-            if (!latest || JSON.stringify(latest) !== JSON.stringify(_binding)) {
-              const { acknowledgementToken: _token, acknowledged: _ack, ...safe } = row
+            const latest = directConsentBinding(ctx, directScope, current.workspace.id, current.workspace.rootPath, row.connectionSlug, row.model, row.provider)
+            if (!latest || JSON.stringify(latest) !== JSON.stringify(_binding) ||
+                (row.consentReceiptId && attachmentConsent.receiptId(ctx.workspaceAttachment!, latest) !== row.consentReceiptId)) {
+              const { acknowledgementToken: _token, acknowledged: _ack, consentReceiptId: _receipt, ...safe } = row
               return { ...safe, canCreateStandard: false }
             }
           }
@@ -295,6 +297,7 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
       for (const row of windowsDirect) {
         row.canCreateStandard = false
         if ('acknowledgementToken' in row) delete row.acknowledgementToken
+        if ('consentReceiptId' in row) delete row.consentReceiptId
         if ('acknowledged' in row && row.acknowledged !== undefined) row.acknowledged = false
       }
     }
@@ -316,15 +319,16 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
     }
     let model: string | undefined
     await attachmentConsent.acknowledgeResolved(attachment, token, async offered => {
-      const museOffer = offered.credentialClass === 'embedded' && offered.providerIdentity.startsWith('windows-muse:')
+      const directProvider = (['codex', 'muse', 'antigravity'] as const).find(provider =>
+        offered.credentialClass === 'embedded' && offered.providerIdentity.startsWith(`windows-${provider}:`))
       const piOffer = offered.credentialClass !== 'embedded' && offered.providerIdentity.startsWith('pi:')
-      if (!museOffer && !piOffer) throw new Error('Private consent unavailable')
+      if (!directProvider && !piOffer) throw new Error('Private consent unavailable')
       if (piOffer && !managedPiHostReadiness().ready) throw new Error('Private consent unavailable')
       const scope = offered.credentialClass === 'embedded' && WINDOWS_STANDARD_MUSE_ADMISSION_READY
         ? bindLocalNativeWorkspace(ctx, (request, id) => request.webContentsId !== null &&
           deps.ownsLocalNativeSetupConnection?.(request.webContentsId, request.clientId, id) === true) : undefined
       const binding = offered.credentialClass === 'embedded'
-        ? await qualifiedMuseConsent(ctx, scope, current.workspace.id, current.workspace.rootPath, slug, offered.model)
+        ? directProvider && await qualifiedDirectConsent(ctx, scope, current.workspace.id, current.workspace.rootPath, slug, offered.model, directProvider)
         : await qualifiedManagedPi(ctx, current.workspace.id, current.workspace.rootPath, slug)
       if ((piOffer && !managedPiHostReadiness().ready) || !binding || !privateUnlocks.isUnlocked(ctx.clientId, current.workspace.id)) throw new Error('Private consent unavailable')
       model = binding.model

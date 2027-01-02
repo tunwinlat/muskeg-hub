@@ -59,5 +59,9 @@ it('spends a Muse claim once and rejects a result after revocation', async () =>
   held.resolve(true)
   expect(await first).toBe(false)
   expect(calls).toBe(1)
-  expect(() => captureDirectTurnGrant(() => ({ ...snapshot(), provider: 'codex' }), { claimEphemeralFirstStart: async () => true })).toThrow()
+  const codexSnapshot = { ...snapshot(), provider: 'codex' as const }
+  const codex = captureDirectTurnGrant(() => codexSnapshot, { claimEphemeralFirstStart: async () => true })
+  expect(await codex.claimEphemeralFirstStart!()).toBe(true)
+  expect(await codex.claimEphemeralFirstStart!()).toBe(false)
+  expect(() => captureDirectTurnGrant(() => ({ ...snapshot(), provider: 'antigravity' }), { claimEphemeralFirstStart: async () => true })).toThrow()
 })

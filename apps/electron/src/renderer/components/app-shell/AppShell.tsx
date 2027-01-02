@@ -1991,7 +1991,7 @@ function AppShellContent({
   const [directBusy, setDirectBusy] = useState(false)
   const directRows = privacyPolicy.policy?.windowsDirect ?? []
   const directMode = sessionFilter?.kind === 'private' ? 'standard' : 'public'
-  const visibleDirectRows = directMode === 'standard' ? directRows.filter(row => row.provider === 'muse') : directRows
+  const visibleDirectRows = directRows
   const canOpenDirect = !isWebUI && isWindows && directTransport?.mode === 'local' && !!activeWorkspaceId && !!privacyPolicy.attachment && visibleDirectRows.length > 0 && !projectSpaceConfig && sessionFilter?.kind !== 'project' && (directMode === 'public' || isPrivateUnlocked)
   const directContextRef = useRef({ activeWorkspaceId, attachment: privacyPolicy.attachment, isPrivateUnlocked, canOpenDirect, directMode, generation: 0 })
   const previousDirectContext = directContextRef.current
@@ -2014,7 +2014,7 @@ function AppShellContent({
     try {
       const eligible = await directChatPreflight(choice, row, current, () => window.electronAPI.getWorkspacePrivacyPolicy(choice.attachment, choice.workspaceId), () => window.electronAPI.getTransportConnectionState())
       if (!eligible) throw new Error('Direct chat unavailable')
-      const options = { windowsDirect: { provider: row.provider }, llmConnection: row.connectionSlug, model: row.model, permissionMode: 'allow-all' as const, enabledSourceSlugs: [], ...(choice.mode === 'standard' ? { isPrivate: true, privacyMode: 'standard' as const } : {}) }
+      const options = { windowsDirect: { provider: row.provider, ...(choice.mode === 'standard' ? { consentReceiptId: row.consentReceiptId } : {}) }, llmConnection: row.connectionSlug, model: row.model, permissionMode: 'allow-all' as const, enabledSourceSlugs: [], ...(choice.mode === 'standard' ? { isPrivate: true, privacyMode: 'standard' as const } : {}) }
       const session = await contextValue.onCreateSession(choice.workspaceId, options, choice.attachment)
       if (!current()) return
       directChoiceRef.current = null

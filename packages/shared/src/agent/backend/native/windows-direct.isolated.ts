@@ -287,3 +287,13 @@ test('Standard Private requires an acknowledged ephemeral Muse path and a one-sh
   await expect(nativeTurn('muse', turn(claim('unsupported-ephemeral')))).rejects.toThrow()
   expect(trace('muse').slice(beforeNonEphemeral.length)).not.toContain('session/start')
 }, 10_000)
+
+test('Standard Private Antigravity is refused before launch or first-start claim', async () => {
+  let claims = 0
+  const owner = authority('antigravity', 'turn', { sessionId: 'fresh-private', privacy: 'standard-private',
+    claimEphemeralFirstStart: async () => { claims++; return true } })
+  const before = launches
+  await expect(nativeTurn('antigravity', turn(owner))).rejects.toThrow()
+  expect(claims).toBe(0)
+  expect(launches).toBe(before)
+})

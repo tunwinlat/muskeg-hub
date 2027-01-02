@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { PrivateMode, WorkspacePrivacyPolicy } from '../../../shared/privacy-policy'
+import type { PrivateMode, WindowsDirectCapability, WorkspacePrivacyPolicy } from '../../../shared/privacy-policy'
 import { nativeSetupAttachment } from '@/components/settings/native-setup-target'
 import { parsePrivacyPolicy } from './privacy-policy-client'
 
@@ -81,14 +81,14 @@ export function usePrivacyPolicy(workspaceId: string | null | undefined, unlocke
       if (!unlocked || !policy?.admissionAvailable || !provider || provider.availability !== 'limited' || provider.acknowledged || !provider.acknowledgementToken) return
       return run(target => window.electronAPI.acknowledgePrivateProvider(target.attachment, target.workspaceId, connectionSlug, policy.policyVersion, provider.acknowledgementToken!))
     },
-    acknowledgeDirect: (connectionSlug: string, model: string) => {
+    acknowledgeDirect: (offer: WindowsDirectCapability) => {
       const policy = view.policy
-      const provider = policy?.windowsDirect?.find(p => p.connectionSlug === connectionSlug && p.model === model && p.provider === 'muse')
+      const provider = policy?.windowsDirect?.find(p => p === offer)
       if (!unlocked || !policy?.policyVersion || !provider || provider.availability !== 'limited' || provider.acknowledged !== false || !provider.acknowledgementToken) return
       return run(async target => {
         const state = await window.electronAPI.getTransportConnectionState()
         if (!currentUnlock.current || current.current !== target || state.mode !== 'local' || nativeSetupAttachment(target.workspaceId, state) !== target.attachment) throw new Error('Desktop consent unavailable')
-        return window.electronAPI.acknowledgePrivateProvider(target.attachment, target.workspaceId, connectionSlug, policy.policyVersion, provider.acknowledgementToken!)
+        return window.electronAPI.acknowledgePrivateProvider(target.attachment, target.workspaceId, provider.connectionSlug, policy.policyVersion, provider.acknowledgementToken!)
       })
     },
   }

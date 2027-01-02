@@ -12,9 +12,18 @@ test('direct create checks the exact offer and rejects retired attachment or sel
   expect(await directChatPreflight(choice, row, () => true, async () => policy, async () => ({ ...state, mode: 'remote' }))).toBe(false)
   const standard = { ...choice, mode: 'standard' as const }
   expect(await directChatPreflight(standard, row, () => true, async () => policy, async () => state)).toBe(false)
-  const approved = { ...row, acknowledged: true, canCreateStandard: true }
+  const approved = { ...row, acknowledged: true, canCreateStandard: true, consentReceiptId: 'receipt-1' }
   expect(await directChatPreflight(standard, approved, () => true, async () => ({ ...policy, windowsDirect: [approved] }), async () => state)).toBe(true)
+  expect(await directChatPreflight(standard, row, () => true, async () => ({ ...policy, windowsDirect: [approved] }), async () => state)).toBe(false)
   expect(await directChatPreflight(standard, approved, () => true, async () => ({ ...policy, windowsDirect: [{ ...approved, acknowledged: false }] }), async () => state)).toBe(false)
+  for (const provider of ['codex', 'antigravity'] as const) {
+    const candidate = { ...approved, provider }
+    expect(await directChatPreflight(standard, candidate, () => true, async () => ({ ...policy, windowsDirect: [candidate] }), async () => state)).toBe(true)
+    expect(await directChatPreflight(standard, candidate, () => true, async () => ({ ...policy, windowsDirect: [{ ...candidate, canCreateStandard: false }] }), async () => state)).toBe(false)
+    expect(await directChatPreflight(standard, candidate, () => true, async () => ({ ...policy, windowsDirect: [approved] }), async () => state)).toBe(false)
+  }
+  expect(await directChatPreflight(standard, approved, () => true, async () => ({ ...policy, windowsDirect: [{ ...approved, consentReceiptId: 'receipt-2' }] }), async () => state)).toBe(false)
+  expect(await directChatPreflight(standard, { ...approved, consentReceiptId: '' }, () => true, async () => ({ ...policy, windowsDirect: [approved] }), async () => state)).toBe(false)
   let release!: (value: unknown) => void
   let current = true
   const pending = directChatPreflight(choice, row, () => current, () => new Promise(resolve => { release = resolve }), async () => state)

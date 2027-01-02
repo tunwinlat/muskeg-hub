@@ -5,7 +5,7 @@
  * Format: Line 1 = SessionHeader, Lines 2+ = StoredMessage (one per line)
  */
 
-import { constants, openSync, readSync, closeSync, statSync, readFileSync } from 'fs';
+import { constants, openSync, readSync, closeSync, statSync, readFileSync, existsSync } from 'fs';
 import type { BigIntStats, Stats } from 'fs';
 import { lstat, open, stat, unlink } from 'fs/promises';
 import type { FileHandle } from 'fs/promises';
@@ -243,7 +243,7 @@ export function readSessionJsonl(sessionFile: string): StoredSession | null {
  * Line 1: Header with pre-computed metadata
  * Lines 2+: Messages (one per line)
  */
-export function writeSessionJsonl(sessionFile: string, session: StoredSession): void {
+export function writeSessionJsonl(sessionFile: string, session: StoredSession, beforeInitialReplace?: () => void): void {
   const header = createSessionHeader(session);
   const sessionDir = dirname(sessionFile);
 
@@ -256,9 +256,14 @@ export function writeSessionJsonl(sessionFile: string, session: StoredSession): 
   atomicWriteFileSyncDurable(sessionFile, lines.join('\n') + '\n', {
     mode: 0o600,
     modeMask: 0o600,
+    ...(beforeInitialReplace && { uniqueTmp: true, tempLabel: 'unpublished' as const }),
     publish: replace => publishSessionFileSync(sessionFile, () => {
       if (privacyPublicationConflicts(header, readSessionHeader(sessionFile))) {
         throw new SessionPublicationBusy('Session became Private before publication');
+      }
+      if (beforeInitialReplace) {
+        if (existsSync(sessionFile)) throw new SessionPublicationBusy('Initial session already exists');
+        if ((beforeInitialReplace as () => unknown)() !== undefined) throw new Error('Initial publication guard must be synchronous');
       }
       replace();
     }),

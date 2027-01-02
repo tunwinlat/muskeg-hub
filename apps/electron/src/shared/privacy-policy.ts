@@ -17,6 +17,8 @@ export interface WindowsDirectCapability {
   canCreateStandard: boolean
   acknowledged?: boolean
   acknowledgementToken?: string
+  /** Opaque attachment-bound witness for the current acknowledged Standard offer. */
+  consentReceiptId?: string
   reason?: string
 }
 export interface PrivacyProvider {

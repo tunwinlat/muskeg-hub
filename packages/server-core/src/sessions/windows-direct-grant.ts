@@ -47,7 +47,7 @@ export function captureDirectTurnGrant(readCurrent: () => DirectTurnSnapshot | u
     } catch { revoked = true }
     return !revoked
   }
-  if (privateMuse && identity.provider !== 'muse') throw new Error('Private Muse runtime authority unavailable')
+  if (privateMuse && identity.provider !== 'muse' && identity.provider !== 'codex') throw new Error('Private direct runtime authority unavailable')
   let claimed = false
   const claimEphemeralFirstStart = privateMuse && (async () => {
     if (claimed || !isCurrent()) return false
