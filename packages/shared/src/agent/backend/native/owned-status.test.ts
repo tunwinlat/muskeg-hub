@@ -4,6 +4,7 @@ import { PassThrough } from 'node:stream'
 import { join } from 'node:path'
 import { childProtocolConnection } from './transport.ts'
 import { dispatchOwnedStatus, StatusQuarantinedError, StatusReservations, type StatusBinding, type StatusRetirement } from './owned-status.ts'
+import { StatusControlExchange } from './status-control.ts'
 
 const binding = (provider: StatusBinding['provider']): StatusBinding =>
   ({ provider, workspace: 'w', profile: 'p', attachment: 'a', operation: 'o' })
@@ -28,13 +29,17 @@ for (const provider of ['antigravity', 'muse'] as const) {
     const child = spawn(process.execPath, [join(import.meta.dir, 'fixtures', 'synthetic-status.mjs'),
       provider === 'muse' ? 'msp' : 'acp', 'signed-out'], { env: {}, stdio: 'pipe' })
     const id = binding(provider)
+    const control = new StatusControlExchange(id, 'synthetic-peer')
     const { registry, reservation } = fence(id)
     expect(registry.reserve(id, () => true)).toBeUndefined()
     const closed = new Promise<void>(resolve => child.once('close', () => resolve()))
     let revoked = false, releases = 0
     const result = await dispatchOwnedStatus({ binding: id, cwd: 'C:\\synthetic\\workspace', protocol: childProtocolConnection(child),
-      revoke() { revoked = true; child.stdin.end(); child.kill() },
-      async retire() { await closed; return { ...id, kind: 'Drained' } },
+      revoke() { revoked = true; control.revokeFrame(); child.stdin.end(); child.kill() },
+      async retire() {
+        await closed
+        return control.acceptRetirement(JSON.stringify({ version: 1, kind: 'Drained', peer: 'synthetic-peer', ...id }) + '\n')
+      },
     }, registry, reservation, () => true, new AbortController().signal, () => releases++)
     expect(result.state).toBe('signed-out')
     expect(revoked).toBe(true)
