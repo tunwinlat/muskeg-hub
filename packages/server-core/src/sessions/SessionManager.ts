@@ -5212,6 +5212,11 @@ export class SessionManager implements ISessionManager {
           assertDirectCreation!()
           internal!.authorizeMusePolicy!(workspace.id, directRoute!.connectionSlug, directRoute!.model)
         },
+        beforeFirstCommit: () => {
+          assertDirectCreation!()
+          internal!.authorizeMusePolicy!(workspace.id, directRoute!.connectionSlug, directRoute!.model)
+          if (!loadWorkspaceConfig(workspaceRootPath)?.privateSessions) throw new Error('Private policy admission is unavailable')
+        },
       }),
       ...(directRoute && { windowsDirectRoute: directRoute, model: directRoute.model, llmConnection: directRoute.connectionSlug }),
       name: options?.name,

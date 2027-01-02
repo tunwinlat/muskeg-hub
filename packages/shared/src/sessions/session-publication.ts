@@ -54,7 +54,7 @@ export class SessionPublicationBusy extends Error {
 }
 
 /** Tests only: allows a second publication to win before the async writer claims the folder. */
-export const sessionPublicationTestHooks: { beforeClaim?: (target: string) => void } = {};
+export const sessionPublicationTestHooks: { beforeClaim?: (target: string) => void; beforeSyncClaim?: (target: string) => void } = {};
 
 export async function publishSessionFile(target: string, publish: () => Promise<void>): Promise<void> {
   const dir = dirname(target);
@@ -72,6 +72,7 @@ export async function publishSessionFile(target: string, publish: () => Promise<
 }
 
 export function publishSessionFileSync(target: string, publish: () => void): void {
+  sessionPublicationTestHooks.beforeSyncClaim?.(target);
   const release = tryClaimSessionPublication(dirname(target));
   // Waiting synchronously could deadlock a publication already active in this process.
   if (!release) throw new SessionPublicationBusy();
