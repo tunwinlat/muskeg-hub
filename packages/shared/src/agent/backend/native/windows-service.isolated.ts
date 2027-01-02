@@ -49,5 +49,16 @@ test('host capability drives Windows status, login and turn through service', as
       onSession: () => {}, onEvent: event => { if (event.type === 'text_complete') events.push(event.text) } })
     expect(events).toEqual(['synthetic reply'])
     expect(turnPrivate).toEqual(['private-folder'])
+    const { NativeAgent } = await import('../native-agent.ts')
+    let hookSignal: AbortSignal | undefined, passedSignal: AbortSignal | undefined, passedAttachment: string | undefined
+    const agent = new NativeAgent({ provider: 'anthropic', isHeadless: true,
+      workspace: { id: 'workspace', slug: 'test', name: 'Test', rootPath: '/test', createdAt: 0 },
+      getNativeTurnAuthority: signal => { hookSignal = signal; return { ...authority, signal } },
+    }, 'muse', async (_provider, turn) => { passedSignal = turn.signal; passedAttachment = turn.authority?.attachmentId })
+    agent.setPermissionMode('allow-all')
+    for await (const _event of agent.chat('hello')) { /* drain */ }
+    expect(passedSignal).toBe(hookSignal)
+    expect(passedAttachment).toBe('attachment')
+    agent.destroy()
   } finally { Object.defineProperty(process, 'platform', { value: platform, configurable: true }) }
 }, 10_000)
