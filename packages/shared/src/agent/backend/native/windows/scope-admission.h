@@ -1,8 +1,10 @@
 #pragma once
 
+#include "vendor-descriptors.h"
 #include <windows.h>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace muskeg::windows {
 
@@ -12,14 +14,35 @@ namespace muskeg::windows {
 // receipts, owners or leases are Unknown; an occupied name is never reusable.
 enum class ReservationStatus { Active, Quarantined, Unknown };
 
+// Internal candidate; owns a fixed known-folder anchor and its exclusive lock.
+// No renderer-provided path and no implicit initialization of registry data.
+class StatusRegistryAnchor {
+ public:
+  ~StatusRegistryAnchor();
+  StatusRegistryAnchor(const StatusRegistryAnchor&) = delete;
+  StatusRegistryAnchor& operator=(const StatusRegistryAnchor&) = delete;
+  bool readSnapshot(std::vector<unsigned char>& bytes) const;
+ private:
+  struct State;
+  explicit StatusRegistryAnchor(std::unique_ptr<State> state);
+  std::unique_ptr<State> state_;
+  friend std::unique_ptr<StatusRegistryAnchor> OpenStatusRegistryAnchor();
+};
+std::unique_ptr<StatusRegistryAnchor> OpenStatusRegistryAnchor();
+
 class PreparedScope {
  public:
   ~PreparedScope();
   const std::wstring& workspace() const;
   const std::wstring& providerProfile() const;
   const std::wstring& callerLocalAppData() const;
+  const std::wstring& workspaceId() const;
+  const std::wstring& launchId() const;
   PSID packageSid() const;
   PSID userSid() const;
+  // Fixed private file beneath this pinned scope. This is an unrouted,
+  // bounded read; the caller must validate the complete snapshot format.
+  bool readPrivateStatusSnapshot(std::vector<unsigned char>& bytes) const;
 
   // Call once launch is abandoned or the job and its processes have drained.
   // Reports profile cleanup failure. The scope directories remain quarantined.
@@ -37,6 +60,12 @@ class PreparedScope {
 // Reads the broker's on-disk receipt. This never authorizes mutation or reuse.
 ReservationStatus InspectPreparedScope(const std::wstring& workspaceId,
                                        const std::wstring& launchId);
+
+// The authenticated host selects the registry record. Inspection verifies the
+// existing workspace/launch receipt only; it does not authenticate the
+// provider or profile mapping and never establishes retirement.
+ReservationStatus InspectStatusRecoveryRecord(Vendor provider, const std::wstring& workspaceId,
+                                              const std::wstring& profileId, const std::wstring& launchId);
 
 // The trusted host assigns the workspace and a fresh random launch ID
 // (32 lowercase hex digits). Admission commits a receipt before launch.

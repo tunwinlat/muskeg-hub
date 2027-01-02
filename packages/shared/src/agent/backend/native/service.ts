@@ -8,7 +8,8 @@ import { startNative as startProductionTurn, supportsIsolation as supportsProduc
 import { managedRuntimeStatus, manageNativeRuntime } from './managed-runtime.ts'
 import { nativeRuntimeAdmission } from './managed-runtime-lock.ts'
 import { probeManagedProtocol } from './managed-protocol-probe.ts'
-import { NativeTransport } from './transport.ts'
+import { childProtocolConnection, NativeTransport, retainUntilDrain } from './transport.ts'
+import { nativeProviderStatus } from './owned-status.ts'
 import type { NativeAdapter, NativeAccountAction, NativeManagementAction, NativeProvider, NativeRpc, NativeSetupOptions, NativeStatus, NativeTurn } from './types.ts'
 export type * from './types.ts'
 
@@ -57,15 +58,15 @@ async function run<T>(provider: NativeProvider, controller: AbortController, tar
       : target === 'interactive' ? startNative(provider) : startConfinedSetup(provider, target === 'muse-login' ? target : undefined)
   }
   catch (error) { release(); throw error }
-  host.child.once('close', release)
   let childClosed = false
   const closed = new Promise<void>(resolve => host.child.once('close', () => {
     childClosed = true
     draining.get(provider)?.delete(host.child)
     resolve()
   }))
+  retainUntilDrain(closed.then(() => true), release)
   login?.drains.push(closed)
-  const rpc = new NativeTransport(host.child, host.cwd)
+  const rpc = new NativeTransport(childProtocolConnection(host.child), host.cwd)
   const ops = active.get(provider) ?? new Set<AbortController>()
   active.set(provider, ops)
   ops.add(controller)
@@ -186,7 +187,7 @@ async function readAccount(provider: NativeProvider, owner: string, remoteLogin:
   const controller = new AbortController()
   const limit = setTimeout(() => controller.abort(), 30_000)
   try {
-    const status = await run(provider, controller, 'confined', rpc => adapters[provider].status(rpc))
+    const status = await run(provider, controller, 'confined', rpc => nativeProviderStatus(provider, rpc))
     if (controller.signal.aborted) return { state: 'cancelled' }
     if (status.state === 'connected') {
       verified.set(provider, { until: Date.now() + 30_000, status: { state: 'connected', models: status.models } })

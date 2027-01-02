@@ -1,11 +1,35 @@
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
+import type { Readable, Writable } from 'node:stream'
 import type { NativeRpc } from './types.ts'
 
 const LIMIT = 10 * 1024 * 1024
 type Pending = { resolve(value: unknown): void; reject(error: Error): void }
 
+/** Owned protocol pipes; closure ends authority to accept provider replies. */
+export interface NativeProtocolConnection {
+  stdin: Writable
+  stdout: Readable
+  stderr: Readable
+  closed: Promise<unknown>
+}
+
+/** Keep the admission lease on failed or unavailable drain evidence. */
+export function retainUntilDrain(drained: Promise<boolean>, release: () => void): void {
+  void drained.then(verified => { if (verified) release() }, () => { /* Quarantine the lease. */ })
+}
+
+/** Linux child exit ends protocol authority; resource release still waits for close. */
+export function childProtocolConnection(child: ChildProcessWithoutNullStreams): NativeProtocolConnection {
+  const closed = new Promise<void>(resolve => {
+    child.once('error', () => resolve())
+    child.once('exit', () => resolve())
+  })
+  return { stdin: child.stdin, stdout: child.stdout, stderr: child.stderr, closed }
+}
+
 /** One stdio connection per operation. Never log provider output, including stderr. */
 export class NativeTransport implements NativeRpc {
+  private readonly child: NativeProtocolConnection
   private sequence = 0
   private pending = new Map<number, Pending>()
   private notification?: Parameters<NativeRpc['onNotification']>[0]
@@ -17,10 +41,11 @@ export class NativeTransport implements NativeRpc {
   private finish!: (reason: Error) => void
   readonly closed = new Promise<Error>(resolve => { this.finish = resolve })
 
-  constructor(private child: ChildProcessWithoutNullStreams, readonly cwd: string) {
+  constructor(connection: NativeProtocolConnection | ChildProcessWithoutNullStreams, readonly cwd: string) {
+    const child = 'closed' in connection ? connection : childProtocolConnection(connection)
+    this.child = child
     const close = () => this.close()
-    child.once('error', close)
-    child.once('exit', close)
+    void child.closed.then(close, close)
     child.stdin.on('error', close)
     child.stderr.on('error', close).resume()
     child.stdout.on('error', close).once('end', close)

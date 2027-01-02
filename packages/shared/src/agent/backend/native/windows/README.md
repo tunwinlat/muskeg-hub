@@ -1,5 +1,107 @@
 # Windows synthetic broker contract
 
+## Reserved empty-scope status operation
+
+`StartStatusOperation` accepts an already admitted image and prepared scope.
+It selects the fixed command from the image's admitted vendor, and uses the
+single-process policy. It does not provide parent authentication or IPC, and
+does not enable product use. The trusted broker must supply a fresh scope that
+has not been handed to any other process; the wrapper does not recheck that
+its directories remain empty. The broker must serialize all access, stop and
+join its pipe forwarding operations before `revoke`, and never duplicate or
+retain the borrowed handles. On cancellation or parent disconnect it revokes
+before scheduling `drain` on its own worker. The bounded drain result is
+`Drained` only when the launcher's single-process attestation, job and process
+drain, and profile deletion succeed. Any failure is `Quarantined`; stream EOF
+or a vendor response is not drain evidence. The scope directories remain
+quarantined even after profile deletion. No caller may derive runtime release
+authority from the protocol stream.
+
+The candidate's Antigravity status adapter initializes ACP version 1 and asks
+`session/new` with the scoped cwd and no MCP servers; error -32000 is treated
+as signed out. Muse initializes MSP experimental capabilities, sends
+`initialized`, and calls `account/read`; `loggedOut` with
+`credentialRequired: true` is signed out. These describe the existing adapter
+and synthetic fixture, not confirmation of the pinned Windows vendors. Their
+network, credential-store and child-process requirements remain unqualified.
+The caller must supply no user credentials and must not expose a login or turn.
+Actual use still requires an independently trusted signed broker, authenticated
+host handles and operation grant, vendor fingerprint and Windows qualification.
+
+The internal TypeScript `StatusControlExchange` specifies bounded one-use
+control lines and checks the host-supplied peer instance and operation binding.
+It is not an authenticator: the native connector must verify the actual held
+peer process and channel, validate canonical scope identities and frame UTF-8,
+and implement the matching protocol before invoking it. Provider stdio must
+never supply a control line. The process-local reservation does not survive
+restart; routing must stay closed until the trusted host checks outstanding
+scope receipts and handles unknown or quarantined scopes.
+The in-memory status reservation keys on separate stable host-authorized
+workspace and provider-profile identities, not the per-launch paths in the
+control frame. Those stable IDs must come from the trusted host; the in-memory
+fence does not authenticate them or persist them across a restart.
+The unrouted `StatusRecoveryGate` requires a complete authenticated registry
+snapshot, bounds it to 256 unresolved operations, and serially inspects each
+exact workspace and launch ID. Active, Quarantined and Unknown all remain held;
+malformed records, unavailable inspection or a 20-second deadline close the
+gate. A verified empty snapshot can allow a fresh reservation. The native
+`InspectStatusRecoveryRecord` calls the existing receipt inspector; the
+receipt itself does not authenticate the provider/profile mapping. This gate
+does not implement registry storage, single-broker locking, durable new-operation
+commit, IPC, or an authenticated adapter. All are required before routing.
+`DurableStatusRegistry` is an unrouted transaction coordinator over a future
+trusted store capability. It bounds unresolved and used IDs, serializes calls,
+requires a committed reservation before returning success, and closes on an
+ambiguous commit. It consumes drain evidence only through that store's native
+verification capability. The test filesystem store is synthetic: it does not
+provide Windows authentication, protected-directory pinning or broker locking.
+The real store must hold its cross-process lock for the registry lifetime and
+atomically flush the authenticated snapshot before acknowledging a commit.
+The unrouted `PreparedScope::readPrivateStatusSnapshot` is a narrower candidate:
+it reads only a fixed file inside a live pinned scope while that scope's lease
+is held, checking file identity, owner, a protected user/SYSTEM-only DACL and a
+1 MiB bound. It returns raw bytes which require complete schema validation. The
+existing same-user trust boundary still applies; these checks are not a signed
+store or proof of provenance. This per-scope reader is not a shared registry,
+provides no write/atomic replacement, and does not provide restart access.
+`OpenStatusRegistryAnchor` is a separate unrouted candidate under the admitted
+user's fixed LocalAppData location. It pins the NTFS directory chain, checks
+owner and protected user/SYSTEM-only ACLs, and retains an exclusive fixed lock
+handle. Snapshot reads are bounded and identity checked while the lock is held.
+Missing data, lock conflicts, unsupported ACLs or identity failures refuse.
+The existing interactive-token admission currently also refuses filtered
+administrator tokens. Same-user unrestricted processes remain outside the
+boundary; the anchor does not authenticate snapshot provenance or implement
+atomic publication, schema validation, or production routing. The standalone
+anchor fixture is only for a fresh disposable Windows profile and creates a
+new synthetic file without deleting or overwriting existing content.
+The TypeScript snapshot codec produces deterministic, bounded UTF-8 and rejects
+malformed or noncanonical input. It supplies neither authenticity nor rollback
+protection. The existing directory pins deny delete sharing; the receipt code
+already avoids rename through such pins. A qualified publication protocol must
+reconcile that lifetime pin with atomic replacement and crash durability before
+the store can acknowledge a write.
+
+The disposable `status-native-rename-fixture.cpp` calls `NtSetInformationFile`
+using a fixed same-directory name and a null root. It retains the source and
+directory handles with the anchor's share modes and verifies the target file ID
+and bytes after the rename. A second case holds the target open and expects
+refusal. The fixture resolves the native export only in its own test process.
+Windows Server CI exercises ordinary NTFS files. Authenticated snapshot
+publication, recovery across interruption and installed admission remain
+separate qualification gates.
+
+`StartBoundStatusOperation` creates the candidate native worker and its control
+handler together, checking the grant against the admitted vendor, workspace ID
+and launch ID. Workspace and profile paths are derived from the pinned scope;
+the fresh scope launch ID is the control operation ID. The separately trusted
+host remains responsible for authorizing the grant and attachment. The handler
+compares one bounded frame to the exact encoding of a host-owned binding,
+revokes and drains even on malformed input, and derives a reply only from the
+native operation's terminal state. The caller must authenticate and pin the
+peer, stop pipe forwarders, and schedule the call on an owned worker. This handler supplies no
+transport, peer authentication, persistent reservation, or production route.
+
 This describes a test-only helper; it does not enable Windows provider setup or turns.
 The helper is a standalone executable built from broker.cpp and linked against userenv
 and advapi32. The installed test invokes its absolute packaged path with no arguments.

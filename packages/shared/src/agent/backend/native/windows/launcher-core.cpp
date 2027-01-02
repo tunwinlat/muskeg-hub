@@ -113,6 +113,18 @@ bool LaunchedProcess::running() const {
 HANDLE LaunchedProcess::input() const { return state_ ? state_->parentInput.value : nullptr; }
 HANDLE LaunchedProcess::output() const { return state_ ? state_->parentOutput.value : nullptr; }
 HANDLE LaunchedProcess::error() const { return state_ ? state_->parentError.value : nullptr; }
+const std::wstring& LaunchedProcess::protocolCwd() const { return state_->scope->workspace(); }
+bool LaunchedProcess::revokeProtocol() {
+  if (!state_) return false;
+  bool ok = true;
+  for (auto* pipe : {&state_->parentInput, &state_->parentOutput, &state_->parentError}) {
+    if (pipe->value && pipe->value != INVALID_HANDLE_VALUE) {
+      if (CloseHandle(pipe->value)) pipe->value = nullptr;
+      else ok = false;  // Retain ownership for the handle destructor to retry.
+    }
+  }
+  return ok;
+}
 bool LaunchedProcess::cancelAndDrain(DWORD timeoutMs) {
   if (!state_) return false;
   if (state_->profileDeleted) return true;
@@ -160,6 +172,11 @@ std::unique_ptr<LaunchedProcess> LaunchPrepared(std::unique_ptr<AdmittedImage> i
     return nullptr;
   }
   if (!image) {
+    status = scope->deleteProfileAfterDrain() ? LaunchStatus::FailedCleanupComplete : LaunchStatus::FailedCleanupIncomplete;
+    return nullptr;
+  }
+  const auto protocolCommand = protocolCommandFor(image->vendor());
+  if (!protocolCommand) {
     status = scope->deleteProfileAfterDrain() ? LaunchStatus::FailedCleanupComplete : LaunchStatus::FailedCleanupIncomplete;
     return nullptr;
   }
@@ -223,7 +240,7 @@ std::unique_ptr<LaunchedProcess> LaunchPrepared(std::unique_ptr<AdmittedImage> i
   startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
   startup.StartupInfo.hStdInput = in.value; startup.StartupInfo.hStdOutput = out.value; startup.StartupInfo.hStdError = err.value;
   startup.lpAttributeList = attrs.value;
-  std::wstring command = L"\"" + s.image->path() + L"\"";
+  std::wstring command = L"\"" + s.image->path() + L"\" " + protocolCommand;
   PROCESS_INFORMATION process{};
   // Single-process launches use detached console mode with the same inherited stdio pipes.
   const DWORD consoleFlags = processPolicy == ProcessPolicy::SingleProcess ? DETACHED_PROCESS : CREATE_NO_WINDOW;
@@ -264,5 +281,70 @@ std::unique_ptr<LaunchedProcess> LaunchPrepared(std::unique_ptr<AdmittedImage> i
   if (ResumeThread(s.thread.value) != 1) return fail();
   status = LaunchStatus::Started;
   return result;
+}
+
+StatusOperation::StatusOperation(std::unique_ptr<LaunchedProcess> process) : process_(std::move(process)) {}
+StatusOperation::~StatusOperation() { revoke(); drain(); }
+HANDLE StatusOperation::input() const { return state_ == StatusRetirement::Active ? process_->input() : nullptr; }
+HANDLE StatusOperation::output() const { return state_ == StatusRetirement::Active ? process_->output() : nullptr; }
+HANDLE StatusOperation::error() const { return state_ == StatusRetirement::Active ? process_->error() : nullptr; }
+const std::wstring& StatusOperation::protocolCwd() const { return process_->protocolCwd(); }
+void StatusOperation::revoke() {
+  if (state_ != StatusRetirement::Active) return;
+  state_ = process_->revokeProtocol() ? StatusRetirement::Revoked : StatusRetirement::Quarantined;
+}
+StatusRetirement StatusOperation::drain() {
+  if (state_ == StatusRetirement::Active) revoke();
+  if (!retirementAttempted_) {
+    retirementAttempted_ = true;
+    const bool retired = process_->cancelAndDrain(10000);
+    // A failed revocation stays quarantined even if the job later drains.
+    if (state_ == StatusRetirement::Revoked)
+      state_ = retired ? StatusRetirement::Drained : StatusRetirement::Quarantined;
+  }
+  return state_;
+}
+std::unique_ptr<StatusOperation> StartStatusOperation(std::unique_ptr<AdmittedImage> image,
+    std::unique_ptr<PreparedScope> scope, LaunchStatus& status) {
+  auto process = LaunchPrepared(std::move(image), std::move(scope), status, ProcessPolicy::SingleProcess);
+  if (!process) return nullptr;
+  return std::unique_ptr<StatusOperation>(new StatusOperation(std::move(process)));
+}
+std::string BoundStatusOperation::handle(std::string_view frame) {
+  struct Owner {
+    StatusOperation& operation;
+    void revoke() { operation.revoke(); }
+    bool drain() { return operation.drain() == StatusRetirement::Drained; }
+  } owner{*operation_};
+  return handler_.handle(owner, frame);
+}
+
+static std::string strictUtf8(const std::wstring& value) {
+  if (value.empty() || value.size() > 32767) return {};
+  const int length = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value.data(),
+      static_cast<int>(value.size()), nullptr, 0, nullptr, nullptr);
+  if (!length) return {};
+  std::string result(static_cast<size_t>(length), '\0');
+  if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value.data(), static_cast<int>(value.size()),
+      result.data(), length, nullptr, nullptr) != length) return {};
+  return result;
+}
+
+std::unique_ptr<BoundStatusOperation> StartBoundStatusOperation(const HostStatusGrant& grant,
+    std::unique_ptr<AdmittedImage> image, std::unique_ptr<PreparedScope> scope, LaunchStatus& status) {
+  status = LaunchStatus::InvalidInput;
+  if (!scope) return nullptr;
+  auto refuse = [&]() -> std::unique_ptr<BoundStatusOperation> {
+    status = scope->deleteProfileAfterDrain() ? LaunchStatus::FailedCleanupComplete : LaunchStatus::FailedCleanupIncomplete;
+    return nullptr;
+  };
+  if (!image || image->vendor() != grant.provider || scope->workspaceId() != grant.workspaceId ||
+      scope->launchId() != grant.launchId) return refuse();
+  StatusControlBinding binding{grant.peerInstance, grant.provider == Vendor::Muse ? "muse" : "antigravity",
+      strictUtf8(scope->workspace()), strictUtf8(scope->providerProfile()), grant.attachment, strictUtf8(scope->launchId())};
+  if (statusControlFrame(binding, "revoke").empty()) return refuse();
+  auto operation = StartStatusOperation(std::move(image), std::move(scope), status);
+  if (!operation) return nullptr;
+  return std::unique_ptr<BoundStatusOperation>(new BoundStatusOperation(std::move(operation), std::move(binding)));
 }
 }  // namespace muskeg::windows

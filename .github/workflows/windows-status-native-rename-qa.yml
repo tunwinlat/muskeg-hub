@@ -1,0 +1,42 @@
+name: Windows native status rename QA
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/windows-status-native-rename-qa.yml'
+      - 'packages/shared/src/agent/backend/native/windows/tests/status-native-rename-fixture.cpp'
+permissions:
+  contents: read
+jobs:
+  held-handle-rename:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify native replacement and held-target refusal on NTFS
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $fixturePath = 'packages/shared/src/agent/backend/native/windows/tests/status-native-rename-fixture.cpp'
+          git ls-tree HEAD $fixturePath
+          $fixture = Join-Path $env:GITHUB_WORKSPACE $fixturePath
+          $vs = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ($LASTEXITCODE -ne 0 -or !$vs) { throw 'MSVC x64 is required.' }
+          $scratch = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'status-native-rename-qa')
+          $env:TEMP = $scratch.FullName
+          $filesystem = ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($scratch.FullName))).DriveFormat
+          if ($filesystem -ne 'NTFS') { throw 'The fixture requires NTFS.' }
+          Push-Location $scratch.FullName
+          try {
+            cmd.exe /d /c ('call "{0}\VC\Auxiliary\Build\vcvars64.bat" && cl.exe /nologo /std:c++17 /EHsc /W4 /WX /MT "{1}" /Fe:status-native-rename-fixture.exe' -f $vs, $fixture)
+            if ($LASTEXITCODE -ne 0) { throw "Native fixture build failed with exit $LASTEXITCODE." }
+            & ./status-native-rename-fixture.exe --disposable-profile
+            if ($LASTEXITCODE -ne 0) { throw "Native rename fixture failed with exit $LASTEXITCODE." }
+            @{
+              os = [Environment]::OSVersion.VersionString
+              filesystem = $filesystem
+              heldHandleReplacement = 'passed'
+              openTargetRefusal = 'passed'
+            } | ConvertTo-Json -Compress
+          } finally { Pop-Location }

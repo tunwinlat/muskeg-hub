@@ -16,6 +16,7 @@ class AdmittedImage {
   AdmittedImage& operator=(const AdmittedImage&) = delete;
   HANDLE handle() const;
   const std::wstring& path() const;
+  Vendor vendor() const;
   // Reopen the suspended process image path and compare volume/file identity.
   // This must succeed before its primary thread can be resumed.
   bool matchesProcess(HANDLE process) const;
