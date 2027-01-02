@@ -64,6 +64,17 @@ is held, checking file identity, owner, a protected user/SYSTEM-only DACL and a
 existing same-user trust boundary still applies; these checks are not a signed
 store or proof of provenance. This per-scope reader is not a shared registry,
 provides no write/atomic replacement, and does not provide restart access.
+`OpenStatusRegistryAnchor` is a separate unrouted candidate under the admitted
+user's fixed LocalAppData location. It pins the NTFS directory chain, checks
+owner and protected user/SYSTEM-only ACLs, and retains an exclusive fixed lock
+handle. Snapshot reads are bounded and identity checked while the lock is held.
+Missing data, lock conflicts, unsupported ACLs or identity failures refuse.
+The existing interactive-token admission currently also refuses filtered
+administrator tokens. Same-user unrestricted processes remain outside the
+boundary; the anchor does not authenticate snapshot provenance or implement
+atomic publication, schema validation, or production routing. The standalone
+anchor fixture is only for a fresh disposable Windows profile and creates a
+new synthetic file without deleting or overwriting existing content.
 
 `StartBoundStatusOperation` creates the candidate native worker and its control
 handler together, checking the grant against the admitted vendor, workspace ID

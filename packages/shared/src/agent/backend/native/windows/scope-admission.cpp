@@ -321,6 +321,83 @@ bool CreatePinnedDirectory(const std::wstring& path, const std::wstring& sddl,
 
 }  // namespace
 
+struct StatusRegistryAnchor::State {
+  std::vector<Handle> pins;
+  Handle lock;
+  FILE_ID_INFO lockIdentity{};
+  std::wstring path;
+  PSID userSid = nullptr;
+  ~State() { if (userSid) LocalFree(userSid); }
+};
+StatusRegistryAnchor::StatusRegistryAnchor(std::unique_ptr<State> state) : state_(std::move(state)) {}
+StatusRegistryAnchor::~StatusRegistryAnchor() = default;
+
+std::unique_ptr<StatusRegistryAnchor> OpenStatusRegistryAnchor() {
+  const Handle token = OpenInteractiveToken();
+  if (!token) return {};
+  auto state = std::make_unique<StatusRegistryAnchor::State>();
+  state->userSid = CopyUserSid(token.get());
+  if (!state->userSid) return {};
+  const auto user = SidString(state->userSid);
+  if (user.empty()) return {};
+  PWSTR folder = nullptr;
+  const auto result = SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_DEFAULT, token.get(), &folder);
+  if (FAILED(result) || !folder || !*folder) { CoTaskMemFree(folder); return {}; }
+  const std::wstring local(folder);
+  CoTaskMemFree(folder);
+  if (!PinLocalAppData(local, state->pins)) return {};
+  state->path = local + L"\\MuskegHubStatusRegistry";
+  if (state->path.size() + 24 >= MAX_PATH) return {};
+  const auto acl = L"O:" + user + L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;" + user + L")";
+  PSECURITY_DESCRIPTOR descriptor = nullptr;
+  if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(acl.c_str(), SDDL_REVISION_1, &descriptor, nullptr)) return {};
+  SECURITY_ATTRIBUTES attrs{sizeof(attrs), descriptor, FALSE};
+  const BOOL created = CreateDirectoryW(state->path.c_str(), &attrs);
+  const DWORD error = created ? ERROR_SUCCESS : GetLastError();
+  if (!created && error != ERROR_ALREADY_EXISTS) { LocalFree(descriptor); return {}; }
+  if (!PinDirectory(state->path, state->pins, true) || !OwnedBy(state->pins.back().get(), state->userSid) ||
+      !PrivateSnapshotAcl(state->pins.back().get(), state->userSid)) { LocalFree(descriptor); return {}; }
+  const auto lockPath = state->path + L"\\registry.lock";
+  HANDLE raw = CreateFileW(lockPath.c_str(), GENERIC_READ | READ_CONTROL, 0, &attrs,
+                           OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+  LocalFree(descriptor);
+  if (raw == INVALID_HANDLE_VALUE) return {};
+  state->lock.reset(raw);
+  if (!SetHandleInformation(raw, HANDLE_FLAG_INHERIT, 0) ||
+      !VerifyOwnedFile(raw, lockPath, state->userSid, state->lockIdentity) ||
+      !PrivateSnapshotAcl(raw, state->userSid)) return {};
+  return std::unique_ptr<StatusRegistryAnchor>(new StatusRegistryAnchor(std::move(state)));
+}
+
+bool StatusRegistryAnchor::readSnapshot(std::vector<unsigned char>& bytes) const {
+  bytes.clear();
+  if (!state_ || !state_->lock || !state_->userSid || state_->pins.empty()) return false;
+  const Handle token = OpenInteractiveToken();
+  alignas(TOKEN_USER) BYTE tokenStorage[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE]{};
+  TOKEN_USER* user = nullptr;
+  if (!token || !QueryTokenUser(token.get(), user, tokenStorage, sizeof(tokenStorage)) ||
+      !EqualSid(user->User.Sid, state_->userSid) || !OwnedBy(state_->pins.back().get(), state_->userSid) ||
+      !PrivateSnapshotAcl(state_->pins.back().get(), state_->userSid)) return false;
+  FILE_ID_INFO lockId{};
+  if (!VerifyOwnedFile(state_->lock.get(), state_->path + L"\\registry.lock", state_->userSid, lockId) ||
+      !SameId(lockId, state_->lockIdentity) || !PrivateSnapshotAcl(state_->lock.get(), state_->userSid)) return false;
+  const auto path = state_->path + L"\\status.registry";
+  HANDLE raw = CreateFileW(path.c_str(), GENERIC_READ | READ_CONTROL, FILE_SHARE_READ, nullptr,
+                           OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+  if (raw == INVALID_HANDLE_VALUE) return false;
+  Handle file(raw);
+  FILE_ID_INFO identity{}; LARGE_INTEGER size{};
+  if (!VerifyOwnedFile(raw, path, state_->userSid, identity) || !PrivateSnapshotAcl(raw, state_->userSid) ||
+      !GetFileSizeEx(raw, &size) || !admissibleStatusSnapshotSize(size.QuadPart)) return false;
+  std::vector<unsigned char> data(static_cast<size_t>(size.QuadPart)); DWORD read = 0;
+  if (!ReadFile(raw, data.data(), static_cast<DWORD>(data.size()), &read, nullptr) || read != data.size()) return false;
+  FILE_ID_INFO after{}; LARGE_INTEGER afterSize{};
+  if (!VerifyOwnedFile(raw, path, state_->userSid, after) || !SameId(identity, after) ||
+      !GetFileSizeEx(raw, &afterSize) || afterSize.QuadPart != size.QuadPart) return false;
+  bytes = std::move(data);
+  return true;
+}
+
 struct PreparedScope::State {
   std::vector<Handle> pins;
   Handle lease;
