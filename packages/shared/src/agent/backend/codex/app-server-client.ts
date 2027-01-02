@@ -7,7 +7,7 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
 type RecordValue = Record<string, unknown>;
 type NotificationListener = (method: string, params: unknown) => void;
 /** Answer a server-initiated request (approvals, dynamic tool calls). Throw to reply with an error. */
-export type CodexServerRequestHandler = (method: string, params: unknown) => Promise<unknown> | unknown;
+export type CodexServerRequestHandler = (method: string, params: unknown, origin: CodexAppServerClient) => Promise<unknown> | unknown;
 
 interface PendingRequest {
   method: string;
@@ -260,7 +260,7 @@ export class CodexAppServerClient {
       const handler = this.onServerRequest;
       void (async () => {
         try {
-          const result = await handler(method, params);
+          const result = await handler(method, params, this);
           if (!this.closed) this.write({ id, result: result ?? null });
         } catch (error) {
           if (!this.closed) {
