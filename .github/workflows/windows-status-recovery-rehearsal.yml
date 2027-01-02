@@ -1,0 +1,55 @@
+name: Windows status recovery rehearsal
+
+on:
+  push:
+    branches: [test/windows-status-recovery-rehearsal]
+
+permissions:
+  contents: read
+
+jobs:
+  rehearse:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Compile native recovery seam without invoking it
+        shell: pwsh
+        run: |
+          $source = git rev-parse HEAD
+          if ($LASTEXITCODE -or $source -ne $env:GITHUB_SHA) { throw 'Checkout SHA mismatch.' }
+          Get-CimInstance Win32_OperatingSystem |
+            Select-Object Caption, Version, BuildNumber, ProductType, OSArchitecture |
+            ConvertTo-Json -Compress
+          $native = Join-Path $env:GITHUB_WORKSPACE 'packages/shared/src/agent/backend/native/windows'
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'MSVC x64 is unavailable.' }
+          $build = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'status-recovery-compile')
+          Write-Host "Source $source"
+          Write-Host 'Stable scope 7206bde7352fd92e53a7355dc4bffc145f5a42eb; recovery seam b0f1aaf1b499229545f09e6206efa5586093663f'
+          git ls-tree HEAD packages/shared/src/agent/backend/native/windows/scope-admission.cpp packages/shared/src/agent/backend/native/windows/launcher-core.cpp packages/shared/src/agent/backend/native/status-recovery.test.ts
+          Push-Location $build.FullName
+          try {
+            $vcvars = Join-Path $vs 'VC/Auxiliary/Build/vcvars64.bat'
+            cmd.exe /d /c ('call "{0}" && cl.exe /nologo /std:c++17 /EHsc /W4 /WX /MT /c "{1}/scope-admission.cpp" "{1}/launcher-core.cpp"' -f $vcvars, $native)
+            if ($LASTEXITCODE) { throw 'Native recovery compilation failed.' }
+            Get-FileHash -Algorithm SHA256 scope-admission.obj, launcher-core.obj |
+              Select-Object Hash, @{Name='File';Expression={Split-Path $_.Path -Leaf}} |
+              ConvertTo-Json -Compress
+          } finally {
+            Pop-Location
+          }
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: '1.3.10'
+      - name: Install locked dependencies without lifecycle scripts
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Exercise recovery and stable scope over synthetic inputs
+        run: >
+          bun test --no-env-file --config=scripts/ci/windows-vendor-hosted-rehearsal.toml
+          packages/shared/src/agent/backend/native/status-recovery.test.ts
+          packages/shared/src/agent/backend/native/owned-status.test.ts
+          packages/shared/src/agent/backend/native/status-control.test.ts
