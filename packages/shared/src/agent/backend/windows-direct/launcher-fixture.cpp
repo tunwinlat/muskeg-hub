@@ -64,7 +64,7 @@ bool start(const std::wstring& image, const std::wstring& args, Child& child,
   PROCESS_INFORMATION result{};
   const DWORD flags = CREATE_NO_WINDOW | (pipes ? EXTENDED_STARTUPINFO_PRESENT : 0);
   const auto ok = token
-      ? CreateProcessAsUserW(token, image.c_str(), command.data(), nullptr, nullptr, FALSE, flags,
+      ? CreateProcessAsUserW(token, image.c_str(), command.data(), nullptr, nullptr, pipes != nullptr, flags,
           nullptr, nullptr, &startup.StartupInfo, &result)
       : CreateProcessW(image.c_str(), command.data(), nullptr, nullptr, pipes != nullptr, flags,
           nullptr, nullptr, &startup.StartupInfo, &result);
@@ -204,7 +204,8 @@ int wmain(int argc, wchar_t** argv) {
   Handle current;
   TOKEN_ELEVATION elevation{};
   DWORD size = 0;
-  if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &current.value) ||
+  if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ADJUST_DEFAULT |
+      TOKEN_ASSIGN_PRIMARY, &current.value) ||
       !GetTokenInformation(current.value, TokenElevation, &elevation, sizeof(elevation), &size)) return fail("inspect test token");
   if (!elevation.TokenIsElevated) {
     const auto result = medium(argv[1], argv[2]);
@@ -224,9 +225,19 @@ int wmain(int argc, wchar_t** argv) {
   if (!SetTokenInformation(limited.value, TokenIntegrityLevel, &label, static_cast<DWORD>(sizeof(label)) + sidSize))
     return fail("set medium integrity");
   Child worker;
-  if (!start(self(), L"--medium \"" + std::wstring(argv[1]) + L"\" " + argv[2], worker, nullptr, limited.value))
+  Handle input, parentInput, output, parentOutput, error, parentError;
+  if (!makePipe(input, parentInput, false) || !makePipe(parentOutput, output, true) ||
+      !makePipe(parentError, error, true)) return fail("open diagnostic pipes");
+  const std::array<HANDLE, 3> stdio{input.value, output.value, error.value};
+  if (!start(self(), L"--medium \"" + std::wstring(argv[1]) + L"\" " + argv[2], worker, &stdio, limited.value))
     return fail("start runner under non-elevated token");
-  if (!waitExit(worker.process.value, 0)) return fail("non-elevated fixture");
+  input.close(); output.close(); error.close();
+  if (!waitExit(worker.process.value, 0)) {
+    const auto diagnostic = line(parentError.value);
+    if (!diagnostic.empty()) std::fprintf(stderr, "%s\n", diagnostic.c_str());
+    if (WaitForSingleObject(worker.process.value, 0) == WAIT_TIMEOUT) TerminateProcess(worker.process.value, 1);
+    return fail("non-elevated fixture");
+  }
   std::puts("Elevated refusal and non-elevated stdio, exact pins, owned descendants and host loss passed.");
   return 0;
 }
