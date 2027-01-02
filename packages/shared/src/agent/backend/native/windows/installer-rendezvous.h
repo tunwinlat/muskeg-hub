@@ -17,17 +17,25 @@ class InstallerRendezvous {
  private:
   HANDLE pipe_ = INVALID_HANDLE_VALUE;
   bool used_ = false;
+  bool overlapped_ = false;
   friend bool CreateInstallerRendezvous(const wchar_t*, HANDLE, InstallerRendezvous&);
+  friend bool CreateOverlappedInstallerRendezvous(const wchar_t*, HANDLE, InstallerRendezvous&);
+  friend HANDLE AcceptOverlappedInstallerRendezvous(InstallerRendezvous&, HANDLE, HANDLE, DWORD, HANDLE);
   friend HANDLE AcceptInstallerRendezvous(InstallerRendezvous&, HANDLE, HANDLE, DWORD, HANDLE);
 };
 // Create and accept consume the server object, even when either operation fails.
 // Returned handles are non-inheritable. Failure returns INVALID_HANDLE_VALUE.
 // The bootstrap must coordinate both checks before any application data.
-// The returned handles use blocking I/O; no handshake or grant routing exists.
-// Future integration must implement bounded, cancellable I/O before using them.
+// The synchronous variant returns blocking handles. No handshake or grant
+// routing exists. Future integration must use bounded, cancellable I/O.
 bool CreateInstallerRendezvous(const wchar_t* nonce, HANDLE expectedHost, InstallerRendezvous& pending);
 HANDLE AcceptInstallerRendezvous(InstallerRendezvous& pending, HANDLE expectedHost, HANDLE expectedInstaller,
                                  DWORD timeoutMs, HANDLE abortEvent);
+// Overlapped variant: pending connection cancellation owns its resources until
+// kernel completion. At most 16 connection workers, including quarantined ones.
+bool CreateOverlappedInstallerRendezvous(const wchar_t* nonce, HANDLE expectedHost, InstallerRendezvous& pending);
+HANDLE AcceptOverlappedInstallerRendezvous(InstallerRendezvous& pending, HANDLE expectedHost, HANDLE expectedInstaller, DWORD timeoutMs, HANDLE abortEvent);
+HANDLE OpenOverlappedInstallerRendezvous(const wchar_t* nonce, HANDLE expectedInstaller, HANDLE expectedHost, DWORD timeoutMs, HANDLE abortEvent);
 HANDLE OpenInstallerRendezvous(const wchar_t* nonce, HANDLE expectedInstaller, HANDLE expectedHost,
                                DWORD timeoutMs, HANDLE abortEvent);
 }
