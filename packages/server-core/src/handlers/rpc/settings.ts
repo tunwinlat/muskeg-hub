@@ -307,7 +307,9 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
     const attachment = ctx.workspaceAttachment
     if (!attachment || attachment.signal.aborted || ctx.workspaceId !== current.workspace.id ||
         !privateUnlocks.isUnlocked(ctx.clientId, current.workspace.id)) throw privateLockedError()
-    if (!managedPiHostReadiness().ready && !WINDOWS_STANDARD_MUSE_ADMISSION_READY) throw new Error('Private consent unavailable')
+    if (!managedPiHostReadiness().ready && !(process.platform === 'win32' && WINDOWS_STANDARD_MUSE_ADMISSION_READY)) {
+      throw new Error('Private consent unavailable')
+    }
     let model: string | undefined
     await attachmentConsent.acknowledgeResolved(attachment, token, async offered => {
       const museOffer = offered.credentialClass === 'embedded' && offered.providerIdentity.startsWith('windows-muse:')
