@@ -42,18 +42,23 @@ test('host capability drives Windows status, login and turn through service', as
     startRemoteAntigravityLogin: () => {}, probeManagedNative: () => {},
   }))
   try {
-    const { nativeSetup, nativeTurn } = await import('./service.ts')
+    const { nativeSetup, nativeTurn, isWindowsNativeLoginBusy } = await import('./service.ts')
+    const admitted: string[] = []
+    const lifecycle = { onWindowsNativeLoginAccepted: (provider: string) => { expect(isWindowsNativeLoginBusy(provider as 'muse' | 'antigravity')).toBe(true); admitted.push(provider) } }
     const authority: NativeWorkspaceAuthority = { workspaceId: 'workspace', workspaceRoot: 'trusted-root', attachmentId: 'attachment', policyGeneration: 'policy',
       signal: new AbortController().signal, isCurrent: () => true }
     expect((await nativeSetup('muse', 'status', 'owner', undefined, authority)).state).toBe('signed-out')
-    const login = await nativeSetup('muse', 'login', 'owner', { loginMode: 'device' }, authority)
+    const login = await nativeSetup('muse', 'login', 'owner', { loginMode: 'device' }, authority, lifecycle)
     expect(login.state).toBe('pending')
+    expect(isWindowsNativeLoginBusy('muse')).toBe(true)
+    expect((await nativeSetup('muse', 'login', 'owner', { loginMode: 'device' }, authority, lifecycle)).state).toBe('error')
     let status = login
     for (let i = 0; i < 100 && status.state === 'pending'; i++) {
       await new Promise(resolve => setTimeout(resolve, 20))
       status = await nativeSetup('muse', 'poll', 'owner', { loginId: login.loginId }, authority)
     }
     expect(status.state).toBe('connected')
+    expect(isWindowsNativeLoginBusy('muse')).toBe(false)
     expect(status.models?.map(model => model.id)).toContain('synthetic-model')
     const events: string[] = []
     await nativeTurn('muse', { cwd: 'untrusted-path-not-used', authority, privateFolders: ['private-folder'], model: 'synthetic-model', prompt: 'hello',
@@ -68,7 +73,7 @@ test('host capability drives Windows status, login and turn through service', as
     expect(resumed).toBe('refused')
     expect(sequence).toBe(beforeResume)
     expect((await nativeSetup('antigravity', 'status', 'owner', undefined, authority)).state).toBe('signed-out')
-    const acpLogin = await nativeSetup('antigravity', 'login', 'owner', { loginMode: 'interactive' }, authority)
+    const acpLogin = await nativeSetup('antigravity', 'login', 'owner', { loginMode: 'interactive' }, authority, lifecycle)
     expect(acpLogin.state).toBe('pending')
     let acpStatus = acpLogin
     for (let i = 0; i < 100 && acpStatus.state === 'pending'; i++) {
@@ -76,6 +81,8 @@ test('host capability drives Windows status, login and turn through service', as
       acpStatus = await nativeSetup('antigravity', 'poll', 'owner', { loginId: acpLogin.loginId }, authority)
     }
     expect(acpStatus.state).toBe('connected')
+    expect(isWindowsNativeLoginBusy('antigravity')).toBe(false)
+    expect(admitted).toEqual(['muse', 'antigravity'])
     expect(acpStatus.models?.map(model => model.id)).toContain('selected-model')
     const acpEvents: string[] = []
     await nativeTurn('antigravity', { cwd: 'C:\\requested\\project', authority, model: 'selected-model', prompt: 'hello',

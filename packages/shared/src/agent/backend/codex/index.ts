@@ -1,5 +1,5 @@
 export { CodexAppServerClient, CodexRpcError, nativeCodexExecutionAvailability } from './app-server-client.ts';
-export { tryAcquireWindowsDirectCodexLease, tryBeginWindowsDirectCodexAccountOperation,
+export { tryAcquireWindowsDirectCodexLease, tryBeginWindowsDirectCodexAccountOperation, isWindowsDirectCodexAccountBusy,
   endWindowsDirectCodexAccountOperation, borrowWindowsDirectCodexAccountOperation,
   type WindowsDirectCodexAccountOperation } from './windows-direct-lease.ts';
 export { privateToolTransport } from './private-tool-binding.ts';

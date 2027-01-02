@@ -57,6 +57,25 @@ const { tryBeginWindowsDirectCodexAccountOperation, endWindowsDirectCodexAccount
 const runtime = { operation: 'account' as const, executable, cwd: '/fixture', signal: new AbortController().signal, isCurrent: () => true } as any
 afterAll(() => { Object.defineProperty(process, 'platform', { value: original, configurable: true }) })
 
+test('legacy Windows status shares direct exclusion and holds it through child exit', async () => {
+  const other = tryBeginWindowsDirectCodexAccountOperation()!
+  const before = starts
+  expect((await getNativeCodexAccountStatus()).available).toBe(false)
+  expect(starts).toBe(before)
+  endWindowsDirectCodexAccountOperation(other)
+  closed = Promise.withResolvers<void>()
+  const status = getNativeCodexAccountStatus()
+  while (starts === before) await new Promise(resolve => setImmediate(resolve))
+  expect(held).toBe(true)
+  expect(tryBeginWindowsDirectCodexAccountOperation()).toBeUndefined()
+  closed.resolve()
+  expect((await status).available).toBe(true)
+  expect(held).toBe(false)
+  starts = 0
+  usedRuntimes.length = 0
+  closed = Promise.withResolvers<void>()
+})
+
 test('Windows account login excludes logout through cancellation and confirmed close', async () => {
   const login = signInNativeCodex(() => entering.resolve(), { windowsDirect: runtime }).catch(error => error)
   await entering.promise

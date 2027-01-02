@@ -8,7 +8,7 @@ import type { RequestContext } from '../../transport'
 import type { LocalNativeWorkspaceAuthority } from '../../domain/native-workspace-authority'
 import type { ConsentBinding } from './attachment-consent'
 import { PRIVATE_POLICY_VERSION, privateConsentGeneration } from './managed-pi'
-import { nativeAccountRevision } from '../../domain/native-account-revision'
+import { nativeAccountBusy, nativeAccountRevision } from '../../domain/native-account-revision'
 
 /** Separate from managed Pi; each request still verifies its host, receipt and durable ledger. */
 export const WINDOWS_STANDARD_MUSE_ADMISSION_READY = true
@@ -16,7 +16,7 @@ export const WINDOWS_STANDARD_MUSE_ADMISSION_READY = true
 export function museConsentBinding(ctx: RequestContext, scope: LocalNativeWorkspaceAuthority | undefined,
   workspaceId: string, workspaceRoot: string, slug: string, model: string): ConsentBinding | undefined {
   const attachment = ctx.workspaceAttachment
-  if (process.platform !== 'win32' || !scope || !scope.isCurrent() || !attachment || attachment.signal.aborted ||
+  if (process.platform !== 'win32' || nativeAccountBusy('muse') || !scope || !scope.isCurrent() || !attachment || attachment.signal.aborted ||
       ctx.workspaceId !== workspaceId || scope.workspaceId !== workspaceId || scope.attachmentId !== attachment.id ||
       scope.signal !== attachment.signal || resolve(scope.workspaceRoot) !== resolve(workspaceRoot)) return
   const connection = getLlmConnection(slug)
