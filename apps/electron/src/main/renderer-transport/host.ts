@@ -151,7 +151,8 @@ export class RendererTransportHost {
         if (!current()) {
           throw new Error('Windows provider approval unavailable')
         }
-        const value = await client.invokeInNativeSetupAttachment(attachment, channel, ...wireArgs)
+        const forwardedArgs = codexConnectionTest ? [...wireArgs, 'windows-direct'] : wireArgs
+        const value = await client.invokeInNativeSetupAttachment(attachment, channel, ...forwardedArgs)
         if (!scope() || !current()) throw staleWorkspaceAttachment()
         return { ok: true, value }
       }
