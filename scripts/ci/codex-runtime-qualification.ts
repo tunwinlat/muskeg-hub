@@ -54,20 +54,20 @@ console.log(JSON.stringify({
   osRelease: release(),
   upstreamCodex: 'cc8ab2ea5654c15673ca3095fee461c88429a0c3',
   exeSha256: sha256(executable),
+  lockBlob: git('rev-parse', 'HEAD:bun.lock'),
   lockSha256: sha256('bun.lock'),
   fixtureSha256: sha256(import.meta.path),
 }));
 
-const root = mkdtempSync(join(tmpdir(), 'codex-hosted-'));
-const home = join(root, 'home');
-const cwd = join(root, 'work');
-const codexHome = join(home, 'codex');
-const config = join(codexHome, 'config.toml');
 const systemRoot = process.env.SystemRoot;
 if (windows) {
   assert(systemRoot && process.env.SystemDrive && process.env.LOCALAPPDATA, 'Required Windows platform paths are absent');
 }
-const cmd = windows ? join(systemRoot!, 'System32', 'cmd.exe') : '';
+const root = mkdtempSync(join(tmpdir(), 'codex-qualification-'));
+const home = join(root, 'home');
+const cwd = join(root, 'work');
+const codexHome = join(home, 'codex');
+const config = join(codexHome, 'config.toml');
 // Use Windows platform paths required by MXC, with all credentials, proxy
 // settings, Codex overrides and application config variables omitted.
 const env = {
@@ -83,7 +83,7 @@ const env = {
     SystemDrive: process.env.SystemDrive,
     LOCALAPPDATA: process.env.LOCALAPPDATA,
     Path: join(systemRoot!, 'System32'),
-    COMSPEC: cmd,
+    COMSPEC: join(systemRoot!, 'System32', 'cmd.exe'),
     USERPROFILE: home,
     APPDATA: join(home, 'appdata'),
     TEMP: root,
@@ -92,7 +92,7 @@ const env = {
 };
 
 function command(file: string, args: string[]) {
-  const result = spawnSync(file, args, { cwd, env, encoding: 'utf8', timeout: 25_000, windowsHide: true });
+  const result = spawnSync(file, args, { cwd, env, encoding: 'utf8', timeout: 25_000, maxBuffer: 1024 * 1024, windowsHide: true });
   if (result.error || result.status === null) throw new Error('Fixture process failed to launch or timed out');
   return result;
 }
@@ -112,7 +112,7 @@ async function productionStdio() {
 async function vendorStdio() {
   let modelRequests = 0;
   const model = Bun.serve({
-    hostname: '127.0.0.1', port: 0,
+    hostname: '127.0.0.1', port: 0, maxRequestBodySize: 1024 * 1024,
     async fetch(req) {
       if (req.method !== 'POST' || new URL(req.url).pathname !== '/v1/responses') {
         return new Response(null, { status: 404 });
@@ -253,9 +253,18 @@ function strictMxc() {
   writeFileSync(join(cwd, 'allowed.txt'), allowed);
   const denyPath = join(cwd, 'denied.txt');
   writeFileSync(denyPath, denied);
-  const args = (name: string) => ['/d', '/c', 'type', name];
-  for (const [name, marker] of [['allowed.txt', allowed], ['denied.txt', denied]]) {
-    const control = command(cmd, args(name!));
+  const powershell = join(systemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const args = (name: 'allowed.txt' | 'denied.txt') => [
+    '-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
+    `try { [Console]::Write([IO.File]::ReadAllText([IO.Path]::Combine((Get-Location).Path, '${name}'))) }
+catch {
+  $failure = $_.Exception.GetBaseException()
+  if ($failure -is [UnauthorizedAccessException]) { [Console]::Write('QUALIFICATION_ACCESS_DENIED'); exit 17 }
+  exit 18
+}`,
+  ];
+  for (const [name, marker] of [['allowed.txt', allowed], ['denied.txt', denied]] as const) {
+    const control = command(powershell, args(name));
     assert(control.status === 0 && control.stdout.trim() === marker, 'Unsandboxed fixture control failed');
   }
   writeFileSync(config, `default_permissions = "fixture"
@@ -267,9 +276,9 @@ ${JSON.stringify(denyPath)} = "deny"
 [permissions.fixture.network]
 enabled = false
 `);
-  const sandbox = (name: string) => command(executable, [
+  const sandbox = (name: 'allowed.txt' | 'denied.txt') => command(executable, [
     '-c', 'windows.sandbox="mxc"', 'sandbox',
-    '--permission-profile', 'fixture', '--include-managed-config', '--', cmd, ...args(name),
+    '--permission-profile', 'fixture', '--include-managed-config', '--', powershell, ...args(name),
   ]);
   const positive = sandbox('allowed.txt');
   if (positive.status !== 0) {
@@ -286,7 +295,7 @@ enabled = false
   }
   assert.equal(positive.stdout.trim(), allowed, 'Strict MXC allowed-read output did not match');
   const negative = sandbox('denied.txt');
-  assert(negative.status === 1 && !negative.stdout.trim() && /access is denied/i.test(negative.stderr),
+  assert(negative.status === 17 && negative.stdout.trim() === 'QUALIFICATION_ACCESS_DENIED',
     'Strict MXC did not demonstrate a child-process access denial');
   console.log(JSON.stringify({ phase: 'strict-mxc', result: 'passed', hostReads: 2, sandboxAllowed: true, sandboxDenied: true }));
 }

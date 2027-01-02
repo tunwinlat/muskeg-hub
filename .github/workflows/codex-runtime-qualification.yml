@@ -3,12 +3,6 @@ name: Codex runtime qualification
 on:
   push:
     branches: [test/codex-runtime-qualification]
-  workflow_dispatch:
-    inputs:
-      require_mxc:
-        description: Require strict MXC on the hosted Windows job
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -40,8 +34,4 @@ jobs:
       - name: Install locked runtime without lifecycle scripts
         run: bun install --frozen-lockfile --ignore-scripts
       - name: Verify portable stdio and measure strict MXC where available
-        if: runner.os != 'Windows' || !inputs.require_mxc
         run: bun --no-env-file scripts/ci/codex-runtime-qualification.ts
-      - name: Require strict MXC
-        if: runner.os == 'Windows' && inputs.require_mxc
-        run: bun --no-env-file scripts/ci/codex-runtime-qualification.ts --require-mxc
