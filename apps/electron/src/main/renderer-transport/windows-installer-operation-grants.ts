@@ -18,6 +18,7 @@ type Grant = {
   readonly deadline: number
   readonly signal: AbortSignal
   status: InstallerGrantStatus
+  checking: boolean
 }
 
 type Dependencies = Readonly<{
@@ -58,7 +59,7 @@ export class WindowsInstallerOperationGrants {
     const now = this.#now()
     if (!binding || now === undefined || !this.#current(binding, peer) || signal.aborted ||
         this.#grants.size >= 128 || [...this.#grants.values()].some(existing => existing.binding.operationId === binding.operationId)) return
-    const grant: Grant = { peer, binding, signal, deadline: now + ttlMs, status: 'issued' }
+    const grant: Grant = { peer, binding, signal, deadline: now + ttlMs, status: 'issued', checking: false }
     const id = randomUUID()
     this.#grants.set(id, grant)
     signal.addEventListener('abort', () => {
@@ -73,28 +74,35 @@ export class WindowsInstallerOperationGrants {
   // check and consuming the grant; consumption precedes the first side effect.
   dispatch(id: string, peer: object, start: (binding: InstallerGrantBinding, signal: AbortSignal) => void): InstallerGrantStatus | 'refused' {
     const grant = this.#grants.get(id)
-    if (!grant || grant.peer !== peer || grant.status !== 'issued') return 'refused'
-    const now = this.#now()
-    if (now === undefined || now >= grant.deadline) { grant.status = 'expired'; return grant.status }
-    if (grant.signal.aborted) { grant.status = 'cancelled'; return grant.status }
-    if (!this.#current(grant.binding, peer) || grant.status !== 'issued') {
-      if (grant.status === 'issued') grant.status = 'cancelled'
-      return grant.status
-    }
-    const after = this.#now()
-    if (after === undefined || after >= grant.deadline) { grant.status = 'expired'; return grant.status }
-    if (grant.signal.aborted) { grant.status = 'cancelled'; return grant.status }
-    grant.status = 'dispatched'
+    if (!grant || grant.peer !== peer || grant.status !== 'issued' || grant.checking) return 'refused'
+    // Claim preflight before invoking any injected callback. Logical status stays
+    // issued so cancellation and trusted revocation remain effective.
+    grant.checking = true
     try {
-      const outcome: unknown = start(grant.binding, grant.signal)
-      // An async dispatcher can fail after this call returns; it is not a
-      // synchronous accepted-dispatch acknowledgement and cannot be retried.
-      if (outcome !== undefined) {
-        grant.status = 'uncertain'
-        if (outcome instanceof Promise) void outcome.catch(() => {})
-      }
-    } catch { grant.status = 'uncertain' }
-    return grant.status
+      const now = this.#now()
+      if (grant.status !== 'issued') return grant.status
+      if (grant.signal.aborted) { grant.status = 'cancelled'; return grant.status }
+      if (now === undefined || now >= grant.deadline) { grant.status = 'expired'; return grant.status }
+      const current = this.#current(grant.binding, peer)
+      if (grant.status !== 'issued') return grant.status
+      if (grant.signal.aborted || !current) { grant.status = 'cancelled'; return grant.status }
+      const after = this.#now()
+      if (grant.status !== 'issued') return grant.status
+      if (grant.signal.aborted) { grant.status = 'cancelled'; return grant.status }
+      if (after === undefined || after >= grant.deadline) { grant.status = 'expired'; return grant.status }
+      // No callback or yield between the last checks and consuming the grant.
+      grant.status = 'dispatched'
+      try {
+        const outcome: unknown = start(grant.binding, grant.signal)
+        if (outcome !== undefined) {
+          grant.status = 'uncertain'
+          if (outcome instanceof Promise) void outcome.catch(() => {})
+        }
+      } catch { grant.status = 'uncertain' }
+      return grant.status
+    } finally {
+      grant.checking = false
+    }
   }
 
   // Bootstrap calls this when the trusted attachment or catalog changes.

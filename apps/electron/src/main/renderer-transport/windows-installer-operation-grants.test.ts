@@ -96,3 +96,35 @@ test('async dispatch cannot silently establish a successful dispatch', async () 
   await Promise.resolve()
   assert.equal(f.grants.status(id, f.peer), 'uncertain')
 })
+
+test('final clock cannot reenter dispatch or overwrite revocation', () => {
+  for (const mode of ['reenter', 'cancel', 'stale', 'expire'] as const) {
+    const peer = {}, controller = new AbortController()
+    let clockCalls = 0, current = true, starts = 0, id = ''
+    let inner: string | undefined
+    const grants = new WindowsInstallerOperationGrants({
+      resolve: () => original,
+      current: () => current,
+      now: () => {
+        clockCalls++
+        if (clockCalls === 3) {
+          if (mode === 'reenter') inner = grants.dispatch(id, peer, () => { starts++ })
+          if (mode === 'cancel') controller.abort()
+          if (mode === 'stale') { current = false; grants.revokeStale() }
+          if (mode === 'expire') return 60
+        }
+        return 10
+      },
+    })
+    id = grants.issue(peer, controller.signal, 50)!
+    const result = grants.dispatch(id, peer, () => { starts++ })
+    if (mode === 'reenter') {
+      assert.equal(inner, 'refused')
+      assert.equal(result, 'dispatched')
+      assert.equal(starts, 1)
+    } else {
+      assert.equal(result, mode === 'expire' ? 'expired' : 'cancelled')
+      assert.equal(starts, 0)
+    }
+  }
+})
