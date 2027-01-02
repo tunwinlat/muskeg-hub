@@ -38,10 +38,12 @@ test.skipIf(process.platform !== 'win32')('fingerprints actual Windows PE bytes 
       return JSON.parse(stdout) as { digest?: string; refused?: string }
     }
     const before = await inspect()
-    expect(before.digest, before.refused).toMatch(/^[a-f0-9]{64}$/)
+    if (!before.digest) throw new Error(`Copied Windows executable refused at: ${before.refused ?? 'unknown check'}`)
+    expect(before.digest).toMatch(/^[a-f0-9]{64}$/)
     appendFileSync(executable, 'test-overlay')
     const after = await inspect()
-    expect(after.digest, after.refused).toMatch(/^[a-f0-9]{64}$/)
+    if (!after.digest) throw new Error(`Updated Windows executable refused at: ${after.refused ?? 'unknown check'}`)
+    expect(after.digest).toMatch(/^[a-f0-9]{64}$/)
     expect(after.digest).not.toBe(before.digest)
     writeFileSync(executable, 'not a PE executable')
     expect(await inspect()).toEqual({ refused: 'opened file metadata' })

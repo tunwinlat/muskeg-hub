@@ -29,6 +29,18 @@ permissions:
   contents: read
 
 jobs:
+  provider-fingerprint:
+    runs-on: windows-2025
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: '1.3.10'
+      - name: Verify executable fingerprinting with the Windows desktop file APIs
+        run: bun test --no-env-file ./packages/shared/src/agent/backend/windows-direct/trust.test.ts
   provider-lifecycle:
     runs-on: windows-2025
     timeout-minutes: 12
@@ -71,7 +83,7 @@ jobs:
       - name: Exercise synthetic provider children and operation ownership
         run: bun test --no-env-file packages/shared/src/agent/backend/native/windows-lifecycle.test.ts
       - name: Verify desktop executable trust and raw prompt admission
-        run: bun test --no-env-file packages/shared/src/agent/backend/windows-direct/trust.test.ts packages/shared/src/agent/backend/windows-direct/runtime.test.ts packages/shared/src/agent/backend/__tests__/native-agent.test.ts packages/shared/src/agent/backend/codex/app-server-client.test.ts packages/shared/src/agent/backend/codex/windows-direct-turn.test.ts
+        run: bun test --no-env-file packages/shared/src/agent/backend/windows-direct/runtime.test.ts packages/shared/src/agent/backend/__tests__/native-agent.test.ts packages/shared/src/agent/backend/codex/app-server-client.test.ts packages/shared/src/agent/backend/codex/windows-direct-turn.test.ts
       - name: Exercise direct vendor login, approval, resume and retirement over stdio
         if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
         run: bun test --no-env-file ./packages/shared/src/agent/backend/native/windows-direct.isolated.ts
