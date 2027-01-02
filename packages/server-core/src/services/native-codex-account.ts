@@ -1,5 +1,7 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
+import { realpath } from 'node:fs/promises'
+import type { PreparedWindowsDirectRuntime } from '@craft-agent/shared/agent/windows-direct'
 import {
   beginNativeCodexAuthChange, getNativeCodexHost, startCodexSessionClient, startCodexDeviceLogin, type NativeCodexHost,
 } from '@craft-agent/shared/agent/codex'
@@ -33,12 +35,36 @@ function requireHost(): NativeCodexHost {
 async function withClient<T>(
   run: (client: Awaited<ReturnType<typeof startCodexSessionClient>>) => Promise<T>,
   authChange?: symbol,
+  windowsDirect?: PreparedWindowsDirectRuntime,
 ): Promise<T> {
   const host = requireHost()
-  const client = await startCodexSessionClient(host, host.profileDir, undefined, { authChange })
+  if (windowsDirect && (windowsDirect.operation !== 'account' || !windowsDirect.isCurrent() ||
+      (await realpath(host.executable)).toLowerCase() !== windowsDirect.executable.toLowerCase())) {
+    throw new Error('The approved Windows Codex executable must match the bundled account runtime.')
+  }
+  const client = await startCodexSessionClient(host, windowsDirect?.cwd ?? host.profileDir, undefined, {
+    authChange, windowsDirect, signal: windowsDirect?.signal,
+  })
+  const abort = () => { client.close() }
+  const stillCurrent = () => {
+    if (windowsDirect && !windowsDirect.isCurrent()) {
+      abort()
+      throw new Error('The Windows Codex account authority expired.')
+    }
+  }
+  const watch = windowsDirect ? setInterval(() => {
+    try { stillCurrent() } catch { abort() }
+  }, 100) : undefined
+  watch?.unref()
+  windowsDirect?.signal.addEventListener('abort', abort, { once: true })
   try {
-    return await run(client)
+    stillCurrent()
+    const result = await run(client)
+    stillCurrent()
+    return result
   } finally {
+    clearInterval(watch)
+    windowsDirect?.signal.removeEventListener('abort', abort)
     await client.closeAndWait().catch(() => undefined)
   }
 }
@@ -74,7 +100,8 @@ export async function getCachedNativeCodexAccountStatus(
  * Read the account status from the runtime now (and refresh the cache). Skips the TTL, but callers
  * that arrive while a read is running share it instead of each starting an app-server.
  */
-export async function getNativeCodexAccountStatus(options: { now?: () => number } = {}): Promise<NativeCodexAccountStatus> {
+export async function getNativeCodexAccountStatus(options: { now?: () => number; windowsDirect?: PreparedWindowsDirectRuntime } = {}): Promise<NativeCodexAccountStatus> {
+  if (options.windowsDirect) return readNativeCodexAccountStatus(options.windowsDirect)
   const host = getNativeCodexHost()
   if (!host) return { available: false, signedIn: false }
   if (inflightStatus?.generation === statusGeneration) return inflightStatus.promise
@@ -90,7 +117,7 @@ export async function getNativeCodexAccountStatus(options: { now?: () => number 
   }
 }
 
-async function readNativeCodexAccountStatus(): Promise<NativeCodexAccountStatus> {
+async function readNativeCodexAccountStatus(windowsDirect?: PreparedWindowsDirectRuntime): Promise<NativeCodexAccountStatus> {
   try {
     return await withClient(async client => {
       const account = object(object(await client.request('account/read', { refreshToken: false }, 30_000))?.account)
@@ -101,8 +128,9 @@ async function readNativeCodexAccountStatus(): Promise<NativeCodexAccountStatus>
         ...(typeof account.planType === 'string' && { plan: account.planType }),
         ...(typeof account.workspaceName === 'string' && { workspace: account.workspaceName }),
       }
-    })
+    }, undefined, windowsDirect)
   } catch (error) {
+    if (windowsDirect) throw error
     return { available: true, signedIn: false, error: error instanceof Error ? error.message : String(error) }
   }
 }
@@ -110,6 +138,7 @@ async function readNativeCodexAccountStatus(): Promise<NativeCodexAccountStatus>
 let activeLogin: { cancel(): Promise<void> } | null = null
 
 export interface NativeCodexAuthChangeOptions {
+  windowsDirect?: PreparedWindowsDirectRuntime
   /**
    * Close every live session app-server (resolves once they have exited); a running turn ends with
    * a notice. Called while the start gate is held, so no session restarts on the old tokens.
@@ -132,7 +161,7 @@ export async function signInNativeCodex(
   try {
     // No gate while the user approves the code (up to 15 minutes): the profile is signed out
     // (sign-in only runs then), so nothing running has tokens to write back.
-    await signInWithDeviceCode(onDeviceCode)
+    await signInWithDeviceCode(onDeviceCode, options.windowsDirect)
   } finally {
     invalidateNativeCodexAccountStatus()
   }
@@ -147,11 +176,13 @@ export async function signInNativeCodex(
   }
 }
 
-async function signInWithDeviceCode(onDeviceCode: (code: { userCode: string; verificationUri: string }) => void): Promise<void> {
+async function signInWithDeviceCode(onDeviceCode: (code: { userCode: string; verificationUri: string }) => void,
+  windowsDirect?: PreparedWindowsDirectRuntime): Promise<void> {
   await withClient(async client => {
     const flow = await startCodexDeviceLogin(client)
     activeLogin = flow
     try {
+      if (windowsDirect && !windowsDirect.isCurrent()) throw new Error('The Windows Codex account authority expired.')
       onDeviceCode({ userCode: flow.userCode, verificationUri: flow.verificationUrl })
       const outcome = await flow.completion
       if (outcome !== 'connected') {
@@ -162,7 +193,7 @@ async function signInWithDeviceCode(onDeviceCode: (code: { userCode: string; ver
     } finally {
       if (activeLogin === flow) activeLogin = null
     }
-  })
+  }, undefined, windowsDirect)
 }
 
 export async function cancelNativeCodexSignIn(): Promise<void> {

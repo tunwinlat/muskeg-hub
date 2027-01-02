@@ -3,12 +3,55 @@ import { resolve } from 'node:path'
 import * as config from '@craft-agent/shared/config'
 import * as storage from '@craft-agent/shared/config/storage'
 import * as native from '@craft-agent/shared/agent/native'
+import * as direct from '@craft-agent/shared/agent/windows-direct'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import type { HandlerFn, RequestContext, RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handler-deps'
 import type { SendMessageAuthority } from '../session-manager-interface'
 import { registerLlmConnectionsHandlers } from './llm-connections'
 import { registerSessionsHandlers } from './sessions'
+
+it.skipIf(process.platform !== 'win32')('cancels Windows Codex account startup only from its original local attachment', async () => {
+  const handlers = new Map<string, HandlerFn>()
+  const server: RpcServer = {
+    handle(channel, handler) { handlers.set(channel, handler) },
+    push() {}, async invokeClient() {}, hasClientCapability: () => false, findClientsWithCapability: () => [],
+  }
+  const attachment = new AbortController()
+  const ctx: RequestContext = { clientId: 'embedded', webContentsId: 12, workspaceId: 'workspace',
+    workspaceAttachment: { id: 'attachment', signal: attachment.signal } }
+  const rootPath = resolve('fixture-workspace')
+  const dispatched = Promise.withResolvers<AbortSignal>()
+  const registration = spyOn(storage, 'readWorkspaceRecoveryRegistrations')
+    .mockReturnValue([{ id: 'workspace', rootPath, epoch: 'registration' }])
+  const prepare = spyOn(direct, 'prepareWindowsDirectRuntime').mockImplementation(async (grant, provider, op, _, signal) => {
+    expect(grant).toMatchObject({ workspaceId: 'workspace', attachmentId: 'attachment', privacy: 'public' })
+    expect({ provider, op }).toEqual({ provider: 'codex', op: 'account' })
+    dispatched.resolve(signal!)
+    return new Promise((_, reject) => signal!.addEventListener('abort', () => reject(new Error('cancelled')), { once: true }))
+  })
+  try {
+    registerLlmConnectionsHandlers(server, {
+      sessionManager: {}, platform: {},
+      ownsLocalNativeSetupConnection: (windowId: number, clientId: string) => windowId === 12 && clientId === 'embedded',
+    } as unknown as HandlerDeps)
+    const start = handlers.get(RPC_CHANNELS.codex.START_OAUTH)!
+    const cancel = handlers.get(RPC_CHANNELS.codex.CANCEL_OAUTH)!
+    expect(await start({ ...ctx, authenticatedByCookie: true })).toMatchObject({ success: false })
+    expect(prepare).not.toHaveBeenCalled()
+    const pending = start(ctx)
+    const signal = await dispatched.promise
+    expect(await cancel({ ...ctx, workspaceAttachment: { id: 'replacement', signal: attachment.signal } }))
+      .toEqual({ success: false })
+    expect(signal.aborted).toBe(false)
+    expect(await cancel(ctx)).toEqual({ success: true })
+    expect(signal.aborted).toBe(true)
+    expect(await pending).toMatchObject({ success: false })
+  } finally {
+    registration.mockRestore()
+    prepare.mockRestore()
+  }
+})
 
 it.skipIf(process.platform !== 'win32')('binds a Windows account operation to the embedded attachment and suppresses revoked results', async () => {
   const handlers = new Map<string, HandlerFn>()

@@ -1,5 +1,6 @@
 import type { ProviderUsage } from '../provider-usage.ts';
 import type { NativeWorkspaceAuthority } from './native/types.ts';
+import type { WindowsDirectRuntimeGrant } from './windows-direct/contract.ts';
 /**
  * Backend Abstraction Types
  *
@@ -312,6 +313,8 @@ export interface CoreBackendConfig {
  * Options for the chat method.
  */
 export interface ChatOptions {
+  /** Transient server authorization for a direct Windows provider turn. */
+  windowsDirect?: WindowsDirectRuntimeGrant;
   /** Nonpersistent and valid only for the approved first turn of a new isolated Codex thread. */
   privateCodexContinuation?: { text: string; isCurrent(): boolean };
   /** Retry flag (internal use for session recovery) */

@@ -1,10 +1,12 @@
 import type { AgentEvent } from '@craft-agent/core/types'
+import type { WindowsDirectRuntimeGrant } from '../windows-direct/contract.ts'
 
 export type NativeProvider = 'antigravity' | 'muse'
 export type NativeAccountAction = 'status' | 'login' | 'poll' | 'cancel' | 'submitLoginCode'
 export type NativeManagementAction = 'install' | 'update' | 'operationStatus' | 'cancelOperation'
 // Internal server-owned authority; never deserialize this from renderer input.
 export interface NativeWorkspaceAuthority {
+  readonly windowsDirect?: WindowsDirectRuntimeGrant
   readonly workspaceId: string
   readonly workspaceRoot: string
   readonly attachmentId: string

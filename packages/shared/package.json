@@ -15,6 +15,7 @@
     ".": "./src/index.ts",
     "./agent": "./src/agent/index.ts",
     "./agent/native": "./src/agent/backend/native/service.ts",
+    "./agent/windows-direct": "./src/agent/backend/windows-direct/runtime.ts",
     "./agent/codex": "./src/agent/backend/codex/index.ts",
     "./agent/modes": "./src/agent/mode-types.ts",
     "./agent/mode-types": "./src/agent/mode-types.ts",

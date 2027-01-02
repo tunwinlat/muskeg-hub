@@ -23,6 +23,9 @@ import { NATIVE_CODEX_CONNECTION_SLUG, prepareNativeCodexConnection } from '../.
 import { nativeSetup, nativeSetupRuntime, supportsRemoteAntigravityLogin, type NativeAccountAction, type NativeProvider, type NativeSetupOptions, type NativeStatus } from '@craft-agent/shared/agent/native'
 import { createNativeSetupHandler } from './native-agent-setup'
 import { bindLocalNativeWorkspace } from '../../domain/native-workspace-authority'
+import { prepareWindowsDirectRuntime, windowsDirectProviderReport,
+  type PreparedWindowsDirectRuntime, type WindowsDirectRuntimeGrant } from '@craft-agent/shared/agent/windows-direct'
+import { getNativeCodexHost, listNativeCodexModels } from '@craft-agent/shared/agent/codex'
 import {
   cancelNativeCodexSignIn, getCachedNativeCodexAccountStatus, getNativeCodexAccountStatus, signInNativeCodex, signOutNativeCodex,
   type NativeCodexAccountStatus,
@@ -125,13 +128,19 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
     !ctx.authenticatedByCookie && ctx.webContentsId !== null &&
     deps.ownsLocalNativeSetupConnection?.(ctx.webContentsId, ctx.clientId, workspaceId) === true
   const windowsNativeScope = (ctx: RequestContext) => bindLocalNativeWorkspace(ctx, localNativeSetupConnection)
+  let windowsCodexLogin: { clientId: string; attachmentId: string; signal: AbortSignal; cancel: AbortController } | undefined
   const nativeSetupForRequest = async (ctx: RequestContext, provider: NativeProvider, action: NativeAccountAction,
     owner: string, options?: NativeSetupOptions): Promise<NativeStatus> => {
     if (!windowsProviderHost) return options ? nativeSetup(provider, action, owner, options) : nativeSetup(provider, action, owner)
     const authority = windowsNativeScope(ctx)
     if (!authority) return { state: 'unsupported' }
     const attachedOwner = JSON.stringify([ctx.clientId, authority.workspaceId, authority.attachmentId, authority.registrationEpoch])
-    const status = await nativeSetup(provider, action, attachedOwner, options, authority)
+    const capability = await windowsDirectProviderReport(provider)
+    if (!authority.isCurrent()) return { state: 'unsupported' }
+    const windowsDirect: WindowsDirectRuntimeGrant | undefined = capability.availability === 'limited'
+      ? Object.freeze({ ...authority, provider, operation: action === 'status' ? 'status' : 'login', privacy: 'public' })
+      : undefined
+    const status = await nativeSetup(provider, action, attachedOwner, options, Object.freeze({ ...authority, windowsDirect }))
     return authority.isCurrent() ? status : { state: 'unsupported' }
   }
   const authorizedNativeSetupWorkspace = (ctx: RequestContext, workspaceId: string) => {
@@ -1122,37 +1131,80 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
   // Native Codex: ChatGPT device sign-in for the bundled Codex runtime. Creates (or reconnects)
   // the "ChatGPT / Codex (native)" connection; it becomes the default only if it is the first one.
   server.handle(RPC_CHANNELS.codex.START_OAUTH, async (ctx): Promise<{ success: boolean; error?: string; connectionSlug?: string }> => {
+    let windowsDirect: PreparedWindowsDirectRuntime | undefined
+    const authority = windowsProviderHost ? windowsNativeScope(ctx) : undefined
+    if (windowsProviderHost && (!authority || windowsCodexLogin)) {
+      return { success: false, error: 'Windows Codex sign-in requires the current local Desktop workspace.' }
+    }
+    const owner = authority && { clientId: ctx.clientId, attachmentId: authority.attachmentId,
+      signal: authority.signal, cancel: new AbortController() }
+    if (owner) windowsCodexLogin = owner
     try {
-      const status = await getNativeCodexAccountStatus()
+      if (authority) {
+        windowsDirect = await prepareWindowsDirectRuntime(Object.freeze({
+          ...authority, provider: 'codex', operation: 'account', privacy: 'public',
+        }), 'codex', 'account', undefined, owner!.cancel.signal)
+      }
+      const status = windowsDirect ? await getNativeCodexAccountStatus({ windowsDirect }) : await getNativeCodexAccountStatus()
       if (!status.available) return { success: false, error: 'The Codex runtime is not available on this server.' }
       if (!status.signedIn) {
         await signInNativeCodex(({ userCode, verificationUri }) => {
+          if (windowsDirect && !windowsDirect.isCurrent()) return
           pushTyped(server, RPC_CHANNELS.codex.DEVICE_CODE, { to: 'client', clientId: ctx.clientId }, { userCode, verificationUri })
           server.invokeClient(ctx.clientId, CLIENT_OPEN_EXTERNAL, verificationUri).catch(err => {
             deps.platform.logger?.warn(`Failed to open browser for Codex sign-in: ${err}`)
           })
-        }, { releaseSessions: () => sessionManager.releaseNativeCodexClients() })
+        }, { windowsDirect, releaseSessions: () => sessionManager.releaseNativeCodexClients() })
+      }
+      let windowsModels: ModelDefinition[] = []
+      if (windowsDirect) {
+        const host = getNativeCodexHost()
+        if (host) {
+          try { windowsModels = (await listNativeCodexModels(host, windowsDirect)).map(model => model.definition) }
+          catch { /* Keep the built-in model choice when authenticated discovery is unavailable. */ }
+        }
+        if (!windowsDirect.isCurrent()) throw new Error('The Windows Codex account authority expired.')
       }
       const current = loadStoredConfig()
       if (!current) return { success: false, error: 'Muskeg Hub configuration is unavailable.' }
       saveConfig(prepareNativeCodexConnection(current, {
         makeDefault: !(current.llmConnections?.length), now: Date.now(),
       }))
-      refreshModelsInBackground(NATIVE_CODEX_CONNECTION_SLUG, 'Codex sign-in')
+      if (windowsDirect) {
+        if (windowsModels.length) {
+          const previous = getLlmConnection(NATIVE_CODEX_CONNECTION_SLUG)?.defaultModel
+          updateLlmConnection(NATIVE_CODEX_CONNECTION_SLUG, { models: windowsModels,
+            defaultModel: windowsModels.some(model => model.id === previous) ? previous : windowsModels[0]!.id })
+        }
+      } else refreshModelsInBackground(NATIVE_CODEX_CONNECTION_SLUG, 'Codex sign-in')
       return { success: true, connectionSlug: NATIVE_CODEX_CONNECTION_SLUG }
     } catch (error) {
-      deps.platform.logger?.error('Codex sign-in failed:', error)
-      return { success: false, error: error instanceof Error ? error.message : 'Codex sign-in failed' }
+      if (!windowsProviderHost) deps.platform.logger?.error('Codex sign-in failed:', error)
+      return { success: false, error: windowsProviderHost && windowsDirect
+        ? 'Windows Codex sign-in failed or expired.'
+        : error instanceof Error ? error.message : 'Codex sign-in failed' }
+    } finally {
+      if (owner && windowsCodexLogin === owner) windowsCodexLogin = undefined
+      await windowsDirect?.dispose()
     }
   })
 
-  server.handle(RPC_CHANNELS.codex.CANCEL_OAUTH, async (): Promise<{ success: boolean }> => {
+  server.handle(RPC_CHANNELS.codex.CANCEL_OAUTH, async (ctx): Promise<{ success: boolean }> => {
+    if (windowsProviderHost) {
+      const authority = windowsNativeScope(ctx)
+      if (!authority || !windowsCodexLogin || windowsCodexLogin.clientId !== ctx.clientId ||
+          windowsCodexLogin.attachmentId !== authority.attachmentId || windowsCodexLogin.signal !== authority.signal) return { success: false }
+      windowsCodexLogin.cancel.abort()
+    }
     await cancelNativeCodexSignIn()
     return { success: true }
   })
 
-  server.handle(RPC_CHANNELS.codex.LOGOUT, async (): Promise<{ success: boolean; error?: string }> => {
+  server.handle(RPC_CHANNELS.codex.LOGOUT, async (ctx): Promise<{ success: boolean; error?: string }> => {
     try {
+      if (windowsProviderHost && (!windowsNativeScope(ctx) || windowsCodexLogin)) {
+        return { success: false, error: 'Windows Codex sign-out requires an idle local Desktop workspace.' }
+      }
       await signOutNativeCodex({ releaseSessions: () => sessionManager.releaseNativeCodexClients() })
       deps.platform.logger?.info('Signed out of ChatGPT (Native Codex); live Codex sessions released')
       return { success: true }
