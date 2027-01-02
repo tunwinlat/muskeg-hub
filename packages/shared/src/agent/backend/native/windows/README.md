@@ -108,6 +108,16 @@ helper using disposable temporary files and the candidate sharing modes. It
 tests replacement and refusal while the target is held open; it does not test
 anchor admission, account policy, authentication, or crash durability. It runs
 only with `--disposable-profile` and leaves its unique fixture directories.
+The separate `status-native-rename-fixture` is a bounded experiment using a
+synchronous held source and the WDK-documented `FileRenameInformation` simple
+filename form with null root. It resolves `NtSetInformationFile` from the
+already-loaded system module at runtime and does not change production imports
+or routing. Microsoft documents the native routine and record in WDK headers;
+the user-mode Windows SDK header reference consulted does not list this routine.
+The fixture's local ABI declaration must be compiled and independently reviewed
+on each target architecture. A passing result does not establish supported
+SDK status, pinned-anchor admission, authentication, atomic crash recovery or
+power-loss durability.
 
 `StartBoundStatusOperation` creates the candidate native worker and its control
 handler together, checking the grant against the admitted vendor, workspace ID
