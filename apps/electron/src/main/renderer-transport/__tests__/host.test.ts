@@ -51,7 +51,6 @@ it('allows direct creation only through a current embedded attachment', async ()
     expect((await host.invoke(RPC_CHANNELS.sessions.CREATE, ['remote', 'workspace', options])).ok).toBe(false)
     expect((await host.invoke(RPC_CHANNELS.sessions.CREATE, ['local', 'workspace', { ...options, enabledSourceSlugs: ['source'] }])).ok).toBe(false)
     expect((await host.invoke(RPC_CHANNELS.sessions.CREATE, ['local', 'workspace', { ...options, isPrivate: true, privacyMode: 'strict' }])).ok).toBe(false)
-    expect((await host.invoke(RPC_CHANNELS.sessions.CREATE, ['local', 'workspace', { ...options, windowsDirect: { provider: 'codex' }, isPrivate: true, privacyMode: 'standard' }])).ok).toBe(false)
     expect((await host.invoke(RPC_CHANNELS.sessions.SEND_MESSAGE, ['local', 'session', 'hello', undefined, undefined, {}])).ok).toBe(true)
     expect((await host.invoke(RPC_CHANNELS.sessions.CANCEL, ['local', 'session', false])).ok).toBe(true)
     expect((await host.invoke(RPC_CHANNELS.sessions.RESPOND_TO_PERMISSION, ['local', 'session', 'request', true, false, undefined])).ok).toBe(true)
@@ -61,9 +60,15 @@ it('allows direct creation only through a current embedded attachment', async ()
       ['local', RPC_CHANNELS.sessions.CANCEL, 'session', false],
       ['local', RPC_CHANNELS.sessions.RESPOND_TO_PERMISSION, 'session', 'request', true, false, undefined],
     ])
-    const standard = { ...options, isPrivate: true, privacyMode: 'standard' }
+    expect((await host.invoke(RPC_CHANNELS.sessions.CREATE, ['local', 'workspace', { ...options, isPrivate: true, privacyMode: 'standard' }])).ok).toBe(false)
+    const standard = { ...options, windowsDirect: { provider: 'muse', consentReceiptId: 'receipt' }, isPrivate: true, privacyMode: 'standard' }
     expect((await host.invoke(RPC_CHANNELS.sessions.CREATE, ['local', 'workspace', standard])).ok).toBe(true)
     expect(calls.at(-1)).toEqual(['local', RPC_CHANNELS.sessions.CREATE, 'workspace', standard])
+    for (const provider of ['codex', 'antigravity']) {
+      const direct = { ...standard, windowsDirect: { provider, consentReceiptId: 'receipt' } }
+      expect((await host.invoke(RPC_CHANNELS.sessions.CREATE, ['local', 'workspace', direct])).ok).toBe(true)
+      expect(calls.at(-1)).toEqual(['local', RPC_CHANNELS.sessions.CREATE, 'workspace', direct])
+    }
   } finally { await host.dispose() }
 })
 

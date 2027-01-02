@@ -29,9 +29,9 @@ export function invokeAttachedNativeSetup(client: NativeSetupTransport, channel:
   }
   if (channel === RPC_CHANNELS.sessions.CREATE) {
     const [attachment, workspaceId, options] = args
-    const request = options as { isPrivate?: unknown; privacyMode?: unknown; windowsDirect?: { provider?: unknown }; llmConnection?: unknown; model?: unknown; permissionMode?: unknown; enabledSourceSlugs?: unknown } | undefined
+    const request = options as { isPrivate?: unknown; privacyMode?: unknown; windowsDirect?: { provider?: unknown; consentReceiptId?: unknown }; llmConnection?: unknown; model?: unknown; permissionMode?: unknown; enabledSourceSlugs?: unknown } | undefined
     const hasDirect = request?.windowsDirect !== undefined
-    const privacyValid = request?.isPrivate === true ? request.privacyMode === 'standard' && request.windowsDirect?.provider === 'muse' : (request?.isPrivate === undefined || request.isPrivate === false) && request?.privacyMode === undefined
+    const privacyValid = request?.isPrivate === true ? request.privacyMode === 'standard' && typeof request.windowsDirect?.consentReceiptId === 'string' && !!request.windowsDirect.consentReceiptId : (request?.isPrivate === undefined || request.isPrivate === false) && request?.privacyMode === undefined
     const direct = ['codex', 'muse', 'antigravity'].includes(request?.windowsDirect?.provider as string) && privacyValid && typeof request?.llmConnection === 'string' && !!request.llmConnection && typeof request.model === 'string' && !!request.model && request.permissionMode === 'allow-all' && Array.isArray(request.enabledSourceSlugs) && request.enabledSourceSlugs.length === 0
     if (!client.invokeInNativeSetupAttachment || args.length !== 3 || typeof attachment !== 'string' || !attachment || typeof workspaceId !== 'string' || !workspaceId || !options || typeof options !== 'object' || (hasDirect ? !direct : request?.isPrivate !== true)) return Promise.reject(staleWorkspaceAttachment())
     return client.invokeInNativeSetupAttachment(attachment, channel, workspaceId, options)

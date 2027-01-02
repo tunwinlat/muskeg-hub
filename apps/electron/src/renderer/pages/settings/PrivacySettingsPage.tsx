@@ -22,7 +22,7 @@ export default function PrivacySettingsPage() {
   const unlocked = !!activeWorkspaceId && unlockedWorkspaces.has(activeWorkspaceId)
   const { policy, loading, busy, error, setDefault, acknowledge, acknowledgeDirect } = usePrivacyPolicy(activeWorkspaceId, unlocked)
   const transport = useTransportConnectionState()
-  const directMuse = !isWebUI && isWindows && transport?.mode === 'local' ? policy?.windowsDirect?.filter(row => row.provider === 'muse' && row.availability === 'limited' && row.acknowledged !== undefined) ?? [] : []
+  const directOffers = !isWebUI && isWindows && transport?.mode === 'local' ? policy?.windowsDirect?.filter(row => row.availability === 'limited' && row.acknowledged !== undefined) ?? [] : []
   return (
     <SettingsPage title={t('settings.privacy.title')} description={t('settings.privacy.description')}>
       <SettingsSection title={t('settings.privacy.policyTitle')}>
@@ -45,11 +45,11 @@ export default function PrivacySettingsPage() {
           {policy.providers.map(provider => <ProviderRow key={provider.connectionSlug} provider={provider} busy={busy} locked={!unlocked} admissionAvailable={policy.admissionAvailable} acknowledge={() => void acknowledge(provider.connectionSlug)} />)}
         </SettingsCard>
       </SettingsSection>}
-      {directMuse.length > 0 && <SettingsSection title={t('windowsDirectChat.privateTitle')}>
-        <SettingsCard>{!unlocked && <SettingsRow label={t(activeWorkspaceId && enabledWorkspaces.has(activeWorkspaceId) ? 'settings.privacy.unlockForConsent' : 'settings.privacy.enableForConsent')} action={activeWorkspaceId && enabledWorkspaces.has(activeWorkspaceId) ? <Button variant="secondary" onClick={() => setPinPrompt({ workspaceId: activeWorkspaceId })}>{t('settings.privacy.unlockPrivate')}</Button> : undefined} />}{directMuse.map(row => <div key={`${row.connectionSlug}:${row.model}`} className="space-y-2 px-4 py-3">
+      {directOffers.length > 0 && <SettingsSection title={t('windowsDirectChat.privateTitle')}>
+        <SettingsCard>{!unlocked && <SettingsRow label={t(activeWorkspaceId && enabledWorkspaces.has(activeWorkspaceId) ? 'settings.privacy.unlockForConsent' : 'settings.privacy.enableForConsent')} action={activeWorkspaceId && enabledWorkspaces.has(activeWorkspaceId) ? <Button variant="secondary" onClick={() => setPinPrompt({ workspaceId: activeWorkspaceId })}>{t('settings.privacy.unlockPrivate')}</Button> : undefined} />}{directOffers.map(row => <div key={JSON.stringify([row.provider, row.connectionSlug, row.model])} className="space-y-2 px-4 py-3">
           <p className="font-medium break-words">{row.provider} · {row.connectionSlug} · {row.model}</p>
           <p className="text-label text-secondary">{t('windowsDirectChat.warning')} {t('settings.privacy.consentDescription')} {t('settings.privacy.modelScope')} {t('settings.privacy.consentExpiry')}</p>
-          {row.acknowledged ? <p className="text-label">{t('settings.privacy.acknowledged')}</p> : <button type="button" className="rounded border px-3 py-2 disabled:opacity-50" disabled={!unlocked || busy || !policy?.policyVersion || !row.acknowledgementToken} onClick={() => void acknowledgeDirect(row.connectionSlug, row.model)}>{t('settings.privacy.acknowledge')}</button>}
+          {row.acknowledged ? <p className="text-label">{t('settings.privacy.acknowledged')}</p> : <button type="button" aria-label={`${t('settings.privacy.acknowledge')} — ${row.provider} · ${row.connectionSlug} · ${row.model}`} className="rounded border px-3 py-2 disabled:opacity-50" disabled={!unlocked || busy || !policy?.policyVersion || !row.acknowledgementToken} onClick={() => void acknowledgeDirect(row)}>{t('settings.privacy.acknowledge')}</button>}
         </div>)}</SettingsCard>
       </SettingsSection>}
       <SettingsSection title={t('settings.privacy.storageTitle')}>

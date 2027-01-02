@@ -13,14 +13,16 @@ export function WindowsDirectChatDialog({ rows, mode = 'public', busy, close, cr
 }) {
   const { t } = useTranslation()
   const [selected, setSelected] = useState('')
+  const [selectedReceipt, setSelectedReceipt] = useState<string | undefined>()
+  const [selectedMode, setSelectedMode] = useState<'public' | 'standard'>()
   const key = (row: WindowsDirectCapability) => JSON.stringify([row.connectionSlug, row.provider, row.model])
-  const eligible = (row: WindowsDirectCapability) => row.availability === 'limited' && (mode === 'public' ? row.canCreatePublic : row.provider === 'muse' && row.acknowledged === true && row.canCreateStandard)
-  const row = rows.find(item => key(item) === selected)
+  const eligible = (row: WindowsDirectCapability) => row.availability === 'limited' && (mode === 'public' ? row.canCreatePublic : row.acknowledged === true && !!row.consentReceiptId && row.canCreateStandard)
+  const row = rows.find(item => selectedMode === mode && key(item) === selected && (mode === 'public' || (!!selectedReceipt && item.consentReceiptId === selectedReceipt)))
   return <Dialog open onOpenChange={open => { if (!open && !busy) close() }}>
     <DialogContent>
       <DialogHeader><DialogTitle>{t(mode === 'standard' ? 'windowsDirectChat.privateTitle' : 'windowsDirectChat.title')}</DialogTitle><DialogDescription>{t(mode === 'standard' ? 'windowsDirectChat.privateDescription' : 'windowsDirectChat.description')}</DialogDescription></DialogHeader>
       <label className="grid gap-2 text-sm">{t('windowsDirectChat.provider')}
-        <select className="rounded border bg-background p-2" value={selected} disabled={busy} onChange={event => setSelected(event.target.value)}>
+        <select className="rounded border bg-background p-2" value={row ? selected : ''} disabled={busy} onChange={event => { const value = event.target.value; setSelected(value); setSelectedMode(mode); setSelectedReceipt(rows.find(item => key(item) === value)?.consentReceiptId) }}>
           <option value="">{t('windowsDirectChat.select')}</option>
           {rows.map(item => <option key={key(item)} value={key(item)} disabled={!eligible(item)}>{item.provider} · {item.connectionSlug} · {item.model}{!eligible(item) ? ` (${t('windowsDirectChat.unavailable')})` : ''}</option>)}
         </select>
@@ -30,7 +32,7 @@ export function WindowsDirectChatDialog({ rows, mode = 'public', busy, close, cr
       </ul>
       <p className="text-sm">{t('windowsDirectChat.warning')}</p>
       <p className="text-sm">{t('windowsDirectChat.permissions')}</p>
-      <details className="text-sm"><summary className="cursor-pointer" title={`${t('settings.privacy.historyRisk')} ${t('settings.privacy.outsideRisk')}`}>{t('windowsDirectChat.details')}</summary><p>{t('settings.privacy.historyRisk')} {t('settings.privacy.outsideRisk')}</p></details>
+      <details className="text-sm"><summary className="cursor-pointer" title={`${t('windowsDirectChat.warning')} ${t('settings.privacy.historyRisk')} ${t('settings.privacy.outsideRisk')}`}>{t('windowsDirectChat.details')}</summary><p>{t('windowsDirectChat.warning')} {t('settings.privacy.historyRisk')} {t('settings.privacy.outsideRisk')}</p></details>
       <DialogFooter><Button variant="ghost" disabled={busy} onClick={close}>{t('common.cancel')}</Button><Button disabled={busy || !row || !eligible(row)} onClick={() => { if (row) create(row) }}>{t('windowsDirectChat.create')}</Button></DialogFooter>
     </DialogContent>
   </Dialog>

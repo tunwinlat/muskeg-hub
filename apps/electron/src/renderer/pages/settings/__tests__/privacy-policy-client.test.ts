@@ -5,10 +5,16 @@ test('desktop capabilities remain independent of disabled Private admission and 
   const base = { defaultPrivateMode: 'standard', admissionAvailable: false, consentScope: 'attachment' } as const
   const row = { connectionSlug: 'example', provider: 'muse', model: 'example-model', availability: 'limited', providerHistory: true, outsideWorkspace: true, canCreatePublic: true, canCreateStandard: false } as const
   expect(parsePrivacyPolicy({ ...base, windowsDirect: [row] })?.windowsDirect).toEqual([row])
+  for (const provider of ['codex', 'antigravity'] as const) {
+    const approved = { ...row, provider, acknowledged: true, canCreateStandard: true }
+    expect(parsePrivacyPolicy({ ...base, windowsDirect: [approved] })?.windowsDirect).toEqual([approved])
+  }
   for (const invalid of [
     [{ ...row, outsideWorkspace: false }],
     [{ ...row, provider: 'codex', canCreateStandard: true }],
     [{ ...row, availability: 'unsupported' }],
+    [{ ...row, consentReceiptId: 'receipt' }],
+    [{ ...row, acknowledged: true, consentReceiptId: '' }],
     [row, row],
   ]) {
     const policy = parsePrivacyPolicy({ ...base, windowsDirect: invalid })

@@ -11,7 +11,7 @@ const calls: unknown[][] = []
 let reads = 0
 const state = { status: 'connected', mode: 'local', nativeSetupAttachment: 'attachment', nativeSetupWorkspaceId: 'ws' }
 const policy = { admissionAvailable: false, consentScope: 'attachment', policyVersion: 'v1', defaultPrivateMode: 'standard', strictAvailable: false, providers: [], windowsDirect: [
-  { connectionSlug: 'muse-connection', provider: 'muse', model: 'exact-model', availability: 'limited', providerHistory: true, outsideWorkspace: true, canCreatePublic: true, canCreateStandard: false, acknowledged: false, acknowledgementToken: 'one-offer' },
+  { connectionSlug: 'codex-connection', provider: 'codex', model: 'exact-model', availability: 'limited', providerHistory: true, outsideWorkspace: true, canCreatePublic: true, canCreateStandard: false, acknowledged: false, acknowledgementToken: 'one-offer' },
 ] }
 ;(window as any).electronAPI = {
   onTransportConnectionStateChanged: () => () => {},
@@ -21,14 +21,14 @@ const policy = { admissionAvailable: false, consentScope: 'attachment', policyVe
 }
 function View({ unlocked }: { unlocked: boolean }) {
   const { policy, acknowledgeDirect } = usePrivacyPolicy('ws', unlocked)
-  return <><span>{policy?.windowsDirect?.[0]?.model ?? 'pending'}</span><button onClick={() => void acknowledgeDirect('muse-connection', 'exact-model')}>acknowledge</button></>
+  return <><span>{policy?.windowsDirect?.[0]?.model ?? 'pending'}</span><button onClick={() => { if (policy?.windowsDirect?.[0]) void acknowledgeDirect(policy.windowsDirect[0]) }}>acknowledge</button></>
 }
 function check(value: unknown, message: string): asserts value { if (!value) throw new Error(message) }
 try {
   await act(async () => { root.render(<View unlocked />); await Promise.resolve(); await Promise.resolve() })
   await act(async () => { const button = document.querySelector('button')!; button.click(); button.click(); await Promise.resolve(); await Promise.resolve() })
   check(calls.length === 1, 'duplicate or missing acknowledgment')
-  check(JSON.stringify(calls[0]) === JSON.stringify(['attachment', 'ws', 'muse-connection', 'v1', 'one-offer']), 'incorrect exact acknowledgment')
+  check(JSON.stringify(calls[0]) === JSON.stringify(['attachment', 'ws', 'codex-connection', 'v1', 'one-offer']), 'incorrect exact acknowledgment')
   await act(async () => { root.render(<View unlocked={false} />); await Promise.resolve(); await Promise.resolve() })
   const readsAfterLock = reads
   await act(async () => { release(); await Promise.resolve(); await Promise.resolve() })
