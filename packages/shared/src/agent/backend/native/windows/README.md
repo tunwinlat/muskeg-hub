@@ -270,6 +270,19 @@ survive a restart: durable deduplication, status and reconciliation remain
 required before any product routing. It does not accept a path, command, URL,
 digest or machine policy, and it does not establish image trust or OS consent.
 
+`GrantInstallerPeer` is an unrouted main-process wrapper for the existing
+installer client interface. Trusted bootstrap supplies an authenticated native
+channel, canonical host-state resolver and an atomic reservation authority. The
+reservation authority must persist unresolved starts across channel replacement
+and restart and release them only after trusted durable reconciliation; no such
+authority is supplied here. The wrapper sends an internal activation envelope
+with the resolved catalog revision and expected activation generation only after
+consuming a grant. It forwards ordinary status and cancellation requests, bounds
+reply size and wait time, and refuses another start on its channel after a
+possible dispatch. The client factory remains closed. Native envelope parsing,
+identity binding, protected activation and durable commit/recovery remain
+separate and are not validated by this wrapper or synthetic fixtures.
+
 The owner must select the protected signing and update chain for both binaries,
 approve signer rotation and revocation, and define whether the supported UAC
 flow is same-account administrator consent or also allows another administrator
