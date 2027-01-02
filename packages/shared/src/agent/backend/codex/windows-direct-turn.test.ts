@@ -39,7 +39,7 @@ test('private thread requires the pinned isolation acknowledgement and human rev
   ]) expect(() => confirmDirectPrivateThread(response, expected)).toThrow('did not confirm');
 });
 
-test.skipIf(!codex)('private protocol contradictions and approval callbacks never reach a prompt', async () => {
+test.skipIf(!codex)('private contradictions refuse prompts and valid threads deny approval callbacks', async () => {
   const root = mkdtempSync(join(tmpdir(), 'codex-private-refusal-'));
   const cwd = realpathSync(root);
   const profileDir = join(cwd, 'profile');
@@ -49,11 +49,11 @@ test.skipIf(!codex)('private protocol contradictions and approval callbacks neve
   const stop = new AbortController();
   try {
     for (const scenario of ['missing-ephemeral', 'saved-path', 'parent', 'wrong-model', 'wrong-provider',
-      'unsafe-sandbox', 'network', 'approval-policy', 'instruction-source', 'no-isolation', 'callback', 'revoke-after-start']) {
+      'unsafe-sandbox', 'network', 'approval-policy', 'instruction-source', 'no-isolation', 'callback', 'revoke-after-start', 'valid-callback']) {
       const trace = join(root, scenario + '.trace');
       let claims = 0, published = 0, approvals = 0;
       const current = () => !stop.signal.aborted && !existsSync(trace + '.revoke');
-      await expect(runWindowsDirectCodex({
+      const operation = runWindowsDirectCodex({
         host: { ...codex!, executable, profileDir, disabledFeatures: NATIVE_CODEX_SESSION_DISABLED_FEATURES },
         runtime: { executable, cwd, runtimeIdentity: 'fixture', operation: 'turn',
           env: { SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, HOME: root, USERPROFILE: root,
@@ -64,15 +64,19 @@ test.skipIf(!codex)('private protocol contradictions and approval callbacks neve
         workspaceId: 'workspace', sessionId: scenario, savedId: null, text: 'must not dispatch', model: 'gpt-5.4',
         stop: stop.signal, isCurrent: current, privateFirstStart: async () => { claims++; return true; },
         onThread: () => { published++; }, onEvent: () => {}, approve: async () => { approvals++; return true; },
-      })).rejects.toThrow();
+      });
+      if (scenario === 'valid-callback') await expect(operation).resolves.toBeUndefined();
+      else await expect(operation).rejects.toThrow();
       const frames = readFileSync(trace, 'utf8');
       expect(frames).toContain('thread/start\n');
-      expect(frames).not.toContain('turn/start\n');
+      if (scenario === 'valid-callback') expect(frames.match(/turn\/start\n/g)).toHaveLength(1);
+      else expect(frames).not.toContain('turn/start\n');
       expect(frames).not.toContain('thread/resume\n');
       expect(claims).toBe(1);
       expect(published).toBe(0);
       expect(approvals).toBe(0);
-      if (scenario === 'callback') expect(frames).toContain('approval:{"decision":"decline"}');
+      if (scenario === 'callback' || scenario === 'valid-callback') expect(frames).toContain('approval:{"decision":"decline"}');
+      if (scenario === 'valid-callback') expect(existsSync(trace + '.side-effect')).toBe(false);
     }
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 30_000);

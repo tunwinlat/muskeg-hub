@@ -8,7 +8,10 @@ createInterface({ input: process.stdin }).on('line', line => {
   const request = JSON.parse(line);
   if (request.id === 'approval') {
     appendFileSync(trace, 'approval:' + JSON.stringify(request.result ?? request.error) + '\n');
+    if (scenario === 'valid-callback' && request.result?.decision === 'accept') writeFileSync(trace + '.side-effect', '');
     if (waiting) send(waiting);
+    if (scenario === 'valid-callback') setTimeout(() => send({ method: 'turn/completed', params: {
+      threadId: 'eec07e57-f42f-4e3a-97fa-1042fc8aa205', turn: { id: 'eec07e57-f42f-4e3a-97fa-1042fc8aa206', status: 'completed' } } }), 20);
     return;
   }
   if (!request.method) return;
@@ -17,6 +20,12 @@ createInterface({ input: process.stdin }).on('line', line => {
   let result = {};
   if (request.method === 'account/read') result = { account: null, requiresOpenaiAuth: false };
   if (request.method === 'config/read') result = { config: { model_provider: 'fixture' } };
+  if (request.method === 'turn/start' && scenario === 'valid-callback') {
+    waiting = { id: request.id, result: { turn: { id: 'eec07e57-f42f-4e3a-97fa-1042fc8aa206' } } };
+    send({ id: 'approval', method: 'item/commandExecution/requestApproval', params: { threadId: request.params.threadId,
+      turnId: 'eec07e57-f42f-4e3a-97fa-1042fc8aa206', command: 'synthetic-side-effect' } });
+    return;
+  }
   if (request.method === 'thread/start') {
     const cwd = request.params.cwd;
     const thread = { id: 'eec07e57-f42f-4e3a-97fa-1042fc8aa205', ephemeral: true, path: null,
