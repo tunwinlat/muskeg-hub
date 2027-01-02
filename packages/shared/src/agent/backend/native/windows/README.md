@@ -83,6 +83,22 @@ reconcile that lifetime pin with atomic replacement and crash durability before
 the store can acknowledge a write. The synthetic rename fixture does not prove
 Windows behavior.
 
+`attemptSnapshotReplacement` is an unrouted experiment, not a store commit.
+Under the held anchor lock it compares the complete current snapshot, creates
+a fixed new pending file with `CREATE_NEW`, writes and flushes bounded bytes,
+then attempts same-directory `MoveFileExW` replacement. Callers must serialize
+access and validate both complete snapshots before calling. Once preparation
+starts, that anchor refuses reads and retries; a pending file is never removed
+or overwritten. Reopening refuses reads while a pending file exists. A returned
+move success reports only the API result, not proven atomicity, crash durability
+or authorization; failed preparation or move is uncertain. Microsoft's
+[`FlushFileBuffers`](https://learn.microsoft.com/windows/win32/api/fileapi/nf-fileapi-flushfilebuffers)
+describes flushing file buffers, while [`MoveFileExW`](https://learn.microsoft.com/windows/win32/api/winbase/nf-winbase-movefileexw)
+specifically describes a flush for write-through copy-and-delete moves. Neither
+establishes the required same-volume replacement and restart guarantees here.
+Directory-pin compatibility, process interruption, power loss, and recovery of
+an ambiguous publication require separate qualification before any admission.
+
 `StartBoundStatusOperation` creates the candidate native worker and its control
 handler together, checking the grant against the admitted vendor, workspace ID
 and launch ID. Workspace and profile paths are derived from the pinned scope;

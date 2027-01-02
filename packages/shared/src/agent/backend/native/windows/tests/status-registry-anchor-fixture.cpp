@@ -42,5 +42,15 @@ int wmain(int argc, wchar_t** argv) {
   first.reset();
   auto reopened = muskeg::windows::OpenStatusRegistryAnchor();
   if (!reopened || !reopened->readSnapshot(bytes) || std::string(bytes.begin(), bytes.end()) != "synthetic") return 12;
+  const std::vector<unsigned char> expected = bytes;
+  const std::vector<unsigned char> replacement{'n','e','w'};
+  if (reopened->attemptSnapshotReplacement(replacement, expected) != muskeg::windows::StatusPublication::Rejected ||
+      !reopened->readSnapshot(bytes) || bytes != expected) return 13;
+  const auto result = reopened->attemptSnapshotReplacement(expected, replacement);
+  if (result != muskeg::windows::StatusPublication::MoveReturnedSuccess) return 14;
+  if (reopened->readSnapshot(bytes)) return 15;
+  reopened.reset();
+  auto after = muskeg::windows::OpenStatusRegistryAnchor();
+  if (!after || !after->readSnapshot(bytes) || bytes != replacement) return 16;
   return 0;
 }
