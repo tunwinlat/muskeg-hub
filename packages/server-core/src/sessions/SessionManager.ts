@@ -6,7 +6,7 @@ import type { DispatchEntry } from './delegation-recovery-dispatch'
 import { legacyDeferredDisplayBodies, legacyPendingMigrationCandidate } from './delegation-recovery-legacy'
 import { nativeWorkingDirectory } from './native-working-directory'
 import { PrivateCodexAdmission } from './private-codex-admission'
-import { CodexContinuationOffers, conversationExcerpts } from './codex-continuation'
+import { CodexContinuationOffers, readContinuationSnapshot } from './codex-continuation'
 import { captureNativeWorkspaceAuthority, type LocalNativeWorkspaceAuthority } from '../domain/native-workspace-authority'
 import type { EventSink, RpcServer } from '@craft-agent/server-core/transport'
 import type { PrivateSessionRef } from './private-access'
@@ -13420,27 +13420,33 @@ export class SessionManager implements ISessionManager {
     const host = getNativeCodexHost()
     const authGeneration = nativeCodexAuthGeneration()
     const policy = getNativeScopePolicy()
-    if (!source || !connection || !host || !authGeneration || !policy) throw new Error('Codex continuation is unavailable.')
+    const birth = source?.privateCodexBirthId
+    if (!source || !connection || !host || !authGeneration || !policy || !birth) throw new Error('Codex continuation is unavailable.')
     const connectionSignature = JSON.stringify(getLlmConnection(connection))
+    const processingGeneration = source.processingGeneration
+    const workspaceRoot = realpathSync(authority.workspaceRoot)
     const currentSource = () => privateToolTransport() && nativeCodexExecutionAvailability() === 'available' &&
       authority.isCurrent() && !policy.signal.aborted && getNativeScopePolicy()?.generation === policy.generation &&
       getNativeCodexHost() === host && nativeCodexAuthGeneration() === authGeneration &&
       this.sessions.get(sessionId) === source && !this.isDeletedOrDeleting(source) &&
       source.workspace.id === authority.workspaceId && resolve(source.workspace.rootPath) === resolve(authority.workspaceRoot) &&
       this.readLocalWorkspaceRegistration(source.workspace)?.epoch === authority.registrationEpoch &&
-      !!source.privateCodexBirthId && !isPrivateSession(source) && !source.isProcessing && !source.messageQueue.length &&
+      realpathSync(source.workspace.rootPath) === workspaceRoot &&
+      source.privateCodexBirthId === birth && !isPrivateSession(source) && !source.isProcessing &&
+      source.processingGeneration === processingGeneration &&
+      !source.messageQueue.length && !source.pendingQueueReplays &&
       !source.team && !source.delegation && !source.taskSlug && !source.recoveredFrom &&
       source.llmConnection === connection && getLlmConnection(connection)?.providerType === 'codex' &&
       JSON.stringify(getLlmConnection(connection)) === connectionSignature
-    if (!currentSource()) throw new Error('Codex continuation is unavailable.')
-    await this.ensureMessagesLoaded(source)
-    if (!source.messagesLoaded || !currentSource()) throw new Error('Codex continuation is unavailable.')
-    const excerpts = conversationExcerpts(source.messages)
-    const signature = JSON.stringify(excerpts)
+    if (!currentSource() || !await this.privateCodexAdmission.matchesEnrollment({
+      workspaceId: authority.workspaceId, registration: authority.registrationEpoch, sessionId, birthId: birth,
+    })) throw new Error('Codex continuation is unavailable.')
+    const snapshot = await readContinuationSnapshot(getSessionFilePath(workspaceRoot, sessionId),
+      { id: sessionId, birth, connection }, currentSource)
     return this.codexContinuationOffers.preview({
-      sourceId: sessionId, owner, connection, excerpts,
+      sourceId: sessionId, owner, connection, excerpts: snapshot.excerpts,
       signal: AbortSignal.any([authority.signal, policy.signal]),
-      current: () => currentSource() && JSON.stringify(conversationExcerpts(source.messages)) === signature,
+      current: snapshot.current,
     })
   }
 

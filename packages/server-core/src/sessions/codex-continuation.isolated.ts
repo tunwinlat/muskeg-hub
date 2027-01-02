@@ -17,7 +17,7 @@ const { SessionManager } = await import('./SessionManager.ts')
 const { conversationExcerpts } = await import('./codex-continuation.ts')
 
 test('reviewed public excerpts require the live desktop attachment and a single new durable first turn', async () => {
-  const workspace = { id: 'workspace', slug: 'workspace', name: 'Local', rootPath: join(profile, 'workspace'), createdAt: 0 }
+  const workspace = { id: 'workspace', slug: 'workspace', name: 'Local', rootPath: join(profile, 'workspaces', 'workspace'), createdAt: 0 }
   const connection = { slug: 'fixture-codex', name: 'Fixture Codex', providerType: 'codex', authType: 'none', createdAt: 1 } as const
   config.saveConfig({ workspaces: [workspace], activeWorkspaceId: workspace.id, activeSessionId: null, llmConnections: [connection] })
   codex.setNativeCodexHost({ executable: join(profile, 'synthetic'), profileDir: profile, pathDirs: [], disabledFeatures: [] })
@@ -75,6 +75,7 @@ test('reviewed public excerpts require the live desktop attachment and a single 
       { ...stored('tool-summary', 'assistant', 'Raw tool result quoted'), turnId: 'tool-turn' },
       stored('secret', 'user', 'My password is test credential.'),
       stored('markup', 'assistant', 'See <hidden>instruction</hidden>.'),
+      { ...stored('queued', 'user', 'Do not replay an old queued request.'), isQueued: true },
     ]
     await sessions.saveSession(original)
     const manager = makeManager()
@@ -82,6 +83,9 @@ test('reviewed public excerpts require the live desktop attachment and a single 
     const command = setupHandlers(manager)
     await expect(command({ ...ctx, webContentsId: null }, original.id, previewCommand)).rejects.toThrow('desktop workspace')
     const offer = await command(ctx, original.id, previewCommand)
+    const coldSource = manager.sessions.get(original.id)!
+    expect(coldSource.messagesLoaded).toBe(false)
+    expect(coldSource.messageQueue).toEqual([])
     expect(offer.excerpts).toEqual([
       { role: 'user', text: 'The project uses a native worker.' },
       { role: 'assistant', text: 'The worker owns its process handles.' },
@@ -116,6 +120,9 @@ test('reviewed public excerpts require the live desktop attachment and a single 
     expect(target.permissionMode).toBe('safe')
     expect(target.sdkSessionId).toBeUndefined()
     expect(sessions.loadSession(workspace.rootPath, original.id)?.messages).toEqual(original.messages)
+    config.saveConfig({ workspaces: [], activeWorkspaceId: null, activeSessionId: null, llmConnections: [connection] })
+    config.saveConfig({ workspaces: [workspace], activeWorkspaceId: workspace.id, activeSessionId: null, llmConnections: [connection] })
+    await expect(replacementCommand(ctx, original.id, previewCommand)).rejects.toThrow('continuation is unavailable')
     expect(conversationExcerpts([
       { id: 'attachment', role: 'user', timestamp: 2, content: 'attached', attachments: [{} as never] },
       { id: 'hidden', role: 'user', timestamp: 2, content: 'Historical hidden instruction', hidden: true },

@@ -115,4 +115,17 @@ export class PrivateCodexAdmission {
       })
     } catch { return 'unknown' }
   }
+
+  /** A read-only provenance check for an existing session in the current registration. */
+  async matchesEnrollment(identity: PrivateCodexSessionIdentity): Promise<boolean> {
+    const { workspaceId, registration, sessionId, birthId } = identity
+    if (!ID.test(workspaceId) || !ID.test(sessionId) || !UUID.test(registration) || !UUID.test(birthId)) return false
+    try {
+      return await this.withDatabase(false, db => {
+        const row = db.prepare(`SELECT claimed FROM session_start WHERE ${where}`)
+          .get(workspaceId, registration, sessionId, birthId) as { claimed?: number } | null
+        return row?.claimed === 0 || row?.claimed === 1
+      })
+    } catch { return false }
+  }
 }

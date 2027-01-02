@@ -1,11 +1,14 @@
 import { randomUUID } from 'node:crypto'
-import type { Message } from '@craft-agent/core/types'
+import { lstatSync, type BigIntStats } from 'node:fs'
+import type { Message, StoredMessage } from '@craft-agent/core/types'
+import { withVerifiedReadFile } from '@craft-agent/shared/agent/core/verified-read'
 import type { CodexContinuationPreview } from '@craft-agent/shared/protocol'
 
 const MAX_EXCERPTS = 8
 const MAX_EXCERPT_BYTES = 800
 const MAX_OFFERS = 32
 const MAX_OFFER_AGE = 5 * 60_000
+const MAX_SNAPSHOT_BYTES = 2 * 1024 * 1024
 
 // Exclude structured content and recognizable credentials before preview. Only
 // the reviewer can classify arbitrary plaintext, so all excerpts start unselected.
@@ -32,6 +35,45 @@ export function conversationExcerpts(messages: readonly Message[]): CodexContinu
     if (excerpts.length === MAX_EXCERPTS) break
   }
   return excerpts
+}
+
+function sameFile(a: BigIntStats, b: BigIntStats) {
+  return a.ino !== 0n && a.ino === b.ino && a.dev === b.dev && a.ctimeNs === b.ctimeNs &&
+    a.mtimeNs === b.mtimeNs && a.size === b.size && b.isFile()
+}
+
+/** Reads the persisted transcript without hydrating the session or recovering queued messages. */
+export async function readContinuationSnapshot(file: string, identity: { id: string; birth: string; connection: string },
+  authorize: () => boolean) {
+  const unavailable = new Error('Codex continuation is unavailable.')
+  try {
+    return await withVerifiedReadFile(file, async ({ handle, stats }) => {
+      if (stats.size <= 0n || stats.size > BigInt(MAX_SNAPSHOT_BYTES)) throw unavailable
+      const buffer = Buffer.alloc(Number(stats.size) + 1)
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0)
+      if (BigInt(bytesRead) !== stats.size || !sameFile(stats, await handle.stat({ bigint: true }))) throw unavailable
+      const lines = new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, bytesRead)).split('\n')
+      if (lines.pop() !== '') throw unavailable
+      const header = JSON.parse(lines.shift() ?? '')
+      if (header.id !== identity.id || header.isPrivate || header.privateCodexBirthId !== identity.birth ||
+          header.llmConnection !== identity.connection) throw unavailable
+      const excerpts = conversationExcerpts(lines.slice(-48).filter(Boolean).map(line => {
+        const stored = JSON.parse(line) as StoredMessage
+        if (typeof stored.content !== 'string') throw unavailable
+        return { ...stored, role: stored.type, timestamp: stored.timestamp ?? 0 }
+      }))
+      const current = () => {
+        try { return authorize() && sameFile(stats, lstatSync(file, { bigint: true })) }
+        catch { return false }
+      }
+      if (!current()) throw unavailable
+      return { excerpts, current }
+    }, {
+      authorize: async canonical => {
+        if (canonical !== file || !authorize()) throw unavailable
+      },
+    })
+  } catch { throw unavailable }
 }
 
 interface Offer {
