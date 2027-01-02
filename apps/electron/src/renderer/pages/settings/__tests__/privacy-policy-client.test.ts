@@ -1,6 +1,24 @@
 import { expect, test } from 'bun:test'
 import { parsePrivacyPolicy } from '../privacy-policy-client'
 
+test('desktop capabilities remain independent of disabled Private admission and fail closed', () => {
+  const base = { defaultPrivateMode: 'standard', admissionAvailable: false, consentScope: 'attachment' } as const
+  const row = { connectionSlug: 'example', provider: 'muse', model: 'example-model', availability: 'limited', providerHistory: true, outsideWorkspace: true, canCreatePublic: true, canCreateStandard: false } as const
+  expect(parsePrivacyPolicy({ ...base, windowsDirect: [row] })?.windowsDirect).toEqual([row])
+  for (const invalid of [
+    [{ ...row, outsideWorkspace: false }],
+    [{ ...row, provider: 'codex', canCreateStandard: true }],
+    [{ ...row, availability: 'unsupported' }],
+    [row, row],
+  ]) {
+    const policy = parsePrivacyPolicy({ ...base, windowsDirect: invalid })
+    expect(policy?.admissionAvailable).toBe(false)
+    expect(policy?.windowsDirect).toBeUndefined()
+  }
+  const enabled = { ...base, admissionAvailable: true, policyVersion: 'v1', strictAvailable: false, providers: [] }
+  expect(parsePrivacyPolicy({ ...enabled, windowsDirect: [{ ...row, providerHistory: false }] })).toEqual(enabled)
+})
+
 test('disabled admission exposes the persisted default but no capability or consent', () => {
   expect(parsePrivacyPolicy({ defaultPrivateMode: 'strict', admissionAvailable: false, consentScope: 'attachment' })).toEqual({
     defaultPrivateMode: 'strict', admissionAvailable: false, strictAvailable: false, policyVersion: '', providers: [],

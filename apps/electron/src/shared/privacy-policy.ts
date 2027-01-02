@@ -6,6 +6,17 @@ export const PRIVACY_CHANNELS = {
 } as const
 
 export type PrivateMode = 'standard' | 'strict'
+export interface WindowsDirectCapability {
+  connectionSlug: string
+  provider: 'codex' | 'muse' | 'antigravity'
+  model: string
+  availability: 'unsupported' | 'limited'
+  providerHistory: true
+  outsideWorkspace: true
+  canCreatePublic: boolean
+  canCreateStandard: boolean
+  reason?: string
+}
 export interface PrivacyProvider {
   connectionSlug: string
   name: string
@@ -22,4 +33,5 @@ export interface WorkspacePrivacyPolicy {
   defaultPrivateMode: PrivateMode
   strictAvailable: boolean
   providers: PrivacyProvider[]
+  windowsDirect?: WindowsDirectCapability[]
 }
