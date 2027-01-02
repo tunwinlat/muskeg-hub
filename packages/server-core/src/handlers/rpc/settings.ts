@@ -11,7 +11,7 @@ import type { HandlerDeps } from '../handler-deps'
 import { requestClientOpenFileDialog } from '@craft-agent/server-core/transport'
 import { isValidWorkingDirectory } from '../../utils/path-validation'
 import { assertCanSeeSession, canSeeSession, privateLockedError, privateUnlocks as defaultPrivateUnlocks, sessionsLoaded } from '../../sessions/private-access'
-import { attachmentConsent, qualifiedManagedPi, revokeAttachmentConsent, revokeWorkspaceConsent, PRIVATE_POLICY_VERSION, STANDARD_PRIVATE_ADMISSION_READY, managedPiHostReadiness } from '../../sessions/private-policy/managed-pi'
+import { attachmentConsent, qualifiedManagedPi, revokeAttachmentConsent, revokeWorkspaceConsent, PRIVATE_POLICY_VERSION, managedPiHostReadiness } from '../../sessions/private-policy/managed-pi'
 import { workspaceHasPrivatePolicyEvidence } from '../../sessions/private-policy/workspace-floor'
 
 export const HANDLED_CHANNELS = [
@@ -392,7 +392,7 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
     if (!(await sessionsLoaded(deps.sessionManager))) throw new Error('Private session state is unavailable')
     const { workspace, result: check } = await checkPin(ctx, workspaceId, pin, current => {
       // Policy-managed sessions cannot be implicitly released by an older PIN settings client.
-      if (workspaceHasPrivatePolicyEvidence(current.workspace.rootPath, STANDARD_PRIVATE_ADMISSION_READY) ||
+      if (workspaceHasPrivatePolicyEvidence(current.workspace.rootPath, managedPiHostReadiness().ready) ||
           deps.sessionManager.getSessions(current.workspace.id).some(session => session.privacyMode !== undefined)) {
         throw new Error('Private policy sessions must be resolved before disabling Private')
       }

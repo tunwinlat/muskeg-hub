@@ -11,7 +11,7 @@ import { captureNativeWorkspaceAuthority, type LocalNativeWorkspaceAuthority } f
 import type { EventSink, RpcServer } from '@craft-agent/server-core/transport'
 import type { PrivateSessionRef } from './private-access'
 import { isPrivateSession, CodedError } from '@craft-agent/shared/protocol'
-import { STANDARD_PRIVATE_ADMISSION_READY, managedPiHostReadiness } from './private-policy/managed-pi'
+import { managedPiHostReadiness } from './private-policy/managed-pi'
 import { markPrivatePolicyUsed } from './private-policy/workspace-floor'
 import { CLIENT_BROWSER_INVOKE } from '@craft-agent/server-core/transport'
 import type { ISessionManager, IBrowserPaneManager, ExecutePromptAutomationInput, AdmittedMessage, MessageAdmission, SendMessageAuthority } from '@craft-agent/server-core/handlers'
@@ -4690,8 +4690,14 @@ export class SessionManager implements ISessionManager {
     // while its copy is being prepared under the old classification.
     const sources = [...new Set([options?.parentSessionId, options?.branchFromSessionId, internal?.privacySourceSessionId]
       .filter((id): id is string => typeof id === 'string' && !!id))].sort()
+    // A persisted policy source must never be downgraded to a Boolean Legacy child,
+    // including on hosts where new policy admission is unavailable.
+    const assertNoPolicySource = () => {
+      if (sources.some(id => this.sessions.get(id)?.privacyMode !== undefined)) throw new Error('Private policy continuation is unavailable')
+    }
+    assertNoPolicySource()
     const nextSource = sources.find(id => !internal?.heldPrivacySources?.includes(id))
-    if (STANDARD_PRIVATE_ADMISSION_READY && nextSource) {
+    if (managedPiHostReadiness().ready && nextSource) {
       return this.sendInSlot(this.reserveAdmission(nextSource), () => this.createSession(workspaceId, options, {
         ...internal, heldPrivacySources: [...(internal?.heldPrivacySources ?? []), nextSource],
       }))
@@ -4700,7 +4706,7 @@ export class SessionManager implements ISessionManager {
     if (!workspace) {
       throw new Error(`Workspace ${workspaceId} not found`)
     }
-    if (STANDARD_PRIVATE_ADMISSION_READY) {
+    if (managedPiHostReadiness().ready) {
       for (const sourceId of sources) {
         const source = this.sessions.get(sourceId)
         if (!source || source.privacyMode !== undefined || (source.workspace.id !== workspace.id && source.isPrivate)) throw new Error('Private policy continuation is unavailable')
@@ -4719,11 +4725,11 @@ export class SessionManager implements ISessionManager {
       internal?.authorizeBranchSource?.(options.branchFromSessionId)
     }
     const branchWasPrivate = branchSource?.isPrivate === true
-    if (STANDARD_PRIVATE_ADMISSION_READY && internal?.wireRequest && branchWasPrivate && options?.taskSlug) {
+    if (managedPiHostReadiness().ready && internal?.wireRequest && branchWasPrivate && options?.taskSlug) {
       throw new Error('Private policy continuation is unavailable')
     }
     const assertBranchCurrent = () => {
-      if (!STANDARD_PRIVATE_ADMISSION_READY || !options?.branchFromSessionId) return
+      if (!managedPiHostReadiness().ready || !options?.branchFromSessionId) return
       if (this.sessions.get(options.branchFromSessionId) !== branchSource || branchSource?.workspace.id !== workspace.id ||
           branchSource?.privacyMode !== undefined || (branchSource?.isPrivate === true) !== branchWasPrivate ||
           this.pendingBranchFiles.has(getSessionStoragePath(workspace.rootPath, options.branchFromSessionId))) {
@@ -4736,7 +4742,7 @@ export class SessionManager implements ISessionManager {
     // Options.permissionMode overrides the workspace default (used by EditPopover for auto-execute)
     const workspaceRootPath = workspace.rootPath
     const assertWireTask = () => {
-      if (STANDARD_PRIVATE_ADMISSION_READY && internal?.wireRequest && options?.taskSlug && isTaskPrivate(workspaceRootPath, options.taskSlug)) {
+      if (managedPiHostReadiness().ready && internal?.wireRequest && options?.taskSlug && isTaskPrivate(workspaceRootPath, options.taskSlug)) {
         throw new Error('Private policy continuation is unavailable')
       }
     }
@@ -4796,10 +4802,10 @@ export class SessionManager implements ISessionManager {
       ?? targetBackendContext.provider
     const targetPiAuthProvider = targetBackendContext.connection?.piAuthProvider
     if (options?.privacyMode !== undefined && options.isPrivate !== true) throw new Error('Private mode requires a Private session')
-    if (!STANDARD_PRIVATE_ADMISSION_READY && options?.privacyMode !== undefined) throw new Error('Private policy creation is unavailable')
+    if (!managedPiHostReadiness().ready && options?.privacyMode !== undefined) throw new Error('Private policy creation is unavailable')
     const grandfatheredBranch = !!branchSource && branchSource.workspace.id === workspace.id && branchSource.isPrivate === true &&
       branchSource.privacyMode === undefined && !options?.parentSessionId && options?.privacyMode === undefined && !!internal?.authorizeBranchSource
-    const requestedPrivateMode = STANDARD_PRIVATE_ADMISSION_READY && options?.isPrivate === true && !grandfatheredBranch
+    const requestedPrivateMode = managedPiHostReadiness().ready && options?.isPrivate === true && !grandfatheredBranch
       ? options.privacyMode ?? wsConfig?.defaultPrivateMode ?? 'standard' : undefined
     if (requestedPrivateMode !== undefined && requestedPrivateMode !== 'standard') throw new Error('Strict Private is unavailable')
     if (requestedPrivateMode) {
@@ -5256,9 +5262,11 @@ export class SessionManager implements ISessionManager {
           // A branch is only valid if backend context can be established now,
           // not deferred to the first user message.
           try {
+            assertNoPolicySource()
             assertWireTask()
             assertBranchCurrent()
             await this.getOrCreateAgent(managed)
+            assertNoPolicySource()
             assertWireTask()
             assertBranchCurrent()
             await managed.agent!.ensureBranchReady()
@@ -5284,6 +5292,7 @@ export class SessionManager implements ISessionManager {
       const inheritedDuringSave = !managed.isPrivate && inheritsPrivacy()
       if (inheritedDuringSave && !finishScopeChange) finishInheritedScopeChange = beginWindowsNativeScopeChange()
       try {
+        assertNoPolicySource()
         assertWireTask()
         if (inheritedDuringSave) {
           managed.isPrivate = true
@@ -5298,6 +5307,7 @@ export class SessionManager implements ISessionManager {
         if (requestedPrivateMode) {
           internal!.authorizePrivatePolicy!(workspace.id, targetBackendContext.connection!.slug, targetBackendContext.resolvedModel)
         }
+        assertNoPolicySource()
         if (internal?.preparePublication) {
           internal.preparePublication(managed.isPrivate === true, storedSession.id)
         } else if (managed.isPrivate && managed.taskSlug && !managed.parentSessionId) {
@@ -11434,12 +11444,12 @@ export class SessionManager implements ISessionManager {
 
   /** Move a session and its descendants together within their workspace. */
   async setSessionPrivate(sessionId: string, isPrivate: boolean, authorizeRelease?: (id: string) => void, admissionHeld = false): Promise<void> {
-    if (STANDARD_PRIVATE_ADMISSION_READY && !admissionHeld) {
+    if (managedPiHostReadiness().ready && !admissionHeld) {
       return this.sendInSlot(this.reserveAdmission(sessionId), () => this.setSessionPrivate(sessionId, isPrivate, authorizeRelease, true))
     }
     const root = this.sessions.get(sessionId)
     if (!root) throw new Error(`Session ${sessionId} not found`)
-    if (STANDARD_PRIVATE_ADMISSION_READY && isPrivate && !root.isPrivate) throw new Error('Private policy authorization is required')
+    if (managedPiHostReadiness().ready && isPrivate && !root.isPrivate) throw new Error('Private policy authorization is required')
     if (isPrivate && !this.privateSessionsEnabled(root.workspace.rootPath)) {
       throw new Error('Private sessions are not enabled for this workspace. Turn them on in Workspace settings.')
     }
@@ -11462,7 +11472,7 @@ export class SessionManager implements ISessionManager {
     const changed = [...family].filter(session =>
       !!session.isPrivate !== isPrivate || this.pendingPrivateWrites.has(session),
     )
-    if (STANDARD_PRIVATE_ADMISSION_READY && isPrivate && changed.some(session => !session.isPrivate)) {
+    if (managedPiHostReadiness().ready && isPrivate && changed.some(session => !session.isPrivate)) {
       throw new Error('Private policy authorization is required')
     }
     if (isPrivate && changed.some(session => {
@@ -13713,7 +13723,7 @@ export class SessionManager implements ISessionManager {
       const summarize = () => this.attachHandoffSummary(managed, created)
       // The background summary reads and transmits the source after creation returns. Keep it
       // ordered with a policy move as well as the initial publication.
-      const work = STANDARD_PRIVATE_ADMISSION_READY
+      const work = managedPiHostReadiness().ready
         ? this.sendInSlot(this.reserveAdmission(managed.id), async () => {
           if (this.sessions.get(managed.id) !== managed || managed.privacyMode !== undefined) return
           await summarize()
@@ -15357,7 +15367,7 @@ export class SessionManager implements ISessionManager {
   }
 
   async exportRemoteSessionTransfer(sessionId: string, workspaceId: string): Promise<RemoteSessionTransferPayload | null> {
-    if (STANDARD_PRIVATE_ADMISSION_READY) {
+    if (managedPiHostReadiness().ready) {
       return this.sendInSlot(this.reserveAdmission(sessionId), () => this.exportRemoteSessionTransferInSlot(sessionId, workspaceId))
     }
     return this.exportRemoteSessionTransferInSlot(sessionId, workspaceId)

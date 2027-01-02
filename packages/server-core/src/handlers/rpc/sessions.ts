@@ -19,7 +19,7 @@ import { withValidatedFile } from '../file-access'
 import { setTransferableHandler } from './transfer'
 import { projectMoveDestination, projectMoveSelection, projectRestoreStates } from '../../sessions/project-move'
 import { getRecoveryWorkspaceRoot, isSessionStorageAbsent } from '../../sessions/recovery-absence'
-import { hasManagedPiConsent, managedPiBinding, STANDARD_PRIVATE_ADMISSION_READY, managedPiHostReadiness } from '../../sessions/private-policy/managed-pi'
+import { hasManagedPiConsent, managedPiBinding, managedPiHostReadiness } from '../../sessions/private-policy/managed-pi'
 import {
   assertCanSeeSession,
   assertPathReadable,
@@ -376,7 +376,7 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
         assertCanSeeSession(ctx, { workspaceId: workspace?.id ?? workspaceId, isPrivate: true }, privateUnlocks)
       }
       // A client-selected private task slug is no more authority to mint Legacy than a parent ID.
-      if (STANDARD_PRIVATE_ADMISSION_READY && workspace && options.taskSlug && isTaskPrivate(workspace.rootPath, options.taskSlug)) {
+      if (managedPiHostReadiness().ready && workspace && options.taskSlug && isTaskPrivate(workspace.rootPath, options.taskSlug)) {
         throw new Error('Private policy continuation is unavailable')
       }
     }
@@ -384,7 +384,7 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
       if (typeof sourceId === 'string' && sourceId) {
         guardSession(ctx, sourceId)
         // A client-selected parent is not authority to mint another Legacy Private session.
-        if (STANDARD_PRIVATE_ADMISSION_READY && sessionManager.getSessionSnapshot(sourceId)?.isPrivate === true) {
+        if (managedPiHostReadiness().ready && sessionManager.getSessionSnapshot(sourceId)?.isPrivate === true) {
           throw new Error('Private policy continuation is unavailable')
         }
       }
@@ -637,9 +637,9 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
         return sessionManager.setSessionTeam(sessionId, typeof command.teamSlug === 'string' && command.teamSlug ? command.teamSlug : null)
       case 'setPrivate':
         if (typeof command.isPrivate !== 'boolean') throw new Error('setPrivate expects isPrivate: boolean')
-        if (!STANDARD_PRIVATE_ADMISSION_READY && command.privacyMode !== undefined) throw new Error('Private policy transition is unavailable')
+        if (!managedPiHostReadiness().ready && command.privacyMode !== undefined) throw new Error('Private policy transition is unavailable')
         if (command.privacyMode !== undefined && command.privacyMode !== 'standard') throw new Error('Strict Private is unavailable')
-        if (STANDARD_PRIVATE_ADMISSION_READY && command.isPrivate && (!sessionManager.getSessionSnapshot(sessionId)?.isPrivate || sessionManager.getSessionSnapshot(sessionId)?.privacyMode === 'standard')) {
+        if (managedPiHostReadiness().ready && command.isPrivate && (!sessionManager.getSessionSnapshot(sessionId)?.isPrivate || sessionManager.getSessionSnapshot(sessionId)?.privacyMode === 'standard')) {
           return sessionManager.setSessionPrivateStandard(sessionId, privatePolicyAuthority(ctx), command.privacyMode)
         }
         if (command.privacyMode !== undefined) throw new Error('Private policy transition is unavailable')
