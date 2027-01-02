@@ -49,6 +49,9 @@ import type { FileAttachment } from '../utils/files.ts';
 import { extractWorkspaceSlug } from '../utils/workspace.ts';
 import { EventQueue } from './backend/event-queue.ts';
 import type { CodexAppServerClient } from './backend/codex/app-server-client.ts';
+import { privateToolTransport } from './backend/codex/private-tool-binding.ts';
+import { PRIVATE_TOOLS, PRIVATE_LIST_TOOL, PRIVATE_CALL_TOOL } from './backend/codex/private-tool-contract.ts';
+import Ajv from 'ajv';
 import { assertWindowsCodexExecutionAvailable, CodexExecutionUnavailableError, CodexRpcError } from './backend/codex/app-server-client.ts';
 import { CRAFT_CALL_TOOL, CodexTurnEventMapper, fromCodexToolName, tokenTotals, type CodexTokenTotals } from './backend/codex/event-mapper.ts';
 import { getCraftMcpBridgePath, MUSKEG_MCP_SECRET_ENV, MUSKEG_MCP_SERVER_NAME, CraftCodexMcpServer, defaultCraftMcpRuntimeDirs, fromMuskegMcpToolName, toMuskegMcpToolName } from './backend/codex/mcp-server.ts';
@@ -753,6 +756,7 @@ export class NativeCodexAgent extends BaseAgent {
   private lastTotals?: CodexTokenTotals;
   private permissionCounter = 0;
   private mcp?: CraftCodexMcpServer;
+  private qualifiedPrivateThread: string | null = null;
   private idleTimer?: ReturnType<typeof setTimeout>;
   /** Codex model slug → supported efforts; '' → the account default model. */
   private modelEfforts?: Promise<Map<string, string[]>>;
@@ -786,6 +790,7 @@ export class NativeCodexAgent extends BaseAgent {
     this.threadEpoch++;
     this.threadId = this.parseSdkId(sessionId);
     this.loadedThreadId = null;
+    this.qualifiedPrivateThread = null;
   }
 
   override setWorkspace(workspace: Workspace): void {
@@ -1172,7 +1177,10 @@ export class NativeCodexAgent extends BaseAgent {
       'For images and videos use the Muskeg Hub media tools (session__generate_image, session__edit_image, session__generate_video, session__list_media_models): they use the user\'s chosen provider and show results in the chat.',
       '</codex_runtime>',
     ].join('\n');
-    return [systemPrompt, ...this.promptBuilder.buildStableContextParts(), codexNotes].filter(Boolean).join('\n\n');
+    const privateToolsNote = privateToolTransport()
+      ? 'Use muskeg_list_tools_v1 to discover the current session tools and muskeg_call_tool_v1 to call one. Discover again after sources change.'
+      : '';
+    return [systemPrompt, ...this.promptBuilder.buildStableContextParts(), codexNotes, privateToolsNote].filter(Boolean).join('\n\n');
   }
 
   private availableTools(): ToolDef[] {
@@ -1186,6 +1194,13 @@ export class NativeCodexAgent extends BaseAgent {
       if (callLlm) callLlm.description += `\n\nDefault fast model for this session: ${this.config.miniModel}.`;
     }
     return [...sessionDefs, ...(this.config.mcpPool?.getProxyToolDefs() ?? [])];
+  }
+
+  /** Private discovery never exposes tools from sources outside this session's active scope. */
+  private privateAvailableTools(): ToolDef[] {
+    const sessionTools = this.availableTools().filter(tool => tool.name.startsWith('mcp__session__'));
+    const active = Array.from(this.sourceManager.getActiveSlugs());
+    return [...sessionTools, ...(this.config.mcpPool?.getProxyToolDefs(active) ?? [])];
   }
 
   private policy(mode: PermissionMode = this.permissionManager.getPermissionMode()): ReturnType<typeof codexPolicy> {
@@ -1236,6 +1251,10 @@ export class NativeCodexAgent extends BaseAgent {
     const current = () => {
       if (this.threadEpoch !== epoch) throw new Error('The Codex conversation was reset while its thread loaded.');
     };
+    const privateMode = privateToolTransport();
+    if (privateMode && (this.threadId || this.config.session?.branchFromSdkSessionId)) {
+      throw new Error('Private tool transport cannot resume or fork without verified tool registration.');
+    }
     const policy = this.policy();
     const cwd = this.clientCwd ?? this.runCwd();
     const profiles = this.permissionProfiles(cwd);
@@ -1251,7 +1270,7 @@ export class NativeCodexAgent extends BaseAgent {
       cwd, approvalsReviewer: 'user', approvalPolicy: policy.approvalPolicy, permissions: policy.permissions,
       developerInstructions: this.buildDeveloperInstructions(resumed),
       config: {
-        ...NATIVE_CODEX_THREAD_CONFIG, ...await this.craftMcpConfig(client, this.writableRoots(cwd)),
+        ...NATIVE_CODEX_THREAD_CONFIG, ...(privateMode ? {} : await this.craftMcpConfig(client, this.writableRoots(cwd))),
         default_permissions: policy.permissions,
         permissions: profiles,
         projects: { [cwd]: untrusted, [realPath(cwd)]: untrusted },
@@ -1303,12 +1322,14 @@ export class NativeCodexAgent extends BaseAgent {
       ...await common(false),
       ...(this.modelSlug() && { model: this.modelSlug() }),
       ephemeral: false,
+      ...(privateMode ? { dynamicTools: PRIVATE_TOOLS } : {}),
     }, 60_000));
     current();
     checkActiveProfile(result, policy.permissions);
     const threadId = object(result?.thread)?.id;
     if (typeof threadId !== 'string' || !THREAD_ID.test(threadId)) throw new Error('Codex did not return a thread.');
     this.loadedThreadId = threadId;
+    this.qualifiedPrivateThread = privateMode ? threadId : null;
     this.loadedPermissionProfiles = JSON.stringify(profiles);
     const recovered = this.config.session?.sdkSessionId?.startsWith(SDK_ID_PREFIX) === true;
     // Persist now, not after turn/start: a failed turn/start must not orphan the thread.
@@ -2123,6 +2144,7 @@ export class NativeCodexAgent extends BaseAgent {
 
   private async runDynamicTool(params: Json, mayDispatch: () => boolean): Promise<Json> {
     const callId = typeof params.callId === 'string' && params.callId ? params.callId : undefined;
+    if (privateToolTransport()) return this.runPrivateDynamicTool(params, mayDispatch, callId);
     let toolName = typeof params.tool === 'string' ? params.tool : '';
     let input = object(params.arguments) ?? {};
     if (typeof params.namespace === 'string' && params.namespace) toolName = `${params.namespace}__${toolName}`;
@@ -2133,6 +2155,39 @@ export class NativeCodexAgent extends BaseAgent {
     // Threads created before the MCP bridge registered Craft tools as dynamic tools.
     const result = await this.runCraftTool(fromCodexToolName(toolName), input, callId, mayDispatch);
     return { success: !result.isError, contentItems: [{ type: 'inputText', text: result.text }] };
+  }
+
+  private async runPrivateDynamicTool(params: Json, mayDispatch: () => boolean, callId?: string): Promise<Json> {
+    const reply = (success: boolean, text: string): Json => ({ success, contentItems: [{ type: 'inputText', text }] });
+    const validOwner = () => mayDispatch() && !!this.qualifiedPrivateThread && params.threadId === this.qualifiedPrivateThread;
+    if (!validOwner() || params.namespace != null || !callId) return reply(false, 'No matching live turn; tool not run.');
+    const input = object(params.arguments);
+    if (!input) return reply(false, 'Invalid tool arguments.');
+    if (params.tool === PRIVATE_LIST_TOOL) {
+      if (Object.keys(input).length) return reply(false, 'Invalid tool arguments.');
+      return reply(true, JSON.stringify(this.privateAvailableTools()));
+    }
+    if (params.tool !== PRIVATE_CALL_TOOL || Object.keys(input).some(k => k !== 'name' && k !== 'arguments') || typeof input.name !== 'string' || !object(input.arguments)) return reply(false, 'Invalid tool arguments.');
+    const name = input.name;
+    const definition = this.privateAvailableTools().find(tool => tool.name === name);
+    if (!definition) return reply(false, 'Tool is not available.');
+    const fingerprint = JSON.stringify(definition);
+    if (fingerprint.length > 262144) return reply(false, 'Tool schema is too large.');
+    try {
+      // Compile a fresh validator so a source cannot reuse an earlier source's $id or schema.
+      // Unsupported or invalid schemas fail closed; no network schema loading is configured.
+      const validate = new Ajv({ strict: true }).compile(definition.inputSchema);
+      if (!validate(input.arguments)) return reply(false, 'Tool arguments do not match its schema.');
+    } catch {
+      return reply(false, 'Tool schema is not supported.');
+    }
+    const sourceIdentity = name.startsWith('mcp__session__') ? undefined : this.config.mcpPool?.proxyToolIdentity(name);
+    if (!name.startsWith('mcp__session__') && !sourceIdentity) return reply(false, 'Tool is not available.');
+    const stillAvailable = () => validOwner() && this.privateAvailableTools().some(tool => tool.name === name && JSON.stringify(tool) === fingerprint) &&
+      (!sourceIdentity || this.config.mcpPool?.proxyToolIdentity(name) === sourceIdentity);
+    const result = await this.runCraftTool(name, object(input.arguments)!, callId, stillAvailable);
+    if (!stillAvailable()) return reply(false, 'Tool scope changed; tool result discarded.');
+    return reply(!result.isError, result.text);
   }
 
   /** Run a Craft session/source tool (by its Craft name) through Craft's permission pipeline. */
