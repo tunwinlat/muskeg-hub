@@ -2,6 +2,9 @@
 #include "installer-rendezvous.h"
 #include "installer-peer.h"
 #include <string>
+#include <memory>
+#include <atomic>
+#include <new>
 
 namespace muskeg::windows {
 namespace {
@@ -49,7 +52,7 @@ bool waitSlice(HANDLE peer, HANDLE abortEvent, DWORD milliseconds) {
 bool validTimeout(DWORD timeoutMs) { return timeoutMs > 0 && timeoutMs <= 30000; }
 
 // Only the expected host account receives pipe access; no default DACL is used.
-bool createAccountPipe(const std::wstring& name, HANDLE host, Handle& pipe) {
+bool createAccountPipe(const std::wstring& name, HANDLE host, Handle& pipe, bool overlapped = false) {
   Handle token;
   if (!OpenProcessToken(host, TOKEN_QUERY, &token.value)) return false;
   alignas(TOKEN_USER) BYTE user[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE]{};
@@ -66,14 +69,63 @@ bool createAccountPipe(const std::wstring& name, HANDLE host, Handle& pipe) {
       !SetSecurityDescriptorDacl(&descriptor, TRUE, acl, FALSE) ||
       !SetSecurityDescriptorControl(&descriptor, SE_DACL_PROTECTED, SE_DACL_PROTECTED)) return false;
   SECURITY_ATTRIBUTES attributes{sizeof(attributes), &descriptor, FALSE};
-  pipe.value = CreateNamedPipeW(name.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
-      PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_NOWAIT | PIPE_REJECT_REMOTE_CLIENTS,
+  pipe.value = CreateNamedPipeW(name.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE | (overlapped ? FILE_FLAG_OVERLAPPED : 0),
+      PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | (overlapped ? PIPE_WAIT : PIPE_NOWAIT) | PIPE_REJECT_REMOTE_CLIENTS,
       1, 4096, 4096, 0, &attributes);
   return pipe.value != INVALID_HANDLE_VALUE;
 }
 
 bool verifyClient(HANDLE pipe, HANDLE local, HANDLE peer) { return VerifyElevatedInstallerClient(pipe, local, peer); }
 bool verifyServer(HANDLE pipe, HANDLE local, HANDLE peer) { return VerifyFilteredHostServer(pipe, local, peer); }
+
+std::atomic<unsigned> activeConnects{0};
+struct ConnectState {
+  bool admitted = false;
+  Handle pipe, host, peer, cancel;
+  ULONGLONG deadline = 0;
+  bool verified = false;
+  ConnectState() {
+    admitted = activeConnects.fetch_add(1, std::memory_order_relaxed) < 16;
+    if (!admitted) activeConnects.fetch_sub(1, std::memory_order_relaxed);
+  }
+  ~ConnectState() { if (admitted) activeConnects.fetch_sub(1, std::memory_order_relaxed); }
+};
+bool duplicateProcess(HANDLE from, Handle& to) {
+  return from && DuplicateHandle(GetCurrentProcess(), from, GetCurrentProcess(), &to.value, 0, FALSE, DUPLICATE_SAME_ACCESS);
+}
+DWORD remaining(ULONGLONG deadline) {
+  const ULONGLONG now = GetTickCount64();
+  return now >= deadline ? 0 : static_cast<DWORD>(deadline - now);
+}
+DWORD WINAPI connectWorker(void* raw) {
+  std::unique_ptr<std::shared_ptr<ConnectState>> owner(static_cast<std::shared_ptr<ConnectState>*>(raw));
+  ConnectState& x = **owner;
+  Handle event{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+  if (!event.value || !remaining(x.deadline) || !waitSlice(x.peer.value, x.cancel.value, 0)) return 0;
+  OVERLAPPED operation{}; operation.hEvent = event.value;
+  BOOL connected = ConnectNamedPipe(x.pipe.value, &operation);
+  if (!connected) {
+    const DWORD error = GetLastError();
+    if (error == ERROR_PIPE_CONNECTED) connected = TRUE;
+    else if (error == ERROR_IO_PENDING) {
+      HANDLE waits[] = {event.value, x.cancel.value, x.peer.value};
+      const DWORD outcome = WaitForMultipleObjects(3, waits, FALSE, remaining(x.deadline));
+      DWORD bytes = 0;
+      if (outcome != WAIT_OBJECT_0) {
+        CancelIoEx(x.pipe.value, &operation);
+        // The worker retains pipe, event and OVERLAPPED until the kernel finishes,
+        // including ERROR_NOT_FOUND when completion races the cancel request.
+        GetOverlappedResult(x.pipe.value, &operation, &bytes, TRUE);
+        return 0;
+      }
+      connected = GetOverlappedResult(x.pipe.value, &operation, &bytes, FALSE);
+    }
+  }
+  if (connected && remaining(x.deadline) && liveLocal(x.host.value) &&
+      waitSlice(x.peer.value, x.cancel.value, 0) && verifyClient(x.pipe.value, x.host.value, x.peer.value) &&
+      remaining(x.deadline) && liveLocal(x.host.value) && waitSlice(x.peer.value, x.cancel.value, 0)) x.verified = true;
+  return 0;
+}
 }  // namespace
 
 InstallerRendezvous::~InstallerRendezvous() {
@@ -91,12 +143,51 @@ bool CreateInstallerRendezvous(const wchar_t* nonce, HANDLE expectedHost, Instal
   return true;
 }
 
+bool CreateOverlappedInstallerRendezvous(const wchar_t* nonce, HANDLE expectedHost, InstallerRendezvous& pending) {
+  if (pending.used_) return false;
+  pending.used_ = true;
+  pending.overlapped_ = true;
+  std::wstring name;
+  Handle pipe;
+  if (!nameFor(nonce, name) || !liveLocal(expectedHost) || !noImpersonation() ||
+      !createAccountPipe(name, expectedHost, pipe, true) || !liveLocal(expectedHost)) return false;
+  pending.pipe_ = pipe.release();
+  return true;
+}
+
+HANDLE AcceptOverlappedInstallerRendezvous(InstallerRendezvous& pending, HANDLE host, HANDLE peer,
+                                          DWORD timeoutMs, HANDLE abortEvent) {
+  pending.used_ = true;
+  Handle pipe{pending.pipe_}; pending.pipe_ = INVALID_HANDLE_VALUE;
+  if (!pending.overlapped_ || pipe.value == INVALID_HANDLE_VALUE || !validTimeout(timeoutMs) ||
+      !liveLocal(host) || !noImpersonation() || !waitSlice(peer, abortEvent, 0)) return INVALID_HANDLE_VALUE;
+  const ULONGLONG deadline = GetTickCount64() + timeoutMs;
+  try {
+    auto state = std::make_shared<ConnectState>();
+    if (!state->admitted || !duplicateProcess(host, state->host) || !duplicateProcess(peer, state->peer) ||
+        !(state->cancel.value = CreateEventW(nullptr, TRUE, FALSE, nullptr))) return INVALID_HANDLE_VALUE;
+    state->pipe.value = pipe.release(); state->deadline = deadline;
+    if (!remaining(deadline) || !waitSlice(state->peer.value, abortEvent, 0)) return INVALID_HANDLE_VALUE;
+    auto argument = std::unique_ptr<std::shared_ptr<ConnectState>>(new (std::nothrow) std::shared_ptr<ConnectState>(state));
+    if (!argument) return INVALID_HANDLE_VALUE;
+    Handle thread{CreateThread(nullptr, 0, connectWorker, argument.get(), 0, nullptr)};
+    if (!thread.value) return INVALID_HANDLE_VALUE;
+    argument.release();
+    HANDLE waits[] = {thread.value, state->peer.value, abortEvent};
+    const DWORD outcome = WaitForMultipleObjects(abortEvent ? 3 : 2, waits, FALSE, remaining(deadline));
+    if (outcome == WAIT_OBJECT_0 && state->verified && remaining(deadline) &&
+        liveLocal(host) && waitSlice(peer, abortEvent, 0)) return state->pipe.release();
+    SetEvent(state->cancel.value);
+  } catch (...) { return INVALID_HANDLE_VALUE; }
+  return INVALID_HANDLE_VALUE;
+}
+
 HANDLE AcceptInstallerRendezvous(InstallerRendezvous& pending, HANDLE expectedHost, HANDLE expectedInstaller,
                                  DWORD timeoutMs, HANDLE abortEvent) {
   pending.used_ = true;
   Handle pipe{pending.pipe_};
   pending.pipe_ = INVALID_HANDLE_VALUE;
-  if (pipe.value == INVALID_HANDLE_VALUE || !validTimeout(timeoutMs) || !liveLocal(expectedHost) ||
+  if (pending.overlapped_ || pipe.value == INVALID_HANDLE_VALUE || !validTimeout(timeoutMs) || !liveLocal(expectedHost) ||
       !noImpersonation() || !waitSlice(expectedInstaller, abortEvent, 0)) return INVALID_HANDLE_VALUE;
   const ULONGLONG deadline = GetTickCount64() + timeoutMs;
   for (;;) {
@@ -117,15 +208,15 @@ HANDLE AcceptInstallerRendezvous(InstallerRendezvous& pending, HANDLE expectedHo
   }
 }
 
-HANDLE OpenInstallerRendezvous(const wchar_t* nonce, HANDLE expectedInstaller, HANDLE expectedHost,
-                               DWORD timeoutMs, HANDLE abortEvent) {
+static HANDLE openInstallerRendezvous(const wchar_t* nonce, HANDLE expectedInstaller, HANDLE expectedHost,
+                               DWORD timeoutMs, HANDLE abortEvent, bool overlapped) {
   std::wstring name;
   if (!nameFor(nonce, name) || !validTimeout(timeoutMs) || !liveLocal(expectedInstaller) ||
       !noImpersonation() || !waitSlice(expectedHost, abortEvent, 0)) return INVALID_HANDLE_VALUE;
   const ULONGLONG deadline = GetTickCount64() + timeoutMs;
   for (;;) {
     Handle pipe{CreateFileW(name.c_str(), kClientRights, 0, nullptr, OPEN_EXISTING,
-                            SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr)};
+                            SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION | (overlapped ? FILE_FLAG_OVERLAPPED : 0), nullptr)};
     if (pipe.value != INVALID_HANDLE_VALUE) {
       if (!waitSlice(expectedHost, abortEvent, 0) || !liveLocal(expectedInstaller) ||
           !verifyServer(pipe.value, expectedInstaller, expectedHost) || GetTickCount64() >= deadline ||
@@ -139,5 +230,11 @@ HANDLE OpenInstallerRendezvous(const wchar_t* nonce, HANDLE expectedInstaller, H
     const DWORD slice = static_cast<DWORD>((deadline - now) < 25 ? (deadline - now) : 25);
     if (!waitSlice(expectedHost, abortEvent, slice)) return INVALID_HANDLE_VALUE;
   }
+}
+HANDLE OpenInstallerRendezvous(const wchar_t* nonce, HANDLE installer, HANDLE host, DWORD timeoutMs, HANDLE abortEvent) {
+  return openInstallerRendezvous(nonce, installer, host, timeoutMs, abortEvent, false);
+}
+HANDLE OpenOverlappedInstallerRendezvous(const wchar_t* nonce, HANDLE installer, HANDLE host, DWORD timeoutMs, HANDLE abortEvent) {
+  return openInstallerRendezvous(nonce, installer, host, timeoutMs, abortEvent, true);
 }
 }  // namespace muskeg::windows

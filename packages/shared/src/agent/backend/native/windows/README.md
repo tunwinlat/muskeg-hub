@@ -246,12 +246,11 @@ receives four-byte big-endian lengths with a 65536-byte maximum. A worker owns
 the pipe and outstanding operation storage until completion. Cancellation,
 peer exit or deadline releases the caller; a worker whose kernel request does
 not drain remains quarantined and counts toward a process-wide limit of 16.
-Exhaustion refuses new exchanges. The current rendezvous returns synchronous
-handles and cannot be passed to this primitive. A future integration must provide
-overlapped endpoints and establish that both peer verifications have finished
-before calling it; the framing primitive does not establish peer trust or grant
-an operation. Its in-process fixture exercises framing only and is not evidence
-of a bilateral Windows peer verification or UAC.
+Exhaustion refuses new exchanges. The separate overlapped rendezvous supplies compatible handles; the existing
+synchronous variant remains available. A trusted bootstrap must establish that
+both peer verifications have finished before calling framing; the framing primitive does not establish peer trust or grant
+an operation. The joined same-logon fixture uses a fixture-only peer verifier and inherited
+events for the bilateral barrier; it does not qualify split-token or UAC behavior.
 
 The owner must select the protected signing and update chain for both binaries,
 approve signer rotation and revocation, and define whether the supported UAC
