@@ -14,7 +14,7 @@ namespace muskeg::windows {
 // receipts, owners or leases are Unknown; an occupied name is never reusable.
 enum class ReservationStatus { Active, Quarantined, Unknown };
 // None of these outcomes establishes crash durability or authorizes a launch.
-enum class StatusPublication { Rejected, MoveReturnedSuccess, Uncertain };
+enum class StatusPublication { Rejected, RenameReturnedAndVerified, Uncertain };
 
 // Internal candidate; owns a fixed known-folder anchor and its exclusive lock.
 // No renderer-provided path and no implicit initialization of registry data.

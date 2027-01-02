@@ -419,7 +419,7 @@ StatusPublication StatusRegistryAnchor::attemptSnapshotReplacement(const std::ve
   // From the first prepare attempt onward, this object cannot authorize reads
   // or a retry. A stale pending file is never overwritten or removed.
   state_->publicationAttempted = true;
-  HANDLE raw = CreateFileW(pendingPath.c_str(), GENERIC_WRITE | FILE_READ_ATTRIBUTES | READ_CONTROL | DELETE, 0, &attrs,
+  HANDLE raw = CreateFileW(pendingPath.c_str(), GENERIC_READ | GENERIC_WRITE | READ_CONTROL | DELETE, FILE_SHARE_READ, &attrs,
       CREATE_NEW, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_WRITE_THROUGH, nullptr);
   LocalFree(descriptor);
   if (raw == INVALID_HANDLE_VALUE) return StatusPublication::Uncertain;
@@ -432,15 +432,41 @@ StatusPublication StatusRegistryAnchor::attemptSnapshotReplacement(const std::ve
   if (!VerifyOwnedFile(raw, pendingPath, state_->userSid, after) || !SameId(identity, after) ||
       !PrivateSnapshotAcl(raw, state_->userSid) || !GetFileSizeEx(raw, &size) ||
       size.QuadPart != static_cast<LONGLONG>(replacement.size())) return StatusPublication::Uncertain;
-  if (!CloseHandle(pending.get())) return StatusPublication::Uncertain;
-  pending.release();
   FILE_ID_INFO lockId{};
   if (!state_->lock || !VerifyOwnedFile(state_->lock.get(), state_->path + L"\\registry.lock", state_->userSid, lockId) ||
       !SameId(lockId, state_->lockIdentity) || !PrivateSnapshotAcl(state_->lock.get(), state_->userSid))
     return StatusPublication::Uncertain;
-  if (!MoveFileExW(pendingPath.c_str(), targetPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+  // The source is the still-held verified file; the relative target resolves
+  // under the pinned directory, not a separately supplied path.
+  constexpr wchar_t targetName[] = L"status.registry";
+  alignas(FILE_RENAME_INFO) BYTE renameStorage[offsetof(FILE_RENAME_INFO, FileName) + sizeof(targetName) - sizeof(wchar_t)]{};
+  auto* rename = reinterpret_cast<FILE_RENAME_INFO*>(renameStorage);
+  rename->ReplaceIfExists = TRUE;
+  rename->RootDirectory = state_->pins.back().get();
+  rename->FileNameLength = sizeof(targetName) - sizeof(wchar_t);
+  std::memcpy(rename->FileName, targetName, rename->FileNameLength);
+  if (!SetFileInformationByHandle(raw, FileRenameInfo, rename, static_cast<DWORD>(sizeof(renameStorage))))
     return StatusPublication::Uncertain;
-  return StatusPublication::MoveReturnedSuccess;
+  FILE_ID_INFO renamed{};
+  if (!VerifyOwnedFile(raw, targetPath, state_->userSid, renamed) || !SameId(identity, renamed) ||
+      !PrivateSnapshotAcl(raw, state_->userSid)) return StatusPublication::Uncertain;
+  HANDLE targetRaw = CreateFileW(targetPath.c_str(), GENERIC_READ | READ_CONTROL,
+      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+      FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+  if (targetRaw == INVALID_HANDLE_VALUE) return StatusPublication::Uncertain;
+  Handle target(targetRaw);
+  FILE_ID_INFO published{}; LARGE_INTEGER publishedSize{}; DWORD verified = 0;
+  std::vector<unsigned char> actual(replacement.size());
+  if (!VerifyOwnedFile(targetRaw, targetPath, state_->userSid, published) || !SameId(identity, published) ||
+      !PrivateSnapshotAcl(targetRaw, state_->userSid) || !GetFileSizeEx(targetRaw, &publishedSize) ||
+      publishedSize.QuadPart != static_cast<LONGLONG>(replacement.size()) ||
+      !ReadFile(targetRaw, actual.data(), static_cast<DWORD>(actual.size()), &verified, nullptr) ||
+      verified != actual.size() || actual != replacement) return StatusPublication::Uncertain;
+  if (!CloseHandle(target.get())) return StatusPublication::Uncertain;
+  target.release();
+  if (!CloseHandle(pending.get())) return StatusPublication::Uncertain;
+  pending.release();
+  return StatusPublication::RenameReturnedAndVerified;
 }
 
 struct PreparedScope::State {
