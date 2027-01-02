@@ -15,7 +15,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - name: Compile native reader and recovery without invoking them
+      - name: Compile native anchor, reader, and recovery
         shell: pwsh
         run: |
           $source = git rev-parse HEAD
@@ -29,16 +29,28 @@ jobs:
           if (!$vs) { throw 'MSVC x64 is unavailable.' }
           $build = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'status-recovery-compile')
           Write-Host "Source $source"
-          Write-Host 'Stable scope 7206bde7352fd92e53a7355dc4bffc145f5a42eb; recovery seam b0f1aaf1b499229545f09e6206efa5586093663f; snapshot reader d02bd0ca4b6509ba56184a633945d80cc229d1aa'
-          git ls-tree HEAD packages/shared/src/agent/backend/native/windows/scope-admission.cpp packages/shared/src/agent/backend/native/windows/launcher-core.cpp packages/shared/src/agent/backend/native/status-recovery.test.ts packages/shared/src/agent/backend/native/windows/status-snapshot-policy.h packages/shared/src/agent/backend/native/status-registry.test.ts
+          Write-Host 'Stable scope 7206bde7352fd92e53a7355dc4bffc145f5a42eb; recovery seam b0f1aaf1b499229545f09e6206efa5586093663f; snapshot reader d02bd0ca4b6509ba56184a633945d80cc229d1aa; registry anchor 9eb61e9ca9b73dc0f67281ac1861752329d18198'
+          git ls-tree HEAD packages/shared/src/agent/backend/native/windows/scope-admission.cpp packages/shared/src/agent/backend/native/windows/launcher-core.cpp packages/shared/src/agent/backend/native/status-recovery.test.ts packages/shared/src/agent/backend/native/windows/status-snapshot-policy.h packages/shared/src/agent/backend/native/status-registry.test.ts packages/shared/src/agent/backend/native/windows/tests/status-registry-anchor-fixture.cpp
           Push-Location $build.FullName
           try {
             $vcvars = Join-Path $vs 'VC/Auxiliary/Build/vcvars64.bat'
-            cmd.exe /d /c ('call "{0}" && cl.exe /nologo /std:c++17 /EHsc /W4 /WX /MT /c "{1}/scope-admission.cpp" "{1}/launcher-core.cpp" "{1}/tests/status-snapshot-policy.test.cpp" && link.exe /nologo status-snapshot-policy.test.obj /out:status-snapshot-policy.exe && status-snapshot-policy.exe' -f $vcvars, $native)
+            cmd.exe /d /c ('call "{0}" && cl.exe /nologo /std:c++17 /EHsc /W4 /WX /MT /c "{1}/scope-admission.cpp" "{1}/launcher-core.cpp" "{1}/tests/status-snapshot-policy.test.cpp" "{1}/tests/status-registry-anchor-fixture.cpp" && link.exe /nologo status-snapshot-policy.test.obj /out:status-snapshot-policy.exe && status-snapshot-policy.exe && link.exe /nologo status-registry-anchor-fixture.obj scope-admission.obj Advapi32.lib Secur32.lib Userenv.lib Shell32.lib Ole32.lib Uuid.lib /out:status-registry-anchor-fixture.exe' -f $vcvars, $native)
             if ($LASTEXITCODE) { throw 'Native recovery compile or size-policy fixture failed.' }
-            Get-FileHash -Algorithm SHA256 scope-admission.obj, launcher-core.obj |
+            Get-FileHash -Algorithm SHA256 scope-admission.obj, launcher-core.obj, status-registry-anchor-fixture.exe |
               Select-Object Hash, @{Name='File';Expression={Split-Path $_.Path -Leaf}} |
               ConvertTo-Json -Compress
+            $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+            $admin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+            $interactive = [Environment]::UserInteractive
+            $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
+            $registry = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'MuskegHubStatusRegistry'
+            if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $admin -or !$interactive -or !$session -or (Test-Path -LiteralPath $registry)) {
+              Write-Host (@{ phase = 'native-anchor-fixture'; result = 'profile-unavailable'; enabledAdministratorsRole = $admin; interactive = $interactive; session = $session } | ConvertTo-Json -Compress)
+            } else {
+              & ./status-registry-anchor-fixture.exe --disposable-profile
+              if ($LASTEXITCODE) { throw "Native anchor fixture exited $LASTEXITCODE." }
+              Write-Host '{"phase":"native-anchor-fixture","result":"passed"}'
+            }
           } finally {
             Pop-Location
           }
