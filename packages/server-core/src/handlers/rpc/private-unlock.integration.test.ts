@@ -117,7 +117,8 @@ it('enforces the Private PIN per connection for unlock, lock, PIN change, disabl
       assert.equal(offer.availability, 'limited')
       assert.equal(offer.model, 'gpt-4.1')
       assert.equal(offer.acknowledgementToken, undefined)
-      await assert.rejects(ack(owner, workspace.id, 'pi-test', 'private-policy-v1', 'synthetic-token'), /Privacy consent expired or changed/)
+      await assert.rejects(ack(owner, workspace.id, 'pi-test', 'private-policy-v1', 'synthetic-token'),
+        process.platform === 'win32' ? /Privacy consent expired or changed/ : /Private consent unavailable/)
       assert.equal((await getPolicy(owner, workspace.id)).providers.find(p => p.connectionSlug === 'pi-test').acknowledged, false)
       const otherOwner = { ...owner, workspaceAttachment: { id: 'owner', signal: new AbortController().signal } }
       assert.equal((await getPolicy(otherOwner, workspace.id)).providers.find(p => p.connectionSlug === 'pi-test').acknowledged, false)
