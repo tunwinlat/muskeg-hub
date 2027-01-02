@@ -184,16 +184,15 @@ ${JSON.stringify(denyPath)} = "deny"
 enabled = false
 `);
   const sandbox = (name: string) => command(executable, [
-    '-c', 'windows.sandbox="mxc"', 'sandbox', 'windows',
+    '-c', 'windows.sandbox="mxc"', 'sandbox',
     '--permission-profile', 'fixture', '--include-managed-config', '--', cmd, ...args(name),
   ]);
   const positive = sandbox('allowed.txt');
   if (positive.status !== 0) {
     const result = positive.stdout + positive.stderr;
     const hresult = result.match(/CreateProcessSecurityEnvironment[^\r\n]*?(0x[0-9a-f]{8})/i)?.[1];
-    const reason = hresult ? 'CreateProcessSecurityEnvironment failed'
-      : /native MXC is unavailable on this Windows build/i.test(result) ? 'native MXC is unavailable on this Windows build'
-      : undefined;
+    const unavailable = result.match(/native MXC is unavailable on this (?:executor|Windows build)/i)?.[0];
+    const reason = hresult ? 'CreateProcessSecurityEnvironment failed' : unavailable;
     if (reason) {
       console.log(JSON.stringify({ phase: 'strict-mxc', result: 'blocked', reason, exit: positive.status, hresult }));
       console.log('::warning::Strict MXC workload did not execute on this hosted image');
