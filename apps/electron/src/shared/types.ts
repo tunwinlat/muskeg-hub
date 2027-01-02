@@ -254,6 +254,11 @@ export type WindowVibrancy = 'under-window' | 'mica'
 
 export interface ElectronAPI {
   listAllowedLinkSchemes?(): Promise<Array<{ serverKey: string; serverLabel: string | null; scheme: string }>>
+  windowsDirectTrust?(
+    attachment: string,
+    action: import('./renderer-transport').WindowsDirectTrustAction,
+    provider?: import('@craft-agent/shared/agent/windows-direct-trust').WindowsDirectProvider,
+  ): Promise<import('./renderer-transport').WindowsDirectTrustStatus[]>
   revokeAllowedLinkScheme?(serverKey: string, scheme: string): Promise<Array<{ serverKey: string; serverLabel: string | null; scheme: string }>>
   clearAllowedLinkSchemes?(): Promise<Array<{ serverKey: string; serverLabel: string | null; scheme: string }>>
   // Session management
@@ -550,8 +555,8 @@ export interface ElectronAPI {
   copilotLogout(connectionSlug: string): Promise<{ success: boolean }>
   onCopilotDeviceCode(callback: (data: { userCode: string; verificationUri: string }) => void): () => void
   // Native Codex (ChatGPT sign-in for the bundled Codex runtime)
-  startCodexOAuth(): Promise<{ success: boolean; error?: string; connectionSlug?: string }>
-  cancelCodexOAuth(): Promise<{ success: boolean }>
+  startCodexOAuth(attachment?: string): Promise<{ success: boolean; error?: string; connectionSlug?: string }>
+  cancelCodexOAuth(attachment?: string): Promise<{ success: boolean }>
   setupNativeAgent(
     provider: import('@craft-agent/shared/agent/native').NativeProvider,
     action: import('@craft-agent/shared/agent/native').NativeAccountAction | import('@craft-agent/shared/agent/native').NativeManagementAction,
@@ -848,7 +853,7 @@ export interface ElectronAPI {
   saveNativeAgentConnection(connection: LlmConnection, attachment: string): Promise<{ success: boolean; error?: string }>
   saveLlmConnection(connection: LlmConnection): Promise<{ success: boolean; error?: string }>
   deleteLlmConnection(slug: string): Promise<{ success: boolean; error?: string }>
-  testLlmConnection(slug: string): Promise<{ success: boolean; error?: string }>
+  testLlmConnection(slug: string, attachment?: string): Promise<{ success: boolean; error?: string }>
   refreshLlmConnectionModels(slug: string): Promise<LlmModelRefreshResult>
   setDefaultLlmConnection(slug: string): Promise<{ success: boolean; error?: string }>
   // Image/video models on a connection

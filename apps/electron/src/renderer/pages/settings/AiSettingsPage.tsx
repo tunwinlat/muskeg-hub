@@ -16,7 +16,7 @@ import { HeaderMenu } from '@/components/ui/HeaderMenu'
 import { connectionSavePayload } from '@/lib/connection-save'
 import { canHostMediaModels } from '@/components/settings/media-dialog-logic'
 import { routes } from '@/lib/navigate'
-import { isWebUI } from '@/lib/platform'
+import { isWebUI, isWindows } from '@/lib/platform'
 import { X, MoreHorizontal, Pencil, Trash2, Star, ChevronDown, ChevronRight, CheckCircle2, AlertTriangle, RefreshCcw, Settings2, MessageSquareMore, Zap, Clock, Check, Plus, LogOut, Image as ImageIcon } from 'lucide-react'
 import { RPC_CHANNELS, type CredentialHealthStatus, type CredentialHealthIssue } from '../../../shared/types'
 import { Spinner, FullscreenOverlayBase, Tooltip, TooltipTrigger, TooltipContent, AnimatedCollapsibleContent } from '@craft-agent/ui'
@@ -61,6 +61,7 @@ import { OnboardingWizard, type ApiSetupMethod } from '@/components/onboarding'
 import { RenameDialog } from '@/components/ui/rename-dialog'
 import { MediaModelsDialog } from '@/components/settings/MediaModelsDialog'
 import { NativeAgentSetupDialog, nativeAgentNames } from '@/components/settings/NativeAgentSetupDialog'
+import { WindowsDirectTrustSettings } from '@/components/settings/WindowsDirectTrustSettings'
 import { secureNativeAuthorizationTransport } from "@craft-agent/shared/protocol"
 import { nativeSetupAttachment, nativeSetupTargetMatches } from '@/components/settings/native-setup-target'
 import type { NativeProvider } from '@craft-agent/shared/agent/native'
@@ -1848,6 +1849,21 @@ export default function AiSettingsPage() {
           )}
         </div>
       </SettingsSection>
+
+      {!isWebUI && isWindows && transport?.mode === 'local' && transport.nativeSetupAttachment &&
+        nativeSetupAvailable && window.electronAPI.windowsDirectTrust && (
+          <WindowsDirectTrustSettings key={transport.nativeSetupAttachment} attachment={transport.nativeSetupAttachment}
+            openAccount={provider => {
+              if (provider !== 'codex') {
+                openNativeSetup(provider, llmConnections.find(connection => connection.providerType === provider))
+                return
+              }
+              openApiSetup(llmConnections.find(connection => connection.providerType === 'codex')?.slug)
+              setIsDirectEdit(true)
+              apiSetupOnboarding.handleStartOAuth('codex_native', undefined, { windowsDirectAttachment: transport.nativeSetupAttachment })
+            }}
+          />
+        )}
 
       {/* Performance */}
       <SettingsSection title={t("settings.ai.performance")} description={t("settings.ai.performanceDesc")}>

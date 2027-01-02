@@ -50,6 +50,8 @@ interface UseOnboardingOptions {
 export interface StartOAuthOptions {
   /** Native Codex re-authentication: sign out of ChatGPT first, and stop with its error if that fails. */
   signOutCodexFirst?: boolean
+  /** Keep this setup and its retries on the local attachment that initiated it. */
+  windowsDirectAttachment?: string
 }
 
 interface UseOnboardingReturn {
@@ -600,12 +602,15 @@ export function useOnboarding({
   // still waiting — otherwise it stays open (and approvable) until the code expires.
   const codexAttemptRef = useRef(0)
   const codexSignInActiveRef = useRef(false)
+  const codexAttachmentRef = useRef<string>()
   const abandonCodexSignIn = useCallback(() => {
     codexAttemptRef.current++
     setCopilotDeviceCode(undefined)
     if (codexSignInActiveRef.current) {
       codexSignInActiveRef.current = false
-      window.electronAPI.cancelCodexOAuth().catch(() => undefined)
+      const attachment = codexAttachmentRef.current
+      const pending = attachment ? window.electronAPI.cancelCodexOAuth(attachment) : window.electronAPI.cancelCodexOAuth()
+      void pending.catch(() => undefined)
     }
   }, [])
   useEffect(() => abandonCodexSignIn, [abandonCodexSignIn])
@@ -667,6 +672,8 @@ export function useOnboarding({
       if (effectiveMethod === 'codex_native') {
         const attempt = ++codexAttemptRef.current
         const isCurrent = () => codexAttemptRef.current === attempt
+        if (options?.windowsDirectAttachment) codexAttachmentRef.current = options.windowsDirectAttachment
+        const attachment = codexAttachmentRef.current
         // Re-authenticate: a failed sign-out must not fall through to START_OAUTH, which would
         // see the old account still signed in and report success without a new sign-in.
         if (options?.signOutCodexFirst) {
@@ -678,11 +685,21 @@ export function useOnboarding({
           }
         }
         const cleanup = window.electronAPI.onCodexDeviceCode((data) => {
-          if (isCurrent()) setCopilotDeviceCode(data)
+          if (!attachment) {
+            if (isCurrent()) setCopilotDeviceCode(data)
+          } else {
+            void window.electronAPI.getTransportConnectionState().then(state => {
+              if (isCurrent() && state.mode === 'local' && state.nativeSetupAttachment === attachment) setCopilotDeviceCode(data)
+            }).catch(() => undefined)
+          }
         })
         codexSignInActiveRef.current = true
         try {
-          const outcome = await runNativeCodexSignIn(window.electronAPI, {
+          const api = attachment ? {
+            startCodexOAuth: () => window.electronAPI.startCodexOAuth(attachment),
+            testLlmConnection: (slug: string) => window.electronAPI.testLlmConnection(slug, attachment),
+          } : window.electronAPI
+          const outcome = await runNativeCodexSignIn(api, {
             isCurrent,
             // The server created the connection: refresh the list now, don't wait for the watcher.
             onConnectionSaved: () => onConfigSaved?.(),
@@ -897,7 +914,7 @@ export function useOnboarding({
     setIsWaitingForCode(false)
     setState(s => ({ ...s, credentialStatus: 'idle', errorMessage: undefined }))
     // Clear OAuth state on backend
-    await window.electronAPI.clearClaudeOAuthState()
+    if (!codexAttachmentRef.current) await window.electronAPI.clearClaudeOAuthState()
   }, [abandonCodexSignIn, cancelGitBash])
 
   // Git Bash handlers (Windows only)
@@ -1047,9 +1064,12 @@ export function useOnboarding({
     setIsWaitingForCode(false)
     abandonCodexSignIn()
     // Clean up any pending OAuth state
-    window.electronAPI.clearClaudeOAuthState().catch(() => {
-      // Ignore errors - state may not exist
-    })
+    if (!codexAttachmentRef.current) {
+      window.electronAPI.clearClaudeOAuthState().catch(() => {
+        // Ignore errors - state may not exist
+      })
+    }
+    codexAttachmentRef.current = undefined
   }, [initialStep, initialApiSetupMethod, abandonCodexSignIn, cancelGitBash])
 
   return {

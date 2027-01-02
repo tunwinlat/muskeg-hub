@@ -48,6 +48,8 @@ const api = buildClientApi(client, CHANNEL_MAP, (ch) => client.isChannelAvailabl
 ;(api as ElectronAPI).listAllowedLinkSchemes = () => client.request(RENDERER_RPC.LINK_GRANTS_LIST)
 ;(api as ElectronAPI).revokeAllowedLinkScheme = (serverKey, scheme) => client.request(RENDERER_RPC.LINK_GRANTS_REVOKE, serverKey, scheme)
 ;(api as ElectronAPI).clearAllowedLinkSchemes = () => client.request(RENDERER_RPC.LINK_GRANTS_CLEAR)
+;(api as ElectronAPI).windowsDirectTrust = (attachment, action, provider) =>
+  client.request(RENDERER_RPC.WINDOWS_DIRECT_TRUST, attachment, action, provider)
 
 ;(api as any).getRuntimeEnvironment = (): 'electron' | 'web' => 'electron'
 

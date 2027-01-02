@@ -8,6 +8,7 @@
 
 import { randomUUID } from 'node:crypto'
 import type { NativeStatus } from '@craft-agent/shared/agent/native'
+import { isWindowsDirectTrustCurrent, readWindowsDirectApproval } from '@craft-agent/shared/agent/windows-direct-trust'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import {
   RENDERER_RPC,
@@ -98,6 +99,14 @@ export class RendererTransportHost {
     return !this.disposed && this.handle.ownsLocalConnection?.(clientId) === true
   }
 
+  localProviderTrustScope(attachment: unknown): (() => boolean) | undefined {
+    if (this.disposed || this.handle.isClientOnly || typeof attachment !== 'string' || attachment.length > 128) return
+    const workspace = this.handle.localInstallerWorkspace?.(attachment)
+    if (!workspace || this.webContents.isDestroyed()) return
+    return () => !this.disposed && !this.webContents.isDestroyed() &&
+      this.handle.localInstallerWorkspace?.(attachment) === workspace
+  }
+
   async attachedWorkspace(): Promise<{ workspaceId: string; revision: string | number; hostId: string } | null> {
     if (this.disposed) return null
     const attachment = await this.handle.getAttachedWorkspace?.()
@@ -126,6 +135,26 @@ export class RendererTransportHost {
     }
     try {
       const client = this.handle.client
+      const codexAccount = channel === RPC_CHANNELS.codex.START_OAUTH || channel === RPC_CHANNELS.codex.CANCEL_OAUTH
+      const codexConnectionTest = channel === RPC_CHANNELS.llmConnections.TEST && args.length > 1
+      if ((codexAccount && args.length) || codexConnectionTest) {
+        const attachment = args.at(-1)
+        const scope = this.localProviderTrustScope(attachment)
+        const wireArgs = args.slice(0, -1)
+        if (typeof attachment !== 'string' || !scope || !client.invokeInNativeSetupAttachment ||
+            (codexAccount ? wireArgs.length !== 0 : wireArgs.length !== 1 || wireArgs[0] !== 'chatgpt-codex-native')) {
+          throw staleWorkspaceAttachment()
+        }
+        const approved = readWindowsDirectApproval('codex')
+        const current = () => channel === RPC_CHANNELS.codex.CANCEL_OAUTH ||
+          (!!approved && isWindowsDirectTrustCurrent('codex', approved))
+        if (!current()) {
+          throw new Error('Windows provider approval unavailable')
+        }
+        const value = await client.invokeInNativeSetupAttachment(attachment, channel, ...wireArgs)
+        if (!scope() || !current()) throw staleWorkspaceAttachment()
+        return { ok: true, value }
+      }
       if (this.windowsInstaller && channel === RPC_CHANNELS.nativeAgent.SETUP && args.length === 3) {
         const [provider, action, attachment] = args
         if (typeof attachment === 'string' && isLocalInstallerIntent(action)) {

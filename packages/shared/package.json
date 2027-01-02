@@ -17,6 +17,7 @@
     "./agent/native": "./src/agent/backend/native/service.ts",
     "./agent/windows-direct": "./src/agent/backend/windows-direct/runtime.ts",
     "./agent/codex": "./src/agent/backend/codex/index.ts",
+    "./agent/windows-direct-trust": "./src/agent/backend/windows-direct/trust.ts",
     "./agent/modes": "./src/agent/mode-types.ts",
     "./agent/mode-types": "./src/agent/mode-types.ts",
     "./agent/thinking-levels": "./src/agent/thinking-levels.ts",

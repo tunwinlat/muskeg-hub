@@ -29,7 +29,7 @@ mock.module('@/lib/platform', () => ({ isWebUI: false }))
 const { useOnboarding } = await import('./useOnboarding')
 const tick = () => new Promise(resolve => setTimeout(resolve, 15))
 
-describe('provider-scoped Git Bash onboarding', () => {
+describe('host-bound Windows onboarding', () => {
   let checks: number, claude: number, copilot: number, browses: number, paths: number, exchanges: number, saves: number, found: boolean
   let mode: 'local' | 'remote', token: string | undefined
   let routeListener: ((state: any) => void) | undefined
@@ -312,5 +312,38 @@ describe('provider-scoped Git Bash onboarding', () => {
     expect(paths).toBe(1)
     found = true; pending.resolve({ success: true }); await tick()
     expect(render().state.step).toBe('credentials'); expect(claude).toBe(1)
+  })
+
+  test('direct Codex account sign-in and readiness keep the local attachment through retry and cancellation', async () => {
+    const start = mock(async (_attachment?: string) => ({ success: false }))
+    const cancel = mock(async (_attachment?: string) => ({ success: true }))
+    const verify = mock(async (_slug: string, _attachment?: string) => ({ success: true }))
+    Object.assign(window.electronAPI, {
+      startCodexOAuth: start,
+      cancelCodexOAuth: cancel,
+      testLlmConnection: verify,
+      onCodexDeviceCode: () => () => {},
+    })
+    render().handleStartOAuth('codex_native', undefined, { windowsDirectAttachment: 'one' })
+    await tick()
+    expect(start.mock.calls).toEqual([['one']])
+
+    // The selected account host belongs to this attempt, not the new routed workspace.
+    token = 'two'
+    const pending = Promise.withResolvers<{ success: boolean }>()
+    start.mockImplementationOnce(() => pending.promise)
+    render().handleStartOAuth()
+    await tick()
+    expect(start.mock.calls).toEqual([['one'], ['one']])
+    render().handleCancelOAuth()
+    pending.resolve({ success: true })
+    await tick()
+    expect(cancel.mock.calls).toEqual([['one']])
+    expect(verify).not.toHaveBeenCalled()
+
+    start.mockResolvedValueOnce({ success: true })
+    render().handleStartOAuth()
+    await tick()
+    expect(verify.mock.calls).toEqual([['chatgpt-codex-native', 'one']])
   })
 })
