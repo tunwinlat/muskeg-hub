@@ -144,32 +144,51 @@ describe('release workflow platform selection', () => {
     expect(publicCheck).toEndWith('done < "$ASSET_INVENTORY"\n')
   })
 
-  test('requires the v1.0.6 acceptance gate before all release writes', () => {
+  test('keeps the installed Pi rehearsal on v1.0.6 dispatch only and out of publication', () => {
+    const rehearsal = jobs['windows-standalone-dry-run']
+    const githubTag = { ...tagPush, ref: 'refs/tags/v1.0.6' }
+    const needs = { gate: { ...succeeded, outputs: { tag: 'v1.0.6' } }, build: succeeded }
+    expect(rehearsal.needs).toEqual(['gate', 'build'])
+    expect(rehearsal.environment).toBeUndefined()
+    expect(rehearsal.permissions).toEqual({ contents: 'read' })
+    expect(shouldRun(rehearsal.if, { github: dispatch, needs })).toBe(true)
+    expect(shouldRun(rehearsal.if, { github: githubTag, needs })).toBe(false)
+    expect(shouldRun(rehearsal.if, {
+      github: dispatch, needs: { ...needs, gate: { ...succeeded, outputs: { tag: 'v1.0.7' } } },
+    })).toBe(false)
+    expect(jobs.assemble.needs).not.toContain('windows-standalone-dry-run')
+    expect(jobs.publish.needs).not.toContain('windows-standalone-dry-run')
+    expect(rehearsal.steps.find((step: { name: string }) =>
+      step.name === 'Download the Windows build from this run').with.name).toBe('build-windows-x64')
+    expect(rehearsal.steps.find((step: { name: string }) =>
+      step.name === 'Upload the synthetic Pi summary').with.path).toEndWith('/result.json')
+  })
+
+  test('publishes v1.0.6 only through the existing tag, inventory and provenance checks', () => {
     expect(workflow.on.push).toEqual({ tags: ['v*.*.*'] })
+    const github = { ...tagPush, ref: 'refs/tags/v1.0.6' }
+    const needs = { gate: succeeded, assemble: succeeded }
+    expect(shouldRun(jobs.publish.if, { github, needs })).toBe(true)
+    expect(jobs.publish.environment.name).toBe('release')
+    expect(JSON.stringify(jobs.publish)).not.toMatch(/WINDOWS_ACCEPTANCE|windows-acceptance\.ts/)
     const steps = jobs.publish.steps
     const index = (name: string) => steps.findIndex((step: { name: string }) => step.name === name)
-    const receipt = index('Require signed Windows 11 installed acceptance')
-    expect(receipt).toBeGreaterThan(index('Re-verify the assets'))
-    expect(receipt).toBeGreaterThan(index('Tag points at this commit'))
-    for (const write of ['Attest build provenance', 'Create the draft release', 'Upload the assets to the draft', 'Publish']) {
-      expect(receipt).toBeLessThan(index(write))
+    const inventory = index('Re-verify the assets')
+    const tag = index('Tag points at this commit')
+    const attest = index('Attest build provenance')
+    expect(inventory).toBeGreaterThanOrEqual(0)
+    expect(tag).toBeGreaterThan(inventory)
+    expect(attest).toBeGreaterThan(tag)
+    for (const write of ['Create the draft release', 'Upload the assets to the draft', 'Publish']) {
+      expect(index(write)).toBeGreaterThan(attest)
     }
-    expect(steps[receipt].if).toBe("env.TAG == 'v1.0.6'")
-    expect(steps[receipt]['continue-on-error']).toBeUndefined()
+    const tagCheck = steps[tag].run
     expect(jobs.publish.env.GATE_COMMIT).toBe('${{ needs.gate.outputs.commit }}')
-    const tagCheck = steps[index('Tag points at this commit')].run
     expect(tagCheck).toContain('gh api "repos/$GH_REPO/git/ref/tags/$TAG"')
     expect(tagCheck).toContain('while [ "$obj_type" = "tag" ]')
     expect(tagCheck).toContain('"$tag_sha" != "$GATE_COMMIT"')
     expect(tagCheck).toContain('"$tag_sha" != "$GITHUB_SHA"')
     expect(tagCheck).toContain('"$tag_sha" != "$(git rev-parse HEAD)"')
-    expect(steps[receipt].run).toContain('sha256sum assets/Muskeg-Hub-x64.exe')
-    expect(steps[receipt].run).toContain('sha256sum assets/latest.yml')
-    expect(steps[receipt].run).toContain('windows-acceptance.ts "$SUMS_SHA256" "$installer_sha256" "$manifest_sha256"')
-    expect(steps[receipt].env).toEqual({
-      WINDOWS_ACCEPTANCE_RECEIPT_B64: '${{ secrets.WINDOWS_ACCEPTANCE_RECEIPT_B64 }}',
-      WINDOWS_ACCEPTANCE_SIGNATURE_B64: '${{ secrets.WINDOWS_ACCEPTANCE_SIGNATURE_B64 }}',
-      WINDOWS_ACCEPTANCE_SIGNER_KEY: '${{ secrets.WINDOWS_ACCEPTANCE_SIGNER_KEY }}',
-    })
+    expect(steps[inventory].run).toContain('sha256sum --strict -c SHA256SUMS')
   })
 })

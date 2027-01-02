@@ -30,7 +30,7 @@ const receipt = {
   }])),
 }
 
-describe('Windows 11 publication receipt', () => {
+describe('Optional Windows 11 diagnostic receipt', () => {
   test('requires the exact release run, commit, asset set, and installer', () => {
     expect(() => checkReceipt(receipt, candidate)).not.toThrow()
     for (const field of Object.keys(candidate)) {

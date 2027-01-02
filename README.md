@@ -63,16 +63,18 @@ To see the fork’s full history against upstream, run `git log --oneline --no-m
 
 ### Desktop installers and updates
 
-The v1.0.5 release has six assets, including the Windows x64 NSIS installer and the Linux x64 AppImage. Look for your installer in [GitHub Releases](https://github.com/tunwinlat/muskeg-hub/releases) after publication.
+The 1.0.6 desktop build targets Windows x64 and Linux x64. The published v1.0.5 release uses the same installer names. Check which versions are available in [GitHub Releases](https://github.com/tunwinlat/muskeg-hub/releases).
 
 | Platform | Installer | Updates |
 |---|---|---|
-| Windows, x64 | `Muskeg-Hub-x64.exe` | In-app for NSIS installs |
+| Windows, x64 | `Muskeg-Hub-x64.exe`, per-user NSIS | In-app for NSIS installs |
 | Linux, x64 | `Muskeg-Hub-x86_64.AppImage` | In-app when running from the mounted AppImage |
 
-The Windows installer is unsigned, so SmartScreen may warn on first launch. macOS distribution is deferred for v1.0.5. If a later release publishes signed and notarized Mac assets, download the DMG for Apple Silicon (`Muskeg-Hub-arm64.dmg`) or Intel (`Muskeg-Hub-x64.dmg`) and install each version manually.
+The Windows installer is unsigned, so SmartScreen or your organization's policy may require review or block launch. macOS distribution is deferred for v1.0.5 and v1.0.6. See [release verification](docs/releasing.md#9-verifying-a-release) for checksums and provenance.
 
-On a Windows workspace host, Pi connections can be set up without Git Bash. Pi shell commands need a usable Bash on that host; if none is found, install Git for Windows or make a supported Bash available on the host's PATH. A custom Git Bash path configured for Claude does not by itself configure Pi's shell.
+**Before downloading for standalone Windows use:** the per-user app opens local workspaces without a remote server. Local Claude chat needs a configured connection and Git Bash. Pi text chat needs a configured Pi connection and can be set up without Git Bash. Pi shell tools need Bash on the workspace host's PATH, independently of Claude's configured Bash path.
+
+Windows Native Codex offers account setup and status, with local turns and resume blocked. Local Antigravity and Muse Code setup and execution are unavailable. A Windows desktop can attach to a supported Linux workspace host to use the providers and tools that host enables. Accounts, files and shell tools follow the attached host. See the [1.0.6 capability matrix](docs/design/1.0.6-platform-parity.md#what-106-ships).
 
 > The one-line installers hosted on `thecraftagents.com` install the upstream Craft Agents app. This repo's `scripts/install-app.sh` and `scripts/install-app.ps1` download from Muskeg Hub's GitHub Releases. If your platform has no published installer, see the source build instructions below.
 

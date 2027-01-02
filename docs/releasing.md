@@ -13,6 +13,8 @@ Desktop distribution for v1.0.5 and v1.0.6
 | Windows x64 | NSIS, per user (`Muskeg-Hub-x64.exe`) | Yes |
 | Linux x64 | AppImage (`Muskeg-Hub-x86_64.AppImage`) | Yes, when run as an AppImage |
 
+Windows code signing, personal Windows 11 acceptance and manual vendor qualification are deferred
+for v1.0.6. Branch rehearsal exercises the unsigned installer and publishes build evidence.
 macOS distribution is deferred for v1.0.5 and v1.0.6. For a later release with published signed and notarized
 Apple Silicon and Intel DMGs, install each macOS version manually while signed in-app upgrades
 are being qualified.
@@ -281,7 +283,7 @@ section 11.
 | Trigger | What runs | Release environment, release, attestations |
 |---|---|---|
 | Push of exactly `v1.0.5` (only the owner can create `v*` tags) | gate → Windows and Linux builds → assemble → **publish** → post-release | `release` approval |
-| Push of exactly `v1.0.6` | gate → Windows and Linux builds → assemble → **publish** → post-release | Signed Windows 11 installed acceptance and `release` approval |
+| Push of exactly `v1.0.6` | gate → Windows and Linux builds → assemble → **publish** → post-release | `release` approval |
 | Push of any other valid release tag | gate → Windows and Linux builds and protected Mac signing → assemble → **publish** → post-release | Separate `macos-signing` and `release` approvals |
 | `workflow_dispatch` (Actions → Release → Run workflow), from any branch | gate → build → assemble for `v` + the root `package.json` version. Versions 1.0.5 and 1.0.6 build Windows and Linux. Other valid versions also build ad hoc Mac packages | No environment, release or attestations |
 
@@ -340,9 +342,7 @@ tag's run (section "Re-running" below). Concurrency is one run per ref, never ca
       manifests via `release:check --manifest`. Mac-enabled tags also check `latest-mac.yml`
       against both final ZIPs. Checks that `refs/tags/vX.Y.Z` (dereferenced if annotated) still
       points at the built commit.
-   2. For v1.0.6, verifies the signed Windows 11 installed acceptance receipt against the
-      exact tagged build before attesting or writing anything to the release.
-      Then runs `actions/attest-build-provenance` on all release assets.
+   2. Runs `actions/attest-build-provenance` on all release assets before any draft release writes.
    3. Refuses if a published release already exists for the tag; re-uses an existing **draft**
       (from an earlier attempt), resetting its title and body and dropping assets outside the inventory.
    4. Otherwise creates the draft:
@@ -375,7 +375,10 @@ has the exact assets with provenance attestations, and its body equals
 2. Optional but recommended: run a dry run on `main` (Actions → Release → Run workflow). Wait for it
    to go green and check the `release-assets` inventory and hashes. For versions 1.0.5 and 1.0.6, expect six
    assets and skipped Mac jobs. For later Mac-enabled versions, check both native Mac builds and all
-   11 assets. The ad hoc Mac builds qualify packaging and fresh installs.
+   11 assets. The ad hoc Mac builds qualify packaging and fresh installs. The v1.0.6 dispatch
+   also installs its exact Windows build on a clean hosted runner and checks a local Pi turn
+   and restart using a synthetic loopback provider. Compare its summary installer digest with the
+   assembled inventory. This job runs on dispatch only and uses no release environment.
 3. For a Mac-enabled tag, complete the Mac signing setup below and authorize the exact upcoming tag.
    Tag the merged commit on `main` and push the tag:
    ```bash
@@ -386,31 +389,32 @@ has the exact assets with provenance attestations, and its body equals
    ```
 4. Review the exact tagged commit. For a Mac-enabled tag, approve the `macos-signing` deployment
    and wait for both architectures to pass signing and verification. Wait for builds and assembly
-   to pass for the selected inventory. For v1.0.6, complete the installed acceptance below.
-   Then approve the `publish` deployment
+   to pass for the selected inventory. Then approve the `publish` deployment
    (the run page → Review deployments → `release` → Approve). Don't approve if anything before it
    failed or looks wrong; leaving it pending publishes nothing.
 5. Wait for `post-release` to go green, then do the installed-app checks in section 9 and run
    Release path verification for the platforms in the published release.
 
-### v1.0.6 Windows 11 installed acceptance
+### Optional v1.0.6 Windows 11 installed diagnostics
 
-The branch rehearsal ends with artifacts. From the exact branch head, dispatch
-`gh workflow run release.yml -R tunwinlat/muskeg-hub --ref release/1.0.6` and confirm that the
-run's head SHA matches the intended commit. Use those artifacts to rehearse the checks on a
-disposable host. The resulting evidence applies to that branch build.
+This procedure is available after publication. The signed receipt, personal Windows 11
+acceptance and manual vendor qualification are optional for v1.0.6. They remain useful
+for investigating installed behavior and qualifying future provider admission.
+The ordinary tag, asset, approval and provenance checks still apply.
+
+To rehearse packaging before publication, dispatch the Release workflow from the exact
+branch head. Confirm its source SHA and compare the Windows Pi smoke summary with the
+installer in the six-asset Windows/Linux archive. Use the GitHub-hosted result as CI evidence.
 
 Use an authorized disposable Windows 11 x64 workstation or VM. Collect `Caption`,
 `BuildNumber` and `ProductType` from `Get-CimInstance Win32_OperatingSystem`, and record
-the OS architecture. Windows Server can share the same build number, so the gate also requires
+the OS architecture. Windows Server can share the same build number, so a Windows 11 receipt also records
 the Windows 11 caption and workstation product type. A GitHub-hosted Windows Server dry run
 can produce fixture results and packaging evidence.
 
-1. For an authorized release, download `release-assets` from the **tag push run** after
-   assembly. Compare the SHA-256 of its `SHA256SUMS` with the digest in the assembly
-   summary, verify all payloads and manifests, and record the SHA-256 of the installer
-   and `latest.yml`. The publish job resolves the exact remote tag through any annotated
-   tag objects and checks that the resulting commit is the gate commit and the publish checkout.
+1. Download the published v1.0.6 assets and identify the exact tag build. Compare the SHA-256 of
+   its `SHA256SUMS` with the digest in the assembly summary, verify all payloads and manifests,
+   and record the SHA-256 of the installer and `latest.yml`.
 2. Install the exact x64 NSIS candidate under a disposable standard user, with a clean profile,
    a normal embedded local workspace and no remote-server configuration. Run deterministic
    fixtures with synthetic data and no real provider credentials. Use an approved fixture only
@@ -464,8 +468,8 @@ can produce fixture results and packaging evidence.
    bytes, with GitHub feed verification covered by the package checks and the post-release
    verification.
 
-3. The release owner reviews the exact candidate, the supported provider matrix and the
-   retained evidence before authorizing the acceptance signer. The signer prepares a UTF-8 JSON
+3. Record any unavailable operation or incomplete result in the diagnostic report. For a complete
+   acceptance record, the owner can authorize an acceptance signer to prepare a UTF-8 JSON
    receipt with `schema: 1`, `tag: "v1.0.6"`, `kind: "installed-windows11-acceptance"`,
    `repository`, `commit`, `runId` (as a string), `installerSha256`, `manifestSha256`, `sumsSha256`, and
    `baselineInstallerSha256`. Include an `os` object with `caption`, `build` and
@@ -473,21 +477,13 @@ can produce fixture results and packaging evidence.
    include `feed: "isolated-loopback"`, `downloadedInstallerSha256` from the observed
    updater download and `servedManifestSha256` from the loopback feed. Under `checks`,
    include each named row with `result: "pass"` and the lowercase `evidenceSha256` of its
-   retained evidence. Incomplete, skipped, failed or unverified coverage blocks publication.
+   retained evidence. A complete receipt requires a passing result for every named row.
 4. Sign the reviewed file with the authorized Ed25519 acceptance key using
    `ssh-keygen -Y sign -f <acceptance-private-key> -n windows-acceptance@muskeg-hub receipt.json`.
-   The private key stays with the signer. The release owner sets the approved public key
-   (the `ssh-ed25519` type and key data) as `WINDOWS_ACCEPTANCE_SIGNER_KEY` in the existing
-   protected `release` environment. Store the exact receipt and signature as single-line
-   Base64 in that environment's `WINDOWS_ACCEPTANCE_RECEIPT_B64` and
-   `WINDOWS_ACCEPTANCE_SIGNATURE_B64` secrets. Keep the signer key and receipt out of branch
-   inputs and keep the environment approval in place.
-5. Approve the existing protected deployment only after the signed receipt is available.
-   Publication requires a valid signature and a receipt matching the repository, tag commit,
-   run ID, installer and full checksum set. If the receipt step failed, correct the issue and
-   re-run **failed jobs** of the same tag run while its assembly artifact is retained. Repeat
-   qualification if those asset bytes change. Use the gated Release workflow for v1.0.6
-   publication, including recovery.
+   The private key stays with the signer. The standalone `scripts/release/windows-acceptance.ts`
+   verifier can check the signed receipt against the recorded tag run, the approved public key
+   and the asset digests. Run it in an isolated diagnostic environment. Publication does not
+   load receipt or signer secrets.
 
 ### Re-running
 
@@ -863,7 +859,7 @@ Checks for the parts of the update path that a release build alone doesn't exerc
 ([#75](https://github.com/tunwinlat/muskeg-hub/issues/75)): a real install of the previous
 version, the in-app update to the new one, and what users keep afterwards. Most of it runs on CI
 (`.github/workflows/release-verify.yml`). The Windows 10 and 11 desktop install is the owner's job,
-because GitHub's Windows runners are Windows Server images without SmartScreen.
+because GitHub's Windows runners are Windows Server images without SmartScreen. For v1.0.6 this manual check is a post-release diagnostic.
 
 | Check | How | Where |
 |---|---|---|
@@ -1120,7 +1116,7 @@ it the description "TEST ONLY, do not install".
 
 ### Owner's manual check: GUI install on Windows 10 and Windows 11
 
-Once per release cycle, on one Windows 10 (22H2) and one Windows 11 (23H2 or later) desktop, using
+For this diagnostic, use one Windows 10 (22H2) and one Windows 11 (23H2 or later) desktop, using
 a Windows user account (or VM snapshot) without Muskeg Hub and without `%USERPROFILE%\.craft-agent`:
 
 1. **Download like a user.** In Edge, download `Muskeg-Hub-x64.exe` of the previous release from
