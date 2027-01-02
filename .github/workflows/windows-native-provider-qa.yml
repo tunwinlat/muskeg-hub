@@ -98,6 +98,10 @@ jobs:
         run: bun test --no-env-file ./packages/shared/src/agent/backend/native/windows-direct.isolated.ts
       - name: Exercise the native service lifecycle in an isolated process
         run: bun test --no-env-file ./packages/shared/src/agent/backend/native/windows-service.isolated.ts
+      - name: Exercise direct login retirement quarantine
+        run: bun test --no-env-file ./packages/shared/src/agent/backend/native/login-drain.isolated.ts
+      - name: Exercise protected login retirement quarantine
+        run: bun test --no-env-file ./packages/shared/src/agent/backend/native/windows-login-quarantine.isolated.ts
       - name: Exercise the status connector and protected first-start ledger
         run: bun test --no-env-file ./packages/shared/src/agent/backend/native/windows-status-connector.test.ts ./packages/server-core/src/sessions/private-codex-admission.test.ts
       - name: Verify first-start admission after reload and retry

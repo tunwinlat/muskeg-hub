@@ -33,6 +33,8 @@ if (!process.env.DIRECT_PROVIDERS_CHILD) {
     const { RPC_CHANNELS } = await import('@craft-agent/shared/protocol')
     const { loadSession } = await import('@craft-agent/shared/sessions')
     const { NativeAgent } = await import('../../../shared/src/agent/backend/native-agent')
+    const { tryBeginWindowsDirectCodexAccountOperation, endWindowsDirectCodexAccountOperation } = await import('@craft-agent/shared/agent/codex')
+    const { beginNativeAccountMutation } = await import('../domain/native-account-revision')
     const { SessionManager, setSessionPlatform } = await import('./SessionManager')
     const { registerSessionsHandlers } = await import('../handlers/rpc/sessions')
     const { WsRpcServer } = await import('../transport/server')
@@ -117,10 +119,39 @@ if (!process.env.DIRECT_PROVIDERS_CHILD) {
           permissionMode: 'allow-all', enabledSourceSlugs: [] }
         await expect(create({ ...ctx, authenticatedByCookie: true }, workspace.id, options)).rejects.toThrow()
         await expect(create(ctx, workspace.id, { ...options, model: 'wrong-model' })).rejects.toThrow()
+        if (provider === 'codex') {
+          const account = tryBeginWindowsDirectCodexAccountOperation()!
+          try { await expect(create(ctx, workspace.id, options)).rejects.toThrow('account is busy') }
+          finally { endWindowsDirectCodexAccountOperation(account) }
+          const entered = Promise.withResolvers<void>()
+          const release = Promise.withResolvers<void>()
+          manager.waitForSessionsLoaded = async () => { entered.resolve(); await release.promise }
+          const pending = create(ctx, workspace.id, options)
+          await entered.promise
+          const change = tryBeginWindowsDirectCodexAccountOperation()!
+          beginNativeAccountMutation('codex')
+          endWindowsDirectCodexAccountOperation(change)
+          release.resolve()
+          await expect(pending).rejects.toThrow()
+          manager.waitForSessionsLoaded = async () => {}
+        }
         const session = await create(ctx, workspace.id, options)
         expect(loadSession(workspace.rootPath, session.id)?.windowsDirectRoute).toEqual({ provider,
           connectionSlug: `fixture-${provider}`, model })
         await expect(send({ ...ctx, authenticatedByCookie: true }, session.id, `prompt-${provider}`)).rejects.toThrow()
+        if (provider === 'codex') {
+          const account = tryBeginWindowsDirectCodexAccountOperation()!
+          try { await expect(send(ctx, session.id, 'busy')).rejects.toThrow('account is busy') }
+          finally { endWindowsDirectCodexAccountOperation(account) }
+          const blocker = Promise.withResolvers<void>()
+          manager.admissionTails.set(session.id, blocker.promise)
+          const pending = send(ctx, session.id, 'account changed while waiting')
+          const change = tryBeginWindowsDirectCodexAccountOperation()!
+          beginNativeAccountMutation('codex')
+          endWindowsDirectCodexAccountOperation(change)
+          blocker.resolve()
+          await expect(pending).rejects.toThrow()
+        }
         expect(observed.filter(item => item.sessionId === session.id)).toEqual([])
         expect((await send(ctx, session.id, `prompt-${provider}`)).accepted).toBe(true)
         for (let i = 0; i < 300 && !observed.some(item => item.sessionId === session.id); i++) await Bun.sleep(10)

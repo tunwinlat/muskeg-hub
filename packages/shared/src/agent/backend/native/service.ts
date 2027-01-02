@@ -23,7 +23,8 @@ const draining = new Map<NativeProvider, Set<object>>()
 interface Login {
   id: string
   owner: string
-  direct: boolean
+  windowsLogin: boolean
+  quarantined?: boolean
   controller: AbortController
   status: NativeStatus
   drains: Promise<void>[]
@@ -36,14 +37,17 @@ interface Login {
 // The settings list can render repeatedly. Never cache a device challenge.
 const verified = new Map<NativeProvider, { until: number; status: NativeStatus }>()
 const logins = new Map<NativeProvider, Login>()
-/** True from accepted direct login until all of its owned children confirm closure. */
-export function isWindowsDirectLoginBusy(provider: NativeProvider): boolean {
-  return logins.get(provider)?.direct === true
+/** True from accepted Windows login through confirmed retirement in either lane. */
+export function isWindowsNativeLoginBusy(provider: NativeProvider): boolean {
+  return logins.get(provider)?.windowsLogin === true
 }
+/** Compatibility alias. Both managed Windows lanes share the busy lifetime. */
+export const isWindowsDirectLoginBusy = isWindowsNativeLoginBusy
 
 /** Host-internal lifecycle notification; never populated from renderer options. */
 export interface NativeDirectLoginLifecycle {
-  onWindowsDirectLoginAccepted(provider: NativeProvider): void
+  onWindowsNativeLoginAccepted?(provider: NativeProvider): void
+  onWindowsDirectLoginAccepted?(provider: NativeProvider): void
 }
 type LoginResult = {
   owner: string; until: number; status: NativeStatus
@@ -96,7 +100,8 @@ async function run<T>(provider: NativeProvider, controller: AbortController, tar
       if (!cap) throw new UnsupportedHost()
       return await runWindowsNative(cap, provider, kind, owner, signal, fn,
         typeof target === 'object' ? target.privateFolders : undefined,
-        typeof target === 'object' ? target.cwd : owner.workspaceRoot)
+        typeof target === 'object' ? target.cwd : owner.workspaceRoot,
+        login ? () => { login.quarantined = true } : undefined)
     }
     finally { clearTimeout(timeout); attachmentSignal.removeEventListener('abort', attachmentAbort); ops.delete(controller) }
   }
@@ -314,7 +319,7 @@ async function runLogin(provider: NativeProvider, login: Login, mode: NonNullabl
   login.submitCode = undefined
   if (liveLogin()) login.status = status.state === 'pending' ? { state: 'error' } : status
   else if (login.status.state === 'pending') login.status = { state: 'expired' }
-  if (logins.get(provider) === login) {
+  if (logins.get(provider) === login && !login.quarantined) {
     logins.delete(provider)
     retainLoginResult(provider, login)
   }
@@ -337,10 +342,11 @@ export async function nativeSetup(provider: NativeProvider, action: NativeAccoun
     if (!mode || !(remoteLogin || (provider === 'antigravity' && mode === 'interactive') ||
       (provider === 'muse' && mode === 'device'))) return { state: 'unsupported' }
     if (login || active.get(provider)?.size || draining.get(provider)?.size) return { state: 'error' }
-    if (windows && authority?.windowsDirect && typeof lifecycle?.onWindowsDirectLoginAccepted !== 'function') return { state: 'unsupported' }
+    const accepted = lifecycle?.onWindowsNativeLoginAccepted ?? lifecycle?.onWindowsDirectLoginAccepted
+    if (windows && typeof accepted !== 'function') return { state: 'unsupported' }
     verified.delete(provider)
     const current: Login = {
-      id: randomUUID(), owner, direct: windows && !!authority?.windowsDirect,
+      id: randomUUID(), owner, windowsLogin: windows,
       controller: new AbortController(), drains: [], authority: windows ? authority : undefined,
       authorityIdentity: windows && authority ? Object.freeze({ workspaceId: authority.workspaceId,
         workspaceRoot: authority.workspaceRoot, attachmentId: authority.attachmentId, policyGeneration: authority.policyGeneration, signal: authority.signal,
@@ -348,8 +354,8 @@ export async function nativeSetup(provider: NativeProvider, action: NativeAccoun
       status: { state: 'pending', remoteLogin: remoteLogin ? 'authorization-code' : undefined },
     }
     logins.set(provider, current)
-    if (current.direct) {
-      try { lifecycle!.onWindowsDirectLoginAccepted(provider) }
+    if (current.windowsLogin) {
+      try { accepted!(provider) }
       catch { logins.delete(provider); return { state: 'error' } }
     }
     if (windows && authority) {

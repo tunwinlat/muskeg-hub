@@ -125,8 +125,11 @@ test('registered setup RPC binds live synthetic login controls to attachment and
     const revision = nativeAccountRevision('muse')
     const login = await invoke(context, 'muse', 'login', 'isolated') as { state: string, loginId: string }
     expect(nativeAccountRevision('muse')).not.toBe(revision)
+    const isolatedRevision = nativeAccountRevision('muse')
     expect(login.state).toBe('pending')
     await waitFor(() => waiting > 0)
+    expect(await invoke(context, 'muse', 'login', 'isolated')).toMatchObject({ state: 'error' })
+    expect(nativeAccountRevision('muse')).toBe(isolatedRevision)
     const otherAttachment = { ...context, workspaceAttachment: { id: 'attachment-two', signal: controller.signal } }
     expect(await invoke(otherAttachment, 'muse', 'poll', login.loginId, 'isolated')).toMatchObject({ state: 'expired' })
     expect(await invoke(otherAttachment, 'muse', 'cancel', login.loginId, 'isolated')).toMatchObject({ state: 'expired' })
@@ -138,9 +141,14 @@ test('registered setup RPC binds live synthetic login controls to attachment and
     expect(await invoke(context, 'muse', 'poll', login.loginId, 'isolated')).toMatchObject({ state: 'cancelled' })
 
     const beforeDirect = launches
+    const beforeDirectRevision = nativeAccountRevision('muse')
     const directLogin = await invoke(context, 'muse', 'login', 'direct') as { state: string, loginId: string }
     expect(directLogin.state).toBe('pending')
+    const acceptedRevision = nativeAccountRevision('muse')
+    expect(acceptedRevision).not.toBe(beforeDirectRevision)
     await waitFor(() => launches > beforeDirect)
+    expect(await invoke(context, 'muse', 'login', 'direct')).toMatchObject({ state: 'error' })
+    expect(nativeAccountRevision('muse')).toBe(acceptedRevision)
     expect(await invoke(otherAttachment, 'muse', 'poll', directLogin.loginId, 'direct')).toMatchObject({ state: 'expired' })
     expect(await invoke(otherAttachment, 'muse', 'cancel', directLogin.loginId, 'direct')).toMatchObject({ state: 'expired' })
     expect(await invoke(context, 'muse', 'cancel', directLogin.loginId, 'isolated')).toMatchObject({ state: 'expired' })

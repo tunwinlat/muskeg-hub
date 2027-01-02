@@ -55,26 +55,46 @@ test('Windows Codex logout requires and rechecks the attached approved account r
   const read = spyOn(trust, 'readWindowsDirectApproval').mockReturnValue(approval as any)
   const identity = spyOn(trust, 'isWindowsDirectApprovalIdentityCurrent').mockReturnValue(true)
   const current = spyOn(trust, 'isWindowsDirectTrustCurrent').mockReturnValue(true)
+  const connection = spyOn(config, 'getLlmConnection').mockImplementation(slug => slug === 'codex-fixture'
+    ? { slug, providerType: 'codex' } as any : undefined)
   try {
     registerLlmConnectionsHandlers(server, { sessionManager: { releaseNativeCodexClients: async () => {} }, platform: {},
       ownsLocalNativeSetupConnection: (window: number, client: string, ws: string) => window === 12 && client === 'desktop' && ws === 'workspace' } as unknown as HandlerDeps)
     const logout = handlers.get(RPC_CHANNELS.codex.LOGOUT)!
+    const validate = handlers.get(RPC_CHANNELS.llmConnections.TEST)!
+    let statusCalls = 0
+    onStatus = async options => {
+      statusCalls++
+      expect(options.windowsDirect?.operation).toBe('account')
+      expect(options.accountOperation).toBeTruthy()
+      expect(codex.tryBeginWindowsDirectCodexAccountOperation()).toBeUndefined()
+      return { available: true, signedIn: true }
+    }
+    const busyOperation = codex.tryBeginWindowsDirectCodexAccountOperation()!
+    try { expect(await validate(context, 'codex-fixture', 'windows-direct')).toMatchObject({ success: false }) }
+    finally { codex.endWindowsDirectCodexAccountOperation(busyOperation) }
+    expect(statusCalls).toBe(0)
+    expect(await validate(context, 'codex-fixture', 'windows-direct')).toEqual({ success: true })
+    expect(await validate({ ...context, authenticatedByCookie: true }, 'codex-fixture', 'windows-direct')).toMatchObject({ success: false })
+    expect(await validate(context, 'other-provider', 'windows-direct')).toMatchObject({ success: false })
+    expect(await validate(context, 'codex-fixture', 'invalid')).toMatchObject({ success: false })
+    expect(disposed).toBe(1)
     expect(await logout({ ...context, authenticatedByCookie: true })).toMatchObject({ success: false })
     expect(await logout(context)).toEqual({ success: true })
     expect(capturedGrant).toMatchObject({ provider: 'codex', operation: 'account', approvalIdentity: `codex:${approvalId}` })
     expect(signouts).toBe(1)
-    expect(disposed).toBe(2)
+    expect(disposed).toBe(3)
     reportHook = () => controller.abort()
     expect(await logout(context)).toMatchObject({ success: false })
     expect(signouts).toBe(1)
-    expect(disposed).toBe(2)
+    expect(disposed).toBe(3)
     const lateController = new AbortController()
     const late = { ...context, workspaceAttachment: { id: 'attachment', signal: lateController.signal } }
     reportHook = () => {}
     onSignout = () => lateController.abort()
     expect(await logout(late)).toMatchObject({ success: false })
     expect(signouts).toBe(2)
-    expect(disposed).toBe(4)
+    expect(disposed).toBe(5)
 
     const fresh = new AbortController()
     const loginContext = { ...context, workspaceAttachment: { id: 'new-attachment', signal: fresh.signal } }
@@ -115,6 +135,12 @@ test('Windows Codex logout requires and rechecks the attached approved account r
       const available = codex.tryBeginWindowsDirectCodexAccountOperation()
       expect(available).toBeTruthy()
       codex.endWindowsDirectCodexAccountOperation(available!)
+      const stale = new AbortController()
+      const staleContext = { ...context, workspaceAttachment: { id: 'stale', signal: stale.signal } }
+      const beforeStale = nativeAccountRevision('codex')
+      onStatus = async () => { stale.abort(); return { available: true, signedIn: false } }
+      expect(await handlers.get(RPC_CHANNELS.codex.START_OAUTH)!(staleContext)).toMatchObject({ success: false })
+      expect(nativeAccountRevision('codex')).toBe(beforeStale)
     } finally { host.mockRestore(); models.mockRestore(); stored.mockRestore(); save.mockRestore() }
-  } finally { registration.mockRestore(); workspace.mockRestore(); read.mockRestore(); identity.mockRestore(); current.mockRestore() }
+  } finally { registration.mockRestore(); workspace.mockRestore(); read.mockRestore(); identity.mockRestore(); current.mockRestore(); connection.mockRestore() }
 })

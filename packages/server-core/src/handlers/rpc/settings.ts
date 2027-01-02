@@ -17,7 +17,7 @@ import { musePublicationPending, musePublicationRevision } from '../../sessions/
 import { PrivateMuseAdmission } from '../../sessions/private-muse-admission'
 import { CONFIG_DIR } from '@craft-agent/shared/config/paths'
 import { bindLocalNativeWorkspace } from '../../domain/native-workspace-authority'
-import { nativeAccountRevision } from '../../domain/native-account-revision'
+import { nativeAccountBusy, nativeAccountRevision } from '../../domain/native-account-revision'
 import { isWindowsDirectPublicReady } from '../../sessions/windows-direct-grant'
 import { windowsDirectProviderReport, type WindowsDirectProvider } from '@craft-agent/shared/agent/windows-direct'
 import { readWindowsDirectApproval, isWindowsDirectTrustCurrent } from '@craft-agent/shared/agent/windows-direct-trust'
@@ -211,6 +211,8 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
   }
 
   server.handle(RPC_CHANNELS.privacy.GET_WORKSPACE_POLICY, async (ctx, workspaceId: string) => {
+    const accountState = new Map((['codex', 'muse', 'antigravity'] as const).map(provider =>
+      [provider, { revision: nativeAccountRevision(provider), busy: nativeAccountBusy(provider) }] as const))
     const ws = await import('@craft-agent/shared/workspaces')
     const current = loadPrivateSync(ws, workspaceId)
     if (ctx.workspaceId !== current.workspace.id || !ctx.workspaceAttachment || ctx.workspaceAttachment.signal.aborted) {
@@ -239,12 +241,13 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
         .map(async connection => {
           const provider = connection.providerType as WindowsDirectProvider
           const epoch = getManagedConnectionEpoch(connection.slug)
-          const accountRevision = nativeAccountRevision(provider)
+          const initialAccount = accountState.get(provider)!
+          const accountRevision = initialAccount.revision
           const fingerprint = managedConnectionAuthorityFingerprint(connection)
           const report = await windowsDirectProviderReport(provider)
           const approval = readWindowsDirectApproval(provider)
           const latest = getLlmConnections().find(item => item.slug === connection.slug)
-          const limited = directScope.isCurrent() && !!latest && getManagedConnectionEpoch(connection.slug) === epoch && nativeAccountRevision(provider) === accountRevision &&
+          const limited = !initialAccount.busy && !nativeAccountBusy(provider) && directScope.isCurrent() && !!latest && getManagedConnectionEpoch(connection.slug) === epoch && nativeAccountRevision(provider) === accountRevision &&
             managedConnectionAuthorityFingerprint(latest) === fingerprint && report.availability === 'limited' &&
             !!approval && report.providerIdentity === `${provider}:${approval.approvalId}` && isWindowsDirectTrustCurrent(provider, approval)
           const models = [...new Set([...(connection.models ?? []).map(m => typeof m === 'string' ? m : m.id), connection.defaultModel]
@@ -269,7 +272,7 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
           }))
         }))).flat().slice(0, 128).map(({ _approval, _binding, _epoch, _accountRevision, _fingerprint, ...row }) => {
           const latest = getLlmConnection(row.connectionSlug)
-          if (!_approval || !isWindowsDirectTrustCurrent(row.provider, _approval) || !latest ||
+          if (nativeAccountBusy(row.provider) || !_approval || !isWindowsDirectTrustCurrent(row.provider, _approval) || !latest ||
               getManagedConnectionEpoch(row.connectionSlug) !== _epoch || nativeAccountRevision(row.provider) !== _accountRevision ||
               managedConnectionAuthorityFingerprint(latest) !== _fingerprint) {
             const { acknowledgementToken: _token, acknowledged: _ack, ...safe } = row

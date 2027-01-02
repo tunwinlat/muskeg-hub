@@ -105,6 +105,7 @@ export interface ISessionManager {
       authorizePrivatePolicy?: (workspaceId: string, connectionSlug: string, model: string) => void
       nativeWorkspaceAuthority?: LocalNativeWorkspaceAuthority
       authorizeMusePolicy?: (workspaceId: string, connectionSlug: string, model: string) => void
+      directAccountSnapshot?: import('../domain/native-account-revision').NativeAccountSnapshot
     },
   ): Promise<Session>
   /** Announce a session to the workspace's clients (`session_created`), except `exclude` (a client id). */

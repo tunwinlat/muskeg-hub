@@ -13,7 +13,7 @@ import { windowsDirectProviderReport } from '@craft-agent/shared/agent/windows-d
 import { readWindowsDirectApproval, isWindowsDirectApprovalIdentityCurrent, isWindowsDirectTrustCurrent, windowsDosPath } from '@craft-agent/shared/agent/windows-direct-trust'
 import { getManagedConnectionEpoch, managedConnectionAuthorityFingerprint } from '@craft-agent/shared/config/storage'
 import { captureNativeWorkspaceAuthority, type LocalNativeWorkspaceAuthority } from '../domain/native-workspace-authority'
-import { nativeAccountRevision } from '../domain/native-account-revision'
+import { captureNativeAccount, nativeAccountBusy, nativeAccountRevision, type NativeAccountSnapshot } from '../domain/native-account-revision'
 import type { EventSink, RpcServer } from '@craft-agent/server-core/transport'
 import type { PrivateSessionRef } from './private-access'
 import { isPrivateSession, CodedError } from '@craft-agent/shared/protocol'
@@ -4703,12 +4703,14 @@ export class SessionManager implements ISessionManager {
       authorizePrivatePolicy?: (workspaceId: string, connectionSlug: string, model: string) => void
       nativeWorkspaceAuthority?: LocalNativeWorkspaceAuthority
       authorizeMusePolicy?: (workspaceId: string, connectionSlug: string, model: string) => void
+      directAccountSnapshot?: NativeAccountSnapshot
       /** Internal fence, not accepted from the create RPC. */
       musePublicationHeld?: boolean
       /** Internal recursive acquisition; never accepted from a client. */
       heldPrivacySources?: string[]
     },
   ): Promise<Session> {
+    const initialDirectAccount = internal?.wireRequest ? internal.directAccountSnapshot : captureNativeAccount(options?.windowsDirect?.provider)
     if (options?.windowsDirect !== undefined && !(options.isPrivate
       ? WINDOWS_STANDARD_MUSE_ADMISSION_READY && options.windowsDirect.provider === 'muse' : isWindowsDirectPublicReady(options.windowsDirect.provider))) {
       throw new Error('Windows direct session creation is unavailable')
@@ -4867,8 +4869,10 @@ export class SessionManager implements ISessionManager {
           options.hidden || options.unattended || options.codingMode || options.systemPromptPreset || options.workingDirectory === 'none' || internal?.privacySourceSessionId) {
         throw new Error('Windows direct session creation is unavailable')
       }
+      if (!initialDirectAccount || initialDirectAccount.provider !== provider || initialDirectAccount.busy || nativeAccountBusy(provider) ||
+          nativeAccountRevision(provider) !== initialDirectAccount.revision) throw new Error('Windows direct provider account is busy')
       const epoch = getManagedConnectionEpoch(connection.slug)
-      const accountRevision = nativeAccountRevision(provider)
+      const accountRevision = initialDirectAccount.revision
       const fingerprint = managedConnectionAuthorityFingerprint(connection)
       const approval = readWindowsDirectApproval(provider)
       const report = await windowsDirectProviderReport(provider, museStandard ? 'standard-private' : 'public')
@@ -4878,7 +4882,7 @@ export class SessionManager implements ISessionManager {
       directApprovalIdentity = report.providerIdentity
       assertDirectCreation = () => {
         const current = getLlmConnection(connection.slug)
-        if (!authority.isCurrent() || !current || getManagedConnectionEpoch(connection.slug) !== epoch || nativeAccountRevision(provider) !== accountRevision ||
+        if (nativeAccountBusy(provider) || !authority.isCurrent() || !current || getManagedConnectionEpoch(connection.slug) !== epoch || nativeAccountRevision(provider) !== accountRevision ||
             managedConnectionAuthorityFingerprint(current) !== fingerprint || !isWindowsDirectApprovalIdentityCurrent(provider, report.providerIdentity) ||
             !isWindowsDirectTrustCurrent(provider, approval)) {
           throw new Error('Windows direct session authority expired')
@@ -8969,6 +8973,8 @@ export class SessionManager implements ISessionManager {
      */
     rpcContext?: SendMessageAuthority,
   ): Promise<void> {
+    const initialAccount = captureNativeAccount(this.sessions.get(sessionId)?.windowsDirectRoute?.provider)
+    if (initialAccount?.busy) throw new Error('Windows direct provider account is busy')
     if (options?.delivery !== undefined && options.delivery !== 'queue' && options.delivery !== 'steer') {
       throw new Error('Invalid message delivery preference')
     }
@@ -8979,7 +8985,7 @@ export class SessionManager implements ISessionManager {
     }
     try {
       await this.sendInSlot(this.reserveAdmission(sessionId), endAdmission =>
-        this.sendAdmittedMessage(endAdmission, sessionId, message, attachments, storedAttachments, options, existingMessageId, _isAuthRetry, onAck, rpcContext))
+        this.sendAdmittedMessage(endAdmission, sessionId, message, attachments, storedAttachments, options, existingMessageId, _isAuthRetry, onAck, rpcContext, undefined, initialAccount))
     } finally {
       const managed = this.sessions.get(sessionId)
       if (managed && this.pendingDirectAdmissions.get(managed)?.context === rpcContext) this.pendingDirectAdmissions.delete(managed)
@@ -9147,6 +9153,7 @@ export class SessionManager implements ISessionManager {
     onAck?: (messageId: string, outcome: MessageAdmission) => void,
     rpcContext?: SendMessageAuthority,
     reportMessageIds?: string[],
+    initialAccount?: NativeAccountSnapshot,
   ): Promise<void> {
     const managed = this.sessions.get(sessionId)
     if (!managed) {
@@ -9216,9 +9223,11 @@ export class SessionManager implements ISessionManager {
       this.pendingDirectAdmissions.set(managed, pending)
       const policy = getWindowsNativeScopePolicy()
       const connection = getLlmConnection(directRoute.connectionSlug)
-      if (!policy || !connection || connection.providerType !== directRoute.provider) throw new Error('Windows direct turn admission is unavailable')
+      if (!policy || !connection || connection.providerType !== directRoute.provider || !initialAccount || initialAccount.busy ||
+          initialAccount.provider !== directRoute.provider || nativeAccountBusy(directRoute.provider) ||
+          nativeAccountRevision(directRoute.provider) !== initialAccount.revision) throw new Error('Windows direct turn admission is unavailable')
       const connectionEpoch = getManagedConnectionEpoch(connection.slug)
-      const accountRevision = nativeAccountRevision(directRoute.provider)
+      const accountRevision = initialAccount.revision
       const connectionFingerprint = managedConnectionAuthorityFingerprint(connection)
       const cwd = windowsDosPath(nativeWorkingDirectory(managed.workingDirectory ?? managed.workspace.rootPath, [managed.workspace.rootPath]))
       const cwdStat = statSync(cwd, { bigint: true })
@@ -9238,7 +9247,7 @@ export class SessionManager implements ISessionManager {
           managedModel: managed.model })
         const currentCwd = windowsDosPath(nativeWorkingDirectory(managed.workingDirectory ?? managed.workspace.rootPath, [managed.workspace.rootPath]))
         const currentCwdStat = statSync(currentCwd, { bigint: true })
-        if (signal.aborted || this.pendingDirectAdmissions.get(managed) !== pending || this.sessions.get(sessionId) !== managed ||
+        if (nativeAccountBusy(directRoute.provider) || signal.aborted || this.pendingDirectAdmissions.get(managed) !== pending || this.sessions.get(sessionId) !== managed ||
             !this.matchesNativeRegistration(managed, nativeAuthority) || managed.windowsDirectRoute !== directRoute ||
             managed.llmConnection !== directRoute.connectionSlug || managed.model !== directRoute.model ||
             managed.permissionMode !== 'allow-all' || (!museStandard && (managed.isPrivate || managed.privacyMode !== undefined)) ||
