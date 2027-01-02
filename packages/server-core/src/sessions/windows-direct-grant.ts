@@ -1,7 +1,10 @@
 import type { WindowsDirectProvider, WindowsDirectRuntimeGrant } from '@craft-agent/shared/agent/windows-direct'
 
-/** Closed until public create, transport, dispatch and runtime fences are verified together. */
-export const WINDOWS_DIRECT_SERVER_ADMISSION_READY = false
+/** Codex remains separately closed until account operations share its whole-operation lease. */
+export const WINDOWS_DIRECT_SERVER_ADMISSION_READY = true
+export function isWindowsDirectPublicReady(provider: unknown): boolean {
+  return WINDOWS_DIRECT_SERVER_ADMISSION_READY && (provider === 'muse' || provider === 'antigravity')
+}
 
 /** Server-owned state only. Revisions must advance on managed change-and-revert. */
 export type DirectTurnSnapshot = Readonly<{
@@ -54,5 +57,6 @@ export function captureDirectTurnGrant(readCurrent: () => DirectTurnSnapshot | u
   return Object.freeze({ provider: identity.provider, operation: 'turn', privacy: privateMuse ? 'standard-private' : 'public',
     workspaceId: identity.workspaceId, workspaceRoot: identity.workspaceRoot, attachmentId: identity.attachmentId,
     sessionId: identity.sessionId, policyGeneration: identity.policyGeneration, approvalIdentity: identity.approvalIdentity,
+    expectedCwd: identity.cwd, expectedCwdIdentity: identity.cwdIdentity,
     signal: identity.signal, isCurrent, ...(claimEphemeralFirstStart && { claimEphemeralFirstStart }) })
 }

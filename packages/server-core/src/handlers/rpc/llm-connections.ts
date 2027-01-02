@@ -1245,17 +1245,37 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
   })
 
   server.handle(RPC_CHANNELS.codex.LOGOUT, async (ctx): Promise<{ success: boolean; error?: string }> => {
+    let windowsDirect: PreparedWindowsDirectRuntime | undefined
     try {
-      if (windowsProviderHost && (!windowsNativeScope(ctx) || windowsCodexLogin)) {
+      const authority = windowsProviderHost ? windowsNativeScope(ctx) : undefined
+      if (windowsProviderHost && (!authority || windowsCodexLogin)) {
         return { success: false, error: 'Windows Codex sign-out requires an idle local Desktop workspace.' }
       }
-      if (windowsProviderHost) beginNativeAccountMutation('codex')
-      await signOutNativeCodex({ releaseSessions: () => sessionManager.releaseNativeCodexClients() })
+      if (authority) {
+        beginNativeAccountMutation('codex')
+        const accountRevision = nativeAccountRevision('codex')
+        const report = await windowsDirectProviderReport('codex')
+        const approved = readWindowsDirectApproval('codex')
+        const approvalIdentity = report.availability === 'limited' ? report.providerIdentity : undefined
+        if (!authority.isCurrent() || !approved || !approvalIdentity || approvalIdentity !== `codex:${approved.approvalId}` ||
+            !isWindowsDirectApprovalIdentityCurrent('codex', approvalIdentity) || !isWindowsDirectTrustCurrent('codex', approved)) {
+          throw new Error('Windows Codex approval is unavailable.')
+        }
+        windowsDirect = await prepareWindowsDirectRuntime(Object.freeze({
+          ...authority, provider: 'codex', operation: 'account', privacy: 'public', approvalIdentity,
+          isCurrent: () => authority.isCurrent() && nativeAccountRevision('codex') === accountRevision &&
+            isWindowsDirectApprovalIdentityCurrent('codex', approvalIdentity) && isWindowsDirectTrustCurrent('codex', approved),
+        }), 'codex', 'account')
+        if (!windowsDirect.isCurrent()) throw new Error('The Windows Codex account authority expired.')
+      }
+      await signOutNativeCodex({ windowsDirect, releaseSessions: () => sessionManager.releaseNativeCodexClients() })
+      if (windowsDirect && !windowsDirect.isCurrent()) throw new Error('The Windows Codex account authority expired.')
       deps.platform.logger?.info('Signed out of ChatGPT (Native Codex); live Codex sessions released')
       return { success: true }
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : 'Sign-out failed' }
     } finally {
+      await windowsDirect?.dispose()
       // The sign-in is not in config.json, so nothing else tells clients to re-read the status.
       pushTyped(server, RPC_CHANNELS.llmConnections.CHANGED, { to: 'all' })
     }

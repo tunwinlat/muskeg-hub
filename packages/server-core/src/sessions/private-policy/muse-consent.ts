@@ -10,8 +10,8 @@ import type { ConsentBinding } from './attachment-consent'
 import { PRIVATE_POLICY_VERSION, privateConsentGeneration } from './managed-pi'
 import { nativeAccountRevision } from '../../domain/native-account-revision'
 
-/** Separate from managed Pi: no Muse receipt is usable until all storage/host gates are qualified. */
-export const WINDOWS_STANDARD_MUSE_ADMISSION_READY = false
+/** Separate from managed Pi; each request still verifies its host, receipt and durable ledger. */
+export const WINDOWS_STANDARD_MUSE_ADMISSION_READY = true
 
 export function museConsentBinding(ctx: RequestContext, scope: LocalNativeWorkspaceAuthority | undefined,
   workspaceId: string, workspaceRoot: string, slug: string, model: string): ConsentBinding | undefined {

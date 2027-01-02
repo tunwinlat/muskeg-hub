@@ -1,11 +1,13 @@
-import { expect, spyOn, test } from 'bun:test'
+import { expect, mock, spyOn, test } from 'bun:test'
 import { resolve } from 'node:path'
 import * as storage from '@craft-agent/shared/config/storage'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import type { HandlerFn, RequestContext, RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handler-deps'
-import { SessionManager } from '../../sessions/SessionManager'
-import { registerSessionsHandlers } from './sessions'
+const grant = await import('../../sessions/windows-direct-grant')
+mock.module('../../sessions/windows-direct-grant', () => ({ ...grant, isWindowsDirectPublicReady: () => false }))
+const { SessionManager } = await import('../../sessions/SessionManager')
+const { registerSessionsHandlers } = await import('./sessions')
 
 // Registered RPC and SessionManager admission/control methods, with a synthetic
 // in-memory session and test-only Windows host identity. No provider is launched.
@@ -39,7 +41,7 @@ test('closed direct create and send reject before publication or queue; controls
     notifySessionCreated: () => { throw new Error('unexpected publication') },
     cancelProcessing: async () => { controls.push('stop') },
     respondToPermission: async () => { controls.push('approval'); return true },
-  }) as SessionManager
+  }) as InstanceType<typeof SessionManager>
   const handlers = new Map<string, HandlerFn>()
   const server: RpcServer = { handle(channel, handler) { handlers.set(channel, handler) },
     push(...args) { events.push(args) }, async invokeClient() {}, hasClientCapability: () => false,

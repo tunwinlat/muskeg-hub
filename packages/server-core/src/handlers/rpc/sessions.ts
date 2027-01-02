@@ -19,7 +19,7 @@ import { withValidatedFile } from '../file-access'
 import { setTransferableHandler } from './transfer'
 import { projectMoveDestination, projectMoveSelection, projectRestoreStates } from '../../sessions/project-move'
 import { getRecoveryWorkspaceRoot, isSessionStorageAbsent } from '../../sessions/recovery-absence'
-import { attachmentConsent, hasManagedPiConsent, managedPiBinding, STANDARD_PRIVATE_ADMISSION_READY } from '../../sessions/private-policy/managed-pi'
+import { attachmentConsent, hasManagedPiConsent, managedPiBinding, managedPiHostReadiness } from '../../sessions/private-policy/managed-pi'
 import { museConsentBinding, WINDOWS_STANDARD_MUSE_ADMISSION_READY } from '../../sessions/private-policy/muse-consent'
 import {
   assertCanSeeSession,
@@ -199,7 +199,7 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
   const privatePolicyAuthority = (ctx: RequestContext) => {
     let first: string | undefined
     return (workspaceId: string, slug: string, model: string) => {
-    if (!STANDARD_PRIVATE_ADMISSION_READY) throw new Error('Private policy admission is unavailable')
+    if (!managedPiHostReadiness().ready) throw new Error('Private policy admission is unavailable')
     const workspace = getWorkspaceByNameOrId(workspaceId)
     if (!workspace || workspace.id !== workspaceId) throw new Error('Private policy consent is unavailable or expired')
     if (!privateUnlocks.isUnlocked(ctx.clientId, workspaceId)) throw privateLockedError()
@@ -393,7 +393,7 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
         assertCanSeeSession(ctx, { workspaceId: workspace?.id ?? workspaceId, isPrivate: true }, privateUnlocks)
       }
       // A client-selected private task slug is no more authority to mint Legacy than a parent ID.
-      if (STANDARD_PRIVATE_ADMISSION_READY && workspace && options.taskSlug && isTaskPrivate(workspace.rootPath, options.taskSlug)) {
+      if (managedPiHostReadiness().ready && workspace && options.taskSlug && isTaskPrivate(workspace.rootPath, options.taskSlug)) {
         throw new Error('Private policy continuation is unavailable')
       }
     }
@@ -401,7 +401,7 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
       if (typeof sourceId === 'string' && sourceId) {
         guardSession(ctx, sourceId)
         // A client-selected parent is not authority to mint another Legacy Private session.
-        if (STANDARD_PRIVATE_ADMISSION_READY && sessionManager.getSessionSnapshot(sourceId)?.isPrivate === true) {
+        if (managedPiHostReadiness().ready && sessionManager.getSessionSnapshot(sourceId)?.isPrivate === true) {
           throw new Error('Private policy continuation is unavailable')
         }
       }
@@ -422,7 +422,7 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
       ? bindLocalNativeWorkspace(ctx, (request, id) => request.webContentsId !== null &&
         deps.ownsLocalNativeSetupConnection?.(request.webContentsId, request.clientId, id) === true)
       : undefined
-    const session = await sessionManager.createSession(workspaceId, options, { emitCreatedEvent: false, authorizeBranchSource,
+    const session = await sessionManager.createSession(workspaceId, options, { emitCreatedEvent: false, wireRequest: true, authorizeBranchSource,
       authorizePrivatePolicy: privatePolicyAuthority(ctx), ...(nativeWorkspaceAuthority && { nativeWorkspaceAuthority,
         authorizeMusePolicy: musePolicyAuthority(ctx, nativeWorkspaceAuthority) }) })
     // The caller adds the session from this return value (App.tsx handleCreateSession), so it skips
@@ -578,7 +578,7 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
     const session = sessionManager.getSessionSnapshot(sessionId)
     if (session?.privacyMode !== undefined && !session.windowsDirectRoute) guardSession(ctx, sessionId)
     authorizeNativeControl(ctx, sessionId, 'stop')
-    return sessionManager.cancelProcessing(sessionId, silent)
+    return sessionManager.cancelProcessing(sessionId, silent, 'user', nativeWorkspaceAuthority(ctx))
   })
 
   // Background tasks: what one has written so far (the task chip's card), and stopping one.
@@ -666,9 +666,9 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
         return sessionManager.setSessionTeam(sessionId, typeof command.teamSlug === 'string' && command.teamSlug ? command.teamSlug : null)
       case 'setPrivate':
         if (typeof command.isPrivate !== 'boolean') throw new Error('setPrivate expects isPrivate: boolean')
-        if (!STANDARD_PRIVATE_ADMISSION_READY && command.privacyMode !== undefined) throw new Error('Private policy transition is unavailable')
+        if (!managedPiHostReadiness().ready && command.privacyMode !== undefined) throw new Error('Private policy transition is unavailable')
         if (command.privacyMode !== undefined && command.privacyMode !== 'standard') throw new Error('Strict Private is unavailable')
-        if (STANDARD_PRIVATE_ADMISSION_READY && command.isPrivate && (!sessionManager.getSessionSnapshot(sessionId)?.isPrivate || sessionManager.getSessionSnapshot(sessionId)?.privacyMode === 'standard')) {
+        if (managedPiHostReadiness().ready && command.isPrivate && (!sessionManager.getSessionSnapshot(sessionId)?.isPrivate || sessionManager.getSessionSnapshot(sessionId)?.privacyMode === 'standard')) {
           return sessionManager.setSessionPrivateStandard(sessionId, privatePolicyAuthority(ctx), command.privacyMode)
         }
         if (command.privacyMode !== undefined) throw new Error('Private policy transition is unavailable')
@@ -984,6 +984,9 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
 
     const bundle = await sessionManager.exportSession(sessionId, workspaceId)
     if (!bundle) throw new Error(`Failed to export session ${sessionId}`)
+    const source = sessionManager.getSessionSnapshot(sessionId)
+    if (!source || source.workspaceId !== workspaceId || source.privacyMode !== undefined) throw new Error('Private policy transfer is unavailable')
+    guardSession(ctx, sessionId)
     return bundle
   })
 
@@ -1010,6 +1013,9 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
 
     const payload = await sessionManager.exportRemoteSessionTransfer(sessionId, workspaceId)
     if (!payload) throw new Error(`Failed to export remote transfer for session ${sessionId}`)
+    const source = sessionManager.getSessionSnapshot(sessionId)
+    if (!source || source.workspaceId !== workspaceId || source.privacyMode !== undefined) throw new Error('Private policy transfer is unavailable')
+    guardSession(ctx, sessionId)
     return payload
   })
 

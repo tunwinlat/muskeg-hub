@@ -8,6 +8,7 @@ import type { NativeCodexHost } from './session-runtime.ts';
 import type { PreparedWindowsDirectRuntime } from '../windows-direct/runtime.ts';
 import { resolveCodexRuntime } from './runtime-resolver.ts';
 import { isNativeCodexAuthChangeBlocking, NATIVE_CODEX_AUTH_CHANGE_WAIT_MS, trackNativeCodexClient, waitForNativeCodexAuthChange } from './auth-change.ts';
+import { borrowWindowsDirectCodexAccountOperation, endWindowsDirectCodexAccountOperation, tryBeginWindowsDirectCodexAccountOperation, type WindowsDirectCodexAccountOperation } from './windows-direct-lease.ts';
 
 /** Craft model IDs for Native Codex are `codex/<codex model slug>`. */
 export const NATIVE_CODEX_MODEL_PREFIX = 'codex/';
@@ -172,26 +173,38 @@ async function readContextWindows(profileDir: string): Promise<Record<string, nu
 }
 
 /** Ask the signed-in runtime which models this account can use. */
-export async function listNativeCodexModels(host: NativeCodexHost, windowsDirect?: PreparedWindowsDirectRuntime): Promise<NativeCodexModelInfo[]> {
+export async function listNativeCodexModels(host: NativeCodexHost, windowsDirect?: PreparedWindowsDirectRuntime,
+  accountOperation?: WindowsDirectCodexAccountOperation): Promise<NativeCodexModelInfo[]> {
+  if (accountOperation && (process.platform !== 'win32' || !windowsDirect)) throw new Error('Windows Codex account authority is unavailable.');
   if (windowsDirect && windowsDirect.operation !== 'account') throw new Error('Model discovery requires a Windows Codex account grant.');
-  const client = await startCodexSessionClient(host, windowsDirect?.cwd ?? tmpdir(), undefined, {
-    restricted: true, windowsDirect, signal: windowsDirect?.signal,
-  });
+  const owns = process.platform === 'win32' && !!windowsDirect && !accountOperation;
+  const operation = owns ? tryBeginWindowsDirectCodexAccountOperation() : accountOperation;
+  if (owns && !operation) throw new Error('The Windows Codex account or a direct turn is active.');
+  const borrow = operation ? borrowWindowsDirectCodexAccountOperation(operation) : undefined;
   try {
-    const models: NativeCodexModelInfo[] = [];
-    const windows = await readContextWindows(host.profileDir);
-    let cursor: string | null | undefined;
-    for (let page = 0; page < 10; page++) {
-      const result = object(await client.request('model/list', cursor ? { cursor } : {}, 30_000));
-      for (const raw of Array.isArray(result?.data) ? result.data : []) {
-        const info = toNativeCodexModel(raw, windows);
-        if (info) models.push(info);
+    const client = await startCodexSessionClient(host, windowsDirect?.cwd ?? tmpdir(), undefined, {
+      restricted: true, windowsDirect, signal: windowsDirect?.signal,
+    });
+    try {
+      const models: NativeCodexModelInfo[] = [];
+      const windows = await readContextWindows(host.profileDir);
+      let cursor: string | null | undefined;
+      for (let page = 0; page < 10; page++) {
+        const result = object(await client.request('model/list', cursor ? { cursor } : {}, 30_000));
+        for (const raw of Array.isArray(result?.data) ? result.data : []) {
+          const info = toNativeCodexModel(raw, windows);
+          if (info) models.push(info);
+        }
+        cursor = typeof result?.nextCursor === 'string' ? result.nextCursor : null;
+        if (!cursor) break;
       }
-      cursor = typeof result?.nextCursor === 'string' ? result.nextCursor : null;
-      if (!cursor) break;
+      return models;
+    } finally {
+      try { await client.closeAndWait(); }
+      catch (error) { borrow?.retainUntilExit(client.exited); throw error; }
     }
-    return models;
   } finally {
-    await client.closeAndWait();
+    borrow?.end();
+    if (owns && operation) endWindowsDirectCodexAccountOperation(operation);
   }
 }

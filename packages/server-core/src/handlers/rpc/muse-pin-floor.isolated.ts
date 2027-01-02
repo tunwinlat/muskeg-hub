@@ -1,4 +1,4 @@
-import { expect, it, mock } from 'bun:test'
+import { expect, it, mock, spyOn } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -20,17 +20,24 @@ if (!process.env.MUSE_PIN_FLOOR_CHILD) {
       async workspaceEvidence() { if (hold) { const current = hold; current.entered(); await current.wait }; return evidence }
     } }))
     const config = await import('@craft-agent/shared/config')
+    const storage = await import('@craft-agent/shared/config/storage')
     const { RPC_CHANNELS } = await import('@craft-agent/shared/protocol')
     const { registerSettingsHandlers } = await import('./settings')
     const { beginMusePublication } = await import('../../sessions/private-policy/muse-publication-window')
     config.saveConfig({ workspaces: [], activeWorkspaceId: null, activeSessionId: null })
     const workspace = config.addWorkspace({ name: 'Fixture', rootPath: join(process.env.HOME!, 'workspace') })
+    const readRegistrations = storage.readWorkspaceRecoveryRegistrations
+    let replaceRegistration = false
+    const registrationSpy = spyOn(storage, 'readWorkspaceRecoveryRegistrations').mockImplementation(() =>
+      readRegistrations().map(entry => replaceRegistration && entry.id === workspace.id ? { ...entry, epoch: 'replacement' } : entry))
     const handlers = new Map<string, any>()
     const logger = { info() {}, warn() {}, error() {}, debug() {} }
     registerSettingsHandlers({ handle: (name: string, fn: unknown) => handlers.set(name, fn) } as never,
       { sessionManager: { waitForSessionsLoaded: async () => {}, getSessions: () => [], clearPrivateSessions: async () => 0 },
         platform: { logger } } as never)
-    const ctx = { clientId: 'client', workspaceId: workspace.id, webContentsId: null }
+    let attachment = new AbortController()
+    let ctx = { clientId: 'client', workspaceId: workspace.id, webContentsId: null,
+      workspaceAttachment: { id: 'attachment', signal: attachment.signal } }
     const enable = () => handlers.get(RPC_CHANNELS.workspace.PRIVATE_ENABLE)(ctx, workspace.id, '123456')
     const disable = () => handlers.get(RPC_CHANNELS.workspace.PRIVATE_DISABLE)(ctx, workspace.id, '123456')
     const originalPlatform = process.platform
@@ -54,6 +61,27 @@ if (!process.env.MUSE_PIN_FLOOR_CHILD) {
       release.resolve()
       hold = undefined
       await expect(pending).rejects.toThrow('Private policy sessions')
+      const attachmentEntered = Promise.withResolvers<void>()
+      const releaseAttachment = Promise.withResolvers<void>()
+      hold = { entered: () => attachmentEntered.resolve(), wait: releaseAttachment.promise }
+      const detached = disable()
+      await attachmentEntered.promise
+      attachment.abort()
+      releaseAttachment.resolve()
+      hold = undefined
+      await expect(detached).rejects.toThrow('Private policy sessions')
+      attachment = new AbortController()
+      ctx = { ...ctx, workspaceAttachment: { id: 'replacement', signal: attachment.signal } }
+      const registrationEntered = Promise.withResolvers<void>()
+      const releaseRegistration = Promise.withResolvers<void>()
+      hold = { entered: () => registrationEntered.resolve(), wait: releaseRegistration.promise }
+      const replaced = disable()
+      await registrationEntered.promise
+      replaceRegistration = true
+      releaseRegistration.resolve()
+      hold = undefined
+      await expect(replaced).rejects.toThrow('Private policy sessions')
+      replaceRegistration = false
       const endPending = beginMusePublication(workspace.id)
       await expect(disable()).rejects.toThrow('publication is in progress')
       endPending()
@@ -63,6 +91,7 @@ if (!process.env.MUSE_PIN_FLOOR_CHILD) {
       await expect(disable()).rejects.toThrow('Private policy sessions')
     } finally {
       Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true })
+      registrationSpy.mockRestore()
       mock.restore()
     }
   }, 30000)

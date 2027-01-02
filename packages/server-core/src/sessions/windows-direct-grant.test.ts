@@ -1,5 +1,12 @@
 import { expect, it } from 'bun:test'
-import { captureDirectTurnGrant, type DirectTurnSnapshot } from './windows-direct-grant'
+import { captureDirectTurnGrant, isWindowsDirectPublicReady, type DirectTurnSnapshot } from './windows-direct-grant'
+
+it('enables only the independently qualified public providers', () => {
+  expect(isWindowsDirectPublicReady('muse')).toBe(true)
+  expect(isWindowsDirectPublicReady('antigravity')).toBe(true)
+  expect(isWindowsDirectPublicReady('codex')).toBe(false)
+  expect(isWindowsDirectPublicReady('unknown')).toBe(false)
+})
 
 function snapshot(): DirectTurnSnapshot {
   return { provider: 'muse', workspaceId: 'workspace', workspaceRoot: '/workspace', attachmentId: 'attachment',
