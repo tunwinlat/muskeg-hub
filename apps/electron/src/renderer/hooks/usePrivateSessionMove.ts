@@ -76,12 +76,11 @@ export function usePrivateSessionMove(item: PrivateMoveItem) {
   const enabled = useAtomValue(privateEnabledWorkspacesAtom)
   const store = useStore()
   const policy = useAtomValue(privacyPolicySnapshotAtom)
-  const meta = useAtomValue(sessionMetaMapAtom).get(item.id)
   const unlocked = useAtomValue(privateUnlockedWorkspacesAtom)
   const setUnlocked = useSetAtom(privateUnlockedWorkspacesAtom)
   const setPinPrompt = useSetAtom(privatePinPromptAtom)
   const isPrivate = item.isPrivate === true
-  const canMove = !isDirectSession(meta) && canMovePrivateSession(item, enabled, unlocked)
+  const canMove = canMovePrivateSession(item, enabled, unlocked)
   const { id, workspaceId } = item
 
   const move = useCallback(async (mode?: PrivateMode, expectedAttachment?: string, expectedManaged?: boolean): Promise<void> => {
