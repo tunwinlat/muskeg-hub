@@ -260,7 +260,16 @@ export class CodexAppServerClient {
 
   private write(message: RecordValue): void {
     if (this.closed || !this.child.stdin.writable) throw new Error('Codex app-server is closed');
-    this.child.stdin.write(`${JSON.stringify(message)}\n`);
+    const frame = `${JSON.stringify(message)}\n`;
+    if (this.windowsDirect) {
+      let current = false;
+      try { current = !this.windowsDirect.signal?.aborted && this.windowsDirect.isCurrent(); } catch { /* Refuse malformed authority. */ }
+      if (!current) {
+        this.close();
+        throw new Error('The Windows Codex runtime grant expired.');
+      }
+    }
+    this.child.stdin.write(frame);
   }
 
   private receive(chunk: string): void {
@@ -294,7 +303,7 @@ export class CodexAppServerClient {
       void (async () => {
         try {
           const result = await handler(method, params, this);
-          if (!this.closed && (!this.windowsDirect || this.windowsDirect.isCurrent())) this.write({ id, result: result ?? null });
+          if (!this.closed) this.write({ id, result: result ?? null });
         } catch (error) {
           if (!this.closed) {
             try {
