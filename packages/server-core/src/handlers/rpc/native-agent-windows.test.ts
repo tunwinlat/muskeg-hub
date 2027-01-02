@@ -4,6 +4,7 @@ import * as config from '@craft-agent/shared/config'
 import * as storage from '@craft-agent/shared/config/storage'
 import * as native from '@craft-agent/shared/agent/native'
 import * as direct from '@craft-agent/shared/agent/windows-direct'
+import * as trust from '@craft-agent/shared/agent/windows-direct-trust'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import type { HandlerFn, RequestContext, RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handler-deps'
@@ -53,25 +54,53 @@ it.skipIf(process.platform !== 'win32')('cancels Windows Codex account startup o
     workspaceAttachment: { id: 'attachment', signal: attachment.signal } }
   const rootPath = resolve('fixture-workspace')
   const dispatched = Promise.withResolvers<AbortSignal>()
+  const approval = Object.freeze({ approvalId: '10000000-0000-4000-8000-000000000001',
+    executable: 'C:\\fixture\\codex.exe', digest: 'a'.repeat(64) })
+  const approvalIdentity = `codex:${approval.approvalId}`
+  let trusted = true
   const registration = spyOn(storage, 'readWorkspaceRecoveryRegistrations')
     .mockReturnValue([{ id: 'workspace', rootPath, epoch: 'registration' }])
+  const report = spyOn(direct, 'windowsDirectProviderReport').mockResolvedValue({
+    availability: 'limited', providerIdentity: approvalIdentity, providerHistory: true, outsideWorkspace: true,
+  })
+  const readApproval = spyOn(trust, 'readWindowsDirectApproval')
+    .mockImplementation(provider => provider === 'codex' ? approval : undefined)
+  const currentApproval = spyOn(trust, 'isWindowsDirectTrustCurrent')
+    .mockImplementation((provider, candidate) => trusted && provider === 'codex' && candidate === approval)
+  const currentIdentity = spyOn(trust, 'isWindowsDirectApprovalIdentityCurrent')
+    .mockImplementation((provider, identity) => trusted && provider === 'codex' && identity === approvalIdentity)
   const prepare = spyOn(direct, 'prepareWindowsDirectRuntime').mockImplementation(async (grant, provider, op, _, signal) => {
-    expect(grant).toMatchObject({ workspaceId: 'workspace', attachmentId: 'attachment', privacy: 'public' })
+    expect(grant).toMatchObject({ workspaceId: 'workspace', attachmentId: 'attachment', privacy: 'public', approvalIdentity })
+    expect(grant?.isCurrent()).toBe(true)
     expect({ provider, op }).toEqual({ provider: 'codex', op: 'account' })
     dispatched.resolve(signal!)
+    signal!.throwIfAborted()
     return new Promise((_, reject) => signal!.addEventListener('abort', () => reject(new Error('cancelled')), { once: true }))
   })
+  let pending: Promise<unknown> | undefined
+  let cancel: HandlerFn | undefined
+  let timeout: ReturnType<typeof setTimeout> | undefined
   try {
     registerLlmConnectionsHandlers(server, {
       sessionManager: {}, platform: {},
       ownsLocalNativeSetupConnection: (windowId: number, clientId: string) => windowId === 12 && clientId === 'embedded',
     } as unknown as HandlerDeps)
     const start = handlers.get(RPC_CHANNELS.codex.START_OAUTH)!
-    const cancel = handlers.get(RPC_CHANNELS.codex.CANCEL_OAUTH)!
+    cancel = handlers.get(RPC_CHANNELS.codex.CANCEL_OAUTH)!
     expect(await start({ ...ctx, authenticatedByCookie: true })).toMatchObject({ success: false })
+    expect(await start({ ...ctx, clientId: 'elsewhere' })).toMatchObject({ success: false })
     expect(prepare).not.toHaveBeenCalled()
-    const pending = start(ctx)
-    const signal = await dispatched.promise
+    trusted = false
+    expect(await start(ctx)).toMatchObject({ success: false })
+    expect(prepare).not.toHaveBeenCalled()
+    trusted = true
+    pending = start(ctx)
+    const signal = await Promise.race([
+      dispatched.promise,
+      pending.then(() => { throw new Error('Codex setup completed before runtime preparation') }),
+      new Promise<never>((_, reject) => { timeout = setTimeout(() => reject(new Error('Codex preparation did not start')), 3000) }),
+    ])
+    clearTimeout(timeout); timeout = undefined
     expect(await cancel({ ...ctx, workspaceAttachment: { id: 'replacement', signal: attachment.signal } }))
       .toEqual({ success: false })
     expect(signal.aborted).toBe(false)
@@ -79,8 +108,22 @@ it.skipIf(process.platform !== 'win32')('cancels Windows Codex account startup o
     expect(signal.aborted).toBe(true)
     expect(await pending).toMatchObject({ success: false })
   } finally {
-    registration.mockRestore()
-    prepare.mockRestore()
+    clearTimeout(timeout)
+    try {
+      if (pending && cancel) await cancel(ctx)
+      attachment.abort()
+      if (pending) {
+        let cleanupTimeout: ReturnType<typeof setTimeout> | undefined
+        try {
+          await Promise.race([pending, new Promise<never>((_, reject) => {
+            cleanupTimeout = setTimeout(() => reject(new Error('Codex setup did not settle after cancellation')), 3000)
+          })])
+        } finally { clearTimeout(cleanupTimeout) }
+      }
+    } finally {
+      registration.mockRestore(); report.mockRestore(); readApproval.mockRestore()
+      currentApproval.mockRestore(); currentIdentity.mockRestore(); prepare.mockRestore()
+    }
   }
 })
 
