@@ -66,18 +66,22 @@ test('local API checks canonical workspace, session notes, and remote state befo
     const seed = { marker: 'marker', workspace: { id: 'ws', rootPath: root }, session: { id: 'session', workspaceId: 'ws', name: 'Session marker' } }
     const seedFile = path.join(home, 'seed.json')
     await writeFile(seedFile, JSON.stringify(seed))
-    const run = async ({ wrongRoot = false, remoteAt = 0, badNotes = false, failRead = false, failDisclosure = false } = {}) => {
+    const run = async ({ wrongRoot = false, remoteAt = 0, badNotes = false, failRead = false, failDisclosure = false, mode = 'baseline', revisionChanges = false } = {}) => {
       let reads = 0
       const api = {
         async getWorkspaces() { reads++; return [{ id: 'ws', rootPath: wrongRoot ? home : root, ...(reads === remoteAt ? { remoteServer: {} } : {}) }] },
-        async switchWorkspace() { return { workspaceId: 'ws', remoteServer: null } },
+        async switchWorkspace() { assert.equal(mode, 'baseline'); return { workspaceId: 'ws', remoteServer: null } },
+        async getWindowWorkspace() { return 'ws' },
+        async getTransportConnectionState() {
+          return { mode: 'local', status: 'connected', nativeSetupWorkspaceId: 'ws', nativeSetupAttachment: revisionChanges && reads > 0 ? 'replacement' : 'initial' }
+        },
         async getSessionMetadata() { if (failRead) throw new Error('read failed'); return { ...seed.session } },
         async getSessionNotes() { return badNotes ? 'wrong' : 'notes marker' },
       }
       const evaluate = expression => expression.includes("openUrl('muskeghub://settings/privacy')")
-        ? (failDisclosure ? Promise.reject(new Error('disclosure probe failed')) : { 'private.cli-file-disclosure': false, 'private.unencrypted-session-disclosure': false })
+        ? (failDisclosure || mode === 'candidate' ? Promise.reject(new Error('disclosure probe failed')) : { 'private.cli-file-disclosure': false, 'private.unencrypted-session-disclosure': false })
         : vm.runInNewContext(expression, { window: { electronAPI: api } })
-      try { return await checkLocal(9222, home, seedFile, evaluate) } finally { assert.equal(reads, wrongRoot || remoteAt === 1 ? 1 : 2) }
+      try { return await checkLocal(9222, home, seedFile, evaluate, mode) } finally { assert.equal(reads, wrongRoot || remoteAt === 1 || revisionChanges ? 1 : 2) }
     }
     await run()
     const unavailable = await run({ failDisclosure: true })
@@ -93,6 +97,9 @@ test('local API checks canonical workspace, session notes, and remote state befo
     await assert.rejects(run({ remoteAt: 2 }), /local workspace/)
     await assert.rejects(run({ badNotes: true }), /session metadata or notes/)
     await assert.rejects(run({ failRead: true }), /read failed/)
+    await run({ mode: 'candidate' })
+    await assert.rejects(run({ mode: 'candidate', remoteAt: 2 }), /local workspace/)
+    await assert.rejects(run({ mode: 'candidate', revisionChanges: true }), /local workspace/)
   } finally {
     await rm(home, { recursive: true, force: true })
   }
@@ -106,6 +113,48 @@ test('requires explicit unique options and a valid port', () => {
   assert.throws(() => parseArgs(args.map(value => value === '9222' ? '80' : value)))
   assert.throws(() => parseArgs(args.map(value => value === '9222' ? '1e4' : value)))
   assert.throws(() => parseArgs(args.map(value => value === 'baseline' ? 'automatic' : value)))
+})
+
+test('candidate reads a stable local attachment without switching workspaces', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'v106-candidate-local-'))
+  try {
+    const root = path.join(home, 'workspace')
+    await mkdir(root)
+    const seed = { marker: 'marker', workspace: { id: 'ws', rootPath: root }, session: { id: 'session', workspaceId: 'ws', name: 'Session marker' } }
+    const seedFile = path.join(home, 'seed.json')
+    await writeFile(seedFile, JSON.stringify(seed))
+    const run = async ({ revisionAt = 0, remoteAt = 0, badMode = false, wrongWorkspace = false, wrongWindow = false, duplicate = false, badRoot = false, badNotes = false, disconnectedAt = 0 } = {}) => {
+      let stateReads = 0, workspaceReads = 0, switches = 0
+      const api = {
+        async getTransportConnectionState() {
+          stateReads++
+          return { status: stateReads === disconnectedAt ? 'disconnected' : 'connected', mode: badMode ? 'remote' : 'local', nativeSetupWorkspaceId: wrongWorkspace ? 'other' : 'ws', nativeSetupAttachment: revisionAt && stateReads >= revisionAt ? 'revision-2' : 'revision-1' }
+        },
+        async getWorkspaces() { workspaceReads++; const row = { id: 'ws', rootPath: badRoot ? home : root, ...(workspaceReads === remoteAt ? { remoteServer: {} } : {}) }; return duplicate ? [row, row] : [row] },
+        async getWindowWorkspace() { return wrongWorkspace || wrongWindow ? 'other' : 'ws' },
+        async switchWorkspace() { switches++; throw new Error('unexpected switch') },
+        async getSessionMetadata() { return { ...seed.session } },
+        async getSessionNotes() { return badNotes ? 'wrong' : 'notes marker' },
+      }
+      const evaluate = expression => vm.runInNewContext(expression, { window: { electronAPI: api } })
+      try { await checkLocal(9222, home, seedFile, evaluate, 'candidate') }
+      finally { assert.equal(switches, 0) }
+      return { stateReads, workspaceReads }
+    }
+    assert.deepEqual(await run(), { stateReads: 4, workspaceReads: 2 })
+    await assert.rejects(run({ revisionAt: 2 }), /local workspace/)
+    await assert.rejects(run({ revisionAt: 3 }), /attachment revision changed/i)
+    await assert.rejects(run({ remoteAt: 2 }), /local workspace/)
+    await assert.rejects(run({ badMode: true }), /local workspace/)
+    await assert.rejects(run({ wrongWorkspace: true }), /local workspace/)
+    await assert.rejects(run({ wrongWindow: true }), /local workspace/)
+    await assert.rejects(run({ duplicate: true }), /local workspace/)
+    await assert.rejects(run({ badRoot: true }), /root differs/)
+    await assert.rejects(run({ badNotes: true }), /session metadata or notes/)
+    await assert.rejects(run({ disconnectedAt: 4 }), /local workspace/)
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
 })
 
 
@@ -211,7 +260,7 @@ test('Privacy disclosures require the real internal route, unique labeled rows, 
       elementFromPoint() { return covered ? {} : active },
     }
     const context = { document, window: { electronAPI: { openInternalDeepLink: async value => { url = value } } }, setTimeout: fn => fn(), getComputedStyle: el => ({ display: el.hidden ? 'none' : 'block', visibility: 'visible', opacity: '1' }), innerWidth: 800, innerHeight: 600 }
-    const result = await probeDisclosureRows(expression => vm.runInNewContext(expression, context))
+    const result = await probeDisclosureRows({ evaluate: expression => vm.runInNewContext(expression, context) }, 'ws')
     return { result, url }
   }
   const good = await run()
@@ -231,4 +280,12 @@ test('English disclosure expectations match the product source used by the local
   assert.equal(disclosureExpectations['private.cli-file-disclosure'].description, english['settings.privacy.accessDescription'])
   assert.equal(disclosureExpectations['private.unencrypted-session-disclosure'].label, english['settings.privacy.storageLabel'])
   assert.equal(disclosureExpectations['private.unencrypted-session-disclosure'].description, english['settings.privacy.storageDescription'])
+})
+
+
+test('disclosure visibility is not read after navigation witness refusal', async () => {
+  let evaluations = 0
+  const rows = await probeDisclosureRows({ async evaluate() { evaluations++; throw new Error('unexpected Privacy target or query') } }, 'ws')
+  assert.equal(evaluations, 1)
+  assert.ok(rows.every(row => row.status === 'blocked'))
 })

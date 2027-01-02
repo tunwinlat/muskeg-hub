@@ -67,7 +67,7 @@ export function parseArgs(args) {
 export async function checkLocal(port, home, seedFile, evaluate = async expression => {
   const { stdout } = await exec(process.execPath, [cdp, String(port), 'eval', expression], { timeout: 150000, maxBuffer: 1024 * 1024 })
   return JSON.parse(stdout)
-}) {
+}, mode = 'baseline') {
   const seed = JSON.parse(await readFile(seedFile, 'utf8'))
   if (typeof seed.workspace?.id !== 'string' || !seed.workspace.id || typeof seed.workspace.rootPath !== 'string') throw new Error('seed lacks workspace ID or root')
   if (typeof seed.marker !== 'string' || !seed.marker || typeof seed.session?.id !== 'string' || !seed.session.id || seed.session.workspaceId !== seed.workspace.id || typeof seed.session.name !== 'string') throw new Error('seed lacks session evidence')
@@ -75,10 +75,28 @@ export async function checkLocal(port, home, seedFile, evaluate = async expressi
   if (!(await stat(homePath)).isDirectory() || !(await stat(workspacePath)).isDirectory()) throw new Error('home and workspace must be directories')
   assertChildPath(homePath, workspacePath)
   const id = JSON.stringify(seed.workspace.id)
+  let attachmentRevision
   const attachment = async () => {
-    const expression = `(async () => { const a = window.electronAPI; const workspaces = await a.getWorkspaces(); const selected = await a.switchWorkspace(${id}); return {workspaces, selected}; })()`
-    const { workspaces, selected } = await evaluate(expression)
+    const expression = mode === 'candidate'
+      ? `(async () => {
+        const a = window.electronAPI;
+        const before = await a.getTransportConnectionState();
+        const workspaces = await a.getWorkspaces();
+        const current = await a.getWindowWorkspace();
+        const after = await a.getTransportConnectionState();
+        const matches = state => state?.mode === 'local' && state.status === 'connected' &&
+          state.nativeSetupWorkspaceId === ${id} && typeof state.nativeSetupAttachment === 'string' &&
+          !!state.nativeSetupAttachment && state.nativeSetupAttachment === before?.nativeSetupAttachment;
+        if (current !== ${id} || !matches(before) || !matches(after)) return { workspaces };
+        return { workspaces, selected: { workspaceId: current, remoteServer: null }, revision: after.nativeSetupAttachment };
+      })()`
+      : `(async () => { const a = window.electronAPI; const workspaces = await a.getWorkspaces(); const selected = await a.switchWorkspace(${id}); return {workspaces, selected}; })()`
+    const { workspaces, selected, revision } = await evaluate(expression)
     assertLocalAttachment(workspaces, selected, seed.workspace.id)
+    if (mode === 'candidate') {
+      if (!revision || (attachmentRevision !== undefined && attachmentRevision !== revision)) throw new Error('Local attachment revision changed')
+      attachmentRevision = revision
+    }
     const root = workspaces.find(w => w.id === seed.workspace.id).rootPath
     if (typeof root !== 'string' || await realpath(root) !== workspacePath) throw new Error('application workspace root differs from seeded root')
   }
@@ -88,6 +106,7 @@ export async function checkLocal(port, home, seedFile, evaluate = async expressi
     const sessionId = JSON.stringify(seed.session.id)
     const { metadata, notes } = await evaluate(`(async () => { const a = window.electronAPI; return { metadata: await a.getSessionMetadata(${sessionId}), notes: await a.getSessionNotes(${sessionId}) }; })()`)
     if (metadata?.id !== seed.session.id || metadata.workspaceId !== seed.workspace.id || metadata.name !== seed.session.name || notes !== `notes ${seed.marker}`) throw new Error('seeded session metadata or notes differ')
+    if (mode === 'candidate') return
     // The partial UI contract defines these exact English strings. Scroll each into view
     // before checking its rendered bounds; never infer visibility from hidden DOM text.
     try {
@@ -147,14 +166,13 @@ export const disclosureExpectations = Object.freeze({
   'private.unencrypted-session-disclosure': { label: 'Session files', description: 'Private sessions remain on disk unencrypted. Copies of their files remain wherever they were saved.' },
 })
 
-export async function probeDisclosureRows(evaluate) {
+export async function probeDisclosureRows(cdp, workspaceId) {
   const blocked = (evidence = 'Privacy settings and the visible disclosure could not be verified.') => Object.keys(disclosureExpectations).map(id => ({ id, status: 'blocked', evidence }))
   let states
   try {
-    states = await evaluate(`(async () => {
+    await cdp.evaluate(`(async () => { await window.electronAPI.openInternalDeepLink('muskeghub://settings/privacy'); return true; })()`)
+    states = await cdp.evaluate(`(async () => {
       const expected = ${JSON.stringify(disclosureExpectations)};
-      if (typeof window.electronAPI?.openInternalDeepLink !== 'function') return { failure: 'route-api-unavailable' };
-      try { await window.electronAPI.openInternalDeepLink('muskeghub://settings/privacy'); } catch { return { failure: 'navigation-rejected' }; }
       const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
       let sections = [];
       for (let i = 0; i < 40; i++) {
@@ -221,7 +239,7 @@ export async function collectCandidateProbes(results, { cdp, seed, home }) {
     } catch { /* unavailable fixture or probe failure is blocked, never a pass */ }
   }
   try {
-    const disclosureRows = await probeDisclosureRows(cdp.evaluate)
+    const disclosureRows = await probeDisclosureRows(cdp, seed?.workspace?.id)
     results = applyProbeRows(results, disclosureRows, Object.keys(disclosureExpectations))
   } catch { /* A missing route or visible control stays blocked. */ }
   return { results, providerInventory }
@@ -239,14 +257,14 @@ export async function main(args) {
     catch { ownershipBlocked = true }
   }
   if (!ownershipBlocked) {
-    try { disclosure = await checkLocal(Number(options['cdp-port']), options.home, options.seed, cdpClient?.evaluate) }
+    try { disclosure = await checkLocal(Number(options['cdp-port']), options.home, options.seed, cdpClient?.evaluate, options.mode) }
     catch { error = 'Could not verify local attachment, workspace root, or seeded session.' }
   }
   let results = makeResults(error, disclosure, options.mode)
   if (options.mode === 'candidate' && error) results = results.map(row => candidateCriteria.includes(row.id) ? { id: row.id, status: 'blocked', evidence: 'Local application setup could not be verified.' } : row)
   if (ownershipBlocked) results = results.map(row => ({ id: row.id, status: 'blocked', evidence: 'Candidate process, listener and packaged renderer ownership could not be verified.' }))
   if (options.mode === 'candidate' && !ownershipBlocked && !error) {
-    results = results.map(row => baselineCriteria.includes(row.id) ? { ...row, path: row.id === 'workspace.local-attachment' ? 'renderer.electronAPI.getWorkspaces/switchWorkspace' : 'renderer.electronAPI.getSessionMetadata/getSessionNotes', observation: { criterion: row.id, scope: 'seeded-local-workspace' } } : row)
+    results = results.map(row => baselineCriteria.includes(row.id) ? { ...row, path: row.id === 'workspace.local-attachment' ? 'renderer.electronAPI.getWorkspaces/getWindowWorkspace/getTransportConnectionState' : 'renderer.electronAPI.getSessionMetadata/getSessionNotes', observation: { criterion: row.id, scope: 'seeded-local-workspace' } } : row)
     // Old disclosure booleans do not carry per-path provenance; candidate probes replace them.
     results = results.map(row => candidateCriteria.includes(row.id) ? { id: row.id, status: 'blocked', evidence: 'Candidate observation unavailable.' } : row)
     const seed = JSON.parse(await readFile(options.seed, 'utf8'))

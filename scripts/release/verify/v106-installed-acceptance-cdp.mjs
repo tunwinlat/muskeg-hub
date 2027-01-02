@@ -95,6 +95,27 @@ export function uniqueRendererTarget(targets, rendererUrl) {
   return pages[0]
 }
 
+// NavigationContext updates these query parameters with history.pushState.
+// Identity is the pinned file and browser page, not its in-window route.
+export function isSameCandidateTarget(anchor, candidate, workspaceId) {
+  if (!anchor || !candidate || typeof workspaceId !== 'string' || !workspaceId || workspaceId.length > 256) return false
+  if (['browser', 'page', 'id', 'product'].some(key => anchor[key] !== candidate[key])) return false
+  if (typeof anchor.url !== 'string' || typeof candidate.url !== 'string' || anchor.url.length > 4096 || candidate.url.length > 4096) return false
+  try {
+    const a = new URL(anchor.url), b = new URL(candidate.url)
+    if (a.protocol !== 'file:' || b.protocol !== 'file:' || a.hash || b.hash || a.href.slice(0, a.href.length - a.search.length) !== b.href.slice(0, b.href.length - b.search.length)) return false
+    const valid = url => {
+      const keys = [...url.searchParams.keys()]
+      const allowed = new Set(['workspaceId', 'focused', 'ws', 'route', 'panels', 'fi', 'sidebar'])
+      return keys.length <= allowed.size && keys.every(key => allowed.has(key) && url.searchParams.getAll(key).length === 1 && url.searchParams.get(key).length <= 1024) && url.searchParams.get('workspaceId') === workspaceId && (!url.searchParams.has('focused') || url.searchParams.get('focused') === 'true')
+    }
+    if (!valid(a) || !valid(b) || a.searchParams.get('focused') !== b.searchParams.get('focused')) return false
+    // A workspace slug may be populated after startup, but cannot change once present.
+    if (a.searchParams.has('ws') && a.searchParams.get('ws') !== b.searchParams.get('ws')) return false
+    return true
+  } catch { return false }
+}
+
 export async function connectCandidate({ port, appPid, appExe, rendererUrl }) {
   if (!validPort(port) || typeof rendererUrl !== 'string') throw new Error('missing candidate identity')
   const parsed = new URL(rendererUrl)
@@ -112,19 +133,40 @@ export async function connectCandidate({ port, appPid, appExe, rendererUrl }) {
     if (await linuxWitness({ port, appPid, appExe }) !== witness) throw new Error('process witness changed')
     return { browser, page, id: target.id, product: identity.product, url: target.url }
   }
-  const initial = await validate()
-  const send = async (method, params = {}) => {
+  const anchor = await validate()
+  const workspaceId = new URL(anchor.url).searchParams.get('workspaceId')
+  if (!isSameCandidateTarget(anchor, anchor, workspaceId)) throw new Error('invalid initial workspace target')
+  const attachment = async target => {
+    const guarded = `(async () => { if (location.href !== ${JSON.stringify(target.url)}) throw new Error('renderer navigation'); const a=window.electronAPI, before=await a.getTransportConnectionState(), workspace=await a.getWindowWorkspace(), after=await a.getTransportConnectionState(); return {before, workspace, after}; })()`
+    const result = await request(target.page, 'Runtime.evaluate', { expression: guarded, awaitPromise: true, returnByValue: true }, 20000)
+    const value = result.result?.value
+    const valid = state => state?.mode === 'local' && state.status === 'connected' && state.nativeSetupWorkspaceId === workspaceId && typeof state.nativeSetupAttachment === 'string' && state.nativeSetupAttachment.length > 0 && state.nativeSetupAttachment.length <= 4096
+    if (result.exceptionDetails || !valid(value?.before) || !valid(value?.after) || value.workspace !== workspaceId || value.before.nativeSetupAttachment !== value.after.nativeSetupAttachment) throw new Error('local workspace attachment unavailable')
+    return value.before.nativeSetupAttachment
+  }
+  const attachmentWitness = await attachment(anchor)
+  let previous = anchor
+  const checked = async () => {
     const current = await validate()
-    if (JSON.stringify(current) !== JSON.stringify(initial)) throw new Error('CDP browser or target changed')
-    const result = await request(current.page, method, params, method === 'Runtime.evaluate' ? 20000 : TIMEOUT)
-    const after = await validate()
-    if (JSON.stringify(after) !== JSON.stringify(initial)) throw new Error('CDP browser or target changed')
+    if (!isSameCandidateTarget(anchor, current, workspaceId) || !isSameCandidateTarget(previous, current, workspaceId)) throw new Error('CDP browser or target changed')
+    if (await attachment(current) !== attachmentWitness) throw new Error('local workspace attachment changed')
+    previous = current
+    return current
+  }
+  const perform = async (method, paramsFor) => {
+    const current = await checked()
+    const result = await request(current.page, method, paramsFor(current.url), method === 'Runtime.evaluate' ? 20000 : TIMEOUT)
+    await checked()
     return result
   }
-  return { send, async evaluate(expression) {
-    const guarded = `(() => { if (location.href !== ${JSON.stringify(initial.url)}) throw new Error('renderer navigation'); return (${expression}); })()`
-    const result = await send('Runtime.evaluate', { expression: guarded, awaitPromise: true, returnByValue: true })
+  const send = (method, params = {}) => {
+    if (method === 'Runtime.evaluate') throw new Error('Use guarded evaluate')
+    return perform(method, () => params)
+  }
+  const evaluate = async expression => {
+    const result = await perform('Runtime.evaluate', url => ({ expression: `(() => { if (location.href !== ${JSON.stringify(url)}) throw new Error('renderer navigation'); return (${expression}); })()`, awaitPromise: true, returnByValue: true }))
     if (result.exceptionDetails || !result.result || !Object.hasOwn(result.result, 'value')) throw new Error('renderer evaluation failed')
     return result.result.value
-  } }
+  }
+  return { send, evaluate }
 }

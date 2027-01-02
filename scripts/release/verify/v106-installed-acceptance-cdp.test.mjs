@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { connectCandidate, jsonEndpoint, linuxWitness, matchingRendererTargets, socketUrl, uniqueRendererTarget } from './v106-installed-acceptance-cdp.mjs'
+import { connectCandidate, jsonEndpoint, linuxWitness, isSameCandidateTarget, matchingRendererTargets, socketUrl, uniqueRendererTarget } from './v106-installed-acceptance-cdp.mjs'
 
 test('CDP socket URLs require exact numeric loopback, port and target kind', () => {
   assert.equal(socketUrl('ws://127.0.0.1:9222/devtools/page/ABC-1', 9222, 'page'), 'ws://127.0.0.1:9222/devtools/page/ABC-1')
@@ -71,4 +71,25 @@ test('candidate target selection rejects zero, extra, or alternate pages', () =>
   assert.throws(() => uniqueRendererTarget([page, { id: 'other', type: 'page', url: 'about:blank' }], rendererUrl), /page count/)
   assert.throws(() => uniqueRendererTarget([page, { ...page, id: 'second' }], rendererUrl), /page count/)
   assert.throws(() => uniqueRendererTarget([{ ...page, url: 'file:///other/renderer/index.html' }], rendererUrl), /renderer target/)
+})
+
+
+test('SPA query updates retain the pinned file, page and local workspace', () => {
+  const before = { browser: 'browser', page: 'page', id: 'id', product: 'product', url: 'file:///app/renderer/index.html?workspaceId=ws&ws=slug&route=allSessions' }
+  const after = { ...before, url: 'file:///app/renderer/index.html?workspaceId=ws&ws=slug&route=settings%2Fprivacy' }
+  assert.equal(isSameCandidateTarget(before, after, 'ws'), true)
+  assert.equal(isSameCandidateTarget(before, { ...after, url: after.url + '&panels=settings%2Fprivacy%3A1.0000&fi=0' }, 'ws'), true)
+  for (const key of ['browser', 'page', 'id', 'product']) assert.equal(isSameCandidateTarget(before, { ...after, [key]: 'other' }, 'ws'), false, key)
+  for (const url of [
+    'file:///app/renderer/index.html?workspaceId=other&ws=slug&route=settings%2Fprivacy',
+    'file:///app/renderer/index.html?workspaceId=ws&ws=other&route=settings%2Fprivacy',
+    'file:///app/renderer/index.html?workspaceId=ws&ws=slug&route=settings%2Fprivacy&route=settings%2Fprivacy',
+    'file:///app/renderer/index.html?workspaceId=ws&ws=slug&route=settings%2Fprivacy&added=1',
+    'file:///app/renderer/index.html?workspaceId=ws&ws=slug&route=settings%2Fprivacy#fragment',
+    'file:///other/renderer/index.html?workspaceId=ws&ws=slug&route=settings%2Fprivacy',
+    'https://example.test/renderer/index.html?workspaceId=ws&ws=slug&route=settings%2Fprivacy',
+  ]) assert.equal(isSameCandidateTarget(before, { ...after, url }, 'ws'), false, url)
+  assert.equal(isSameCandidateTarget(before, after, 'other'), false)
+  assert.equal(isSameCandidateTarget({ ...before, url: before.url + '&unknown=1' }, { ...after, url: after.url + '&unknown=1' }, 'ws'), false)
+  assert.equal(isSameCandidateTarget({ ...before, url: before.url + '&focused=false' }, { ...after, url: after.url + '&focused=false' }, 'ws'), false)
 })

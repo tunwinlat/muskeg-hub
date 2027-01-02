@@ -38,9 +38,13 @@ done < /proc/self/status
 
 mkdir -m 700 /tmp/{home,config,cache,state,data,runtime,profile,app-tmp,work}
 export HOME=/tmp/home XDG_CONFIG_HOME=/tmp/config XDG_CACHE_HOME=/tmp/cache XDG_STATE_HOME=/tmp/state
-export XDG_DATA_HOME=/tmp/data XDG_RUNTIME_DIR=/tmp/runtime CRAFT_CONFIG_DIR=/tmp/hub-config
+export XDG_DATA_HOME=/tmp/data XDG_RUNTIME_DIR=/tmp/runtime CRAFT_CONFIG_DIR="$HOME/.craft-agent"
 export MUSKEG_DISABLE_UPDATES=1 ELECTRON_DISABLE_SANDBOX=1 TMPDIR=/tmp/app-tmp LANG=C.UTF-8
 export FUSERMOUNT_PROG=/usr/bin/fusermount3
+mkdir -m 700 -- "$CRAFT_CONFIG_DIR"
+# Preselect the existing "Setup later" preference for the disposable profile.
+# Keep onboarding's implicit workspace transition outside the CDP probe.
+printf '%s\n' '{"workspaces":[],"activeWorkspaceId":null,"activeSessionId":null,"setupDeferred":true}' > "$CRAFT_CONFIG_DIR/config.json"
 printf '%s\n' private-display > /results/phase
 export DISPLAY=:99 XAUTHORITY=/tmp/Xauthority
 touch "$XAUTHORITY"

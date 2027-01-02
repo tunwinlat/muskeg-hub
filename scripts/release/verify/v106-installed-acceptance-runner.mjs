@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import dgram from 'node:dgram'
 import { lookup } from 'node:dns/promises'
 import { createReadStream } from 'node:fs'
-import { readFile, writeFile } from 'node:fs/promises'
+import { readFile, realpath, writeFile } from 'node:fs/promises'
 import net from 'node:net'
 import path from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
@@ -125,43 +125,53 @@ async function checkNetwork(descendant = false) {
 async function probe(port, appPid, appExe, rendererPath) {
   const { connectCandidate } = await import('./v106-installed-acceptance-cdp.mjs')
   const { main } = await import('./v106-installed-acceptance.mjs')
+  const { assertChildPath, assertLocalAttachment } = await import('./windows-standalone-provider-smoke.mjs')
   const rendererUrl = pathToFileURL(rendererPath).href
+  const cdpIdentity = { port: Number(port), appPid: Number(appPid), appExe, rendererUrl }
   let evaluate
-  for (let attempt = 0; attempt < 25 && !evaluate; attempt++) {
+  let local
+  for (let attempt = 0; attempt < 25 && !local; attempt++) {
     try {
-      const client = await connectCandidate({ port: Number(port), appPid: Number(appPid), appExe, rendererUrl })
+      const client = await connectCandidate(cdpIdentity)
       evaluate = client.evaluate
+      local = await evaluate(`(async () => {
+        const api = window.electronAPI;
+        if (document.readyState !== 'complete' || !api) return null;
+        const before = await api.getTransportConnectionState();
+        const workspaces = await api.getWorkspaces();
+        const current = await api.getWindowWorkspace();
+        const info = await api.getUpdateInfo();
+        const after = await api.getTransportConnectionState();
+        const matches = state => state?.mode === 'local' && state.status === 'connected' &&
+          typeof current === 'string' && !!current && state.nativeSetupWorkspaceId === current &&
+          typeof state.nativeSetupAttachment === 'string' && !!state.nativeSetupAttachment &&
+          state.nativeSetupAttachment === before?.nativeSetupAttachment;
+        if (!matches(before) || !matches(after) || info.currentVersion !== '1.0.6' ||
+            info.updatesSupported !== false || info.unsupportedReason !== 'disabled') return null;
+        return { workspaces, current };
+      })()`)
     } catch (error) {
       if (attempt === 24) throw error
-      await new Promise(resolve => setTimeout(resolve, 500))
     }
+    if (!local) await new Promise(resolve => setTimeout(resolve, 500))
   }
-  assert.equal(await evaluate(`(async () => {
-    const api = window.electronAPI;
-    const info = await api.getUpdateInfo();
-    return Array.isArray(await api.getWorkspaces()) && info.currentVersion === "1.0.6" &&
-      info.updatesSupported === false && info.unsupportedReason === "disabled";
-  })()`), true)
+  assert(local, 'Expected a verified packaged renderer and active local workspace')
+  assertLocalAttachment(local.workspaces, { workspaceId: local.current, remoteServer: null }, local.current)
+  const workspace = local.workspaces.find(item => item.id === local.current)
+  assertChildPath(await realpath(process.env.HOME), await realpath(workspace.rootPath))
   await writeFile('/results/debugger-ok', '', { flag: 'wx' })
   await writeFile('/results/phase', 'local-attachment')
   const marker = `verify-${randomUUID()}`
-  const seedFolder = path.join(process.env.HOME, marker)
-  const seed = await evaluate(`(async () => {
-    const api = window.electronAPI;
-    const later = [...document.querySelectorAll('button,a')].find(element => /^setup later$/i.test(element.textContent.trim()));
-    if (later) { later.click(); await new Promise(resolve => setTimeout(resolve, 3000)); }
-    const workspace = await api.createWorkspace(${JSON.stringify(seedFolder)}, 'Installed Acceptance');
-    const session = await api.createSession(workspace.id, { name: 'Installed Acceptance' });
-    await api.setSessionNotes(session.id, ${JSON.stringify(`notes ${marker}`)});
-    return {workspace, session, marker: ${JSON.stringify(marker)}};
+  const session = await evaluate(`(async () => {
+    return window.electronAPI.createSession(${JSON.stringify(workspace.id)}, { name: 'Installed Acceptance' });
   })()`)
-  // Switching into a newly seeded workspace can legitimately replace the
-  // renderer target. Perform that transition, then let main pin the new target.
+  assert.equal(session?.workspaceId, workspace.id)
+  assert(typeof session.id === 'string' && session.id.length > 0)
   assert.equal(await evaluate(`(async () => {
-    const selected = await window.electronAPI.switchWorkspace(${JSON.stringify(seed.workspace.id)});
-    return selected && selected.workspaceId === ${JSON.stringify(seed.workspace.id)};
+    await window.electronAPI.setSessionNotes(${JSON.stringify(session.id)}, ${JSON.stringify(`notes ${marker}`)});
+    return true;
   })()`), true)
-  await new Promise(resolve => setTimeout(resolve, 1500))
+  const seed = { workspace, session, marker }
   const seedFile = '/results/seed-private.json'
   await writeFile(seedFile, JSON.stringify(seed), { flag: 'wx' })
   await main(['--mode', 'candidate', '--cdp-port', port, '--home', process.env.HOME,
@@ -188,6 +198,7 @@ export function projectAssertions(receipt) {
     if (status === 'pass') {
       const approvedPaths = [
         'renderer.electronAPI.getWorkspaces/switchWorkspace',
+        'renderer.electronAPI.getWorkspaces/getWindowWorkspace/getTransportConnectionState',
         'renderer.electronAPI.getSessionMetadata/getSessionNotes',
         'renderer.electronAPI; local session.jsonl',
         'renderer.electronAPI; Privacy settings DOM',
