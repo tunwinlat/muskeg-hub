@@ -123,6 +123,7 @@ import type { PiCredential } from './adapt-credential.ts';
 import { resolveCraftAgentDir } from './agent-dir.ts';
 import { regionalProviderBaseUrl, toPiProviderId } from '../../shared/src/config/pi-provider-ids.ts';
 import { providerEndpointEnv } from './provider-endpoint-env.ts';
+import { assertPrivatePiModel } from './private-model-pin.ts';
 
 // ============================================================
 // Types — JSONL Protocol
@@ -131,6 +132,7 @@ import { providerEndpointEnv } from './provider-endpoint-env.ts';
 /** Init message from main process — configures the Pi agent server */
 interface InitMessage {
   type: 'init';
+  privatePiModelPin?: string;
   apiKey: string;
   model: string;
   cwd: string;
@@ -403,6 +405,7 @@ function send(msg: OutboundMessage): void {
 }
 
 function debugLog(message: string): void {
+  if (process.env.CRAFT_PRIVATE_PI === '1') return;
   // Write debug messages to stderr so they don't interfere with JSONL protocol
   process.stderr.write(`[pi-server] ${message}\n`);
 }
@@ -655,6 +658,14 @@ async function createAuthenticatedRuntime(): Promise<{
         modelsPath: null,
         modelsStore: new InMemoryModelsStore(),
       });
+      if (initConfig?.privatePiModelPin) {
+        const pin = initConfig.privatePiModelPin;
+        const stream = modelRuntime.streamSimple.bind(modelRuntime);
+        modelRuntime.streamSimple = ((model, context, options) => {
+          assertPrivatePiModel(model, pin);
+          return stream(model, context, options);
+        }) as typeof modelRuntime.streamSimple;
+      }
       const modelRegistry = new PiModelRegistry(modelRuntime);
 
       unknownPriceModelIds = new Set();
@@ -768,7 +779,12 @@ async function createSession(): Promise<AgentSession> {
   // settingsManager: explicit in-memory settings (retry policy, compaction)
   // instead of the SDK default that merges `<cwd>/.pi/settings.json` from the
   // user's working directory and writes to `<agentDir>/settings.json`.
-  const settingsManager = createCraftSettingsManager('main', { autoCompactWindow: initConfig.autoCompactWindow });
+  const settingsManager = createCraftSettingsManager('main', { autoCompactWindow: initConfig.autoCompactWindow, privatePolicy: !!initConfig.privatePiModelPin });
+  if (initConfig.privatePiModelPin) {
+    settingsManager.setCacheWarmingMode('off');
+    settingsManager.setCompactionEnabled(false);
+    settingsManager.setRetryEnabled(false);
+  }
   // Resource isolation: never resolve extensions/skills from ~/.pi/agent.
   const agentDir = resolveCraftAgentDir(initConfig);
   const sessionOptions: CreateAgentSessionOptions = {
@@ -890,6 +906,14 @@ async function createSession(): Promise<AgentSession> {
   }
   if (customEndpointOnly && !sessionOptions.model) {
     throw new Error(`No model for the custom endpoint (session model: ${initConfig.model || 'none'}); not starting the session on the Pi SDK's default model`);
+  }
+  if (initConfig.privatePiModelPin) {
+    if (initConfig.providerType !== 'pi' || initConfig.authType !== 'api_key' ||
+        initConfig.piAuthProvider !== 'openai' || initConfig.baseUrl || initConfig.customEndpoint ||
+        initConfig.piAuth?.provider !== 'openai' || initConfig.piAuth.credential.type !== 'api_key' || !sessionOptions.model) {
+      throw new Error('Private Pi runtime is unavailable');
+    }
+    assertPrivatePiModel(sessionOptions.model, initConfig.privatePiModelPin);
   }
 
   // Set thinking level
@@ -1208,6 +1232,7 @@ async function queryLlm(
 ): Promise<LLMQueryResult> {
   lifecycle.throwIfCancelled();
   if (!initConfig) throw new Error('Cannot run queryLlm: init not received');
+  if (initConfig.privatePiModelPin) throw new Error('Private Pi utility queries are unavailable');
 
   debugLog('[queryLlm] Starting');
 
@@ -1440,12 +1465,30 @@ function extractToolExecutionMetadata(args: Record<string, unknown> | undefined)
   };
 }
 
+function sanitizePrivatePiDiagnostics(value: unknown, inError = false, seen = new WeakSet<object>()): void {
+  if (!value || typeof value !== 'object' || seen.has(value)) return;
+  seen.add(value);
+  for (const [key, child] of Object.entries(value)) {
+    const errorField = key === 'error' || key === 'errorMessage';
+    if ((errorField || (inError && key === 'message')) && typeof child === 'string') {
+      (value as Record<string, unknown>)[key] = 'Private Pi request failed';
+    } else if (child && typeof child === 'object') {
+      sanitizePrivatePiDiagnostics(child, inError || errorField, seen);
+    }
+  }
+}
+
 function handleSessionEvent(event: AgentSessionEvent): void {
+  if (initConfig?.privatePiModelPin && ['message_start', 'message_update', 'message_end', 'turn_end', 'agent_end',
+    'auto_retry_start', 'auto_retry_end', 'compaction_start', 'compaction_end', 'summarization_retry_start', 'summarization_retry_end'].includes(event.type)) {
+    sanitizePrivatePiDiagnostics(event);
+  }
   let forwardedEvent: OutboundAgentEvent = event;
 
   // Log API errors for debugging and attach provider-native turn anchor for branch cutoffs.
   if (event.type === 'message_end') {
     const msg = event.message as { role?: string; stopReason?: string; errorMessage?: string } | undefined;
+    if (initConfig?.privatePiModelPin && msg?.errorMessage) msg.errorMessage = 'Private Pi request failed';
     if (msg?.stopReason === 'error') {
       debugLog(`API error in message_end: ${msg.errorMessage || 'unknown'}`);
     }
@@ -1720,7 +1763,7 @@ async function handlePrompt(msg: Extract<InboundMessage, { type: 'prompt' }>): P
       failResume(error);
       return;
     }
-    const errorMsg = error instanceof Error ? error.message : String(error);
+    const errorMsg = initConfig?.privatePiModelPin ? 'Private Pi request failed' : error instanceof Error ? error.message : String(error);
 
     // No wrapper-side overflow recovery here. The Pi SDK's _checkCompaction
     // already runs `_runAutoCompaction("overflow", true)` on overflow and
@@ -1811,6 +1854,10 @@ function handleAbort(): Promise<void> {
 }
 
 async function handleMiniCompletion(msg: Extract<InboundMessage, { type: 'mini_completion' }>): Promise<void> {
+  if (initConfig?.privatePiModelPin) {
+    send({ type: 'mini_completion_result', id: msg.id, text: null });
+    return;
+  }
   // Call queryLlm directly (not runMiniCompletion) so auth errors propagate
   // as 'error' messages instead of being swallowed and returned as null.
   // runMiniCompletion is kept for the summarize callback where null is acceptable.
@@ -1834,6 +1881,10 @@ async function handleMiniCompletion(msg: Extract<InboundMessage, { type: 'mini_c
 // to queryLlm() verbatim. But verify queryLlm() actually honors the new field;
 // request-propagation + request-honoring are independent (see #596).
 async function handleLlmQuery(msg: Extract<InboundMessage, { type: 'llm_query' }>): Promise<void> {
+  if (initConfig?.privatePiModelPin) {
+    send({ type: 'llm_query_result', id: msg.id, result: null, errorMessage: 'Private Pi utility queries are unavailable' });
+    return;
+  }
   try {
     const result = await runEphemeralLlmQuery(msg.id, msg.request);
     send({ type: 'llm_query_result', id: msg.id, result });
@@ -1858,6 +1909,10 @@ async function handleEnsureSessionReady(msg: Extract<InboundMessage, { type: 'en
 }
 
 async function handleCompact(msg: Extract<InboundMessage, { type: 'compact' }>): Promise<void> {
+  if (initConfig?.privatePiModelPin) {
+    send({ type: 'compact_result', id: msg.id, success: false, errorMessage: 'Private Pi compaction is unavailable' });
+    return;
+  }
   const epoch = compactionEpoch;
   const startedAt = Date.now();
   try {
@@ -1907,6 +1962,7 @@ async function handleCompact(msg: Extract<InboundMessage, { type: 'compact' }>):
 async function handleSetAutoCompaction(msg: Extract<InboundMessage, { type: 'set_auto_compaction' }>): Promise<void> {
   try {
     if (typeof msg.enabled !== 'boolean') throw new Error('Auto-compaction enabled must be a boolean');
+    if (initConfig?.privatePiModelPin && msg.enabled) throw new Error('Private Pi auto-compaction is unavailable');
     // Startup can set a default without creating an empty conversation.
     // Other callers retain the session validation this command has always done.
     const session = msg.deferSession ? piSession : await ensureSession();
@@ -2152,6 +2208,7 @@ async function processMessage(msg: InboundMessage): Promise<void> {
       break;
 
     case 'set_model':
+      if (initConfig?.privatePiModelPin) break;
       await handleSetModel(msg);
       break;
 
@@ -2168,10 +2225,15 @@ async function processMessage(msg: InboundMessage): Promise<void> {
       break;
 
     case 'update_runtime_config':
+      if (initConfig?.privatePiModelPin) {
+        send({ type: 'update_runtime_config_result', id: msg.id, success: false, updated: false, errorMessage: 'Private Pi runtime is pinned' });
+        break;
+      }
       await handleUpdateRuntimeConfig(msg);
       break;
 
     case 'steer':
+      if (initConfig?.privatePiModelPin) break;
       if (piSession) {
         debugLog(`Steering with: "${msg.message.slice(0, 100)}"`);
         await piSession.steer(msg.message);
@@ -2181,6 +2243,7 @@ async function processMessage(msg: InboundMessage): Promise<void> {
       break;
 
     case 'token_update':
+      if (initConfig?.privatePiModelPin) break;
       if (moduleCredentialStore) {
         const piAuth = toPiAuth(msg.piAuth);
         if (initConfig) {

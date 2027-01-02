@@ -60,7 +60,7 @@ export const IS_PACKAGED = process.argv.some(arg => arg.includes('app.asar'));
 /** Enable interceptor logging in dev mode (not packaged), disable in production */
 export const INTERCEPTOR_LOGGING_ENABLED = !IS_PACKAGED;
 
-export const DEBUG = INTERCEPTOR_LOGGING_ENABLED &&
+export const DEBUG = process.env.CRAFT_PRIVATE_PI !== '1' && INTERCEPTOR_LOGGING_ENABLED &&
   (process.argv.includes('--debug') || process.env.CRAFT_DEBUG === '1');
 
 /**

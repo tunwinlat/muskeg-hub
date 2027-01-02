@@ -81,6 +81,9 @@ export interface WorkspaceConfig {
    */
   privateSessions?: PrivateSessionsConfig;
 
+  /** Default for an explicitly new Private session; never applies to legacy sessions. */
+  defaultPrivateMode?: 'standard' | 'strict';
+
   createdAt: number;
   updatedAt: number;
 }

@@ -161,6 +161,10 @@ export interface PrivateCodexFirstStart {
 }
 
 export interface CoreBackendConfig {
+  /** Host-only pinned provider lane for an admitted Standard Private Pi session. */
+  privatePiModelPin?: string;
+  /** Revision of the server-managed key approved for this Pi child. */
+  privatePiCredentialRevision?: number;
   getPrivateCodexFirstStart?: () => PrivateCodexFirstStart | undefined;
   /** Server-owned session binding for a native Windows turn. */
   getNativeTurnAuthority?: (signal: AbortSignal, privateFolders: readonly string[]) => NativeWorkspaceAuthority | undefined;
@@ -315,6 +319,8 @@ export interface CoreBackendConfig {
 export interface ChatOptions {
   /** Transient server authorization for a direct Windows provider turn. */
   windowsDirect?: WindowsDirectRuntimeGrant;
+  /** Host-owned recheck, invoked after Pi startup immediately before prompt publication. */
+  privatePiAuthorize?: () => void;
   /** Nonpersistent and valid only for the approved first turn of a new isolated Codex thread. */
   privateCodexContinuation?: { text: string; isCurrent(): boolean };
   /** Retry flag (internal use for session recovery) */

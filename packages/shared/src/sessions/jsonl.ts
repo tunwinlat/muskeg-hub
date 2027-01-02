@@ -257,12 +257,21 @@ export function writeSessionJsonl(sessionFile: string, session: StoredSession): 
     mode: 0o600,
     modeMask: 0o600,
     publish: replace => publishSessionFileSync(sessionFile, () => {
-      if (!header.isPrivate && readSessionHeader(sessionFile)?.isPrivate === true) {
+      if (privacyPublicationConflicts(header, readSessionHeader(sessionFile))) {
         throw new SessionPublicationBusy('Session became Private before publication');
       }
       replace();
     }),
   });
+}
+
+/** Full transcript writes may not change a policy-managed privacy pair; use an explicit patch. */
+export function privacyPublicationConflicts(next: SessionHeader, previous: SessionHeader | null): boolean {
+  if (next.privacyMode !== undefined && next.isPrivate !== true) return true;
+  if (!previous) return false;
+  if (!next.isPrivate && previous.isPrivate === true) return true;
+  return (previous.privacyMode !== undefined || next.privacyMode !== undefined) &&
+    (previous.isPrivate !== next.isPrivate || previous.privacyMode !== next.privacyMode);
 }
 
 /**

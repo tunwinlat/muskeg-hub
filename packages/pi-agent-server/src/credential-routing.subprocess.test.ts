@@ -51,8 +51,8 @@ class Server {
   private child: ChildProcessWithoutNullStreams;
   output = '';
 
-  constructor(env: Record<string, string> = {}) {
-    this.child = spawn(process.execPath, ['--preload', recordCredentialsPath, serverPath], {
+  constructor(env: Record<string, string> = {}, preloads: string[] = [recordCredentialsPath]) {
+    this.child = spawn(process.execPath, [...preloads.flatMap(path => ['--preload', path]), serverPath], {
       cwd: scratchDir,
       env: { PATH: process.env.PATH, HOME: scratchDir, TMPDIR: scratchDir, ...env },
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -157,6 +157,40 @@ const utilityQuery = (request: Record<string, unknown> = {}) => (server: Server)
 const chatPrompt = (server: Server) => {
   server.send({ type: 'prompt', id: 'p1', message: 'hi', systemPrompt: 'You are a test.' });
 };
+
+describe('pinned Private Pi runtime (subprocess)', () => {
+  it('refuses independent utilities and sends the foreground request to the pinned account and model', async () => {
+    const server = new Server({ CRAFT_PRIVATE_PI: '1' });
+    server.send(openAiInit({ baseUrl: undefined, model: 'gpt-4.1', privatePiModelPin: 'gpt-4.1' }));
+    await server.waitFor('"type":"ready"');
+    server.send({ type: 'llm_query', id: 'q-private', request: { prompt: 'fixture' } });
+    await server.waitFor('"id":"q-private"');
+    server.send({ type: 'mini_completion', id: 'm-private', prompt: 'fixture' });
+    await server.waitFor('"id":"m-private"');
+    server.send({ type: 'compact', id: 'c-private' });
+    await server.waitFor('"id":"c-private"');
+    server.send({ type: 'update_runtime_config', id: 'change-private', model: 'gpt-4.1-mini' });
+    await server.waitFor('"id":"change-private"');
+    server.send({ type: 'set_model', model: 'gpt-4.1-mini' });
+    server.send({ type: 'token_update', piAuth: { provider: 'openai', credential: { type: 'api_key', key: 'synthetic-other-key' } } });
+    expect(server.requests()).toEqual([]);
+    chatPrompt(server);
+    await server.waitFor('CREDENTIAL_REQUEST ');
+    expect(server.requests()[0]).toEqual({ origin: 'https://api.openai.com', credential: KEY });
+    expect(server.output).toContain('model=gpt-4.1');
+  }, WAIT_MS);
+
+  it('redacts provider response bodies from child output even with debug enabled', async () => {
+    const fake = join(import.meta.dir, 'test-fixtures', 'private-provider-error.ts');
+    const interceptor = join(import.meta.dir, '../../shared/src/unified-network-interceptor.ts');
+    const server = new Server({ CRAFT_PRIVATE_PI: '1', CRAFT_DEBUG: '1', CRAFT_DEBUG_SSE_RAW: '1', CRAFT_DEBUG_FULL_BODIES: '1' }, [fake, interceptor]);
+    server.send(openAiInit({ baseUrl: undefined, model: 'gpt-4.1', privatePiModelPin: 'gpt-4.1' }));
+    await server.waitFor('"type":"ready"');
+    chatPrompt(server);
+    await server.waitFor('"stopReason":"error"');
+    expect(server.output).not.toContain('PRIVATE_CANARY_PROVIDER_BODY');
+  }, WAIT_MS);
+});
 
 describe('custom endpoint credential routing (subprocess)', () => {
   it('sends utility queries to the endpoint', async () => {

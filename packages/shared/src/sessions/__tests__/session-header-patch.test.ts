@@ -224,6 +224,20 @@ describe('session header patches', () => {
       expect(headerOf(file)).toMatchObject({ isPrivate: true, messageCount: 3 })
     })
 
+    it('refuses stale full writes that would erase a persisted Strict mode', async () => {
+      const queue = new SessionPersistenceQueue(10_000)
+      const file = seedFile(stored('mode-race', { isPrivate: true }, 1))
+      await queue.patchHeader(root, 'mode-race', () => ({ isPrivate: true, privacyMode: 'strict' }))
+      expect(readSessionHeader(file)?.privacyMode).toBe('strict')
+      expect(() => writeSessionJsonl(file, stored('mode-race', { isPrivate: true }, 2))).toThrow()
+      queue.enqueue(stored('mode-race', { isPrivate: true }, 3))
+      const error = console.error
+      console.error = () => {}
+      try { await expect(queue.flush('mode-race')).rejects.toThrow('Session became Private') }
+      finally { console.error = error }
+      expect(headerOf(file)).toMatchObject({ isPrivate: true, privacyMode: 'strict', messageCount: 1 })
+    })
+
     it('reports contention and can flush the retained snapshot after the publisher releases', async () => {
       const queue = new SessionPersistenceQueue(10_000)
       const file = seedFile(stored('contended', {}, 1))

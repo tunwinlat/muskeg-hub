@@ -1,11 +1,15 @@
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import { staleWorkspaceAttachment } from './client'
+import { PRIVACY_CHANNELS } from '../shared/privacy-policy'
 
 export interface NativeSetupTransport {
   invokeInNativeSetupAttachment?(attachment: string, channel: string, ...args: unknown[]): Promise<unknown>
 }
 
 export function needsNativeSetupAttachment(channel: string, args: readonly unknown[]): boolean {
+  if (Object.values(PRIVACY_CHANNELS).some(value => value === channel)) return true
+  if (channel === RPC_CHANNELS.sessions.COMMAND && args.length === 3) return true
+  if (channel === RPC_CHANNELS.sessions.CREATE && args.length === 3) return true
   // The argument distinguishes the workspace-host query from the existing local versions API.
   if (channel === RPC_CHANNELS.system.VERSIONS) return args.length > 0
   if (channel === RPC_CHANNELS.nativeAgent.SETUP) return true
@@ -15,6 +19,23 @@ export function needsNativeSetupAttachment(channel: string, args: readonly unkno
 }
 
 export function invokeAttachedNativeSetup(client: NativeSetupTransport, channel: string, args: readonly unknown[]): Promise<unknown> {
+  if (channel === RPC_CHANNELS.sessions.CREATE) {
+    const [attachment, workspaceId, options] = args
+    if (!client.invokeInNativeSetupAttachment || args.length !== 3 || typeof attachment !== 'string' || !attachment || typeof workspaceId !== 'string' || !workspaceId || !options || typeof options !== 'object' || (options as { isPrivate?: unknown }).isPrivate !== true) return Promise.reject(staleWorkspaceAttachment())
+    return client.invokeInNativeSetupAttachment(attachment, channel, workspaceId, options)
+  }
+  if (channel === RPC_CHANNELS.sessions.COMMAND) {
+    const [attachment, sessionId, command] = args
+    if (!client.invokeInNativeSetupAttachment || args.length !== 3 || typeof attachment !== 'string' || !attachment || typeof sessionId !== 'string' || !sessionId || !command || typeof command !== 'object' || (command as { type?: unknown }).type !== 'setPrivate') return Promise.reject(staleWorkspaceAttachment())
+    return client.invokeInNativeSetupAttachment(attachment, channel, sessionId, command)
+  }
+  if (Object.values(PRIVACY_CHANNELS).some(value => value === channel)) {
+    const expected = channel === PRIVACY_CHANNELS.get ? 2 : channel === PRIVACY_CHANNELS.setDefault ? 3 : 5
+    if (!client.invokeInNativeSetupAttachment || args.length !== expected || typeof args[0] !== 'string' || !args[0] || typeof args[1] !== 'string' || !args[1]) {
+      return Promise.reject(staleWorkspaceAttachment())
+    }
+    return client.invokeInNativeSetupAttachment(args[0], channel, ...args.slice(1))
+  }
   if (channel === RPC_CHANNELS.system.VERSIONS) {
     if (!client.invokeInNativeSetupAttachment || args.length !== 1 || typeof args[0] !== 'string' || !args[0]) {
       return Promise.reject(staleWorkspaceAttachment())

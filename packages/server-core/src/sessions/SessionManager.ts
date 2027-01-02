@@ -11,6 +11,8 @@ import { captureNativeWorkspaceAuthority, type LocalNativeWorkspaceAuthority } f
 import type { EventSink, RpcServer } from '@craft-agent/server-core/transport'
 import type { PrivateSessionRef } from './private-access'
 import { isPrivateSession, CodedError } from '@craft-agent/shared/protocol'
+import { STANDARD_PRIVATE_ADMISSION_READY } from './private-policy/managed-pi'
+import { markPrivatePolicyUsed, markSourceDerived, hasSourceDerived } from './private-policy/workspace-floor'
 import { CLIENT_BROWSER_INVOKE } from '@craft-agent/server-core/transport'
 import type { ISessionManager, IBrowserPaneManager, ExecutePromptAutomationInput, AdmittedMessage, MessageAdmission, SendMessageAuthority } from '@craft-agent/server-core/handlers'
 import { RemoteBrowserPaneManager } from './RemoteBrowserPaneManager'
@@ -916,6 +918,7 @@ export interface ManagedSession {
   mediaSelection?: MediaSelection
   // In the workspace's Private list (hidden elsewhere; the app asks for the workspace PIN)
   isPrivate?: boolean
+  privacyMode?: 'standard' | 'strict'
   // Agent Teams: the profile this session acts as, and delegation state when another session started it
   team?: SessionTeamBinding
   delegation?: SessionDelegation
@@ -2313,6 +2316,7 @@ export class SessionManager implements ISessionManager {
    * talk gets no AI title; the next request is titled instead (see sendMessage).
    */
   private async generateTitleUnlessSmallTalk(managed: ManagedSession, message: string): Promise<void> {
+    if (managed.privacyMode !== undefined) return
     try {
       if (await isSmallTalk(message, { sessionId: managed.id, log: (line) => sessionLog.info(line) })) {
         managed.titleDeferred = true
@@ -2330,6 +2334,7 @@ export class SessionManager implements ISessionManager {
    * describes the conversation. Titles the user set are never touched.
    */
   private async refreshTitleIfDrifted(managed: ManagedSession): Promise<void> {
+    if (managed.privacyMode !== undefined) return
     try {
       if (!managed.name || managed.name !== managed.autoTitle || managed.titleDeferred) return
       if (this.isProjectOrchestrator(managed)) return
@@ -4674,11 +4679,32 @@ export class SessionManager implements ISessionManager {
       privacySourceSessionId?: string
       preparePublication?: (isPrivate: boolean, childId: string) => void
       authorizeBranchSource?: (sessionId: string) => void
+      authorizePrivatePolicy?: (workspaceId: string, connectionSlug: string, model: string) => void
+      /** Internal recursive acquisition; never accepted from a client. */
+      heldPrivacySources?: string[]
     },
   ): Promise<Session> {
+    // Source-derived publication and a policy move share the source admission slot. Hold it
+    // through branch preflight and final publication so a public source cannot become Standard
+    // while its copy is being prepared under the old classification.
+    const sources = [...new Set([options?.parentSessionId, options?.branchFromSessionId, internal?.privacySourceSessionId]
+      .filter((id): id is string => typeof id === 'string' && !!id))].sort()
+    const nextSource = sources.find(id => !internal?.heldPrivacySources?.includes(id))
+    if (STANDARD_PRIVATE_ADMISSION_READY && nextSource) {
+      return this.sendInSlot(this.reserveAdmission(nextSource), () => this.createSession(workspaceId, options, {
+        ...internal, heldPrivacySources: [...(internal?.heldPrivacySources ?? []), nextSource],
+      }))
+    }
     const workspace = getWorkspaceByNameOrId(workspaceId)
     if (!workspace) {
       throw new Error(`Workspace ${workspaceId} not found`)
+    }
+    if (STANDARD_PRIVATE_ADMISSION_READY) {
+      for (const sourceId of sources) {
+        const source = this.sessions.get(sourceId)
+        if (!source || source.workspace.id !== workspace.id || source.privacyMode !== undefined) throw new Error('Private policy continuation is unavailable')
+        markSourceDerived(getSessionStoragePath(workspace.rootPath, source.id))
+      }
     }
     const nativeRegistration = this.readNativeSessionRegistration(workspace)
     const privateCodexRegistration = privateToolTransport() ? this.readLocalWorkspaceRegistration(workspace)?.epoch : undefined
@@ -4750,6 +4776,18 @@ export class SessionManager implements ISessionManager {
     const targetProviderType = targetBackendContext.connection?.providerType
       ?? targetBackendContext.provider
     const targetPiAuthProvider = targetBackendContext.connection?.piAuthProvider
+    if (options?.privacyMode !== undefined && options.isPrivate !== true) throw new Error('Private mode requires a Private session')
+    if (!STANDARD_PRIVATE_ADMISSION_READY && options?.privacyMode !== undefined) throw new Error('Private policy creation is unavailable')
+    const requestedPrivateMode = STANDARD_PRIVATE_ADMISSION_READY && options?.isPrivate === true
+      ? options.privacyMode ?? wsConfig?.defaultPrivateMode ?? 'standard' : undefined
+    if (requestedPrivateMode !== undefined && requestedPrivateMode !== 'standard') throw new Error('Strict Private is unavailable')
+    if (requestedPrivateMode) {
+      if (!internal?.authorizePrivatePolicy || !targetBackendContext.connection ||
+          options?.branchFromSessionId || options?.parentSessionId || options?.taskSlug || options?.projectId ||
+          options?.hidden || options?.unattended || options?.systemPromptPreset === 'mini' ||
+          defaultEnabledSourceSlugs?.length) throw new Error('Private policy creation is unavailable')
+      internal.authorizePrivatePolicy(workspace.id, targetBackendContext.connection.slug, targetBackendContext.resolvedModel)
+    }
 
     // Resolve working directory from options:
     // - 'user_default' or undefined: Use workspace's configured default
@@ -5010,6 +5048,9 @@ export class SessionManager implements ISessionManager {
     }
 
     const privacySources = [options?.parentSessionId, options?.branchFromSessionId, internal?.privacySourceSessionId]
+    if (privacySources.some(id => id && this.sessions.get(id)?.privacyMode !== undefined)) {
+      throw new Error('Private policy continuation is unavailable')
+    }
     const inheritsPrivacy = () => privacySources.some(id => {
       const source = id ? this.getSessionPrivacy(id) : null
       return source?.isPrivate === true && source.workspaceId === workspace.id
@@ -5022,6 +5063,7 @@ export class SessionManager implements ISessionManager {
     if (isPrivate && !loadWorkspaceConfig(workspaceRootPath)?.privateSessions) {
       throw new Error('Private sessions are not enabled for this workspace. Turn them on in Workspace settings.')
     }
+    if (requestedPrivateMode) markPrivatePolicyUsed(workspaceRootPath)
     const initialPermissionMode = defaultPermissionMode
     const privateCodexBirthId = !validatedBranch && targetBackendContext.provider === 'codex' &&
       privateCodexRegistration ? randomUUID() : undefined
@@ -5032,6 +5074,8 @@ export class SessionManager implements ISessionManager {
       workingDirectory: resolvedWorkingDir,
       hidden: options?.hidden,
       isPrivate: isPrivate || undefined,
+      privacyMode: requestedPrivateMode,
+      ...(requestedPrivateMode && { model: targetBackendContext.resolvedModel, llmConnection: targetBackendContext.connection!.slug }),
       sessionStatus: options?.sessionStatus,
       // Automations, spawn_session and task flows hand in labels unvalidated: store them canonical
       labels: this.canonicalLabels(workspaceRootPath, options?.labels),
@@ -5061,7 +5105,7 @@ export class SessionManager implements ISessionManager {
     try {
       if (isPrivate || internal?.preparePublication) {
         const header = readSessionHeader(getSessionFilePath(workspaceRootPath, storedSession.id))
-        if (!header || (isPrivate && header.isPrivate !== true)) {
+        if (!header || (isPrivate && header.isPrivate !== true) || (requestedPrivateMode && header.privacyMode !== requestedPrivateMode)) {
           deleteStoredSession(workspaceRootPath, storedSession.id)
           throw new Error('Could not persist the new session before publication')
         }
@@ -5150,7 +5194,7 @@ export class SessionManager implements ISessionManager {
         workingDirectory: resolvedWorkingDir,
         model: resolvedModel,
         // A native session must not turn into a Pi/Claude session if the default is changed again.
-        llmConnection: resolvedContext.provider === 'codex' || resolvedContext.provider === 'antigravity' || resolvedContext.provider === 'muse'
+        llmConnection: requestedPrivateMode || resolvedContext.provider === 'codex' || resolvedContext.provider === 'antigravity' || resolvedContext.provider === 'muse'
           ? resolvedContext.connection?.slug : options?.llmConnection,
         nativeProvider: resolvedContext.provider === 'antigravity' || resolvedContext.provider === 'muse' ? resolvedContext.provider : undefined,
         thinkingLevel: defaultThinkingLevel,
@@ -5222,6 +5266,9 @@ export class SessionManager implements ISessionManager {
         }
         if (managed.isPrivate && !loadWorkspaceConfig(workspaceRootPath)?.privateSessions) {
           throw new Error('Private sessions are no longer enabled for this workspace')
+        }
+        if (requestedPrivateMode) {
+          internal!.authorizePrivatePolicy!(workspace.id, targetBackendContext.connection!.slug, targetBackendContext.resolvedModel)
         }
         if (internal?.preparePublication) {
           internal.preparePublication(managed.isPrivate === true, storedSession.id)
@@ -5333,7 +5380,7 @@ export class SessionManager implements ISessionManager {
     return this.sessions.get(sessionId)?.parentSessionId
   }
 
-  private async disposeManagedAgentRuntime(managed: ManagedSession, reason: string): Promise<void> {
+  private async disposeManagedAgentRuntime(managed: ManagedSession, reason: string, strict = false): Promise<void> {
     const sessionId = managed.id
     this.recoverPendingSteers(managed)
 
@@ -5345,6 +5392,7 @@ export class SessionManager implements ISessionManager {
           managed.agent.dispose()
         }
       } catch (error) {
+        if (strict) throw new Error('Private Pi runtime could not be stopped')
         sessionLog.warn(`Failed to dispose agent for ${sessionId} during ${reason}: ${error instanceof Error ? error.message : error}`)
       }
     }
@@ -5353,6 +5401,7 @@ export class SessionManager implements ISessionManager {
       try {
         await managed.poolServer.stop()
       } catch (error) {
+        if (strict) throw new Error('Private Pi runtime could not be stopped')
         sessionLog.warn(`Failed to stop pool server for ${sessionId} during ${reason}: ${error instanceof Error ? error.message : error}`)
       }
     }
@@ -5361,6 +5410,7 @@ export class SessionManager implements ISessionManager {
       try {
         await managed.mcpPool.disconnectAll()
       } catch (error) {
+        if (strict) throw new Error('Private Pi runtime could not be stopped')
         sessionLog.warn(`Failed to disconnect MCP pool for ${sessionId} during ${reason}: ${error instanceof Error ? error.message : error}`)
       }
     }
@@ -5637,7 +5687,11 @@ export class SessionManager implements ISessionManager {
       }, policy.generation)
   }
 
-  private async getOrCreateAgent(managed: ManagedSession): Promise<AgentInstance> {
+  private async getOrCreateAgent(managed: ManagedSession, privatePolicyCheck?: () => void): Promise<AgentInstance> {
+    if (managed.privacyMode !== undefined) {
+      if (!privatePolicyCheck) throw new Error('Private policy admission is unavailable')
+      privatePolicyCheck()
+    }
     // Refresh runtime config in-place when the connection has drifted since
     // the agent was created. May null out `managed.agent` if the in-place
     // refresh fails, in which case the create branch below rebuilds it.
@@ -5861,6 +5915,10 @@ export class SessionManager implements ISessionManager {
         hostRuntime: buildBackendHostRuntimeContext(),
         coreConfig: {
         workspace: managed.workspace,
+        ...(managed.privacyMode === 'standard' && {
+          privatePiModelPin: backendContext.resolvedModel,
+          privatePiCredentialRevision: getLlmCredentialRevision(backendContext.connection!.slug),
+        }),
         miniModel,
         thinkingLevel: managed.thinkingLevel,
         session: sessionConfig,
@@ -5890,7 +5948,7 @@ export class SessionManager implements ISessionManager {
         // Claude-specific
         isHeadless: !AGENT_FLAGS.defaultModesEnabled,
         skipConfigWatcher: true, // Server owns workspace-level ConfigWatcher — don't duplicate in agents
-        automationSystem: this.automationSystems.get(managed.workspace.rootPath),
+        automationSystem: managed.privacyMode === undefined ? this.automationSystems.get(managed.workspace.rootPath) : undefined,
         systemPromptPreset: managed.systemPromptPreset,
         agentProfile: managed.codingMode ? 'coding' : undefined,
         debugMode: _platform?.isDebugMode ? { enabled: true, logFilePath: _platform.getLogFilePath?.() } : undefined,
@@ -5943,6 +6001,7 @@ export class SessionManager implements ISessionManager {
       }
 
       managed.agent.onDebug = (msg: string) => {
+        if (managed.privacyMode !== undefined) return
         const marker = '__PERMISSION_BLOCK__'
         if (msg.includes(marker)) {
           const idx = msg.indexOf(marker)
@@ -7245,6 +7304,7 @@ export class SessionManager implements ISessionManager {
    * another Claude subscription account that can continue the chat (OSS #1155).
    */
   async setSessionConnection(sessionId: string, connectionSlug: string, switchAccount = false): Promise<void> {
+    if (this.sessions.get(sessionId)?.privacyMode !== undefined) throw new Error('Private policy admission is unavailable')
     if (switchAccount) return this.switchClaudeAccount(sessionId, connectionSlug)
 
     // Serialized with sends, so a first message can't be admitted while the connection changes.
@@ -7254,6 +7314,8 @@ export class SessionManager implements ISessionManager {
         sessionLog.warn(`setSessionConnection: session ${sessionId} not found`)
         throw new Error(`Session ${sessionId} not found`)
       }
+
+      if (managed.privacyMode !== undefined) throw new Error('Private policy admission is unavailable')
 
       // Messages load lazily: a started session whose messages aren't loaded would look empty.
       await this.ensureMessagesLoaded(managed)
@@ -7490,6 +7552,7 @@ export class SessionManager implements ISessionManager {
     attachments?: Array<{ path: string; name?: string }>,
   ): Promise<{ delivery: MessageAdmission }> {
     const requireReachableTarget = () => {
+      if (sender.privacyMode !== undefined) throw new Error('Private policy agent messaging is unavailable')
       const target = this.sessions.get(sessionId)
       if (!target || target.workspace.id !== sender.workspace.id
         || (isPrivateSession(target) && !isPrivateSession(sender))) {
@@ -7633,6 +7696,7 @@ export class SessionManager implements ISessionManager {
     if (!managed) {
       return { success: false, error: 'Session not found' }
     }
+    if (managed.privacyMode !== undefined) return { success: false, error: 'Private policy admission is unavailable' }
     const allowed = await this.checkSessionShareAllowed()
     if (!allowed.ok) return allowed.result
 
@@ -7698,6 +7762,7 @@ export class SessionManager implements ISessionManager {
     if (!managed) {
       return { success: false, error: 'Session not found' }
     }
+    if (managed.privacyMode !== undefined) return { success: false, error: 'Private policy admission is unavailable' }
     if (!managed.sharedId) {
       return { success: false, error: 'Session not shared' }
     }
@@ -8106,6 +8171,7 @@ export class SessionManager implements ISessionManager {
       sessionLog.warn(`refreshTitle: Session ${sessionId} not found`)
       return { success: false, error: 'Session not found' }
     }
+    if (managed.privacyMode !== undefined) return { success: false, error: 'Private policy admission is unavailable' }
     if (this.isProjectOrchestrator(managed)) {
       return { success: false, error: ORCHESTRATOR_NAME_FIXED_ERROR }
     }
@@ -8313,6 +8379,7 @@ export class SessionManager implements ISessionManager {
     sessionLog.info(`[updateSessionModel] sessionId=${sessionId}, model=${model}, connection=${connection}`)
     const managed = this.sessions.get(sessionId)
     if (managed) {
+      if (managed.privacyMode !== undefined) throw new Error('Private policy admission is unavailable')
       // Also update connection if provided and not already locked
       if (connection && !managed.connectionLocked) {
         const target = getLlmConnection(connection)
@@ -8789,10 +8856,10 @@ export class SessionManager implements ISessionManager {
   }
 
   /** Runs a send in its slot once the slot is ready; the slot is released when the send ends, if not before. */
-  private async sendInSlot(slot: AdmissionSlot, send: (endAdmission: () => void) => Promise<void>): Promise<void> {
+  private async sendInSlot<T>(slot: AdmissionSlot, send: (endAdmission: () => void) => Promise<T>): Promise<T> {
     try {
       await slot.ready
-      await send(slot.release)
+      return await send(slot.release)
     } finally {
       slot.release()
     }
@@ -8802,7 +8869,7 @@ export class SessionManager implements ISessionManager {
    * Sets up a turn's agent: fresh tokens for the enabled sources, every source for context, and the
    * enabled sources' servers. Waits for a handoff summary the first turn carries.
    */
-  private async setUpTurnAgent(managed: ManagedSession, sendSpan: ReturnType<typeof perf.span>): Promise<AgentInstance> {
+  private async setUpTurnAgent(managed: ManagedSession, sendSpan: ReturnType<typeof perf.span>, privatePolicyCheck?: () => void): Promise<AgentInstance> {
     const sessionId = managed.id
     const workspaceRootPath = managed.workspace.rootPath
     const nativeHost = !!boundNativeProvider(managed)
@@ -8830,7 +8897,7 @@ export class SessionManager implements ISessionManager {
     // Get or create the agent (lazy loading). Its internal cold-session build at
     // ~L2956 now sees fresh tokens (or correctly-needs_auth failed sources, since
     // ensureFreshToken mirrors the disk write to source.config in-memory).
-    const agent = await this.getOrCreateAgent(managed)
+    const agent = await this.getOrCreateAgent(managed, privatePolicyCheck)
     sendSpan.mark('agent.ready')
 
     // Always set all sources for context (even if none are enabled), including built-ins
@@ -8881,6 +8948,34 @@ export class SessionManager implements ISessionManager {
     const managed = this.sessions.get(sessionId)
     if (!managed) {
       throw new Error(`Session ${sessionId} not found`)
+    }
+    let privatePolicyCheck: (() => void) | undefined
+    if (managed.privacyMode !== undefined) {
+      if (managed.privacyMode !== 'standard' || managed.isPrivate !== true || !rpcContext?.authorizePrivatePolicy ||
+          managed.isProcessing || managed.pendingQueueReplays || managed.messageQueue.length || existingMessageId || _isAuthRetry ||
+          options?.hidden || options?.teamReport || options?.skillSlugs?.length || managed.team || managed.delegation ||
+          managed.taskSlug || managed.projectId || managed.parentSessionId || managed.enabledSourceSlugs?.length || this.pendingPrivateWrites.has(managed)) {
+        throw new Error('Private policy admission is unavailable')
+      }
+      privatePolicyCheck = () => {
+        if (this.sessions.get(managed.id) !== managed || managed.privacyMode !== 'standard' || managed.isPrivate !== true ||
+            managed.team || managed.delegation || managed.taskSlug || managed.projectId || managed.parentSessionId ||
+            managed.enabledSourceSlugs?.length || this.pendingPrivateWrites.has(managed) || !loadWorkspaceConfig(managed.workspace.rootPath)?.privateSessions) {
+          throw new Error('Private policy admission is unavailable')
+        }
+        const resolved = resolveBackendContext({ sessionConnectionSlug: managed.llmConnection,
+          workspaceDefaultConnectionSlug: loadWorkspaceConfig(managed.workspace.rootPath)?.defaults?.defaultLlmConnection,
+          managedModel: managed.model })
+        if (!resolved.connection || resolved.provider !== 'pi') throw new Error('Private policy admission is unavailable')
+        rpcContext.authorizePrivatePolicy!(managed.workspace.id, resolved.connection.slug, resolved.resolvedModel)
+      }
+      privatePolicyCheck()
+      // Rebuild for each foreground turn: a retained child might hold a key from an older receipt.
+      if (managed.agent) {
+        if (!managed.agent.disposeForRestart) throw new Error('Private Pi runtime could not be stopped')
+        await this.disposeManagedAgentRuntime(managed, 'private-policy', true)
+        privatePolicyCheck()
+      }
     }
     const windowsNative = process.platform === 'win32' && !!boundNativeProvider(managed)
     const nativeAuthority = rpcContext?.nativeWorkspaceAuthority
@@ -8947,6 +9042,7 @@ export class SessionManager implements ISessionManager {
 
     // Ensure messages are loaded before we try to add new ones
     await this.ensureMessagesLoaded(managed)
+    privatePolicyCheck?.()
     rpcContext?.authorizeAdmission?.()
     if (windowsNative && (existingMessageId || _isAuthRetry || hasConversationStarted(managed))) {
       throw new Error('Windows native conversation recovery is unavailable. Start a new session.')
@@ -9260,7 +9356,7 @@ export class SessionManager implements ISessionManager {
       try {
         const labelTree = listLabels(managed.workspace.rootPath)
         this.applyAutoLabelMatches(managed, evaluateAutoLabels(message, labelTree, managed.labels ?? []), labelTree)
-        if (!rpcContext?.codexContinuation) void this.applySemanticAutoLabels(managed, message, labelTree)
+        if (!rpcContext?.codexContinuation && !privatePolicyCheck) void this.applySemanticAutoLabels(managed, message, labelTree)
       } catch (e) {
         sessionLog.warn(`Auto-label evaluation failed for session ${sessionId}:`, e)
       }
@@ -9322,7 +9418,7 @@ export class SessionManager implements ISessionManager {
     if (options?.skillSlugs?.length && !boundNativeProvider(managed)) this.preEnableSkillSources(managed, options.skillSlugs)
 
     // Decision-model checks for this turn run while the agent is set up below.
-    const preTurnDecisions = teamReport ? undefined : this.startPreTurnDecisions(managed, message, options, { activationResend, authRetry: _isAuthRetry, attachments })
+    const preTurnDecisions = teamReport || privatePolicyCheck ? undefined : this.startPreTurnDecisions(managed, message, options, { activationResend, authRetry: _isAuthRetry, attachments })
 
     // Start perf span for entire sendMessage flow
     const sendSpan = perf.span('session.sendMessage', { sessionId })
@@ -9332,11 +9428,11 @@ export class SessionManager implements ISessionManager {
     try {
       // A failure here (a backend that can't start, a source build) ends the turn like any turn
       // error below: otherwise the session stayed processing and its queued messages never ran.
-      const agent = await this.setUpTurnAgent(managed, sendSpan)
+      const agent = await this.setUpTurnAgent(managed, sendSpan, privatePolicyCheck)
 
       sessionLog.info('Starting chat for session:', sessionId)
       sessionLog.info('Workspace:', JSON.stringify(managed.workspace, null, 2))
-      sessionLog.info('Message:', message)
+      if (managed.privacyMode === undefined) sessionLog.info('Message:', message)
       sessionLog.info('Agent model:', agent.getModel())
       sessionLog.info('process.cwd():', process.cwd())
 
@@ -9463,6 +9559,7 @@ export class SessionManager implements ISessionManager {
         }
       }
       const chatOptions: ChatOptions = {
+        ...(privatePolicyCheck && { privatePiAuthorize: privatePolicyCheck }),
         ...(thinkingOverride ? { thinkingOverride } : {}),
         ...(sessionContext ? { sessionContext } : {}),
         ...(turnContext.length > 0 && !isCompactCommand ? { turnContext: turnContext.join('\n\n') } : {}),
@@ -9484,6 +9581,7 @@ export class SessionManager implements ISessionManager {
         if (activationHint) message += '\n\n' + activationHint
       }
       sendSpan.mark('chat.starting')
+      privatePolicyCheck?.()
       rpcContext?.authorizeDispatch?.()
       if (rpcContext?.codexContinuation && (!managed.privateCodexBirthId || messageBackendContext.provider !== 'codex' ||
           hadPriorConversation || activationResend || agent.getPermissionMode() !== 'safe')) {
@@ -9679,20 +9777,21 @@ export class SessionManager implements ISessionManager {
           this.onProcessingStopped(sessionId, 'interrupted')
         }
       } else {
-        sessionLog.error('Error in chat:', error)
-        sessionLog.error('Error message:', error instanceof Error ? error.message : String(error))
-        sessionLog.error('Error stack:', error instanceof Error ? error.stack : 'No stack')
+        const reportedError = managed.privacyMode === undefined ? error : new Error('Private Pi request failed')
+        sessionLog.error('Error in chat:', reportedError)
+        sessionLog.error('Error message:', reportedError instanceof Error ? reportedError.message : String(reportedError))
+        sessionLog.error('Error stack:', reportedError instanceof Error ? reportedError.stack : 'No stack')
 
         // Report chat/SDK errors via runtime hooks (Electron can forward to Sentry)
-        sessionRuntimeHooks.captureException(error, { errorSource: 'chat', sessionId })
+        sessionRuntimeHooks.captureException(reportedError, { errorSource: 'chat', sessionId })
 
         sendSpan.mark('chat.error')
-        sendSpan.setMetadata('error', error instanceof Error ? error.message : String(error))
+        sendSpan.setMetadata('error', reportedError instanceof Error ? reportedError.message : String(reportedError))
         sendSpan.end()
         this.sendEvent({
           type: 'error',
           sessionId,
-          error: error instanceof Error ? error.message : 'Unknown error'
+          error: reportedError instanceof Error ? reportedError.message : 'Unknown error'
         }, managed.workspace.id)
         // Handle error via centralized handler
         this.onProcessingStopped(sessionId, 'error')
@@ -10345,6 +10444,11 @@ export class SessionManager implements ISessionManager {
       this.sendInSlot(this.reserveAdmission(sessionId), async endAdmission => {
         if (this.sessions.get(sessionId) !== managed || managed.isProcessing || managed.messageQueue.length === 0) {
           sessionLog.info('replay not started', { sessionId, busy: managed.isProcessing, queueLength: managed.messageQueue.length })
+          releaseReplay()
+          return
+        }
+        // No attachment proof survives cold replay; leave the card in place for foreground retry.
+        if (managed.privacyMode !== undefined) {
           releaseReplay()
           return
         }
@@ -11299,6 +11403,7 @@ export class SessionManager implements ISessionManager {
   async setSessionPrivate(sessionId: string, isPrivate: boolean, authorizeRelease?: (id: string) => void): Promise<void> {
     const root = this.sessions.get(sessionId)
     if (!root) throw new Error(`Session ${sessionId} not found`)
+    if (STANDARD_PRIVATE_ADMISSION_READY && isPrivate && !root.isPrivate) throw new Error('Private policy authorization is required')
     if (isPrivate && !this.privateSessionsEnabled(root.workspace.rootPath)) {
       throw new Error('Private sessions are not enabled for this workspace. Turn them on in Workspace settings.')
     }
@@ -11314,6 +11419,9 @@ export class SessionManager implements ISessionManager {
     const family = new Set([root])
     for (const session of family) {
       for (const child of children.get(session.id) ?? []) family.add(child)
+    }
+    if ([...family].some(session => session.privacyMode !== undefined)) {
+      throw new Error('Private policy transition is unavailable')
     }
     const changed = [...family].filter(session =>
       !!session.isPrivate !== isPrivate || this.pendingPrivateWrites.has(session),
@@ -11405,6 +11513,67 @@ export class SessionManager implements ISessionManager {
       }
       finishScopeChange?.()
     }
+  }
+
+  /** A policy-managed move is admitted and published as one privacy pair. */
+  async setSessionPrivateStandard(sessionId: string, authorize: (workspaceId: string, connectionSlug: string, model: string) => void, explicitMode?: 'standard'): Promise<void> {
+    await this.sendInSlot(this.reserveAdmission(sessionId), async () => {
+      const root = this.sessions.get(sessionId)
+      if (!root) throw new Error('Session not found')
+      const check = () => {
+        const workspaceConfig = loadWorkspaceConfig(root.workspace.rootPath)
+        const resolved = resolveBackendContext({ sessionConnectionSlug: root.llmConnection,
+          workspaceDefaultConnectionSlug: workspaceConfig?.defaults?.defaultLlmConnection, managedModel: root.model })
+        if (this.sessions.get(sessionId) !== root || !workspaceConfig?.privateSessions ||
+            (!explicitMode && workspaceConfig.defaultPrivateMode === 'strict') || !resolved.connection || resolved.provider !== 'pi' ||
+            root.team || root.delegation || root.taskSlug || root.projectId || root.parentSessionId || root.hidden ||
+            root.enabledSourceSlugs?.length || root.isProcessing || root.pendingQueueReplays || root.messageQueue.length ||
+            hasSourceDerived(getSessionStoragePath(root.workspace.rootPath, root.id)) ||
+            [...this.sessions.values()].some(other => other.workspace.id === root.workspace.id &&
+              (other.parentSessionId === root.id || (other.branchFromSessionPath && basename(other.branchFromSessionPath) === root.id)))) {
+          throw new Error('Private policy transition is unavailable')
+        }
+        authorize(root.workspace.id, resolved.connection.slug, resolved.resolvedModel)
+        return resolved
+      }
+      if (root.isPrivate && root.privacyMode === 'standard' && !this.pendingPrivateWrites.has(root)) return
+      if (root.isPrivate && !(root.privacyMode === 'standard' && this.pendingPrivateWrites.has(root))) throw new Error('Private policy transition is unavailable')
+      check()
+      markPrivatePolicyUsed(root.workspace.rootPath)
+      await this.ensureMessagesLoaded(root)
+      check()
+      if (root.agent) {
+        if (!root.agent.disposeForRestart) throw new Error('Private Pi runtime could not be stopped')
+        await this.disposeManagedAgentRuntime(root, 'private-policy-move', true)
+      }
+      let resolved = check()
+      this.recoveryPrivacyRevisions.set(root.id, (this.recoveryPrivacyRevisions.get(root.id) ?? 0) + 1)
+      this.recoveryPrivacyInFlight.set(root.id, (this.recoveryPrivacyInFlight.get(root.id) ?? 0) + 1)
+      const finishScope = beginWindowsNativeScopeChange()
+      try {
+        await this.recoveryOwnershipWrites.get(root.id)
+        const binding = await readRecoveryOwnershipStrict(root.workspace.rootPath, root.id)
+        if (binding) await writeRecoveryOwnership({ workspaceRoot: root.workspace.rootPath, sessionId: root.id, ...binding, isPrivate: true })
+        resolved = check()
+        root.isPrivate = true
+        root.privacyMode = 'standard'
+        root.llmConnection = resolved.connection!.slug
+        root.model = resolved.resolvedModel
+        this.pendingPrivateWrites.add(root)
+        this.setMetadataWriteGuard(root)
+        await sessionPersistenceQueue.patchHeader(root.workspace.rootPath, root.id, () => ({
+          isPrivate: true, privacyMode: 'standard', llmConnection: root.llmConnection, model: root.model,
+        }))
+        const header = readSessionHeader(getSessionFilePath(root.workspace.rootPath, root.id))
+        if (header?.isPrivate !== true || header.privacyMode !== 'standard') throw new Error('Private policy transition could not be persisted')
+        this.pendingPrivateWrites.delete(root)
+        this.sendEvent({ type: 'session_metadata_changed', sessionId, changes: { isPrivate: true, privacyMode: 'standard', llmConnection: root.llmConnection, model: root.model } }, root.workspace.id)
+      } finally {
+        const count = (this.recoveryPrivacyInFlight.get(root.id) ?? 1) - 1
+        if (count) this.recoveryPrivacyInFlight.set(root.id, count); else this.recoveryPrivacyInFlight.delete(root.id)
+        finishScope()
+      }
+    })
   }
 
   // ============================================
@@ -13685,6 +13854,7 @@ export class SessionManager implements ISessionManager {
    * If no agent exists, creates a temporary one using the session's connection.
    */
   private async generateTitle(managed: ManagedSession, userMessage: string): Promise<void> {
+    if (managed.privacyMode !== undefined) return
     if (this.isProjectOrchestrator(managed)) return
     sessionLog.info(`[generateTitle] Starting for session ${managed.id}`)
 
@@ -15029,6 +15199,7 @@ export class SessionManager implements ISessionManager {
    * "continue in a new session" (coding mode switch). Null when there is nothing to summarize.
    */
   private async generateSessionHandoffSummary(managed: ManagedSession): Promise<string | null> {
+    if (managed.privacyMode !== undefined) return null
     await this.ensureMessagesLoaded(managed)
 
     const messages = managed.messages
@@ -15145,6 +15316,7 @@ export class SessionManager implements ISessionManager {
       sessionLog.warn(`[dispatch] Cannot export remote transfer: ${sessionId} not found`)
       return null
     }
+    if (managed.privacyMode !== undefined) throw new Error('Private policy transfer is unavailable')
 
     if (managed.workspace.id !== workspaceId) {
       sessionLog.warn(`[dispatch] Session ${sessionId} does not belong to workspace ${workspaceId}`)
@@ -15218,6 +15390,7 @@ export class SessionManager implements ISessionManager {
       sessionLog.warn(`[dispatch] Cannot export session: ${sessionId} not found`)
       return null
     }
+    if (managed.privacyMode !== undefined) throw new Error('Private policy transfer is unavailable')
 
     if (managed.workspace.id !== workspaceId) {
       sessionLog.warn(`[dispatch] Session ${sessionId} does not belong to workspace ${workspaceId}`)
@@ -15397,6 +15570,7 @@ export class SessionManager implements ISessionManager {
     if (!validateBundle(bundle)) {
       throw new Error('Invalid session bundle')
     }
+    if (bundle.session.header.privacyMode !== undefined) throw new Error('Private policy transfer is unavailable')
 
     const workspace = getWorkspaceByNameOrId(workspaceId)
     if (!workspace) {

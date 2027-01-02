@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { dirname } from 'path'
 import { RPC_CHANNELS, type PrivatePinResult } from '@craft-agent/shared/protocol'
-import { getPreferencesPath, getSessionDraft, setSessionDraft, deleteSessionDraft, getAllSessionDrafts, getWorkspaceByNameOrId, getDefaultThinkingLevel, setDefaultThinkingLevel } from '@craft-agent/shared/config'
+import { getPreferencesPath, getSessionDraft, setSessionDraft, deleteSessionDraft, getAllSessionDrafts, getWorkspaceByNameOrId, getDefaultThinkingLevel, setDefaultThinkingLevel, getLlmConnections } from '@craft-agent/shared/config'
 import { isValidThinkingLevel, normalizeThinkingLevel, THINKING_LEVEL_IDS } from '@craft-agent/shared/agent/thinking-levels'
 
 const VALID_THINKING_LEVELS_LIST = THINKING_LEVEL_IDS.map(id => `'${id}'`).join(', ')
@@ -11,6 +11,8 @@ import type { HandlerDeps } from '../handler-deps'
 import { requestClientOpenFileDialog } from '@craft-agent/server-core/transport'
 import { isValidWorkingDirectory } from '../../utils/path-validation'
 import { assertCanSeeSession, canSeeSession, privateLockedError, privateUnlocks as defaultPrivateUnlocks, sessionsLoaded } from '../../sessions/private-access'
+import { attachmentConsent, qualifiedManagedPi, revokeAttachmentConsent, revokeWorkspaceConsent, PRIVATE_POLICY_VERSION, STANDARD_PRIVATE_ADMISSION_READY } from '../../sessions/private-policy/managed-pi'
+import { workspaceHasPrivatePolicyEvidence } from '../../sessions/private-policy/workspace-floor'
 
 export const HANDLED_CHANNELS = [
   RPC_CHANNELS.workspace.SETTINGS_GET,
@@ -20,6 +22,9 @@ export const HANDLED_CHANNELS = [
   RPC_CHANNELS.workspace.PRIVATE_UNLOCK,
   RPC_CHANNELS.workspace.PRIVATE_LOCK,
   RPC_CHANNELS.workspace.PRIVATE_CHANGE_PIN,
+  RPC_CHANNELS.privacy.GET_WORKSPACE_POLICY,
+  RPC_CHANNELS.privacy.SET_DEFAULT_PRIVATE_MODE,
+  RPC_CHANNELS.privacy.ACKNOWLEDGE_PROVIDER,
   RPC_CHANNELS.preferences.READ,
   RPC_CHANNELS.preferences.WRITE,
   RPC_CHANNELS.drafts.GET,
@@ -61,6 +66,8 @@ export const HANDLED_CHANNELS = [
 
 export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): void {
   const privateUnlocks = deps.privateUnlocks ?? defaultPrivateUnlocks
+  const lockRevisions = new Map<string, number>()
+  const lockKey = (clientId: string, workspaceId: string) => `${clientId}\0${workspaceId}`
   /** PRIVATE_LOCKED unless this connection may see the session (no-op for a non-private or unknown one). */
   const guardSession = (ctx: { clientId: string }, sessionId: string) =>
     assertCanSeeSession(ctx, deps.sessionManager.getSessionSnapshot(sessionId), privateUnlocks)
@@ -125,13 +132,15 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
   // ============================================================
 
   // Get session-specific model
-  server.handle(RPC_CHANNELS.sessions.GET_MODEL, async (_ctx, sessionId: string, _workspaceId: string): Promise<string | null> => {
+  server.handle(RPC_CHANNELS.sessions.GET_MODEL, async (ctx, sessionId: string, _workspaceId: string): Promise<string | null> => {
+    if (deps.sessionManager.getSessionSnapshot(sessionId)?.privacyMode !== undefined) guardSession(ctx, sessionId)
     const session = await deps.sessionManager.getSession(sessionId)
     return session?.model ?? null
   })
 
   // Set session-specific model (and optionally connection)
-  server.handle(RPC_CHANNELS.sessions.SET_MODEL, async (_ctx, sessionId: string, workspaceId: string, model: string | null, connection?: string) => {
+  server.handle(RPC_CHANNELS.sessions.SET_MODEL, async (ctx, sessionId: string, workspaceId: string, model: string | null, connection?: string) => {
+    if (deps.sessionManager.getSessionSnapshot(sessionId)?.privacyMode !== undefined) guardSession(ctx, sessionId)
     await deps.sessionManager.updateSessionModel(sessionId, workspaceId, model, connection)
     deps.platform.logger.info(`Session ${sessionId} model updated to: ${model}${connection ? ` (connection: ${connection})` : ''}`)
   })
@@ -190,6 +199,61 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
     if (!config) throw new Error(`Failed to load workspace config: ${workspaceId}`)
     return { workspace, config, save: () => ws.saveWorkspaceConfig(workspace.rootPath, config) }
   }
+
+  server.handle(RPC_CHANNELS.privacy.GET_WORKSPACE_POLICY, async (ctx, workspaceId: string) => {
+    const ws = await import('@craft-agent/shared/workspaces')
+    const current = loadPrivateSync(ws, workspaceId)
+    if (ctx.workspaceId !== current.workspace.id || !ctx.workspaceAttachment || ctx.workspaceAttachment.signal.aborted) {
+      throw new Error('Workspace attachment required')
+    }
+    const value = current.config.defaultPrivateMode
+    if (value !== undefined && value !== 'standard' && value !== 'strict') throw new Error('Invalid stored Private policy')
+    const providers = await Promise.all(getLlmConnections().map(async connection => {
+      const binding = await qualifiedManagedPi(ctx, current.workspace.id, current.workspace.rootPath, connection.slug).catch(() => undefined)
+      const unlocked = privateUnlocks.isUnlocked(ctx.clientId, current.workspace.id)
+      const acknowledged = !!binding && unlocked && attachmentConsent.has(ctx.workspaceAttachment!, binding)
+      return { connectionSlug: connection.slug, name: connection.name,
+        availability: binding ? 'limited' : 'unsupported', providerHistory: true, outsideWorkspace: true,
+        acknowledged, ...(binding ? { model: binding.model } : {}), ...(binding && unlocked && !acknowledged ? {
+          acknowledgementToken: attachmentConsent.offer(ctx.workspaceAttachment!, binding),
+        } : {}) }
+    }))
+    if (ctx.workspaceAttachment.signal.aborted || ctx.workspaceId !== current.workspace.id) throw new Error('Workspace attachment required')
+    if (!privateUnlocks.isUnlocked(ctx.clientId, current.workspace.id)) {
+      for (const provider of providers) { delete provider.acknowledgementToken; provider.acknowledged = false }
+    }
+    return { defaultPrivateMode: value ?? 'standard', admissionAvailable: STANDARD_PRIVATE_ADMISSION_READY, consentScope: 'attachment',
+      policyVersion: PRIVATE_POLICY_VERSION, strictAvailable: false, providers }
+  })
+
+  server.handle(RPC_CHANNELS.privacy.ACKNOWLEDGE_PROVIDER, async (ctx, workspaceId: string, slug: unknown, policyVersion: unknown, token: unknown) => {
+    if (typeof slug !== 'string' || !slug || typeof token !== 'string' || token.length > 128 || policyVersion !== PRIVATE_POLICY_VERSION) {
+      throw new Error('Invalid Private consent request')
+    }
+    const ws = await import('@craft-agent/shared/workspaces')
+    const current = loadPrivateSync(ws, workspaceId)
+    const attachment = ctx.workspaceAttachment
+    if (!attachment || attachment.signal.aborted || ctx.workspaceId !== current.workspace.id ||
+        !privateUnlocks.isUnlocked(ctx.clientId, current.workspace.id)) throw privateLockedError()
+    const binding = await qualifiedManagedPi(ctx, current.workspace.id, current.workspace.rootPath, slug)
+    if (!binding || !privateUnlocks.isUnlocked(ctx.clientId, current.workspace.id)) throw new Error('Private consent unavailable')
+    attachmentConsent.acknowledge(attachment, token, binding)
+    return { acknowledged: true, model: binding.model }
+  })
+
+  server.handle(RPC_CHANNELS.privacy.SET_DEFAULT_PRIVATE_MODE, async (ctx, workspaceId: string, mode: unknown) => {
+    if (mode !== 'standard' && mode !== 'strict') throw new Error('Invalid Private mode')
+    const ws = await import('@craft-agent/shared/workspaces')
+    const current = loadPrivateSync(ws, workspaceId)
+    if (ctx.workspaceId !== current.workspace.id || !ctx.workspaceAttachment || ctx.workspaceAttachment.signal.aborted) {
+      throw new Error('Workspace attachment required')
+    }
+    if (mode === 'strict') throw new Error('Strict Private is unavailable without a verified runtime')
+    current.config.defaultPrivateMode = mode
+    current.save()
+    return { defaultPrivateMode: mode, admissionAvailable: STANDARD_PRIVATE_ADMISSION_READY, consentScope: 'attachment',
+      policyVersion: 'private-policy-v1', strictAvailable: false, providers: [] }
+  })
 
   /** A legacy hash re-hashed on unlock: (workspace, old hash) → new hash. The same PIN, so a check that verified the old hash is still good. */
   const migratedHashes = new Map<string, string>()
@@ -269,16 +333,31 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
   // The right PIN unlocks Private for this connection only (a window / web tab), with a sliding TTL.
   // The unlock is keyed by the workspace's id as stored, whatever name/id form the caller used.
   server.handle(RPC_CHANNELS.workspace.PRIVATE_UNLOCK, async (ctx, workspaceId: string, pin: string): Promise<PrivatePinResult> => {
-    const { result } = await checkPin(ctx, workspaceId, pin, current => privateUnlocks.unlock(ctx.clientId, current.workspace.id))
+    const requestedWorkspace = getWorkspaceByNameOrId(workspaceId)
+    const key = lockKey(ctx.clientId, requestedWorkspace?.id ?? workspaceId)
+    const revision = lockRevisions.get(key) ?? 0
+    const { result } = await checkPin(ctx, workspaceId, pin, current => {
+      if ((lockRevisions.get(key) ?? 0) !== revision || ctx.workspaceAttachment?.signal.aborted) {
+        throw new Error('Private unlock request expired')
+      }
+      if (ctx.workspaceAttachment) revokeAttachmentConsent(ctx.workspaceAttachment.signal, current.workspace.id)
+      else revokeWorkspaceConsent(current.workspace.id)
+      privateUnlocks.unlock(ctx.clientId, current.workspace.id)
+    })
     return result
   })
 
   // Lock Private again for this connection. Idempotent; an unknown workspace locks nothing.
   server.handle(RPC_CHANNELS.workspace.PRIVATE_LOCK, async (ctx, workspaceId: string): Promise<void> => {
     if (typeof workspaceId !== 'string' || !workspaceId) return
-    privateUnlocks.lock(ctx.clientId, workspaceId)
     const workspace = getWorkspaceByNameOrId(workspaceId)
-    if (workspace && workspace.id !== workspaceId) privateUnlocks.lock(ctx.clientId, workspace.id)
+    if (!workspace) { privateUnlocks.lock(ctx.clientId, workspaceId); return }
+    const key = lockKey(ctx.clientId, workspace.id)
+    lockRevisions.set(key, (lockRevisions.get(key) ?? 0) + 1)
+    privateUnlocks.lock(ctx.clientId, workspaceId)
+    if (ctx.workspaceAttachment) revokeAttachmentConsent(ctx.workspaceAttachment.signal, workspace.id)
+    else revokeWorkspaceConsent(workspace.id)
+    if (workspace.id !== workspaceId) privateUnlocks.lock(ctx.clientId, workspace.id)
   })
 
   server.handle(RPC_CHANNELS.workspace.PRIVATE_CHANGE_PIN, async (ctx, workspaceId: string, pin: string, newPin: string): Promise<PrivatePinResult> => {
@@ -299,6 +378,7 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
     if (!isSameStoredPin(workspace.id, verifiedHash, current.config.privateSessions.pinHash)) return STALE_PIN
     current.config.privateSessions = hashed
     current.save()
+    revokeWorkspaceConsent(workspace.id)
     // Unlocks made with the old PIN end, on every connection (this one included)
     privateUnlocks.lockWorkspace(workspace.id)
     deps.platform.logger.info(`Private sessions PIN changed for workspace ${workspaceId}`)
@@ -306,9 +386,16 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
   })
 
   server.handle(RPC_CHANNELS.workspace.PRIVATE_DISABLE, async (ctx, workspaceId: string, pin: string): Promise<PrivatePinResult & { moved?: number }> => {
+    if (!(await sessionsLoaded(deps.sessionManager))) throw new Error('Private session state is unavailable')
     const { workspace, result: check } = await checkPin(ctx, workspaceId, pin, current => {
+      // Policy-managed sessions cannot be implicitly released by an older PIN settings client.
+      if (workspaceHasPrivatePolicyEvidence(current.workspace.rootPath, STANDARD_PRIVATE_ADMISSION_READY) ||
+          deps.sessionManager.getSessions(current.workspace.id).some(session => session.privacyMode !== undefined)) {
+        throw new Error('Private policy sessions must be resolved before disabling Private')
+      }
       delete current.config.privateSessions
       current.save()
+      revokeWorkspaceConsent(current.workspace.id)
       privateUnlocks.lockWorkspace(current.workspace.id)
     })
     if (!check.ok) return check

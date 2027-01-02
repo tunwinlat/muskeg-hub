@@ -74,6 +74,10 @@ function harness(getMetadata = async () => ({ width: 8, height: 8 }), processIma
       (args[7] as (id: string) => void)('msg-1')
     },
     setSessionPrivate: record('setSessionPrivate'),
+    cancelProcessing: record('cancelProcessing'),
+    async setSessionPrivateStandard(_id: string, authorize: (workspaceId: string, slug: string, model: string) => void) {
+      authorize('ws', 'fixture', 'fixture-model')
+    },
     shareToViewer: record('shareToViewer', { success: true, url: 'https://share' }),
     updateShare: record('updateShare', { success: true }),
     revokeShare: record('revokeShare', { success: true }),
@@ -265,15 +269,24 @@ describe('sessions:sendMessage', () => {
 })
 
 describe('sessions:command', () => {
+  it('does not let a locked client cancel a policy-managed queue', async () => {
+    const { call, calls, locked, sessions } = unlockedHarness()
+    sessions.get('priv')!.privacyMode = 'standard'
+    await locked(call(LOCKED, RPC_CHANNELS.sessions.CANCEL, 'priv'))
+    expect(calls).toEqual([])
+    await call(UNLOCKED, RPC_CHANNELS.sessions.CANCEL, 'priv')
+    expect(calls[0]).toEqual({ method: 'cancelProcessing', args: ['priv', undefined] })
+  })
   it('setPrivate false (Move out of Private) needs an unlocked connection', async () => {
     const { call, calls, locked } = unlockedHarness()
     await locked(call(LOCKED, RPC_CHANNELS.sessions.COMMAND, 'priv', { type: 'setPrivate', isPrivate: false }))
     expect(calls).toEqual([])
     await call(UNLOCKED, RPC_CHANNELS.sessions.COMMAND, 'priv', { type: 'setPrivate', isPrivate: false })
     expect(calls).toEqual([{ method: 'setSessionPrivate', args: ['priv', false, expect.any(Function)] }])
-    // Moving a non-private session into Private needs no unlock
+    // Boolean-only legacy moves remain available while policy admission is closed.
     await call(LOCKED, RPC_CHANNELS.sessions.COMMAND, 'pub', { type: 'setPrivate', isPrivate: true })
     expect(calls[1]).toEqual({ method: 'setSessionPrivate', args: ['pub', true, undefined] })
+    await expect(call(LOCKED, RPC_CHANNELS.sessions.COMMAND, 'pub', { type: 'setPrivate', isPrivate: true, privacyMode: 'standard' })).rejects.toThrow('Private policy')
   })
 
   it('share and updateShare need an unlocked connection; revokeShare and archive do not', async () => {

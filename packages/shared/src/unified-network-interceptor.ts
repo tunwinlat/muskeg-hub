@@ -45,7 +45,7 @@ type HeadersInitType = Headers | Record<string, string> | string[][];
  * Independent of the broader DEBUG flag — opt-in only because raw chunks are
  * verbose and may contain user prompts/tool args.
  */
-const DEBUG_SSE_RAW = process.env.CRAFT_DEBUG_SSE_RAW === '1';
+const DEBUG_SSE_RAW = process.env.CRAFT_PRIVATE_PI !== '1' && process.env.CRAFT_DEBUG_SSE_RAW === '1';
 
 // ============================================================================
 // PROXY CONFIGURATION (from env vars injected by parent process)
@@ -1838,6 +1838,10 @@ function findAdapter(url: string): ApiAdapter | undefined {
  */
 async function captureApiError(response: Response, url: string): Promise<void> {
   if (response.status < 400) return;
+  if (process.env.CRAFT_PRIVATE_PI === '1') {
+    setStoredError({ status: response.status, statusText: '', message: 'Private Pi request failed', timestamp: Date.now() });
+    return;
+  }
 
   debugLog(`[Attempting to capture error for ${response.status} response]`);
   const errorClone = response.clone();

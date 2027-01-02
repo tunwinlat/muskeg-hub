@@ -21,7 +21,8 @@ it('enforces the Private PIN per connection for unlock, lock, PIN change, disabl
       import { mkdirSync, writeFileSync } from 'node:fs'
       import { randomBytes, scryptSync } from 'node:crypto'
       import { join } from 'node:path'
-      import { addWorkspace, saveConfig, setSessionDraft } from '@craft-agent/shared/config'
+      import { addWorkspace, saveConfig, setSessionDraft, addLlmConnection } from '@craft-agent/shared/config'
+      import { getCredentialManager } from '@craft-agent/shared/credentials'
       import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
       import { setSearchPlatform, sessionExcludeGlobArgs } from './packages/server-core/src/services/search.ts'
       import { registerSettingsHandlers } from './packages/server-core/src/handlers/rpc/settings.ts'
@@ -67,6 +68,18 @@ it('enforces the Private PIN per connection for unlock, lock, PIN change, disabl
       const searchIds = async (clientId, options) => (await call(clientId, RPC_CHANNELS.sessions.SEARCH_CONTENT, workspace.id, 'needle', undefined, options)).map(r => r.sessionId).sort()
 
       assert.deepEqual(await call('a', RPC_CHANNELS.workspace.PRIVATE_ENABLE, workspace.id, '123456'), { ok: true })
+      const controller = new AbortController()
+      const attached = { clientId: 'a', workspaceId: workspace.id, webContentsId: null, workspaceAttachment: { id: 'attachment', signal: controller.signal } }
+      const getPolicy = handlers.get(RPC_CHANNELS.privacy.GET_WORKSPACE_POLICY)
+      const setPolicy = handlers.get(RPC_CHANNELS.privacy.SET_DEFAULT_PRIVATE_MODE)
+      assert.deepEqual(await getPolicy(attached, workspace.id), { defaultPrivateMode: 'standard', admissionAvailable: false, consentScope: 'attachment', policyVersion: 'private-policy-v1', strictAvailable: false, providers: [] })
+      await assert.rejects(setPolicy(attached, workspace.id, 'strict'), /verified runtime/)
+      await setPolicy(attached, workspace.id, 'standard')
+      assert.equal(loadWorkspaceConfig(workspace.rootPath).defaultPrivateMode, 'standard')
+      await assert.rejects(setPolicy(attached, workspace.id, 'legacy'))
+      await assert.rejects(getPolicy({ ...attached, workspaceId: 'other' }, workspace.id))
+      controller.abort()
+      await assert.rejects(getPolicy(attached, workspace.id))
       // Enabling does not unlock anything
       assert.equal(await isLocked(call('a', RPC_CHANNELS.sessions.GET_MESSAGES, 'priv-1')), true)
 
@@ -92,6 +105,27 @@ it('enforces the Private PIN per connection for unlock, lock, PIN change, disabl
 
       // Right PIN: this connection only
       assert.deepEqual(await call('a', RPC_CHANNELS.workspace.PRIVATE_UNLOCK, workspace.id, '123456'), { ok: true })
+      addLlmConnection({ slug: 'pi-test', name: 'Pi test', providerType: 'pi', piAuthProvider: 'openai', authType: 'api_key', defaultModel: 'gpt-4.1', createdAt: 1 })
+      await getCredentialManager().setLlmApiKey('pi-test', 'synthetic-key')
+      const consentController = new AbortController()
+      const owner = { clientId: 'a', workspaceId: workspace.id, webContentsId: null, workspaceAttachment: { id: 'owner', signal: consentController.signal } }
+      const ack = handlers.get(RPC_CHANNELS.privacy.ACKNOWLEDGE_PROVIDER)
+      const offer = (await getPolicy(owner, workspace.id)).providers.find(p => p.connectionSlug === 'pi-test')
+      assert.equal(offer.availability, 'limited')
+      assert.equal(offer.model, 'gpt-4.1')
+      assert.ok(offer.acknowledgementToken)
+      assert.deepEqual(await ack(owner, workspace.id, 'pi-test', 'private-policy-v1', offer.acknowledgementToken), { acknowledged: true, model: 'gpt-4.1' })
+      assert.equal((await getPolicy(owner, workspace.id)).providers.find(p => p.connectionSlug === 'pi-test').acknowledged, true)
+      const otherOwner = { ...owner, workspaceAttachment: { id: 'owner', signal: new AbortController().signal } }
+      assert.equal((await getPolicy(otherOwner, workspace.id)).providers.find(p => p.connectionSlug === 'pi-test').acknowledged, false)
+      await getCredentialManager().setLlmApiKey('pi-test', 'rotated-synthetic-key')
+      assert.equal((await getPolicy(owner, workspace.id)).providers.find(p => p.connectionSlug === 'pi-test').acknowledged, false)
+      await assert.rejects(ack(owner, workspace.id, 'pi-test', 'private-policy-v1', offer.acknowledgementToken))
+      const nextOffer = (await getPolicy(owner, workspace.id)).providers.find(p => p.connectionSlug === 'pi-test')
+      await ack(owner, workspace.id, 'pi-test', 'private-policy-v1', nextOffer.acknowledgementToken)
+      await call('a', RPC_CHANNELS.workspace.PRIVATE_LOCK, workspace.id)
+      await call('a', RPC_CHANNELS.workspace.PRIVATE_UNLOCK, workspace.id, '123456')
+      assert.equal((await getPolicy(owner, workspace.id)).providers.find(p => p.connectionSlug === 'pi-test').acknowledged, false)
       assert.equal((await call('a', RPC_CHANNELS.sessions.GET_MESSAGES, 'priv-1')).id, 'priv-1')
       assert.equal(await isLocked(call('b', RPC_CHANNELS.sessions.GET_MESSAGES, 'priv-1')), true)
       // After unlock, sessions:get returns the real name to this connection (the client refetches)
@@ -123,6 +157,12 @@ it('enforces the Private PIN per connection for unlock, lock, PIN change, disabl
       assert.deepEqual(await call('a', RPC_CHANNELS.workspace.PRIVATE_UNLOCK, workspace.id, '654321'), { ok: true })
 
       // Disabling Private clears every connection's unlock for the workspace
+      sessions.get('priv-1').privacyMode = 'strict'
+      await assert.rejects(call('b', RPC_CHANNELS.workspace.PRIVATE_DISABLE, workspace.id, '654321'), /Private policy sessions/)
+      assert.ok(loadWorkspaceConfig(workspace.rootPath).privateSessions)
+      assert.equal(sessions.get('priv-1').isPrivate, true)
+      assert.equal(moved.length, 0)
+      delete sessions.get('priv-1').privacyMode
       assert.deepEqual(await call('b', RPC_CHANNELS.workspace.PRIVATE_DISABLE, workspace.id, '654321'), { ok: true, moved: 1 })
       assert.equal(store.size(), 0)
 

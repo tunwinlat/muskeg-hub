@@ -19,11 +19,13 @@ import { withValidatedFile } from '../file-access'
 import { setTransferableHandler } from './transfer'
 import { projectMoveDestination, projectMoveSelection, projectRestoreStates } from '../../sessions/project-move'
 import { getRecoveryWorkspaceRoot, isSessionStorageAbsent } from '../../sessions/recovery-absence'
+import { hasManagedPiConsent, managedPiBinding, STANDARD_PRIVATE_ADMISSION_READY } from '../../sessions/private-policy/managed-pi'
 import {
   assertCanSeeSession,
   assertPathReadable,
   canSeeSession,
   isPrivateLockedError,
+  privateLockedError,
   privateUnlocks as defaultPrivateUnlocks,
   sessionForViewer,
   sessionsLoaded,
@@ -193,6 +195,21 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
   /** PRIVATE_LOCKED unless this connection may see the session (no-op for a non-private or unknown one). */
   const guardSession = (ctx: { clientId: string }, sessionId: string) =>
     assertCanSeeSession(ctx, sessionManager.getSessionSnapshot(sessionId), privateUnlocks)
+  const privatePolicyAuthority = (ctx: RequestContext) => {
+    let first: string | undefined
+    return (workspaceId: string, slug: string, model: string) => {
+    if (!STANDARD_PRIVATE_ADMISSION_READY) throw new Error('Private policy admission is unavailable')
+    const workspace = getWorkspaceByNameOrId(workspaceId)
+    if (!workspace || workspace.id !== workspaceId) throw new Error('Private policy consent is unavailable or expired')
+    if (!privateUnlocks.isUnlocked(ctx.clientId, workspaceId)) throw privateLockedError()
+    if (!hasManagedPiConsent(ctx, workspaceId, workspace.rootPath, slug, model)) {
+      throw new Error('Private policy consent is unavailable or expired')
+    }
+    const binding = JSON.stringify(managedPiBinding(ctx, workspaceId, workspace.rootPath, slug))
+    if (first !== undefined && first !== binding) throw new Error('Private policy consent changed')
+    first = binding
+    }
+  }
   // Resolve from the authenticated transport, never from renderer arguments.
   const recoveryAccess = (ctx: { workspaceId?: string | null; webContentsId?: number | null; clientId: string }) => {
     const workspaceId = ctx.workspaceId ?? (ctx.webContentsId != null ? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId) : undefined)
@@ -374,7 +391,7 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
       if (typeof options.branchFromSessionId !== 'string' || typeof options.branchFromMessageId !== 'string' || !options.branchFromMessageId) throw new Error('Invalid branch request')
       authorizeBranchSource(options.branchFromSessionId)
     }
-    const session = await sessionManager.createSession(workspaceId, options, { emitCreatedEvent: false, authorizeBranchSource })
+    const session = await sessionManager.createSession(workspaceId, options, { emitCreatedEvent: false, authorizeBranchSource, authorizePrivatePolicy: privatePolicyAuthority(ctx) })
     // The caller adds the session from this return value (App.tsx handleCreateSession), so it skips
     // the announcement and its hydrate round-trip; every other client of the workspace (another
     // window, Crafty, another device on this server) needs it to list the session.
@@ -477,6 +494,7 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
       sessionManager
         .sendMessage(sessionId, message, attachments, storedAttachments, options, undefined, undefined, onAck, {
           callerClientId,
+          authorizePrivatePolicy: privatePolicyAuthority(ctx),
           ...(nativeAuthority && { nativeWorkspaceAuthority: nativeAuthority }),
           ...(authorizeAdmission && { authorizeAdmission }),
           authorizeProtectedContext: () => {
@@ -523,6 +541,7 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
 
   // Cancel processing
   server.handle(RPC_CHANNELS.sessions.CANCEL, async (ctx, sessionId: string, silent?: boolean) => {
+    if (sessionManager.getSessionSnapshot(sessionId)?.privacyMode !== undefined) guardSession(ctx, sessionId)
     authorizeNativeControl(ctx, sessionId)
     return sessionManager.cancelProcessing(sessionId, silent)
   })
@@ -608,6 +627,12 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
         return sessionManager.setSessionTeam(sessionId, typeof command.teamSlug === 'string' && command.teamSlug ? command.teamSlug : null)
       case 'setPrivate':
         if (typeof command.isPrivate !== 'boolean') throw new Error('setPrivate expects isPrivate: boolean')
+        if (!STANDARD_PRIVATE_ADMISSION_READY && command.privacyMode !== undefined) throw new Error('Private policy transition is unavailable')
+        if (command.privacyMode !== undefined && command.privacyMode !== 'standard') throw new Error('Strict Private is unavailable')
+        if (STANDARD_PRIVATE_ADMISSION_READY && command.isPrivate && (!sessionManager.getSessionSnapshot(sessionId)?.isPrivate || sessionManager.getSessionSnapshot(sessionId)?.privacyMode === 'standard')) {
+          return sessionManager.setSessionPrivateStandard(sessionId, privatePolicyAuthority(ctx), command.privacyMode)
+        }
+        if (command.privacyMode !== undefined) throw new Error('Private policy transition is unavailable')
         return sessionManager.setSessionPrivate(sessionId, command.isPrivate, command.isPrivate ? undefined : id => guardSession(ctx, id))
       case 'getMediaChoices':
         return sessionManager.getSessionMediaChoices(sessionId)

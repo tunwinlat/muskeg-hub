@@ -1,0 +1,54 @@
+import { useTranslation } from 'react-i18next'
+import { SettingsPage, SettingsSection, SettingsCard, SettingsRow } from '@/components/settings'
+import { useAppShellContext } from '@/context/AppShellContext'
+import { useAtomValue, useSetAtom } from 'jotai'
+import { privateEnabledWorkspacesAtom, privatePinPromptAtom, privateUnlockedWorkspacesAtom } from '@/atoms/private-sessions'
+import { Button } from '@/components/ui/button'
+import type { DetailsPageMeta } from '@/lib/navigation-registry'
+import { ProviderRow } from './PrivacyProviderRow'
+import { usePrivacyPolicy } from './usePrivacyPolicy'
+
+export const meta: DetailsPageMeta = { navigator: 'settings', slug: 'privacy' }
+
+/** Privacy controls apply to the active workspace; the Private PIN remains in Workspace settings. */
+export default function PrivacySettingsPage() {
+  const { t } = useTranslation()
+  const { activeWorkspaceId } = useAppShellContext()
+  const unlockedWorkspaces = useAtomValue(privateUnlockedWorkspacesAtom)
+  const enabledWorkspaces = useAtomValue(privateEnabledWorkspacesAtom)
+  const setPinPrompt = useSetAtom(privatePinPromptAtom)
+  const unlocked = !!activeWorkspaceId && unlockedWorkspaces.has(activeWorkspaceId)
+  const { policy, loading, busy, error, setDefault, acknowledge } = usePrivacyPolicy(activeWorkspaceId, unlocked)
+  return (
+    <SettingsPage title={t('settings.privacy.title')} description={t('settings.privacy.description')}>
+      <SettingsSection title={t('settings.privacy.policyTitle')}>
+        <SettingsCard>
+          {loading && <SettingsRow label={t('common.checking')} />}
+          {error && <SettingsRow label={t('settings.privacy.unavailable')} description={t('settings.privacy.unavailableDescription')} />}
+          {policy && !policy.admissionAvailable && <SettingsRow label={t('settings.privacy.admissionUnavailable')} description={t('settings.privacy.admissionUnavailableDescription')} />}
+          {policy && <SettingsRow label={t('settings.privacy.defaultLabel')} description={t('settings.privacy.defaultDescription')} action={
+            <select aria-label={t('settings.privacy.defaultLabel')} disabled={busy} value={policy.defaultPrivateMode} onChange={event => void setDefault(event.target.value as 'standard' | 'strict')} className="max-w-full rounded border bg-background p-2">
+              <option value="standard">{t('settings.privacy.standard')}</option>
+              <option value="strict" disabled={!policy.strictAvailable}>{t('settings.privacy.strict')}</option>
+            </select>
+          } />}
+        </SettingsCard>
+      </SettingsSection>
+      {policy && <SettingsSection title={t('settings.privacy.providersTitle')}>
+        <SettingsCard>
+          {policy.admissionAvailable && !unlocked && <SettingsRow label={t(activeWorkspaceId && enabledWorkspaces.has(activeWorkspaceId) ? 'settings.privacy.unlockForConsent' : 'settings.privacy.enableForConsent')} action={activeWorkspaceId && enabledWorkspaces.has(activeWorkspaceId) ? <Button variant="secondary" onClick={() => setPinPrompt({ workspaceId: activeWorkspaceId })}>{t('settings.privacy.unlockPrivate')}</Button> : undefined} />}
+          {policy.providers.length === 0 && <SettingsRow label={t('settings.privacy.noProviders')} />}
+          {policy.providers.map(provider => <ProviderRow key={provider.connectionSlug} provider={provider} busy={busy} locked={!unlocked} admissionAvailable={policy.admissionAvailable} acknowledge={() => void acknowledge(provider.connectionSlug)} />)}
+        </SettingsCard>
+      </SettingsSection>}
+      <SettingsSection title={t('settings.privacy.storageTitle')}>
+        <SettingsCard>
+          <SettingsRow label={t('settings.privacy.storageLabel')} description={t('settings.privacy.storageDescription')} />
+          <SettingsRow label={t('settings.privacy.accessLabel')} description={t('settings.privacy.accessDescription')} />
+          <SettingsRow label={t('settings.privacy.providerLabel')} description={t('settings.privacy.providerDescription')} />
+          <SettingsRow label={t('settings.privacy.providerAccessLabel')} description={t('settings.privacy.providerAccessDescription')} />
+        </SettingsCard>
+      </SettingsSection>
+    </SettingsPage>
+  )
+}

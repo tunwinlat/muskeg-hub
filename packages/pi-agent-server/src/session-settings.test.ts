@@ -67,6 +67,14 @@ describe('createCraftSettingsManager', () => {
     expect(createCraftSettingsManager('ephemeral').getCacheWarmingMode()).toBe('off');
   });
 
+  it('disables independent retries, compaction and cache warming for Private Pi', () => {
+    const settings = createCraftSettingsManager('main', { privatePolicy: true });
+    expect(settings.getRetryEnabled()).toBe(false);
+    expect(settings.getProviderRetrySettings().maxRetries).toBe(0);
+    expect(settings.getCompactionEnabled()).toBe(false);
+    expect(settings.getCacheWarmingMode()).toBe('off');
+  });
+
   it('never trusts the working directory as a Pi project', () => {
     // A trusted project auto-loads <cwd>/.pi/extensions (code), skills, prompts
     // and SYSTEM.md. The SDK's in-memory default trusts the project.
