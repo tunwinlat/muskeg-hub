@@ -3,7 +3,9 @@ import { join } from 'node:path'
 import { realpath } from 'node:fs/promises'
 import type { PreparedWindowsDirectRuntime } from '@craft-agent/shared/agent/windows-direct'
 import {
-  beginNativeCodexAuthChange, getNativeCodexHost, startCodexSessionClient, startCodexDeviceLogin, tryAcquireWindowsDirectCodexLease, type NativeCodexHost,
+  beginNativeCodexAuthChange, getNativeCodexHost, startCodexSessionClient, startCodexDeviceLogin,
+  borrowWindowsDirectCodexAccountOperation, tryBeginWindowsDirectCodexAccountOperation, endWindowsDirectCodexAccountOperation,
+  type WindowsDirectCodexAccountOperation, type NativeCodexHost,
 } from '@craft-agent/shared/agent/codex'
 
 /**
@@ -106,8 +108,13 @@ export async function getCachedNativeCodexAccountStatus(
  * Read the account status from the runtime now (and refresh the cache). Skips the TTL, but callers
  * that arrive while a read is running share it instead of each starting an app-server.
  */
-export async function getNativeCodexAccountStatus(options: { now?: () => number; windowsDirect?: PreparedWindowsDirectRuntime } = {}): Promise<NativeCodexAccountStatus> {
-  if (options.windowsDirect) return readNativeCodexAccountStatus(options.windowsDirect)
+export async function getNativeCodexAccountStatus(options: { now?: () => number; windowsDirect?: PreparedWindowsDirectRuntime; accountOperation?: WindowsDirectCodexAccountOperation } = {}): Promise<NativeCodexAccountStatus> {
+  if (options.accountOperation && !options.windowsDirect) throw new Error('The Windows Codex account authority is unavailable.')
+  if (options.windowsDirect) {
+    const lease = acquireWindowsAccountLease(options)
+    try { return await readNativeCodexAccountStatus(options.windowsDirect, lease?.retainUntilExit) }
+    finally { lease?.end() }
+  }
   const host = getNativeCodexHost()
   if (!host) return { available: false, signedIn: false }
   if (inflightStatus?.generation === statusGeneration) return inflightStatus.promise
@@ -123,7 +130,7 @@ export async function getNativeCodexAccountStatus(options: { now?: () => number;
   }
 }
 
-async function readNativeCodexAccountStatus(windowsDirect?: PreparedWindowsDirectRuntime): Promise<NativeCodexAccountStatus> {
+async function readNativeCodexAccountStatus(windowsDirect?: PreparedWindowsDirectRuntime, retainUntilExit?: (exited: Promise<void>) => void): Promise<NativeCodexAccountStatus> {
   try {
     return await withClient(async client => {
       const account = object(object(await client.request('account/read', { refreshToken: false }, 30_000))?.account)
@@ -134,7 +141,7 @@ async function readNativeCodexAccountStatus(windowsDirect?: PreparedWindowsDirec
         ...(typeof account.planType === 'string' && { plan: account.planType }),
         ...(typeof account.workspaceName === 'string' && { workspace: account.workspaceName }),
       }
-    }, undefined, windowsDirect)
+    }, undefined, windowsDirect, retainUntilExit)
   } catch (error) {
     if (windowsDirect) throw error
     return { available: true, signedIn: false, error: error instanceof Error ? error.message : String(error) }
@@ -145,6 +152,7 @@ let activeLogin: { cancel(): Promise<void> } | null = null
 
 export interface NativeCodexAuthChangeOptions {
   windowsDirect?: PreparedWindowsDirectRuntime
+  accountOperation?: WindowsDirectCodexAccountOperation
   /**
    * Close every live session app-server (resolves once they have exited); a running turn ends with
    * a notice. Called while the start gate is held, so no session restarts on the old tokens.
@@ -164,13 +172,11 @@ export async function signInNativeCodex(
   options: NativeCodexAuthChangeOptions = {},
 ): Promise<void> {
   const lease = acquireWindowsAccountLease(options)
-  let deferred = false
-  const retain = (exited: Promise<void>) => { deferred = true; void exited.then(() => lease?.(), () => {}) }
   try {
     await cancelNativeCodexSignIn()
     try {
       // Windows holds the direct lease while the user approves the code.
-      await signInWithDeviceCode(onDeviceCode, options.windowsDirect, lease ? retain : undefined)
+      await signInWithDeviceCode(onDeviceCode, options.windowsDirect, lease?.retainUntilExit)
     } finally {
       invalidateNativeCodexAccountStatus()
     }
@@ -182,7 +188,7 @@ export async function signInNativeCodex(
       change.end()
       invalidateNativeCodexAccountStatus()
     }
-  } finally { if (!deferred) lease?.() }
+  } finally { lease?.end() }
 }
 
 async function signInWithDeviceCode(onDeviceCode: (code: { userCode: string; verificationUri: string }) => void,
@@ -213,8 +219,6 @@ export async function cancelNativeCodexSignIn(): Promise<void> {
 
 export async function signOutNativeCodex(options: NativeCodexAuthChangeOptions = {}): Promise<void> {
   const lease = acquireWindowsAccountLease(options)
-  let deferred = false
-  const retain = (exited: Promise<void>) => { deferred = true; void exited.then(() => lease?.(), () => {}) }
   try {
     // A pending device sign-in would write auth.json again when approved.
     await cancelNativeCodexSignIn()
@@ -223,24 +227,30 @@ export async function signOutNativeCodex(options: NativeCodexAuthChangeOptions =
     try {
       await options.releaseSessions?.()
       await change.closeOtherClients()
-      await withClient(client => client.request('account/logout', {}, 30_000), change.token, options.windowsDirect, lease ? retain : undefined)
+      await withClient(client => client.request('account/logout', {}, 30_000), change.token, options.windowsDirect, lease?.retainUntilExit)
       await change.closeOtherClients()
-      await verifySignedOut(host, change.token, options.windowsDirect, lease ? retain : undefined)
+      await verifySignedOut(host, change.token, options.windowsDirect, lease?.retainUntilExit)
     } finally {
       change.end()
       invalidateNativeCodexAccountStatus()
     }
-  } finally { if (!deferred) lease?.() }
+  } finally { lease?.end() }
 }
 
-function acquireWindowsAccountLease(options: NativeCodexAuthChangeOptions): (() => void) | undefined {
+function acquireWindowsAccountLease(options: NativeCodexAuthChangeOptions): { end(): void; retainUntilExit(exited: Promise<void>): void } | undefined {
+  if (options.accountOperation && (process.platform !== 'win32' || !options.windowsDirect)) throw new Error('The Windows Codex account authority is unavailable.')
   if (process.platform !== 'win32') return
   if (!options.windowsDirect || options.windowsDirect.operation !== 'account' || !options.windowsDirect.isCurrent()) {
     throw new Error('The Windows Codex account authority is unavailable.')
   }
-  const lease = tryAcquireWindowsDirectCodexLease()
-  if (!lease) throw new Error('The Windows Codex account or a direct turn is active.')
-  return lease
+  if (options.accountOperation) return borrowWindowsDirectCodexAccountOperation(options.accountOperation)
+  const operation = tryBeginWindowsDirectCodexAccountOperation()
+  if (!operation) throw new Error('The Windows Codex account or a direct turn is active.')
+  const borrow = borrowWindowsDirectCodexAccountOperation(operation)
+  return {
+    retainUntilExit: borrow.retainUntilExit,
+    end() { borrow.end(); endWindowsDirectCodexAccountOperation(operation) },
+  }
 }
 
 /** Fresh `account/read` on a new app-server, plus the profile's auth.json: both must be gone. */
