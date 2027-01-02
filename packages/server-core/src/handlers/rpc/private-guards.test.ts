@@ -275,7 +275,7 @@ describe('sessions:command', () => {
     await locked(call(LOCKED, RPC_CHANNELS.sessions.CANCEL, 'priv'))
     expect(calls).toEqual([])
     await call(UNLOCKED, RPC_CHANNELS.sessions.CANCEL, 'priv')
-    expect(calls[0]).toEqual({ method: 'cancelProcessing', args: ['priv', undefined] })
+    expect(calls[0]).toEqual({ method: 'cancelProcessing', args: ['priv', undefined, 'user', undefined] })
   })
   it('setPrivate false (Move out of Private) needs an unlocked connection', async () => {
     const { call, calls, locked } = unlockedHarness()
