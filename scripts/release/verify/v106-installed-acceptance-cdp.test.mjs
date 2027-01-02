@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { connectCandidate, jsonEndpoint, linuxWitness, matchingRendererTargets, socketUrl } from './v106-installed-acceptance-cdp.mjs'
+import { connectCandidate, jsonEndpoint, linuxWitness, matchingRendererTargets, socketUrl, uniqueRendererTarget } from './v106-installed-acceptance-cdp.mjs'
 
 test('CDP socket URLs require exact numeric loopback, port and target kind', () => {
   assert.equal(socketUrl('ws://127.0.0.1:9222/devtools/page/ABC-1', 9222, 'page'), 'ws://127.0.0.1:9222/devtools/page/ABC-1')
@@ -59,4 +59,16 @@ test('renderer matching pins exact packaged file identity while allowing query',
     { type: 'worker', url },
   ]
   assert.deepEqual(matchingRendererTargets(targets, url), [targets[0]])
+})
+
+
+test('candidate target selection rejects zero, extra, or alternate pages', () => {
+  const rendererUrl = 'file:///opt/app/renderer/index.html'
+  const page = { id: 'main', type: 'page', url: `${rendererUrl}?workspaceId=ws` }
+  const worker = { id: 'worker', type: 'worker', url: rendererUrl }
+  assert.equal(uniqueRendererTarget([page, worker], rendererUrl), page)
+  assert.throws(() => uniqueRendererTarget([worker], rendererUrl), /page count/)
+  assert.throws(() => uniqueRendererTarget([page, { id: 'other', type: 'page', url: 'about:blank' }], rendererUrl), /page count/)
+  assert.throws(() => uniqueRendererTarget([page, { ...page, id: 'second' }], rendererUrl), /page count/)
+  assert.throws(() => uniqueRendererTarget([{ ...page, url: 'file:///other/renderer/index.html' }], rendererUrl), /renderer target/)
 })

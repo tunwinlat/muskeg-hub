@@ -154,7 +154,7 @@ export async function probeDisclosureRows(evaluate) {
     states = await evaluate(`(async () => {
       const expected = ${JSON.stringify(disclosureExpectations)};
       if (typeof window.electronAPI?.openInternalDeepLink !== 'function') return { failure: 'route-api-unavailable' };
-      try { await window.electronAPI.openInternalDeepLink('muskeghub://settings/privacy?window=focused'); } catch { return { failure: 'navigation-rejected' }; }
+      try { await window.electronAPI.openInternalDeepLink('muskeghub://settings/privacy'); } catch { return { failure: 'navigation-rejected' }; }
       const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
       let sections = [];
       for (let i = 0; i < 40; i++) {

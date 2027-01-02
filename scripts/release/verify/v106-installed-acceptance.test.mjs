@@ -215,7 +215,7 @@ test('Privacy disclosures require the real internal route, unique labeled rows, 
     return { result, url }
   }
   const good = await run()
-  assert.equal(good.url, 'muskeghub://settings/privacy?window=focused')
+  assert.equal(good.url, 'muskeghub://settings/privacy')
   assert.ok(good.result.every(row => row.status === 'pass' && row.observation.criterion === row.id))
   assert.equal((await run({ hidden: true })).result[0].status, 'blocked')
   assert.equal((await run({ covered: true })).result[0].status, 'blocked')

@@ -88,6 +88,13 @@ export function matchingRendererTargets(targets, rendererUrl) {
   })
 }
 
+export function uniqueRendererTarget(targets, rendererUrl) {
+  if (!Array.isArray(targets) || targets.filter(target => target?.type === 'page').length !== 1) throw new Error('unexpected page count')
+  const pages = matchingRendererTargets(targets, rendererUrl)
+  if (pages.length !== 1 || typeof pages[0].id !== 'string') throw new Error('packaged renderer target unavailable or ambiguous')
+  return pages[0]
+}
+
 export async function connectCandidate({ port, appPid, appExe, rendererUrl }) {
   if (!validPort(port) || typeof rendererUrl !== 'string') throw new Error('missing candidate identity')
   const parsed = new URL(rendererUrl)
@@ -96,22 +103,22 @@ export async function connectCandidate({ port, appPid, appExe, rendererUrl }) {
   async function validate() {
     if (await linuxWitness({ port, appPid, appExe }) !== witness) throw new Error('process witness changed')
     const [version, targets] = await Promise.all([jsonEndpoint(port, '/json/version'), jsonEndpoint(port, '/json/list')])
-    const pages = matchingRendererTargets(targets, rendererUrl)
-    if (pages.length !== 1 || typeof pages[0].id !== 'string') throw new Error('packaged renderer target unavailable or ambiguous')
+    const target = uniqueRendererTarget(targets, rendererUrl)
     const browser = socketUrl(version.webSocketDebuggerUrl, port, 'browser')
-    const page = socketUrl(pages[0].webSocketDebuggerUrl, port, 'page')
-    if (new URL(page).pathname !== `/devtools/page/${pages[0].id}`) throw new Error('page identity mismatch')
+    const page = socketUrl(target.webSocketDebuggerUrl, port, 'page')
+    if (new URL(page).pathname !== `/devtools/page/${target.id}`) throw new Error('page identity mismatch')
     const [identity, catalog] = await Promise.all([request(browser, 'Browser.getVersion'), request(browser, 'Target.getTargets')])
-    if (!identity.product || !Array.isArray(catalog.targetInfos) || catalog.targetInfos.filter(t => t.targetId === pages[0].id && t.type === 'page' && t.url === pages[0].url).length !== 1) throw new Error('browser identity mismatch')
+    if (!identity.product || !Array.isArray(catalog.targetInfos) || catalog.targetInfos.filter(t => t.type === 'page').length !== 1 || catalog.targetInfos.filter(t => t.targetId === target.id && t.type === 'page' && t.url === target.url).length !== 1) throw new Error('browser identity mismatch')
     if (await linuxWitness({ port, appPid, appExe }) !== witness) throw new Error('process witness changed')
-    return { browser, page, id: pages[0].id, product: identity.product, url: pages[0].url }
+    return { browser, page, id: target.id, product: identity.product, url: target.url }
   }
   const initial = await validate()
   const send = async (method, params = {}) => {
     const current = await validate()
     if (JSON.stringify(current) !== JSON.stringify(initial)) throw new Error('CDP browser or target changed')
     const result = await request(current.page, method, params, method === 'Runtime.evaluate' ? 20000 : TIMEOUT)
-    if (await linuxWitness({ port, appPid, appExe }) !== witness) throw new Error('process witness changed')
+    const after = await validate()
+    if (JSON.stringify(after) !== JSON.stringify(initial)) throw new Error('CDP browser or target changed')
     return result
   }
   return { send, async evaluate(expression) {
