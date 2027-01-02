@@ -1,0 +1,93 @@
+import type { StatusScope } from './owned-status.ts'
+
+export type DurableStatusRecord = Readonly<{ scope: StatusScope; launchId: string }>
+export type DurableStatusSnapshot = Readonly<{ version: 1; unresolved: readonly DurableStatusRecord[]; used: readonly string[] }>
+
+// Only the future authenticated, single-broker native host may implement this.
+// commit must publish a complete, durably flushed snapshot atomically; read
+// must authenticate its complete contents. Neither accepts a caller path.
+export interface TrustedStatusStore {
+  read(): Promise<unknown>
+  commit(snapshot: DurableStatusSnapshot): Promise<void>
+  // Must consume and authenticate an operation-bound native control receipt.
+  // A renderer value or a vendor protocol response is not a receipt.
+  consumeVerifiedDrain(token: unknown): Promise<TrustedDrainReceipt | undefined>
+}
+// Supplied by the authenticated native control channel, never vendor stdio.
+export type TrustedDrainReceipt = Readonly<{ kind: 'Drained'; scope: StatusScope; launchId: string }>
+
+const key = (scope: StatusScope) => JSON.stringify([scope.provider, scope.workspaceId, scope.profileId])
+const validText = (s: unknown): s is string => typeof s === 'string' && s.length > 0 && s.length <= 512 && !/[\x00-\x1f\x7f]/.test(s)
+const validLaunch = (s: unknown): s is string => typeof s === 'string' && /^[0-9a-f]{32}$/.test(s)
+function copyScope(value: any): StatusScope {
+  if (!value || (value.provider !== 'muse' && value.provider !== 'antigravity') ||
+      !validText(value.workspaceId) || !/^[A-Za-z0-9_-]{1,128}$/.test(value.workspaceId) ||
+      !validText(value.profileId)) throw new Error('Invalid registry scope')
+  return Object.freeze({ provider: value.provider, workspaceId: value.workspaceId, profileId: value.profileId })
+}
+function validate(value: any): DurableStatusSnapshot {
+  if (!value || value.version !== 1 || !Array.isArray(value.unresolved) || value.unresolved.length > 256 ||
+      !Array.isArray(value.used) || value.used.length > 1024) throw new Error('Invalid registry')
+  const used = new Set<string>()
+  for (const id of value.used) { if (!validLaunch(id) || used.has(id)) throw new Error('Invalid registry'); used.add(id) }
+  const scopes = new Set<string>(), active = new Set<string>()
+  const unresolved = value.unresolved.map((row: any) => {
+    const scope = copyScope(row?.scope), id = row?.launchId
+    if (!validLaunch(id) || !used.has(id) || active.has(id) || scopes.has(key(scope))) throw new Error('Invalid registry')
+    active.add(id); scopes.add(key(scope))
+    return Object.freeze({ scope, launchId: id })
+  })
+  return Object.freeze({ version: 1 as const, unresolved: Object.freeze(unresolved), used: Object.freeze([...used]) })
+}
+
+/** The host holds its independent cross-process lock for this object's entire
+ * lifetime. Commit ambiguity permanently closes this instance. */
+export class DurableStatusRegistry {
+  private state?: DurableStatusSnapshot
+  private failed = false
+  private tail: Promise<void> = Promise.resolve()
+  constructor(private readonly store: TrustedStatusStore) {}
+  private run<T>(action: () => Promise<T>): Promise<T> {
+    const next = this.tail.then(async () => {
+      if (this.failed) throw new Error('Status registry unavailable')
+      try { return await action() } catch (error) { this.failed = true; throw error }
+    })
+    this.tail = next.then(() => {}, () => {})
+    return next
+  }
+  open(): Promise<DurableStatusSnapshot> {
+    return this.run(async () => {
+      if (this.state) throw new Error('Registry already opened')
+      this.state = validate(await this.store.read())
+      return this.state
+    })
+  }
+  reserve(scopeInput: StatusScope, launchId: string): Promise<boolean> {
+    return this.run(async () => {
+      if (!this.state) throw new Error('Registry not opened')
+      const scope = copyScope(scopeInput)
+      if (!validLaunch(launchId)) throw new Error('Invalid launch')
+      if (this.state.used.includes(launchId) || this.state.unresolved.some(item => key(item.scope) === key(scope)) ||
+          this.state.used.length >= 1024 || this.state.unresolved.length >= 256) return false
+      const next = validate({ version: 1, unresolved: [...this.state.unresolved, { scope, launchId }], used: [...this.state.used, launchId] })
+      await this.store.commit(next)
+      this.state = next
+      return true
+    })
+  }
+  settle(token: unknown): Promise<boolean> {
+    return this.run(async () => {
+      if (!this.state) throw new Error('Registry not opened')
+      const receipt = await this.store.consumeVerifiedDrain(token)
+      if (!receipt) return false
+      const scope = copyScope(receipt?.scope)
+      if (receipt?.kind !== 'Drained' || !validLaunch(receipt.launchId)) return false
+      const found = this.state.unresolved.find(item => item.launchId === receipt.launchId && key(item.scope) === key(scope))
+      if (!found) return false
+      const next = validate({ version: 1, unresolved: this.state.unresolved.filter(item => item !== found), used: this.state.used })
+      await this.store.commit(next)
+      this.state = next
+      return true
+    })
+  }
+}
