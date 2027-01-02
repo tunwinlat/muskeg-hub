@@ -49,6 +49,14 @@ gate. A verified empty snapshot can allow a fresh reservation. The native
 receipt itself does not authenticate the provider/profile mapping. This gate
 does not implement registry storage, single-broker locking, durable new-operation
 commit, IPC, or an authenticated adapter. All are required before routing.
+`DurableStatusRegistry` is an unrouted transaction coordinator over a future
+trusted store capability. It bounds unresolved and used IDs, serializes calls,
+requires a committed reservation before returning success, and closes on an
+ambiguous commit. It consumes drain evidence only through that store's native
+verification capability. The test filesystem store is synthetic: it does not
+provide Windows authentication, protected-directory pinning or broker locking.
+The real store must hold its cross-process lock for the registry lifetime and
+atomically flush the authenticated snapshot before acknowledging a commit.
 
 `StartBoundStatusOperation` creates the candidate native worker and its control
 handler together, checking the grant against the admitted vendor, workspace ID
