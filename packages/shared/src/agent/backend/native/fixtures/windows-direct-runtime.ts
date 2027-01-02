@@ -23,7 +23,10 @@ let session = ''
 let turn = ''
 log('spawn')
 const lines = createInterface({ input: process.stdin })
-lines.on('close', () => log('eof'))
+lines.on('close', () => {
+  log('eof')
+  if (process.env.FIXTURE_HOLD_EXIT === '1') setTimeout(() => {}, 10_000)
+})
 for await (const line of lines) {
   const message = JSON.parse(line)
   const { method, id, params: p } = message
