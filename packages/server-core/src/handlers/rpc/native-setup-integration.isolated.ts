@@ -59,6 +59,7 @@ mock.module('../../../../shared/src/agent/backend/native/setup-host.ts', () => (
 
 const config = await import('@craft-agent/shared/config')
 const storage = await import('@craft-agent/shared/config/storage')
+const trust = await import('@craft-agent/shared/agent/windows-direct-trust')
 const { RPC_CHANNELS } = await import('@craft-agent/shared/protocol')
 const { registerLlmConnectionsHandlers } = await import('./llm-connections')
 
@@ -84,6 +85,8 @@ test('registered setup RPC binds live synthetic login controls to attachment and
   const registration = spyOn(storage, 'readWorkspaceRecoveryRegistrations').mockReturnValue([
     { id: 'workspace', rootPath: root, epoch: 'registration' },
   ])
+  const approved = spyOn(trust, 'isWindowsDirectApprovalIdentityCurrent')
+    .mockImplementation((provider, identity) => provider === 'muse' && identity === approvalIdentity)
   const workspace = spyOn(config, 'getWorkspaceByNameOrId').mockImplementation(id => ({ id, rootPath: root } as Workspace))
   try {
     registerLlmConnectionsHandlers(server, { sessionManager: {}, platform: {},
@@ -137,5 +140,5 @@ test('registered setup RPC binds live synthetic login controls to attachment and
       status = await invoke(context, 'muse', 'status', 'direct') as { state: string }
     } while (status.state !== 'signed-out' && Date.now() < deadline)
     expect(status.state).toBe('signed-out')
-  } finally { controller.abort(); registration.mockRestore(); workspace.mockRestore() }
+  } finally { controller.abort(); approved.mockRestore(); registration.mockRestore(); workspace.mockRestore() }
 }, 15000)
