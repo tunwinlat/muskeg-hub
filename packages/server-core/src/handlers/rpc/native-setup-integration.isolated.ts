@@ -28,12 +28,20 @@ class UnsupportedHost extends Error {}
 class MissingRuntime extends Error {}
 Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
 mock.module('@craft-agent/shared/agent/windows-direct', () => ({
-  windowsDirectProviderReport: async () => ({ availability: directAvailable ? 'limited' : 'unsupported' }),
+  windowsDirectProviderReport: async (provider: string) => directAvailable
+    ? { availability: 'limited', providerIdentity: `${provider}:synthetic-approval` }
+    : { availability: 'unsupported' },
   prepareWindowsDirectRuntime: async (_grant: unknown, _provider: unknown, _operation: unknown, _cwd: unknown, signal: AbortSignal) => ({
     cwd: root, runtimeIdentity: 'synthetic', env: {}, isCurrent: () => !signal.aborted,
     dispose: async () => {},
     command: () => { launches++; return { executable: process.execPath, args: [fixture, 'msp', 'delayed-login'] } },
   }),
+}))
+const directTrust = await import('@craft-agent/shared/agent/windows-direct-trust')
+mock.module('@craft-agent/shared/agent/windows-direct-trust', () => ({ ...directTrust,
+  readWindowsDirectApproval: () => ({ approvalId: 'synthetic-approval', executable: 'synthetic', digest: 'synthetic' }),
+  isWindowsDirectApprovalIdentityCurrent: (provider: string, identity: string) => directAvailable && identity === `${provider}:synthetic-approval`,
+  isWindowsDirectTrustCurrent: () => directAvailable,
 }))
 const { childProtocolConnection } = await import('../../../../shared/src/agent/backend/native/transport.ts')
 mock.module('../../../../shared/src/agent/backend/native/setup-host.ts', () => ({
@@ -135,5 +143,12 @@ test('registered setup RPC binds live synthetic login controls to attachment and
       status = await invoke(context, 'muse', 'status', 'direct') as { state: string }
     } while (status.state !== 'signed-out' && Date.now() < deadline)
     expect(status.state).toBe('signed-out')
+
+    const launchesBeforeRevoke = launches
+    const revocable = await invoke(context, 'muse', 'login', 'direct') as { state: string, loginId: string }
+    expect(revocable.state).toBe('pending')
+    await waitFor(() => launches > launchesBeforeRevoke)
+    directAvailable = false
+    expect(await invoke(context, 'muse', 'poll', revocable.loginId, 'direct')).toMatchObject({ state: 'unsupported' })
   } finally { controller.abort(); registration.mockRestore(); workspace.mockRestore() }
 }, 15000)

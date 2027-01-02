@@ -9,7 +9,7 @@ import { PrivateCodexAdmission } from './private-codex-admission'
 import { CodexContinuationOffers, readContinuationSnapshot } from './codex-continuation'
 import { captureDirectTurnGrant, WINDOWS_DIRECT_SERVER_ADMISSION_READY } from './windows-direct-grant'
 import { windowsDirectProviderReport } from '@craft-agent/shared/agent/windows-direct'
-import { readWindowsDirectApproval, isWindowsDirectTrustCurrent } from '@craft-agent/shared/agent/windows-direct-trust'
+import { readWindowsDirectApproval, isWindowsDirectApprovalIdentityCurrent, isWindowsDirectTrustCurrent } from '@craft-agent/shared/agent/windows-direct-trust'
 import { getManagedConnectionEpoch, managedConnectionAuthorityFingerprint } from '@craft-agent/shared/config/storage'
 import { captureNativeWorkspaceAuthority, type LocalNativeWorkspaceAuthority } from '../domain/native-workspace-authority'
 import type { EventSink, RpcServer } from '@craft-agent/server-core/transport'
@@ -4810,8 +4810,9 @@ export class SessionManager implements ISessionManager {
           ![...(connection.models ?? []).map(m => typeof m === 'string' ? m : m.id), connection.defaultModel].includes(model) ||
           options.permissionMode !== 'allow-all' || !Array.isArray(options.enabledSourceSlugs) || options.enabledSourceSlugs.length ||
           options.isPrivate || options.privacyMode || options.branchFromSessionId || options.branchFromMessageId ||
-          options.parentSessionId || options.projectId || options.taskSlug || options.taskRunId || options.taskNodeId ||
-          options.hidden || options.unattended || options.codingMode || options.systemPromptPreset || internal?.privacySourceSessionId) {
+          options.parentSessionId || options.projectId || options.projectOverride || options.taskSlug || options.taskRunId ||
+          options.taskNodeId || options.taskDraft || options.applyTaskLabel ||
+          options.hidden || options.unattended || options.codingMode || options.systemPromptPreset || options.workingDirectory === 'none' || internal?.privacySourceSessionId) {
         throw new Error('Windows direct session creation is unavailable')
       }
       const epoch = getManagedConnectionEpoch(connection.slug)
@@ -4824,7 +4825,8 @@ export class SessionManager implements ISessionManager {
       assertDirectCreation = () => {
         const current = getLlmConnection(connection.slug)
         if (!authority.isCurrent() || !current || getManagedConnectionEpoch(connection.slug) !== epoch ||
-            managedConnectionAuthorityFingerprint(current) !== fingerprint || !isWindowsDirectTrustCurrent(provider, approval)) {
+            managedConnectionAuthorityFingerprint(current) !== fingerprint || !isWindowsDirectApprovalIdentityCurrent(provider, report.providerIdentity) ||
+            !isWindowsDirectTrustCurrent(provider, approval)) {
           throw new Error('Windows direct session authority expired')
         }
       }
@@ -4858,6 +4860,7 @@ export class SessionManager implements ISessionManager {
     } else {
       resolvedWorkingDir = options.workingDirectory
     }
+    if (directRoute) resolvedWorkingDir = nativeWorkingDirectory(resolvedWorkingDir ?? workspaceRootPath, [workspaceRootPath])
 
     // Resolve project binding. When a projectId is provided and the project has a
     // workingDirectory configured, inherit it (only when the caller didn't pass an
@@ -5258,7 +5261,7 @@ export class SessionManager implements ISessionManager {
         nativeProvider: resolvedContext.provider === 'antigravity' || resolvedContext.provider === 'muse' ? resolvedContext.provider : undefined,
         thinkingLevel: defaultThinkingLevel,
         // Coding mode: branch source → caller → workspace default. Stored only when on, so default sessions stay unchanged.
-        codingMode: (validatedBranch ? branchSourceCodingMode : options?.codingMode ?? wsConfig?.defaults?.codingMode) || undefined,
+        codingMode: directRoute ? undefined : (validatedBranch ? branchSourceCodingMode : options?.codingMode ?? wsConfig?.defaults?.codingMode) || undefined,
         systemPromptPreset: options?.systemPromptPreset,
         enabledSourceSlugs: defaultEnabledSourceSlugs,
         branchFromMessageId: validatedBranch?.sourceMessageId,
@@ -8383,6 +8386,7 @@ export class SessionManager implements ISessionManager {
    */
   private resolveNativeWorkingDirectory(managed: ManagedSession, path: string | undefined): string {
     const workspaceRoot = managed.workspace.rootPath
+    if (managed.windowsDirectRoute) return nativeWorkingDirectory(path ?? workspaceRoot, [workspaceRoot])
     const workspaceDirectory = loadWorkspaceConfig(workspaceRoot)?.defaults?.workingDirectory
     const project = managed.projectId ? loadProjectById(workspaceRoot, managed.projectId) : undefined
     if (managed.projectId && !project) throw new Error('Native agent project is unavailable.')
@@ -9100,6 +9104,7 @@ export class SessionManager implements ISessionManager {
             getManagedConnectionEpoch(current.slug) !== connectionEpoch ||
             managedConnectionAuthorityFingerprint(current) !== connectionFingerprint ||
             getWindowsNativeScopePolicy()?.generation !== policy.generation ||
+            !isWindowsDirectApprovalIdentityCurrent(directRoute.provider, approvalIdentity) ||
             !isWindowsDirectTrustCurrent(directRoute.provider, approval)) {
           throw new Error('Windows direct turn authority expired')
         }
@@ -11443,6 +11448,7 @@ export class SessionManager implements ISessionManager {
       sessionLog.warn('bindExistingSessionToTask: session not found', { sessionId, taskSlug })
       return false
     }
+    if (managed.windowsDirectRoute) throw new Error('Windows direct sessions cannot be assigned to tasks')
     // Tasks are one level deep, so a sub-session can't orchestrate. Checked before the slug: the
     // Conductor's children carry their task's slug, which the idempotent re-bind would accept.
     if (managed.parentSessionId) {
@@ -11590,6 +11596,7 @@ export class SessionManager implements ISessionManager {
     for (const session of family) {
       for (const child of children.get(session.id) ?? []) family.add(child)
     }
+    if ([...family].some(session => session.windowsDirectRoute)) throw new Error('Windows direct sessions cannot be moved to Private')
     if ([...family].some(session => session.privacyMode !== undefined)) {
       throw new Error('Private policy transition is unavailable')
     }
@@ -11759,6 +11766,7 @@ export class SessionManager implements ISessionManager {
   async setSessionTeam(sessionId: string, teamSlug: string | null): Promise<Session> {
     const managed = this.sessions.get(sessionId)
     if (!managed) throw new Error(`Session ${sessionId} not found`)
+    if (managed.windowsDirectRoute) throw new Error('Windows direct sessions cannot be assigned to teams')
     await this.ensureMessagesLoaded(managed)
     if (managed.messages.length > 0 || hasConversationStarted(managed)) {
       throw new Error('The team is fixed once the conversation starts. Start a new session to talk to another team.')

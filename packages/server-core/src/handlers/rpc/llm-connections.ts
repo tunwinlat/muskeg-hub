@@ -25,7 +25,7 @@ import { createNativeSetupHandler } from './native-agent-setup'
 import { bindLocalNativeWorkspace } from '../../domain/native-workspace-authority'
 import { prepareWindowsDirectRuntime, windowsDirectProviderReport,
   type PreparedWindowsDirectRuntime, type WindowsDirectRuntimeGrant } from '@craft-agent/shared/agent/windows-direct'
-import { readWindowsDirectApproval, isWindowsDirectTrustCurrent } from '@craft-agent/shared/agent/windows-direct-trust'
+import { readWindowsDirectApproval, isWindowsDirectApprovalIdentityCurrent, isWindowsDirectTrustCurrent } from '@craft-agent/shared/agent/windows-direct-trust'
 import { getNativeCodexHost, listNativeCodexModels } from '@craft-agent/shared/agent/codex'
 import {
   cancelNativeCodexSignIn, getCachedNativeCodexAccountStatus, getNativeCodexAccountStatus, signInNativeCodex, signOutNativeCodex,
@@ -157,13 +157,14 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
         approved = readWindowsDirectApproval(provider)
         approvalIdentity = report.availability === 'limited' ? report.providerIdentity : undefined
         return !!approved && !!approvalIdentity && approvalIdentity === `${provider}:${approved.approvalId}` &&
-          isWindowsDirectTrustCurrent(provider, approved)
+          isWindowsDirectApprovalIdentityCurrent(provider, approvalIdentity) && isWindowsDirectTrustCurrent(provider, approved)
       },
       async lane => {
         const windowsDirect: WindowsDirectRuntimeGrant | undefined = lane === 'direct'
           ? Object.freeze({ ...authority, provider, operation: action === 'status' ? 'status' : 'login', privacy: 'public',
             approvalIdentity, isCurrent: () => authority.isCurrent() && !!approved &&
-              approvalIdentity === `${provider}:${approved.approvalId}` && isWindowsDirectTrustCurrent(provider, approved) })
+              approvalIdentity === `${provider}:${approved.approvalId}` && isWindowsDirectApprovalIdentityCurrent(provider, approvalIdentity) &&
+              isWindowsDirectTrustCurrent(provider, approved) })
           : undefined
         const selectedAuthority = windowsDirect
           ? Object.freeze({ ...authority, isCurrent: windowsDirect.isCurrent, windowsDirect }) : authority
@@ -1173,10 +1174,13 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
         const approved = readWindowsDirectApproval('codex')
         const approvalIdentity = report.availability === 'limited' ? report.providerIdentity : undefined
         if (!authority.isCurrent() || !approved || !approvalIdentity || approvalIdentity !== `codex:${approved.approvalId}` ||
-            !isWindowsDirectTrustCurrent('codex', approved)) throw new Error('Windows Codex approval is unavailable.')
+            !isWindowsDirectApprovalIdentityCurrent('codex', approvalIdentity) || !isWindowsDirectTrustCurrent('codex', approved)) {
+          throw new Error('Windows Codex approval is unavailable.')
+        }
         windowsDirect = await prepareWindowsDirectRuntime(Object.freeze({
           ...authority, provider: 'codex', operation: 'account', privacy: 'public', approvalIdentity,
-          isCurrent: () => authority.isCurrent() && isWindowsDirectTrustCurrent('codex', approved),
+          isCurrent: () => authority.isCurrent() && isWindowsDirectApprovalIdentityCurrent('codex', approvalIdentity) &&
+            isWindowsDirectTrustCurrent('codex', approved),
         }), 'codex', 'account', undefined, owner!.cancel.signal)
       }
       const status = windowsDirect ? await getNativeCodexAccountStatus({ windowsDirect }) : await getNativeCodexAccountStatus()
