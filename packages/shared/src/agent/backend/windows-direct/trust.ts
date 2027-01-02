@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { type Stats } from 'node:fs'
+import { type BigIntStats } from 'node:fs'
 import { lstat, open, realpath } from 'node:fs/promises'
 import { win32 } from 'node:path'
 
@@ -77,9 +77,9 @@ async function isWindowsDirectFixedDrive(path: string): Promise<boolean> {
   })
 }
 
-function sameFile(a: Stats, b: Stats): boolean {
-  return a.isFile() && b.isFile() && a.dev === b.dev && a.ino !== 0 && a.ino === b.ino &&
-    a.size === b.size && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs
+function sameFile(a: BigIntStats, b: BigIntStats): boolean {
+  return a.isFile() && b.isFile() && a.dev === b.dev && a.ino !== 0n && a.ino === b.ino &&
+    a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs
 }
 
 /** Check and hash the bytes of one stable, local executable through the same open file. */
@@ -91,15 +91,18 @@ export async function inspectWindowsDirectExecutable(
     if (!await isWindowsDirectFixedDrive(path)) return
     const executable = await realpath(path)
     if (executable.toLowerCase() !== path.toLowerCase() || !isWindowsDirectExecutablePath(executable, provider)) return
-    const before = await lstat(executable)
-    if (!before.isFile() || before.size < 88 || before.size > MAX_EXE_BYTES) return
+    if (!(await lstat(executable)).isFile()) return
     const file = await open(executable, 'r')
     try {
-      if (!sameFile(before, await file.stat())) return
+      // Path stats and handle stats can report different volume IDs on Windows.
+      // Compare only handle stats, retaining the original handle through reopen.
+      const before = await file.stat({ bigint: true })
+      if (!before.isFile() || before.size < 88n || before.size > BigInt(MAX_EXE_BYTES)) return
+      const byteLength = Number(before.size)
       const dos = Buffer.alloc(64)
       if ((await file.read(dos, 0, dos.length, 0)).bytesRead !== dos.length || dos.toString('ascii', 0, 2) !== 'MZ') return
       const offset = dos.readUInt32LE(60)
-      if (offset < 64 || offset > Math.min(1024 * 1024, before.size - 24)) return
+      if (offset < 64 || offset > Math.min(1024 * 1024, byteLength - 24)) return
       const pe = Buffer.alloc(24)
       if ((await file.read(pe, 0, pe.length, offset)).bytesRead !== pe.length || pe.readUInt32LE(0) !== 0x4550) return
       const machine = pe.readUInt16LE(4)
@@ -110,15 +113,21 @@ export async function inspectWindowsDirectExecutable(
       const hash = createHash('sha256')
       const block = Buffer.alloc(1024 * 1024)
       let size = 0
-      while (size < before.size) {
-        const { bytesRead } = await file.read(block, 0, Math.min(block.length, before.size - size), size)
+      while (size < byteLength) {
+        const { bytesRead } = await file.read(block, 0, Math.min(block.length, byteLength - size), size)
         if (!bytesRead) return
         hash.update(block.subarray(0, bytesRead))
         size += bytesRead
       }
-      if (!sameFile(before, await file.stat()) ||
-          !sameFile(before, await lstat(executable)) || await realpath(executable) !== executable) return
-      return { executable, digest: hash.digest('hex') }
+      const reopened = await open(executable, 'r')
+      try {
+        if (!sameFile(before, await reopened.stat({ bigint: true })) ||
+            !sameFile(before, await file.stat({ bigint: true })) ||
+            !(await lstat(executable)).isFile() || await realpath(executable) !== executable) return
+        return { executable, digest: hash.digest('hex') }
+      } finally {
+        await reopened.close()
+      }
     } finally {
       await file.close()
     }
