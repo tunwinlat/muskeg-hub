@@ -96,7 +96,13 @@ function bindTurn(turn: NativeTurn, grant: WindowsDirectRuntimeGrant, cwd: strin
 
 // Muse retains its opaque first-turn marker; Antigravity's vendor ID is never persisted.
 function providerSessionCallback(grant: WindowsDirectRuntimeGrant, turn: NativeTurn) {
-  return grant.provider === 'muse' ? () => turn.onSession('windows-ephemeral:' + randomUUID()) : () => {}
+  if (grant.provider === 'muse') return () => turn.onSession('windows-ephemeral:' + randomUUID())
+  return (id: string) => {
+    if (!id || id.length > 1024 || /[\x00-\x1f\x7f]/.test(id) ||
+        [...sessions.values()].some(entry => entry.owner === grant.provider && entry.id === id)) {
+      throw new UnsupportedHost()
+    }
+  }
 }
 
 async function waitForClose(closed: Promise<void>, ms: number) {

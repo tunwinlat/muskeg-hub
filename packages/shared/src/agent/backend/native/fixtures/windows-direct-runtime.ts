@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { appendFileSync, existsSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 
@@ -69,7 +69,9 @@ for await (const line of lines) {
           send({ id, error: { code: -32000, message: 'Synthetic signed-out account' } })
           break
         }
-        session = p.sessionId ?? randomUUID()
+        const overridePath = join(root, 'antigravity-session-id')
+        const override = existsSync(overridePath) ? readFileSync(overridePath, 'utf8') : ''
+        session = p.sessionId ?? (override || randomUUID())
         log(method)
         reply(id, { sessionId: session, ...models })
         break

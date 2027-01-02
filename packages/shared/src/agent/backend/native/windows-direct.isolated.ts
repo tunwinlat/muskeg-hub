@@ -163,6 +163,31 @@ test('direct vendor setup, scoped live resume, one-use approval and cancellation
   }
 }, 20_000)
 
+test('Standard Antigravity rejects malformed or Public-bound native IDs before a prompt', async () => {
+  const provider = 'antigravity'
+  const override = join(root, 'antigravity-session-id')
+  writeFileSync(join(root, provider + '-signed-in'), '')
+  try {
+    writeFileSync(override, 'fixture-public-bound-id')
+    const publicOwner = authority(provider, 'turn', { sessionId: 'public-bound-owner' })
+    await nativeTurn(provider, turn(publicOwner))
+    for (const [name, id] of [
+      ['public-bound', 'fixture-public-bound-id'],
+      ['control', 'invalid\u0001id'],
+      ['too-long', 'x'.repeat(1025)],
+    ] as const) {
+      writeFileSync(override, id)
+      const owner = authority(provider, 'turn', { sessionId: 'fresh-' + name, privacy: 'standard-private',
+        claimStandardFirstStart: async () => true })
+      const before = trace(provider)
+      await expect(nativeTurn(provider, turn(owner))).rejects.toThrow()
+      const observed = trace(provider).slice(before.length)
+      expect(observed).toContain('session/new')
+      expect(observed).not.toContain('session/prompt')
+    }
+  } finally { writeFileSync(override, '') }
+})
+
 test('same executable reapproval during preparation cannot launch under the captured approval', async () => {
   const owner = authority('muse', 'status')
   const before = launches
