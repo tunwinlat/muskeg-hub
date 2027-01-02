@@ -24,6 +24,7 @@ async function startFixture(disabledFeatures?: readonly string[], onServerReques
   if (!executable) throw new Error('The Windows Codex stdio fixture requires Node.');
   writeFileSync(join(home, 'app-server'), String.raw`
 const { createInterface } = require('node:readline');
+const { appendFileSync } = require('node:fs');
 const send = value => process.stdout.write(JSON.stringify(value) + '\n');
 let initialized = false;
 let checkId;
@@ -42,12 +43,15 @@ createInterface({ input: process.stdin }).on('line', line => {
     checkId = id;
     send({ id: 'approval-id', method: 'item/permissions/requestApproval', params: {} });
   } else if (method === 'model/list' && params?.fixture === 'fail') {
+    appendFileSync('fixture-controls', 'fail\n');
     send({ id, error: { code: -32602, message: 'fixture unredacted secret' } });
   } else if (method === 'model/list' && params?.fixture === 'notify') {
+    appendFileSync('fixture-controls', 'notify\n');
     const msg = JSON.stringify({ method: 'fixture/event', params: { ok: true } });
     process.stdout.write(msg.slice(0, 8));
     setTimeout(() => { process.stdout.write(msg.slice(8) + '\n'); send({ id, result: true }); }, 5);
   } else if (method === 'model/list' && params?.fixture === 'bad-line') {
+    appendFileSync('fixture-controls', 'bad-line\n');
     console.log('not a JSON line');
   } else if (method === 'model/list' && params?.fixture === 'argv') {
     send({ id, result: ['app-server', ...process.argv.slice(2)] });
@@ -64,6 +68,11 @@ createInterface({ input: process.stdin }).on('line', line => {
     windowsDirect: windowsDirect && { ...windowsDirect, command: args => ({ executable, args: [...args] }) },
   });
   return client;
+}
+
+function fixtureControls() {
+  try { return readFileSync(join(home!, 'fixture-controls'), 'utf8').trim(); }
+  catch { return '(no fixture control received)'; }
 }
 
 test('initializes stdio, uses the supplied profile, and refuses server permission requests', async () => {
@@ -123,7 +132,8 @@ test('macOS refuses native thread and turn work before dispatch while allowing u
 
 test('redacts arbitrary server error messages', async () => {
   const rpc = await startFixture();
-  await expect(rpc.request('model/list', { fixture: 'fail' })).rejects.toThrow('Codex model/list failed (RPC -32602)');
+  const error = await rpc.request('model/list', { fixture: 'fail' }, 2000).then(() => undefined, error => error);
+  expect(error?.message, fixtureControls()).toBe('Codex model/list failed (RPC -32602)');
 });
 
 test('the direct account grant cannot send thread requests and closes on revocation', async () => {
@@ -145,10 +155,12 @@ test('dispatches partial JSONL notifications and rejects responses on malformed 
   const rpc = await startFixture();
   const received: unknown[] = [];
   const off = rpc.onNotification((method, params) => received.push([method, params]));
-  expect(await rpc.request('model/list', { fixture: 'notify' })).toBe(true);
+  const result = await rpc.request('model/list', { fixture: 'notify' }, 2000).then(value => value, error => error);
+  expect(result, fixtureControls()).toBe(true);
   expect(received).toEqual([['fixture/event', { ok: true }]]);
   off();
-  await expect(rpc.request('model/list', { fixture: 'bad-line' })).rejects.toThrow('Codex app-server disconnected');
+  const error = await rpc.request('model/list', { fixture: 'bad-line' }, 2000).then(() => undefined, error => error);
+  expect(error?.message, fixtureControls()).toBe('Codex app-server disconnected');
 });
 
 test('never resolves a global codex executable', async () => {
