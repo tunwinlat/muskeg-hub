@@ -9,19 +9,21 @@ import { StatusControlExchange } from './status-control.ts'
 const binding = (provider: StatusBinding['provider']): StatusBinding =>
   ({ provider, workspace: 'w', profile: 'p', attachment: 'a', operation: 'o' })
 
+const scopeFor = (id: StatusBinding) => ({ provider: id.provider, workspaceId: "stable-workspace", profileId: "stable-profile" })
+
 function fence(id: StatusBinding) {
   const registry = new StatusReservations()
-  const reservation = registry.reserve(id, () => true)!
+  const reservation = registry.reserve(scopeFor(id), id, () => true)!
   return { registry, reservation }
 }
 
 test('reservation requires current authority and isolates provider and profile keys', () => {
   const registry = new StatusReservations(), id = binding('muse')
-  expect(registry.reserve(id, () => false)).toBeUndefined()
-  expect(registry.reserve(id, () => true)).toBeDefined()
-  expect(registry.reserve({ ...id, attachment: 'other' }, () => true)).toBeUndefined()
-  expect(registry.reserve({ ...id, profile: 'other' }, () => true)).toBeDefined()
-  expect(registry.reserve({ ...id, provider: 'antigravity' }, () => true)).toBeDefined()
+  expect(registry.reserve(scopeFor(id), id, () => false)).toBeUndefined()
+  expect(registry.reserve(scopeFor(id), id, () => true)).toBeDefined()
+  expect(registry.reserve(scopeFor(id), { ...id, attachment: 'other' }, () => true)).toBeUndefined()
+  expect(registry.reserve({ ...scopeFor(id), profileId: 'other' }, { ...id, profile: 'other' }, () => true)).toBeDefined()
+  expect(registry.reserve({ ...scopeFor(id), provider: 'antigravity' }, { ...id, provider: 'antigravity' }, () => true)).toBeDefined()
 })
 
 for (const provider of ['antigravity', 'muse'] as const) {
@@ -31,7 +33,7 @@ for (const provider of ['antigravity', 'muse'] as const) {
     const id = binding(provider)
     const control = new StatusControlExchange(id, 'synthetic-peer')
     const { registry, reservation } = fence(id)
-    expect(registry.reserve(id, () => true)).toBeUndefined()
+    expect(registry.reserve(scopeFor(id), id, () => true)).toBeUndefined()
     const closed = new Promise<void>(resolve => child.once('close', () => resolve()))
     let revoked = false, releases = 0
     const result = await dispatchOwnedStatus({ binding: id, cwd: 'C:\\synthetic\\workspace', protocol: childProtocolConnection(child),
@@ -44,7 +46,7 @@ for (const provider of ['antigravity', 'muse'] as const) {
     expect(result.state).toBe('signed-out')
     expect(revoked).toBe(true)
     expect(releases).toBe(1)
-    expect(registry.reserve({ ...id, operation: 'next' }, () => true)).toBeDefined()
+    expect(registry.reserve(scopeFor(id), { ...id, workspace: 'fresh-workspace', profile: 'fresh-profile', attachment: 'next', operation: 'next' }, () => true)).toBeDefined()
   })
 }
 
@@ -60,7 +62,9 @@ test('signed-out reply cannot hide quarantined retirement', async () => {
   }, registry, reservation, () => true, new AbortController().signal, () => { released = true }).catch(error => error)
   expect(result).toBeInstanceOf(StatusQuarantinedError)
   expect(released).toBe(false)
-  expect(registry.reserve({ ...id, operation: 'next' }, () => true)).toBeUndefined()
+  const replacement = { ...id, workspace: 'fresh-workspace', profile: 'fresh-profile', attachment: 'next', operation: 'next' }
+  expect(registry.reserve(scopeFor(id), replacement, () => true)).toBeUndefined()
+  expect(registry.reserve({ ...scopeFor(id), profileId: 'unrelated' }, replacement, () => true)).toBeDefined()
 })
 
 test('cancellation revokes pending status; mismatched retirement never releases', async () => {
@@ -79,7 +83,7 @@ test('cancellation revokes pending status; mismatched retirement never releases'
   stdout.write(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { experimentalApi: true } }) + '\n')
   expect(await result).toBeInstanceOf(StatusQuarantinedError)
   expect(releases).toBe(0)
-  expect(registry.reserve({ ...id, operation: 'next' }, () => true)).toBeUndefined()
+  expect(registry.reserve(scopeFor(id), { ...id, operation: 'next' }, () => true)).toBeUndefined()
 })
 
 test('stale attachment is refused and quarantined retirement retains lease', async () => {
@@ -94,7 +98,7 @@ test('stale attachment is refused and quarantined retirement retains lease', asy
   expect(result).toBeInstanceOf(StatusQuarantinedError)
   expect(revoked).toBe(true)
   expect(releases).toBe(0)
-  expect(registry.reserve(id, () => true)).toBeUndefined()
+  expect(registry.reserve(scopeFor(id), id, () => true)).toBeUndefined()
 })
 
 test('failed revocation remains quarantined even with a matching drain result', async () => {
@@ -121,7 +125,7 @@ test('unavailable retirement proof retains the reservation', async () => {
   }, registry, reservation, () => false, new AbortController().signal, () => { released = true }).catch(error => error)
   expect(result).toBeInstanceOf(StatusQuarantinedError)
   expect(released).toBe(false)
-  expect(registry.reserve({ ...id, operation: 'next' }, () => true)).toBeUndefined()
+  expect(registry.reserve(scopeFor(id), { ...id, operation: 'next' }, () => true)).toBeUndefined()
 })
 
 test('abort during retirement suppresses an already received status', async () => {
