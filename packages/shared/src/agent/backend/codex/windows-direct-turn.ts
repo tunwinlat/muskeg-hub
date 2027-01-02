@@ -7,6 +7,7 @@ import { windowsDosPath } from '../windows-direct/trust.ts';
 import type { PermissionCallback } from '../types.ts';
 import type { CodexAppServerClient } from './app-server-client.ts';
 import { nativeCodexAuthGeneration } from './auth-change.ts';
+import { tryAcquireWindowsDirectCodexLease } from './windows-direct-lease.ts';
 import { CodexTurnEventMapper, fileChangeCards } from './event-mapper.ts';
 import { startCodexSessionClient } from './session-client.ts';
 import { nativeCodexSessionHost, type NativeCodexHost } from './session-runtime.ts';
@@ -62,6 +63,18 @@ function profileIdentity(accountReply: RecordValue | undefined): string {
 
 /** Direct Windows owns one app-server per turn and never forwards Hub context or tool registrations. */
 export async function runWindowsDirectCodex(options: DirectTurnOptions): Promise<AgentEventUsage | undefined> {
+  const release = tryAcquireWindowsDirectCodexLease();
+  if (!release) throw new Error('The Windows Codex account or another direct turn is active.');
+  let deferred = false;
+  try {
+    return await runOwnedWindowsDirectCodex(options, exited => {
+      deferred = true;
+      void exited.then(release, () => { /* Keep the lease without retirement evidence. */ });
+    });
+  } finally { if (!deferred) release(); }
+}
+
+async function runOwnedWindowsDirectCodex(options: DirectTurnOptions, retainUntilExit: (exited: Promise<void>) => void): Promise<AgentEventUsage | undefined> {
   const { host, runtime, stop } = options;
   const accountGeneration = nativeCodexAuthGeneration();
   let retired = false;
@@ -291,7 +304,10 @@ export async function runWindowsDirectCodex(options: DirectTurnOptions): Promise
           new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), 10_000); }),
         ]);
       } finally { clearTimeout(timer); }
-      if (retirementUnverified) void ownedClient.exited.then(() => heldSessions.delete(key));
+      if (retirementUnverified) {
+        retainUntilExit(ownedClient.exited);
+        void ownedClient.exited.then(() => heldSessions.delete(key));
+      }
     }
     if (!retirementUnverified) heldSessions.delete(key);
     else throw new Error('Windows Codex process retirement could not be verified.');
