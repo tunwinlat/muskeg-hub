@@ -90,6 +90,12 @@ if (!process.env.PRIVATE_CONSENT_CHILD) {
       updateLlmConnection('pi-fixture', { name: 'Fixture' })
       const reverted = await second.invoke(RPC_CHANNELS.privacy.GET_WORKSPACE_POLICY, workspace.id) as any
       expect(reverted.providers.find((p: any) => p.connectionSlug === 'pi-fixture').acknowledged).toBe(false)
+      const rotatedOffer = reverted.providers.find((p: any) => p.connectionSlug === 'pi-fixture')
+      await second.invoke(RPC_CHANNELS.privacy.ACKNOWLEDGE_PROVIDER, workspace.id, 'pi-fixture', reverted.policyVersion, rotatedOffer.acknowledgementToken)
+      expect((await second.invoke(RPC_CHANNELS.privacy.GET_WORKSPACE_POLICY, workspace.id) as any).providers.find((p: any) => p.connectionSlug === 'pi-fixture').acknowledged).toBe(true)
+      await getCredentialManager().setLlmApiKey('pi-fixture', 'rotated-synthetic-key')
+      expect((await second.invoke(RPC_CHANNELS.privacy.GET_WORKSPACE_POLICY, workspace.id) as any).providers.find((p: any) => p.connectionSlug === 'pi-fixture').acknowledged).toBe(false)
+      await expect(second.invoke(RPC_CHANNELS.privacy.ACKNOWLEDGE_PROVIDER, workspace.id, 'pi-fixture', reverted.policyVersion, rotatedOffer.acknowledgementToken)).rejects.toThrow()
     } finally {
       first.destroy(); second?.destroy(); await server.close()
     }
