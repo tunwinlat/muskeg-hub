@@ -11,7 +11,7 @@ export {
   type CodexSessionClientOptions, type NativeCodexModelInfo,
 } from './session-client.ts';
 export {
-  beginNativeCodexAuthChange, closeNativeCodexClients, liveNativeCodexClientCount, NATIVE_CODEX_AUTH_CHANGE_BUSY_ERROR,
+  beginNativeCodexAuthChange, nativeCodexAuthGeneration, closeNativeCodexClients, liveNativeCodexClientCount, NATIVE_CODEX_AUTH_CHANGE_BUSY_ERROR,
   NATIVE_CODEX_AUTH_CHANGE_WAIT_MS, NATIVE_CODEX_CLOSE_WAIT_MS, type NativeCodexAuthChange,
 } from './auth-change.ts';
 export { resolveCodexRuntime, type ResolvedCodexRuntime } from './runtime-resolver.ts';

@@ -3,9 +3,13 @@
 #include "../status-broker.h"
 #include "../status-job.h"
 #include "../status-journal-format.h"
+#include "../installer-peer.h"
+#include "../installer-rendezvous.h"
+#include <bcrypt.h>
 #include <cstdio>
 #include <cstdlib>
 #include <vector>
+#include <thread>
 
 namespace muskeg::windows {
 struct StatusJournalFixture {
@@ -119,6 +123,92 @@ int exerciseWorker(const std::wstring& root, bool retire, HANDLE ready = nullptr
   return fail("interruption did not arrive");
 }
 
+const StatusControlBinding controlBinding{"fixture-peer", "antigravity", "staged-workspace", "staged-profile",
+    "fixture-attachment", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"};
+
+std::vector<uint8_t> bytes(const std::string& value) {
+  return {value.begin(), value.end()};
+}
+
+int controlHost(const wchar_t* nonce, DWORD brokerPid, bool exitEarly, HANDLE returned) {
+  const Handle broker(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, brokerPid));
+  const auto pipe = OpenStatusRendezvous(nonce, GetCurrentProcess(), broker.value, 5000, nullptr);
+  if (pipe == INVALID_HANDLE_VALUE) return fail("authenticate broker pipe");
+  if (exitEarly) {
+    const Handle connected(pipe);
+    Sleep(15000);
+    return fail("host was not interrupted");
+  }
+  const auto result = ExchangeInstallerFrames(pipe, broker.value, nullptr, 5000, InstallerFrameOrder::SendThenReceive,
+      bytes(statusControlFrame(controlBinding, "revoke")));
+  return result.status == InstallerFrameStatus::Complete && result.received == bytes(statusControlFrame(controlBinding, "Drained")) &&
+      WaitForSingleObject(returned, 5000) == WAIT_OBJECT_0
+      ? 0 : fail("read retirement");
+}
+
+bool controlExchange(const std::shared_ptr<StatusJournal>& journal, bool loseHost) {
+  unsigned char random[16]{};
+  if (BCryptGenRandom(nullptr, random, sizeof(random), BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0) return false;
+  std::wstring nonce;
+  for (const auto byte : random) {
+    nonce.push_back(L"0123456789abcdef"[byte >> 4]);
+    nonce.push_back(L"0123456789abcdef"[byte & 15]);
+  }
+  InstallerRendezvous pending;
+  struct ControlOperation {
+    std::shared_ptr<StatusJournal> journal;
+    Handle job{CreateJobObjectW(nullptr, nullptr)}, process;
+    bool drain() const {
+      return TerminateJobObject(job.value, 7) && WaitForHeldJobDrain(job.value, process.value, GetTickCount64() + 3000);
+    }
+  };
+  const auto operation = std::make_shared<ControlOperation>();
+  operation->journal = journal;
+  Handle host;
+  SECURITY_ATTRIBUTES inherit{sizeof(inherit), nullptr, TRUE};
+  const Handle returned(CreateEventW(&inherit, TRUE, FALSE, nullptr));
+  const auto& identity = loseHost ? interrupted : drained;
+  if (!returned.value || !CreateStatusRendezvous(nonce.c_str(), GetCurrentProcess(), pending) ||
+      !worker(L"--control-host " + nonce + L" " + std::to_wstring(GetCurrentProcessId()) +
+          (loseHost ? L" lose " : L" drain ") + std::to_wstring(reinterpret_cast<UINT_PTR>(returned.value)),
+          nullptr, host, true)) return false;
+  auto accepted = AcceptStatusRendezvous(pending, GetCurrentProcess(), host.value, 5000, nullptr);
+  if (!accepted) {
+    TerminateProcess(host.value, 1);
+    expectExit(host.value, 1);
+    return false;
+  }
+  const auto pipe = accepted->takeFixturePipe();
+  if (VerifyInstallerPipeClient(pipe, GetCurrentProcess()) || !StatusJournalFixture::reserve(*journal, identity) ||
+      !ConfigureOwnedJob(operation->job.value, true) ||
+      !worker(L"--synthetic-provider", operation->job.value, operation->process)) {
+    CloseHandle(pipe);
+    TerminateProcess(host.value, 1);
+    expectExit(host.value, 1);
+    return false;
+  }
+  std::thread interrupt;
+  if (loseHost) interrupt = std::thread([handle = host.value] { Sleep(200); TerminateProcess(handle, 79); });
+  const auto state = RespondLocalFrame(pipe, host.value, nullptr, 5000, {
+    4096,
+    [operation, loseHost, identity](const std::vector<uint8_t>& request) -> std::vector<uint8_t> {
+      if (loseHost || !statusControlMatches(controlBinding, std::string(request.begin(), request.end())) ||
+          !operation->drain() || !StatusJournalFixture::settle(*operation->journal, identity)) return {};
+      return bytes(statusControlFrame(controlBinding, "Drained"));
+    },
+    [operation, loseHost] { if (loseHost) operation->drain(); },
+  });
+  SetEvent(returned.value);
+  if (interrupt.joinable()) interrupt.join();
+  // On peer loss the caller can return before the control worker joins the
+  // cancelled read. Observe the held job/leader instead of an early result.
+  if (loseHost) {
+    return state == InstallerFrameStatus::PeerGone && expectExit(host.value, 79) &&
+        expectExit(operation->process.value, 7);
+  }
+  return state == InstallerFrameStatus::Complete && expectExit(host.value, 0);
+}
+
 int driver(const std::wstring& root) {
   const auto rootArg = L" \"" + root + L"\"";
   if (open(root)) return fail("unprovisioned open");
@@ -173,7 +263,28 @@ int driver(const std::wstring& root) {
   Handle torn;
   if (!worker(L"--torn-write" + rootArg, nullptr, torn) || !expectExit(torn.value, 74) || open(root))
     return fail("torn journal refusal");
-  std::puts("Passed exclusive ownership, interrupted owner/job exit, retained hold, durable retirement/replay, and torn-tail refusal.");
+
+  const auto controlRoot = root + L"\\control";
+  if (!CreateDirectoryW(controlRoot.c_str(), nullptr)) return fail("disposable control root");
+  {
+    auto anchor = StatusRegistryAnchor::OpenFixture(controlRoot, true);
+    if (!anchor || !anchor->initializeJournal()) return fail("control journal");
+  }
+  {
+    std::shared_ptr<StatusJournal> journal = open(controlRoot);
+    if (!journal || !controlExchange(journal, false) || !controlExchange(journal, true))
+      return fail("authenticated control and host loss");
+  }
+  auto reopened = open(controlRoot);
+  const auto deadline = GetTickCount64() + 5000;
+  while (!reopened && GetTickCount64() < deadline) {
+    Sleep(10);
+    reopened = open(controlRoot);
+  }
+  if (!reopened || reopened->recovered().size() != 1 ||
+      reopened->recovered()[0].identity.launchId != interrupted.launchId)
+    return fail("journal after authenticated host loss");
+  std::puts("Passed interrupted job ownership, restart, replay, torn-tail refusal, and authenticated control retirement and host loss.");
   return 0;
 }
 }
@@ -186,6 +297,9 @@ int wmain(int argc, wchar_t** argv) {
   if (argc < 3) return 2;
   const std::wstring_view mode(argv[1]);
   const std::wstring root(argv[2]);
+  if (argc == 6 && mode == L"--control-host")
+    return controlHost(argv[2], wcstoul(argv[3], nullptr, 10), std::wstring_view(argv[4]) == L"lose",
+        reinterpret_cast<HANDLE>(_wcstoui64(argv[5], nullptr, 10)));
   if (argc == 3 && mode == L"--disposable-root") return driver(root);
   if (argc == 3 && mode == L"--contender") return StatusRegistryAnchor::OpenFixture(root) ? 1 : 0;
   if (argc == 3 && mode == L"--retire") return exerciseWorker(root, true);

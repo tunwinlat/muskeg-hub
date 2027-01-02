@@ -69,6 +69,7 @@ import { navigate, routes } from "@/lib/navigate"
 import { CHAT_LAYOUT } from "@/config/layout"
 import { collectFileChangesFromActivities, getFirstFileChangeIdForActivity } from "@/lib/file-changes"
 import { resolveBranchNewPanelOption, canBranchSession } from "./branching"
+import { CodexContinuationAction } from "./CodexContinuationAction"
 import { projectsAtom } from "@/atoms/projects"
 import { MemoizedMessageBubble } from "./chat-display/MessageBubble"
 import { ProcessingIndicator } from "./chat-display/ProcessingIndicator"
@@ -1509,6 +1510,11 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
       {session ? (
         <div className="flex flex-1 flex-col min-h-0 min-w-0 relative">
           {session.isRecovered && <p className="shrink-0 border-b border-subtle px-4 py-2 text-label-sm text-secondary">{t("sdkRecovery.banner")}</p>}
+          {!compactMode && session.supportsCodexContinuation && !session.isPrivate && !session.privateLocked &&
+            !session.isProcessing && (session.messageCount ?? session.messages.length) > 0 &&
+            <div className="shrink-0 border-b border-subtle px-4 py-2">
+              <CodexContinuationAction key={`${session.id}:${reconnectGeneration}`} sessionId={session.id} />
+            </div>}
           {/* Content layer */}
           <div className="flex flex-1 flex-col min-h-0 min-w-0 relative z-10">
           {/* === MESSAGES AREA: Scrollable list of message bubbles === */}

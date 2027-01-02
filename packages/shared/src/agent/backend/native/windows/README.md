@@ -123,6 +123,39 @@ bounded control reads, and cancel and join forwarding before native revoke on
 host loss. A hosted fixture compiles the broker and exercises the same journal
 and Win32 job checks with an inert process and a disposable directory.
 
+The retirement control pipe uses a separate status namespace with a private
+first-instance local ACL, identification-only SQOS and same-logon verification
+against each endpoint's held process handle. The broker accepts only an
+overlapped status server pipe made by that rendezvous, then pins the verified
+host before opening the installed journal. The authenticated transport moves
+the broker and its pipe-forwarding owner into the control worker. Host death,
+cancellation, disconnect, or a failed control frame stop and join forwarding
+before native revocation. Cancelling a pending control read requests kernel
+cancellation and starts owner cleanup while the worker still retains the
+OVERLAPPED storage. The installed bootstrap still must authenticate both
+images, deliver the held handles and one-use grant, and supply the forwarding
+owner before invoking the control worker. The packaged route stays closed.
+
+### Registry recovery
+
+Keep the broker closed if the journal is missing, torn, corrupt, unexpectedly
+older than a trusted receipt, or at capacity. Preserve the directory, lock,
+journal and all staged scopes. Record the last known journal sequence and
+digest, workspace/profile bindings and all outstanding launch IDs from the
+trusted broker and host records. Do not delete, truncate or recreate the
+journal to resolve a hold. A readable journal at capacity still has reserved
+space to record the proven drain of each outstanding operation.
+
+Any repair or migration requires a separately authorized offline procedure
+under exclusive broker ownership. Preserve every used launch ID and every
+outstanding scope from both the journal and independently verified records.
+A missing process or lease, provider EOF, or an older backup does not release
+a scope. If the newest committed frontier cannot be established, retain the
+uncertain scopes and leave admission closed. A replacement must be qualified
+for authenticated provenance and rollback detection before it can become an
+admission source. The implementation never selects a backup or runs an
+automatic repair.
+
 `StartBoundStatusOperation` creates the candidate native worker and its control
 handler together, checking the grant against the admitted vendor, workspace ID
 and launch ID. Workspace and profile paths are derived from the pinned scope;

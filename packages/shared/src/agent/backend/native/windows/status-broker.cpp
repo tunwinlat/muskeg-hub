@@ -1,31 +1,43 @@
 #define WIN32_LEAN_AND_MEAN
 #include "status-broker.h"
+#include "installer-peer.h"
 
 namespace muskeg::windows {
+namespace {
+struct Close {
+  void operator()(void* value) const { if (value != INVALID_HANDLE_VALUE) CloseHandle(value); }
+};
+constexpr size_t kStatusControlLimit = 4096;
+}
+
 RegisteredStatusBroker::RegisteredStatusBroker(
-    std::unique_ptr<StatusJournal> registry, HANDLE host, std::string peerInstance)
-    : registry_(std::move(registry)), host_(host), peerInstance_(std::move(peerInstance)) {}
+    std::unique_ptr<StatusJournal> registry, HANDLE pipe, HANDLE host, std::string peerInstance)
+    : registry_(std::move(registry)), control_(pipe), host_(host), peerInstance_(std::move(peerInstance)) {}
 
 RegisteredStatusBroker::~RegisteredStatusBroker() {
   disconnect();
+  if (control_) CloseHandle(control_);
   CloseHandle(host_);
 }
 
 std::unique_ptr<RegisteredStatusBroker> RegisteredStatusBroker::Open(
-    HANDLE admittedHost, std::string peerInstance) {
-  if (!admittedHost || !statusControlText(peerInstance)) return {};
+    std::unique_ptr<StatusServerPipe> control, HANDLE admittedHost, std::string peerInstance) {
+  if (!control || !admittedHost || !statusControlText(peerInstance)) return {};
+  const auto statusPipe = control->value_;
+  if (statusPipe == INVALID_HANDLE_VALUE ||
+      !SetHandleInformation(statusPipe, HANDLE_FLAG_INHERIT, 0)) return {};
   HANDLE host = nullptr;
   if (!DuplicateHandle(GetCurrentProcess(), admittedHost, GetCurrentProcess(), &host,
       SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, 0))
     return {};
   // Pin the authenticated process before opening or replaying the registry.
-  struct Close { void operator()(void* value) const { CloseHandle(value); } };
   std::unique_ptr<void, Close> held(host);
-  if (!GetProcessId(host) || WaitForSingleObject(host, 0) != WAIT_TIMEOUT) return {};
+  if (!VerifyInstallerPipeClient(statusPipe, host)) return {};
   auto registry = StatusJournal::Open(OpenInstalledStatusRegistryAnchor());
   if (!registry || WaitForSingleObject(host, 0) != WAIT_TIMEOUT) return {};
   auto broker = std::unique_ptr<RegisteredStatusBroker>(
-      new RegisteredStatusBroker(std::move(registry), host, std::move(peerInstance)));
+      new RegisteredStatusBroker(std::move(registry), statusPipe, host, std::move(peerInstance)));
+  control->release();
   held.release();
   return broker;
 }
@@ -71,5 +83,37 @@ std::string RegisteredStatusBroker::retire(std::string_view frame) {
 void RegisteredStatusBroker::disconnect() {
   disconnected_ = true;
   operation_.reset();  // Revokes and drains; an interrupted exchange retains its journal hold.
+}
+
+InstallerFrameStatus ServeStatusRetirement(std::unique_ptr<RegisteredStatusBroker> broker,
+    std::unique_ptr<StatusForwarding> forwarding, DWORD timeoutMs, HANDLE abort) {
+  struct Owner {
+    std::unique_ptr<RegisteredStatusBroker> broker;
+    std::unique_ptr<StatusForwarding> forwarding;
+    ~Owner() { stop(); }
+    void stop() noexcept {
+      if (!forwarding) return;
+      forwarding->stopAndJoin();
+      forwarding.reset();
+    }
+  };
+  Owner supplied{std::move(broker), std::move(forwarding)};
+  if (!supplied.broker || !supplied.forwarding || !supplied.broker->control_) return InstallerFrameStatus::Refused;
+  auto owner = std::make_shared<Owner>();
+  owner->broker = std::move(supplied.broker);
+  owner->forwarding = std::move(supplied.forwarding);
+  LocalFrameResponder responder{kStatusControlLimit,
+      [owner](const std::vector<uint8_t>& input) {
+        owner->stop();
+        const std::string frame(input.begin(), input.end());
+        const auto response = owner->broker->retire(frame);
+        return std::vector<uint8_t>(response.begin(), response.end());
+      },
+      [owner]() {
+        owner->stop();
+        owner->broker->disconnect();
+      }};
+  const auto pipe = std::exchange(owner->broker->control_, nullptr);
+  return RespondLocalFrame(pipe, owner->broker->host_, abort, timeoutMs, std::move(responder));
 }
 }  // namespace muskeg::windows

@@ -22,8 +22,15 @@ struct Exchange {
   Handle pipe, peer, cancel;
   ULONGLONG deadline = 0;
   InstallerFrameOrder order{};
+  LocalFrameResponder responder{kInstallerFrameMax, {}, {}};
+  bool interrupted = false;
   std::vector<uint8_t> send, received;
   InstallerFrameStatus status = InstallerFrameStatus::Refused;
+  void notifyInterrupt() noexcept {
+    if (interrupted) return;
+    interrupted = true;
+    try { if (responder.interrupt) responder.interrupt(); } catch (...) {}
+  }
 };
 
 DWORD remaining(ULONGLONG deadline) {
@@ -55,6 +62,7 @@ bool transfer(Exchange& x, void* data, DWORD length, bool writing) {
       const DWORD outcome = WaitForMultipleObjects(3, waits, FALSE, remaining(x.deadline));
       if (outcome != WAIT_OBJECT_0) {
         CancelIoEx(x.pipe.value, &operation);
+        x.notifyInterrupt();
         // This worker and its stack remain alive until completion, even when the
         // caller has timed out. ERROR_NOT_FOUND can mean completion raced cancel.
         GetOverlappedResult(x.pipe.value, &operation, &count, TRUE);
@@ -81,7 +89,7 @@ bool receiveFrame(Exchange& x) {
   if (!transfer(x, header, sizeof(header), false)) return false;
   const uint32_t n = (static_cast<uint32_t>(header[0]) << 24) |
       (static_cast<uint32_t>(header[1]) << 16) | (static_cast<uint32_t>(header[2]) << 8) | header[3];
-  if (n > kInstallerFrameMax) return false;
+  if (n > x.responder.maximum) return false;
   x.received.resize(n);
   return !n || transfer(x, x.received.data(), n, false);
 }
@@ -89,21 +97,31 @@ DWORD WINAPI runExchange(void* argument) {
   std::unique_ptr<std::shared_ptr<Exchange>> owner(static_cast<std::shared_ptr<Exchange>*>(argument));
   Exchange& x = **owner;
   try {
-    const bool ok = x.order == InstallerFrameOrder::SendThenReceive
-        ? sendFrame(x) && receiveFrame(x) : receiveFrame(x) && sendFrame(x);
+    bool ok = false;
+    if (x.responder.respond) {
+      if (receiveFrame(x)) {
+        x.send = x.responder.respond(x.received);
+        ok = !x.send.empty() && x.send.size() <= x.responder.maximum && sendFrame(x);
+      }
+    } else {
+      ok = x.order == InstallerFrameOrder::SendThenReceive
+          ? sendFrame(x) && receiveFrame(x) : receiveFrame(x) && sendFrame(x);
+    }
     if (ok && remaining(x.deadline) && WaitForSingleObject(x.cancel.value, 0) == WAIT_TIMEOUT &&
         WaitForSingleObject(x.peer.value, 0) == WAIT_TIMEOUT) x.status = InstallerFrameStatus::Complete;
   } catch (...) { x.status = InstallerFrameStatus::Refused; }
+  if (x.status != InstallerFrameStatus::Complete) x.notifyInterrupt();
   return 0;
 }
 }  // namespace
 
-InstallerFrameResult ExchangeInstallerFrames(HANDLE pipe, HANDLE expectedPeer, HANDLE abortEvent,
-    DWORD timeoutMs, InstallerFrameOrder order, const std::vector<uint8_t>& send) {
+static InstallerFrameResult exchangeLocalFrames(HANDLE pipe, HANDLE expectedPeer, HANDLE abortEvent,
+    DWORD timeoutMs, InstallerFrameOrder order, const std::vector<uint8_t>& send, LocalFrameResponder responder) {
   Handle consumed{pipe};
   InstallerFrameResult result;
   if (!pipe || pipe == INVALID_HANDLE_VALUE || timeoutMs == 0 || timeoutMs > 30000 ||
-      send.size() > kInstallerFrameMax || (order != InstallerFrameOrder::SendThenReceive &&
+      !responder.maximum || responder.maximum > kInstallerFrameMax || send.size() > responder.maximum ||
+      (order != InstallerFrameOrder::SendThenReceive &&
       order != InstallerFrameOrder::ReceiveThenSend)) return result;
   const ULONGLONG deadline = GetTickCount64() + timeoutMs;
   try {
@@ -113,6 +131,7 @@ InstallerFrameResult ExchangeInstallerFrames(HANDLE pipe, HANDLE expectedPeer, H
     if (!duplicate(expectedPeer, state->peer) || !(state->cancel.value = CreateEventW(nullptr, TRUE, FALSE, nullptr))) return result;
     state->deadline = deadline;
     state->order = order;
+    state->responder = std::move(responder);
     state->send = send;
     const DWORD peerState = WaitForSingleObject(state->peer.value, 0);
     const DWORD abortState = abortEvent ? WaitForSingleObject(abortEvent, 0) : WAIT_TIMEOUT;
@@ -136,11 +155,26 @@ InstallerFrameResult ExchangeInstallerFrames(HANDLE pipe, HANDLE expectedPeer, H
       if (result.status == InstallerFrameStatus::Complete) result.received = std::move(state->received);
     } else {
       SetEvent(state->cancel.value);
-      result.status = outcome == WAIT_OBJECT_0 + 1 ? InstallerFrameStatus::PeerGone :
+      result.status = WaitForSingleObject(state->peer.value, 0) == WAIT_OBJECT_0 ? InstallerFrameStatus::PeerGone :
           (abortEvent && WaitForSingleObject(abortEvent, 0) == WAIT_OBJECT_0) ? InstallerFrameStatus::Cancelled :
           outcome == WAIT_TIMEOUT || !remaining(state->deadline) ? InstallerFrameStatus::Deadline : InstallerFrameStatus::Refused;
     }
   } catch (...) { result.status = InstallerFrameStatus::Refused; }
   return result;
+}
+
+InstallerFrameResult ExchangeInstallerFrames(HANDLE pipe, HANDLE expectedPeer, HANDLE abortEvent,
+    DWORD timeoutMs, InstallerFrameOrder order, const std::vector<uint8_t>& send) {
+  return exchangeLocalFrames(pipe, expectedPeer, abortEvent, timeoutMs, order, send, {kInstallerFrameMax, {}, {}});
+}
+
+InstallerFrameStatus RespondLocalFrame(HANDLE pipe, HANDLE expectedPeer, HANDLE abortEvent,
+    DWORD timeoutMs, LocalFrameResponder responder) {
+  if (!responder.respond) {
+    Handle consumed{pipe};
+    return InstallerFrameStatus::Refused;
+  }
+  return exchangeLocalFrames(pipe, expectedPeer, abortEvent, timeoutMs, InstallerFrameOrder::ReceiveThenSend,
+      {}, std::move(responder)).status;
 }
 }

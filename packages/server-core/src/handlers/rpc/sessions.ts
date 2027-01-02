@@ -423,10 +423,12 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
   //   - Post-persist errors (model API failures, etc.) are routed via the
   //     event stream as today.
   // attachments: FileAttachment[] for Claude (has content), storedAttachments: StoredAttachment[] for persistence (has thumbnailBase64)
-  const nativeWorkspaceAuthority = (ctx: RequestContext) =>
-    process.platform === 'win32' ? bindLocalNativeWorkspace(ctx, (request, workspaceId) =>
+  const localWorkspaceAuthority = (ctx: RequestContext) =>
+    bindLocalNativeWorkspace(ctx, (request, workspaceId) =>
       request.webContentsId !== null &&
-      deps.ownsLocalNativeSetupConnection?.(request.webContentsId, request.clientId, workspaceId) === true) : undefined
+      deps.ownsLocalNativeSetupConnection?.(request.webContentsId, request.clientId, workspaceId) === true)
+  const nativeWorkspaceAuthority = (ctx: RequestContext) =>
+    process.platform === 'win32' ? localWorkspaceAuthority(ctx) : undefined
   const authorizeNativeControl = (ctx: RequestContext, sessionId: string) => {
     if (sessionManager.canControlNativeTurn?.(sessionId, nativeWorkspaceAuthority(ctx)) === false) {
       throw new Error('This Windows native turn requires its owning desktop workspace.')
@@ -618,6 +620,16 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
         return sessionManager.setSessionCodingMode(sessionId, command.enabled)
       case 'continueInNewSession':
         return sessionManager.continueSessionInNewSession(sessionId, command.codingMode === true)
+      case 'previewCodexContinuation':
+      case 'confirmCodexContinuation': {
+        const authority = localWorkspaceAuthority(ctx)
+        if (!authority) throw new Error('Codex continuation requires the owning desktop workspace.')
+        const owner = JSON.stringify([ctx.clientId, authority.workspaceId, authority.attachmentId, authority.registrationEpoch])
+        if (command.type === 'previewCodexContinuation') {
+          return sessionManager.previewCodexContinuation(sessionId, owner, authority)
+        }
+        return sessionManager.confirmCodexContinuation(sessionId, owner, authority, command.offerId, command.selected, command.prompt)
+      }
       case 'updateWorkingDirectory':
         return sessionManager.updateWorkingDirectory(sessionId, command.dir)
       case 'setSources':

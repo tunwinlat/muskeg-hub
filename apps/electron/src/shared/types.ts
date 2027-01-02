@@ -302,11 +302,13 @@ export interface ElectronAPI {
   // Consolidated session command handler
   sessionCommand(sessionId: string, command: Extract<SessionCommand, { type: 'markPendingPlanExecutionDispatched' }>): Promise<boolean>
   sessionCommand(sessionId: string, command: Extract<SessionCommand, { type: 'continueInNewSession' }>): Promise<{ sessionId: string }>
+  sessionCommand(sessionId: string, command: Extract<SessionCommand, { type: 'previewCodexContinuation' }>): Promise<import('@craft-agent/shared/protocol').CodexContinuationPreview>
+  sessionCommand(sessionId: string, command: Extract<SessionCommand, { type: 'confirmCodexContinuation' }>): Promise<import('@craft-agent/shared/protocol').CodexContinuationResult>
   /** `undefined` from a server older than project families (it moved only `sessionId`). */
   sessionCommand(sessionId: string, command: Extract<SessionCommand, { type: 'setProjectId' | 'restoreProjectIds' }>): Promise<ProjectMoveResult | undefined>
   sessionCommand(sessionId: string, command: Extract<SessionCommand, { type: 'getMediaChoices' | 'setMediaModel' }>): Promise<MediaRoleChoices[]>
   sessionCommand(sessionId: string, command: Extract<SessionCommand, { type: 'setTeam' }>): Promise<Session>
-  sessionCommand(sessionId: string, command: Exclude<SessionCommand, { type: 'markPendingPlanExecutionDispatched' | 'continueInNewSession' | 'setProjectId' | 'restoreProjectIds' | 'getMediaChoices' | 'setMediaModel' | 'setTeam' }>): Promise<void | ShareResult | RefreshTitleResult | { count: number }>
+  sessionCommand(sessionId: string, command: Exclude<SessionCommand, { type: 'markPendingPlanExecutionDispatched' | 'continueInNewSession' | 'previewCodexContinuation' | 'confirmCodexContinuation' | 'setProjectId' | 'restoreProjectIds' | 'getMediaChoices' | 'setMediaModel' | 'setTeam' }>): Promise<void | ShareResult | RefreshTitleResult | { count: number }>
 
   // Server info (REMOTE_ELIGIBLE — returns data from whichever server owns the workspace)
   getServerHomeDir(): Promise<string>

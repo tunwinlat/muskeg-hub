@@ -18,7 +18,7 @@ struct Handle {
   HANDLE release() { HANDLE result = value; value = nullptr; return result; }
 };
 
-bool nameFor(const wchar_t* nonce, std::wstring& name) {
+bool nameFor(const wchar_t* nonce, std::wstring& name, bool status = false) {
   if (!nonce) return false;
   size_t length = 0;
   while (length < 65 && nonce[length]) {
@@ -26,7 +26,7 @@ bool nameFor(const wchar_t* nonce, std::wstring& name) {
     if (!((c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'f'))) return false;
   }
   if (length < 32 || length > 64) return false;
-  name = L"\\\\.\\pipe\\muskeg-installer-";
+  name = status ? L"\\\\.\\pipe\\muskeg-status-" : L"\\\\.\\pipe\\muskeg-installer-";
   name.append(nonce, length);
   return true;
 }
@@ -84,6 +84,7 @@ struct ConnectState {
   Handle pipe, host, peer, cancel;
   ULONGLONG deadline = 0;
   bool verified = false;
+  bool status = false;
   ConnectState() {
     admitted = activeConnects.fetch_add(1, std::memory_order_relaxed) < 16;
     if (!admitted) activeConnects.fetch_sub(1, std::memory_order_relaxed);
@@ -121,8 +122,9 @@ DWORD WINAPI connectWorker(void* raw) {
       connected = GetOverlappedResult(x.pipe.value, &operation, &bytes, FALSE);
     }
   }
-  if (connected && remaining(x.deadline) && liveLocal(x.host.value) &&
-      waitSlice(x.peer.value, x.cancel.value, 0) && verifyClient(x.pipe.value, x.host.value, x.peer.value) &&
+  if (connected && remaining(x.deadline) && liveLocal(x.host.value) && waitSlice(x.peer.value, x.cancel.value, 0) &&
+      (x.status ? VerifyInstallerPipeClient(x.pipe.value, x.peer.value) :
+          verifyClient(x.pipe.value, x.host.value, x.peer.value)) &&
       remaining(x.deadline) && liveLocal(x.host.value) && waitSlice(x.peer.value, x.cancel.value, 0)) x.verified = true;
   return 0;
 }
@@ -130,6 +132,16 @@ DWORD WINAPI connectWorker(void* raw) {
 
 InstallerRendezvous::~InstallerRendezvous() {
   if (pipe_ != INVALID_HANDLE_VALUE) CloseHandle(pipe_);
+}
+
+StatusServerPipe::~StatusServerPipe() {
+  if (value_ != INVALID_HANDLE_VALUE) CloseHandle(value_);
+}
+
+HANDLE StatusServerPipe::release() {
+  const auto value = value_;
+  value_ = INVALID_HANDLE_VALUE;
+  return value;
 }
 
 bool CreateInstallerRendezvous(const wchar_t* nonce, HANDLE expectedHost, InstallerRendezvous& pending) {
@@ -143,23 +155,23 @@ bool CreateInstallerRendezvous(const wchar_t* nonce, HANDLE expectedHost, Instal
   return true;
 }
 
-bool CreateOverlappedInstallerRendezvous(const wchar_t* nonce, HANDLE expectedHost, InstallerRendezvous& pending) {
-  if (pending.used_) return false;
-  pending.used_ = true;
-  pending.overlapped_ = true;
+bool InstallerRendezvous::createOverlapped(const wchar_t* nonce, HANDLE expectedHost, bool status) {
+  if (used_) return false;
+  used_ = true;
+  overlapped_ = true;
+  status_ = status;
   std::wstring name;
   Handle pipe;
-  if (!nameFor(nonce, name) || !liveLocal(expectedHost) || !noImpersonation() ||
+  if (!nameFor(nonce, name, status) || !liveLocal(expectedHost) || !noImpersonation() ||
       !createAccountPipe(name, expectedHost, pipe, true) || !liveLocal(expectedHost)) return false;
-  pending.pipe_ = pipe.release();
+  pipe_ = pipe.release();
   return true;
 }
 
-HANDLE AcceptOverlappedInstallerRendezvous(InstallerRendezvous& pending, HANDLE host, HANDLE peer,
-                                          DWORD timeoutMs, HANDLE abortEvent) {
-  pending.used_ = true;
-  Handle pipe{pending.pipe_}; pending.pipe_ = INVALID_HANDLE_VALUE;
-  if (!pending.overlapped_ || pipe.value == INVALID_HANDLE_VALUE || !validTimeout(timeoutMs) ||
+HANDLE InstallerRendezvous::acceptOverlapped(HANDLE host, HANDLE peer, DWORD timeoutMs, HANDLE abortEvent, bool status) {
+  used_ = true;
+  Handle pipe{pipe_}; pipe_ = INVALID_HANDLE_VALUE;
+  if (!overlapped_ || status_ != status || pipe.value == INVALID_HANDLE_VALUE || !validTimeout(timeoutMs) ||
       !liveLocal(host) || !noImpersonation() || !waitSlice(peer, abortEvent, 0)) return INVALID_HANDLE_VALUE;
   const ULONGLONG deadline = GetTickCount64() + timeoutMs;
   try {
@@ -167,6 +179,7 @@ HANDLE AcceptOverlappedInstallerRendezvous(InstallerRendezvous& pending, HANDLE 
     if (!state->admitted || !duplicateProcess(host, state->host) || !duplicateProcess(peer, state->peer) ||
         !(state->cancel.value = CreateEventW(nullptr, TRUE, FALSE, nullptr))) return INVALID_HANDLE_VALUE;
     state->pipe.value = pipe.release(); state->deadline = deadline;
+    state->status = status;
     if (!remaining(deadline) || !waitSlice(state->peer.value, abortEvent, 0)) return INVALID_HANDLE_VALUE;
     auto argument = std::unique_ptr<std::shared_ptr<ConnectState>>(new (std::nothrow) std::shared_ptr<ConnectState>(state));
     if (!argument) return INVALID_HANDLE_VALUE;
@@ -209,9 +222,9 @@ HANDLE AcceptInstallerRendezvous(InstallerRendezvous& pending, HANDLE expectedHo
 }
 
 static HANDLE openInstallerRendezvous(const wchar_t* nonce, HANDLE expectedInstaller, HANDLE expectedHost,
-                               DWORD timeoutMs, HANDLE abortEvent, bool overlapped) {
+                               DWORD timeoutMs, HANDLE abortEvent, bool overlapped, bool status = false) {
   std::wstring name;
-  if (!nameFor(nonce, name) || !validTimeout(timeoutMs) || !liveLocal(expectedInstaller) ||
+  if (!nameFor(nonce, name, status) || !validTimeout(timeoutMs) || !liveLocal(expectedInstaller) ||
       !noImpersonation() || !waitSlice(expectedHost, abortEvent, 0)) return INVALID_HANDLE_VALUE;
   const ULONGLONG deadline = GetTickCount64() + timeoutMs;
   for (;;) {
@@ -219,7 +232,8 @@ static HANDLE openInstallerRendezvous(const wchar_t* nonce, HANDLE expectedInsta
                             SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION | (overlapped ? FILE_FLAG_OVERLAPPED : 0), nullptr)};
     if (pipe.value != INVALID_HANDLE_VALUE) {
       if (!waitSlice(expectedHost, abortEvent, 0) || !liveLocal(expectedInstaller) ||
-          !verifyServer(pipe.value, expectedInstaller, expectedHost) || GetTickCount64() >= deadline ||
+          !(status ? VerifyInstallerPipeServer(pipe.value, expectedHost) :
+              verifyServer(pipe.value, expectedInstaller, expectedHost)) || GetTickCount64() >= deadline ||
           !waitSlice(expectedHost, abortEvent, 0) || !liveLocal(expectedInstaller)) return INVALID_HANDLE_VALUE;
       return pipe.release();
     }
@@ -236,5 +250,26 @@ HANDLE OpenInstallerRendezvous(const wchar_t* nonce, HANDLE installer, HANDLE ho
 }
 HANDLE OpenOverlappedInstallerRendezvous(const wchar_t* nonce, HANDLE installer, HANDLE host, DWORD timeoutMs, HANDLE abortEvent) {
   return openInstallerRendezvous(nonce, installer, host, timeoutMs, abortEvent, true);
+}
+bool CreateOverlappedInstallerRendezvous(const wchar_t* nonce, HANDLE host, InstallerRendezvous& pending) {
+  return pending.createOverlapped(nonce, host, false);
+}
+HANDLE AcceptOverlappedInstallerRendezvous(InstallerRendezvous& pending, HANDLE host, HANDLE installer,
+                                          DWORD timeoutMs, HANDLE abortEvent) {
+  return pending.acceptOverlapped(host, installer, timeoutMs, abortEvent, false);
+}
+bool CreateStatusRendezvous(const wchar_t* nonce, HANDLE broker, InstallerRendezvous& pending) {
+  return pending.createOverlapped(nonce, broker, true);
+}
+std::unique_ptr<StatusServerPipe> AcceptStatusRendezvous(
+    InstallerRendezvous& pending, HANDLE broker, HANDLE host, DWORD timeoutMs, HANDLE abortEvent) {
+  Handle pipe{pending.acceptOverlapped(broker, host, timeoutMs, abortEvent, true)};
+  if (pipe.value == INVALID_HANDLE_VALUE) return {};
+  auto result = std::unique_ptr<StatusServerPipe>(new (std::nothrow) StatusServerPipe(pipe.value));
+  if (result) pipe.release();
+  return result;
+}
+HANDLE OpenStatusRendezvous(const wchar_t* nonce, HANDLE host, HANDLE broker, DWORD timeoutMs, HANDLE abortEvent) {
+  return openInstallerRendezvous(nonce, host, broker, timeoutMs, abortEvent, true, true);
 }
 }  // namespace muskeg::windows

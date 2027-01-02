@@ -1,6 +1,7 @@
 #pragma once
 #include <windows.h>
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 namespace muskeg::windows {
@@ -20,4 +21,15 @@ struct InstallerFrameResult {
 };
 InstallerFrameResult ExchangeInstallerFrames(HANDLE pipe, HANDLE expectedPeer, HANDLE abortEvent,
     DWORD timeoutMs, InstallerFrameOrder order, const std::vector<uint8_t>& send);
+
+// A verified overlapped server pipe, consumed on entry. Callbacks and their
+// ownership are retained by the worker. The interruption callback runs before
+// waiting for a cancelled kernel I/O to complete.
+struct LocalFrameResponder {
+  size_t maximum;
+  std::function<std::vector<uint8_t>(const std::vector<uint8_t>&)> respond;
+  std::function<void()> interrupt;
+};
+InstallerFrameStatus RespondLocalFrame(HANDLE pipe, HANDLE expectedPeer, HANDLE abortEvent,
+    DWORD timeoutMs, LocalFrameResponder responder);
 }

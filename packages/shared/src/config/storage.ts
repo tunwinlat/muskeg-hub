@@ -35,7 +35,7 @@ import {
 
 // Re-export CONFIG_DIR for convenience (centralized in paths.ts)
 export { CONFIG_DIR } from './paths.ts';
-export { beginWindowsNativeScopeChange, getWindowsNativeScopePolicy } from './windows-native-scope.ts';
+export { beginWindowsNativeScopeChange, getWindowsNativeScopePolicy, getNativeScopePolicy } from './windows-native-scope.ts';
 
 // Re-export base types from core (single source of truth)
 export type {

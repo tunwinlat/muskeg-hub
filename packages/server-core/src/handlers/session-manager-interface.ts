@@ -51,6 +51,8 @@ export interface SendMessageAuthority {
   authorizeDispatch?: () => void
   authorizeProtectedContext?: () => void
   nativeWorkspaceAuthority?: LocalNativeWorkspaceAuthority
+  /** Host-only context approved for this exact private Codex first turn. */
+  codexContinuation?: { text: string; isCurrent(): boolean }
 }
 
 export interface ISessionManager {
@@ -145,6 +147,9 @@ export interface ISessionManager {
   getSessionMediaChoices(sessionId: string): import('@craft-agent/shared/media').MediaRoleChoices[]
   setSessionMediaModel(sessionId: string, role: import('@craft-agent/shared/media').MediaRole, choice: import('@craft-agent/shared/media').MediaModelChoice | null): import('@craft-agent/shared/media').MediaRoleChoices[]
   continueSessionInNewSession(sessionId: string, codingMode: boolean): Promise<{ sessionId: string }>
+  previewCodexContinuation(sessionId: string, owner: string, authority: LocalNativeWorkspaceAuthority): Promise<import('@craft-agent/shared/protocol').CodexContinuationPreview>
+  confirmCodexContinuation(sessionId: string, owner: string, authority: LocalNativeWorkspaceAuthority,
+    offerId: unknown, selected: unknown, prompt: unknown): Promise<import('@craft-agent/shared/protocol').CodexContinuationResult>
   /** Coding mode: PRs pinned to a session (chat-header PR carousel, in addedAt order). */
   getSessionBoundPrs(sessionId: string): BoundPr[]
   /** Pin a PR to a session (deduped by host/owner/repo#number); persists and returns the new list. */

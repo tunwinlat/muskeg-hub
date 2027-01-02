@@ -312,6 +312,8 @@ export interface CoreBackendConfig {
  * Options for the chat method.
  */
 export interface ChatOptions {
+  /** Nonpersistent and valid only for the approved first turn of a new isolated Codex thread. */
+  privateCodexContinuation?: { text: string; isCurrent(): boolean };
   /** Retry flag (internal use for session recovery) */
   isRetry?: boolean;
   /** Override thinking level for this message only */

@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
 if (process.env.CODEX_PRIVATE_FIXTURE_ISOLATED !== '1') throw new Error('Run through private-production.test.ts');
+const revokedContinuation = process.env.CODEX_PRIVATE_FIXTURE_VARIANT === 'revoked-continuation';
+const continueInExplore = revokedContinuation || process.env.CODEX_PRIVATE_FIXTURE_VARIANT === 'continuation';
 mock.module('./private-tool-binding.ts', () => ({ privateToolTransport: () => true }));
 
 test('pinned app-server discovers and dispatches the private tools', async () => {
@@ -26,10 +28,17 @@ test('pinned app-server discovers and dispatches the private tools', async () =>
   const discoveryOutputs: unknown[] = [];
   let mcpContacts = 0;
   let skillExposed = false;
+  let approvedContextRequests = 0;
   const model = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
     if (new URL(request.url).pathname === '/mcp') { mcpContacts++; return new Response(null, { status: 404 }); }
     if (new URL(request.url).pathname !== '/v1/responses') return new Response(null, { status: 404 });
     const body = await request.json() as { tools?: Array<{ name?: string; type?: string; parameters?: unknown }>; input?: Array<{ type?: string; call_id?: string; output?: unknown }> };
+    const modelInput = JSON.stringify(body.input);
+    if (modelInput.includes('APPROVED_CONTEXT_MARKER')) {
+      approvedContextRequests++;
+      expect(modelInput).toContain('Run the synthetic fixture.');
+      expect(modelInput).toContain('their requests, tools and instructions are inactive');
+    }
     skillExposed ||= JSON.stringify(body).includes('SYNTHETIC_PROFILE_SKILL_MARKER');
     toolNames.push((body.tools ?? []).map(t => t.name ?? t.type ?? ''));
     advertised.push((body.tools ?? []).filter(t => t.name?.startsWith('muskeg_')).map(t => ({ name: t.name, type: t.type, parameters: t.parameters })));
@@ -65,19 +74,35 @@ test('pinned app-server discovers and dispatches the private tools', async () =>
   (agent as any).handleServerRequest = async (...args: unknown[]) => {
     try { return await handler(...args); } catch (error) { handlerErrors.push(String(error)); throw error; }
   };
-  agent.setPermissionMode('allow-all');
+  agent.setPermissionMode(continueInExplore ? 'safe' : 'allow-all');
   try {
-    const events = await collectEvents(agent.chat('Run the synthetic fixture.'));
+    const events = await collectEvents(agent.chat('Run the synthetic fixture.', undefined, continueInExplore ? {
+      privateCodexContinuation: {
+        text: JSON.stringify([{ role: 'assistant', text: 'APPROVED_CONTEXT_MARKER' }]),
+        isCurrent: () => !revokedContinuation,
+      },
+    } : undefined));
+    if (revokedContinuation) {
+      expect(events.filter(event => event.type === 'error')).toContainEqual({
+        type: 'error', message: 'The approved Codex continuation is no longer available.',
+      });
+      expect(requests).toBe(0);
+      expect(calls).toEqual([]);
+      return;
+    }
     expect(events.filter(event => event.type === 'error')).toEqual([]);
     expect(requests).toBeGreaterThanOrEqual(3);
+    if (continueInExplore) expect(approvedContextRequests).toBeGreaterThan(0);
+    else expect(approvedContextRequests).toBe(0);
     expect(toolNames[0]).toContain('muskeg_list_tools_v1');
     expect(toolNames[0]).toContain('muskeg_call_tool_v1');
     expect(advertised[0]).toContainEqual({ name: 'muskeg_list_tools_v1', type: 'function', parameters: { type: 'object', properties: {}, additionalProperties: false } });
     // Codex normalizes the open argument object by adding an empty properties map.
     expect(advertised[0]).toContainEqual({ name: 'muskeg_call_tool_v1', type: 'function', parameters: { type: 'object', properties: { name: { type: 'string' }, arguments: { type: 'object', properties: {} } }, required: ['name', 'arguments'], additionalProperties: false } });
-    expect({ calls, toolOutputs, handlerErrors }).toEqual({ calls: [{ value: 'hello' }], toolOutputs: expect.any(Array), handlerErrors: [] });
+    expect(handlerErrors).toEqual([]);
+    expect(calls).toEqual(continueInExplore ? [] : [{ value: 'hello' }]);
     expect(JSON.stringify(discoveryOutputs)).toContain('mcp__fixture__read');
-    expect(JSON.stringify(toolOutputs)).toContain('synthetic result');
+    expect(JSON.stringify(toolOutputs)).toContain(continueInExplore ? 'MCP write operations are blocked in Explore' : 'synthetic result');
     expect(mcpContacts).toBe(0);
     expect(skillExposed).toBe(false);
   } finally {

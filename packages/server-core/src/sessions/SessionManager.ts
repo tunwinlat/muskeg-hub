@@ -6,6 +6,7 @@ import type { DispatchEntry } from './delegation-recovery-dispatch'
 import { legacyDeferredDisplayBodies, legacyPendingMigrationCandidate } from './delegation-recovery-legacy'
 import { nativeWorkingDirectory } from './native-working-directory'
 import { PrivateCodexAdmission } from './private-codex-admission'
+import { CodexContinuationOffers, conversationExcerpts } from './codex-continuation'
 import { captureNativeWorkspaceAuthority, type LocalNativeWorkspaceAuthority } from '../domain/native-workspace-authority'
 import type { EventSink, RpcServer } from '@craft-agent/server-core/transport'
 import type { PrivateSessionRef } from './private-access'
@@ -56,6 +57,7 @@ import {
   migrateOrphanedDefaultConnections,
   readWorkspaceRecoveryRegistrations,
   beginWindowsNativeScopeChange,
+  getNativeScopePolicy,
   getWindowsNativeScopePolicy,
   MODEL_REGISTRY,
   type Workspace,
@@ -119,7 +121,7 @@ import { buildMcpSourceToolCallbacks } from '../sources/mcp-source-tool-callback
 import { ConfigWatcher, type ConfigWatcherCallbacks } from '@craft-agent/shared/config'
 import { toolMetadataStore, getLastApiError } from '@craft-agent/shared/interceptor'
 import { isParentTaskTool } from '@craft-agent/shared/utils/toolNames'
-import { getNativeCodexHost, privateToolTransport, readNativeCodexUsage } from '@craft-agent/shared/agent/codex'
+import { getNativeCodexHost, nativeCodexAuthGeneration, nativeCodexExecutionAvailability, privateToolTransport, readNativeCodexUsage } from '@craft-agent/shared/agent/codex'
 import {
   CODEX_USAGE_TTL_MS, expireProviderUsage, mergeProviderUsage, sameProviderUsage, type ProviderUsage,
 } from '@craft-agent/shared/agent/provider-usage'
@@ -1353,6 +1355,9 @@ function managedToSession(m: ManagedSession, overrides?: Partial<Session>): Sess
   const { recoveredFrom: _recoveredFrom, nativeProvider: _nativeProvider, privateCodexBirthId: _privateCodexBirthId, ...visibleFields } = pickSessionFields(m)
   return {
     ...visibleFields,
+    ...(privateToolTransport() && nativeCodexExecutionAvailability() === 'available' && m.privateCodexBirthId &&
+      !m.isPrivate && !m.team && !m.delegation && !m.taskSlug && getLlmConnection(m.llmConnection ?? '')?.providerType === 'codex'
+      ? { supportsCodexContinuation: true } : {}),
     isRecovered: !!m.recoveredFrom,
     // Pre-computed fields from header (not in SESSION_PERSISTENT_FIELDS)
     preview: m.preview,
@@ -1650,6 +1655,7 @@ export class SessionManager implements ISessionManager {
   private readonly nativeSessionRegistrations = new WeakMap<ManagedSession, { workspaceId: string; rootPath: string; epoch: string }>()
   private readonly nativeTurnOwners = new WeakMap<ManagedSession, { authority: LocalNativeWorkspaceAuthority; generation: number }>()
   private readonly privateCodexAdmission = new PrivateCodexAdmission(CONFIG_DIR)
+  private readonly codexContinuationOffers = new CodexContinuationOffers()
   private readonly privateCodexFirstStarts = new WeakMap<ManagedSession, () => PrivateCodexFirstStart | undefined>()
 
   /** Only a separately qualified direct transport may enable provider dispatch. */
@@ -5549,6 +5555,7 @@ export class SessionManager implements ISessionManager {
    */
   private async claimPrivateCodexStart(
     managed: ManagedSession, agent: AgentInstance, generation: number, stopEpoch: number, eligible: boolean,
+    continuationCurrent?: () => boolean,
   ): Promise<void> {
     const birthId = managed.privateCodexBirthId
     const registration = this.readLocalWorkspaceRegistration(managed.workspace)?.epoch
@@ -5557,7 +5564,8 @@ export class SessionManager implements ISessionManager {
     const current = () => this.sessions.get(managed.id) === managed && managed.workspace.id === workspaceId &&
       managed.privateCodexBirthId === birthId && managed.agent === agent && managed.isProcessing &&
       managed.processingGeneration === generation && (managed.stopEpoch ?? 0) === stopEpoch &&
-      !this.isDeletedOrDeleting(managed) && this.readLocalWorkspaceRegistration(managed.workspace)?.epoch === registration
+      !this.isDeletedOrDeleting(managed) && this.readLocalWorkspaceRegistration(managed.workspace)?.epoch === registration &&
+      (continuationCurrent?.() ?? true)
     if (!current()) throw new Error('Private Codex turn authority has expired.')
     const result = await this.privateCodexAdmission.claim({ workspaceId, registration, sessionId: managed.id, birthId })
     if (!current()) throw new Error('Private Codex turn authority has expired.')
@@ -8880,6 +8888,11 @@ export class SessionManager implements ISessionManager {
       throw new Error('This Windows native session requires a live desktop workspace.')
     }
     rpcContext?.authorizeAdmission?.()
+    if (rpcContext?.codexContinuation && (managed.isProcessing || managed.pendingQueueReplays || managed.messageQueue.length ||
+        existingMessageId || _isAuthRetry || options?.hidden || options?.teamReport || attachments?.length ||
+        storedAttachments?.length || !rpcContext.codexContinuation.isCurrent())) {
+      throw new Error('The approved Codex continuation requires a new, idle session.')
+    }
     this.setLastMessageClientId(sessionId, rpcContext?.callerClientId)
     // The renderer's store result carries `resizedBase64` (already folded into `attachments` as the
     // model input); the recorded message, the queue and the retry copy keep only the metadata.
@@ -9234,7 +9247,7 @@ export class SessionManager implements ISessionManager {
 
         // Generate AI title asynchronously using agent's SDK
         // (waits briefly for agent creation if needed)
-        void this.generateTitleUnlessSmallTalk(managed, message)
+        if (!rpcContext?.codexContinuation) void this.generateTitleUnlessSmallTalk(managed, message)
       }
     }
 
@@ -9247,7 +9260,7 @@ export class SessionManager implements ISessionManager {
       try {
         const labelTree = listLabels(managed.workspace.rootPath)
         this.applyAutoLabelMatches(managed, evaluateAutoLabels(message, labelTree, managed.labels ?? []), labelTree)
-        void this.applySemanticAutoLabels(managed, message, labelTree)
+        if (!rpcContext?.codexContinuation) void this.applySemanticAutoLabels(managed, message, labelTree)
       } catch (e) {
         sessionLog.warn(`Auto-label evaluation failed for session ${sessionId}:`, e)
       }
@@ -9453,6 +9466,7 @@ export class SessionManager implements ISessionManager {
         ...(thinkingOverride ? { thinkingOverride } : {}),
         ...(sessionContext ? { sessionContext } : {}),
         ...(turnContext.length > 0 && !isCompactCommand ? { turnContext: turnContext.join('\n\n') } : {}),
+        ...(rpcContext?.codexContinuation && { privateCodexContinuation: rpcContext.codexContinuation }),
       }
 
       if (reportMessageIds) {
@@ -9471,9 +9485,13 @@ export class SessionManager implements ISessionManager {
       }
       sendSpan.mark('chat.starting')
       rpcContext?.authorizeDispatch?.()
+      if (rpcContext?.codexContinuation && (!managed.privateCodexBirthId || messageBackendContext.provider !== 'codex' ||
+          hadPriorConversation || activationResend || agent.getPermissionMode() !== 'safe')) {
+        throw new Error('The approved Codex continuation has lost its first-turn authority.')
+      }
       if (managed.privateCodexBirthId !== undefined) {
         await this.claimPrivateCodexStart(managed, agent, myGeneration, turnStopEpoch,
-          !hadPriorConversation && !activationResend && messageBackendContext.provider === 'codex')
+          !hadPriorConversation && !activationResend && messageBackendContext.provider === 'codex', rpcContext?.codexContinuation?.isCurrent)
         rpcContext?.authorizeDispatch?.()
       }
       const chatIterator = agent.chat(message, modelInputAttachments.attachments, Object.keys(chatOptions).length > 0 ? chatOptions : undefined)
@@ -13394,17 +13412,75 @@ export class SessionManager implements ISessionManager {
     this.sendEvent({ type: 'coding_mode_changed', sessionId, codingMode: enabled }, managed.workspace.id)
   }
 
-  /**
-   * Continue a started session in a new one with coding mode set to `codingMode` (coding mode is
-   * fixed once a conversation starts, see {@link setSessionCodingMode}). The new session keeps the
-   * working directory, model, connection, thinking level, permission mode, sources and project, and
-   * gets a summary of this conversation as one-shot hidden context on its first turn (the same
-   * handoff remote transfers use). The source session is left untouched.
-   *
-   * The summary is a model call that takes seconds, so the new session is returned at once and the
-   * summary is attached in the background (`attachHandoffSummary`); a first message sent before it
-   * is ready waits for it in `sendMessage`.
-   */
+  /** Preview eligible visible text without starting a runtime or persisting a transfer. */
+  async previewCodexContinuation(sessionId: string, owner: string, authority: LocalNativeWorkspaceAuthority) {
+    validateSessionId(sessionId)
+    const source = this.sessions.get(sessionId)
+    const connection = source?.llmConnection
+    const host = getNativeCodexHost()
+    const authGeneration = nativeCodexAuthGeneration()
+    const policy = getNativeScopePolicy()
+    if (!source || !connection || !host || !authGeneration || !policy) throw new Error('Codex continuation is unavailable.')
+    const connectionSignature = JSON.stringify(getLlmConnection(connection))
+    const currentSource = () => privateToolTransport() && nativeCodexExecutionAvailability() === 'available' &&
+      authority.isCurrent() && !policy.signal.aborted && getNativeScopePolicy()?.generation === policy.generation &&
+      getNativeCodexHost() === host && nativeCodexAuthGeneration() === authGeneration &&
+      this.sessions.get(sessionId) === source && !this.isDeletedOrDeleting(source) &&
+      source.workspace.id === authority.workspaceId && resolve(source.workspace.rootPath) === resolve(authority.workspaceRoot) &&
+      this.readLocalWorkspaceRegistration(source.workspace)?.epoch === authority.registrationEpoch &&
+      !!source.privateCodexBirthId && !isPrivateSession(source) && !source.isProcessing && !source.messageQueue.length &&
+      !source.team && !source.delegation && !source.taskSlug && !source.recoveredFrom &&
+      source.llmConnection === connection && getLlmConnection(connection)?.providerType === 'codex' &&
+      JSON.stringify(getLlmConnection(connection)) === connectionSignature
+    if (!currentSource()) throw new Error('Codex continuation is unavailable.')
+    await this.ensureMessagesLoaded(source)
+    if (!source.messagesLoaded || !currentSource()) throw new Error('Codex continuation is unavailable.')
+    const excerpts = conversationExcerpts(source.messages)
+    const signature = JSON.stringify(excerpts)
+    return this.codexContinuationOffers.preview({
+      sourceId: sessionId, owner, connection, excerpts,
+      signal: AbortSignal.any([authority.signal, policy.signal]),
+      current: () => currentSource() && JSON.stringify(conversationExcerpts(source.messages)) === signature,
+    })
+  }
+
+  async confirmCodexContinuation(sessionId: string, owner: string, authority: LocalNativeWorkspaceAuthority,
+    offerId: unknown, selected: unknown, prompt: unknown) {
+    if (!authority.isCurrent()) throw new Error('Codex continuation is unavailable.')
+    const approved = this.codexContinuationOffers.confirm(sessionId, owner, offerId, selected, prompt)
+    const session = await this.createSession(authority.workspaceId, {
+      llmConnection: approved.connection,
+      permissionMode: 'safe',
+      workingDirectory: 'none',
+      enabledSourceSlugs: [],
+      codingMode: false,
+    }, {
+      preparePublication: isPrivate => {
+        if (isPrivate || !authority.isCurrent() || !approved.current()) throw new Error('The continuation approval has expired.')
+      },
+    })
+    const target = this.sessions.get(session.id)
+    const current = () => !!target && this.sessions.get(session.id) === target && !this.isDeletedOrDeleting(target) &&
+      authority.isCurrent() && approved.current() && !isPrivateSession(target) && !!target.privateCodexBirthId &&
+      target.permissionMode === 'safe' && target.llmConnection === approved.connection
+    const assertCurrent = () => {
+      if (!current()) throw new Error('The continuation approval has expired.')
+    }
+    if (!current()) return { sessionId: session.id, accepted: false }
+    return await new Promise<{ sessionId: string; accepted: boolean }>(resolveResult => {
+      void this.sendMessage(session.id, approved.prompt, undefined, undefined, undefined, undefined, undefined,
+        () => resolveResult({ sessionId: session.id, accepted: true }), {
+          authorizeAdmission: assertCurrent,
+          authorizeDispatch: assertCurrent,
+          codexContinuation: { text: JSON.stringify(approved.excerpts), isCurrent: current },
+        }).then(
+        () => resolveResult({ sessionId: session.id, accepted: false }),
+        () => resolveResult({ sessionId: session.id, accepted: false }),
+      )
+    })
+  }
+
+  /** Existing coding-mode switch with an asynchronous summary. */
   async continueSessionInNewSession(sessionId: string, codingMode: boolean): Promise<{ sessionId: string }> {
     const managed = this.sessions.get(sessionId)
     if (!managed) throw new Error(`Session ${sessionId} not found`)

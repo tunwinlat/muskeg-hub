@@ -50,6 +50,8 @@ export type BuiltInStatusId = 'todo' | 'in-progress' | 'needs-review' | 'done' |
  */
 export interface Session {
   isRecovered?: boolean
+  /** The host can offer a new, isolated Codex session with reviewed conversation excerpts. */
+  supportsCodexContinuation?: boolean
   id: string
   workspaceId: string
   workspaceName: string
@@ -597,6 +599,8 @@ export type SessionCommand =
   | { type: 'setCodingMode'; enabled: boolean }
   /** Coding mode is fixed once a session has messages: continue in a new session with it switched. Returns `{ sessionId }`. */
   | { type: 'continueInNewSession'; codingMode: boolean }
+  | { type: 'previewCodexContinuation' }
+  | { type: 'confirmCodexContinuation'; offerId: string; selected: number[]; prompt: string }
   | { type: 'updateWorkingDirectory'; dir: string }
   | { type: 'setSources'; sourceSlugs: string[] }
   | { type: 'setLabels'; labels: string[] }
@@ -627,6 +631,16 @@ export type SessionCommand =
 
 /** Most chats one `setProjectId` or `restoreProjectIds` command names; clients split a bigger selection. */
 export const MAX_PROJECT_MOVE_SESSIONS = 500
+
+export interface CodexContinuationPreview {
+  offerId: string
+  excerpts: Array<{ role: 'user' | 'assistant'; text: string }>
+}
+
+export interface CodexContinuationResult {
+  sessionId: string
+  accepted: boolean
+}
 
 /** A chat's project binding: `projectOverride` = it keeps that project when its parent moves. */
 export interface SessionProjectState {
