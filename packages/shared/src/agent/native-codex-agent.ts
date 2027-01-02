@@ -144,6 +144,8 @@ interface ActiveTurn {
   runFinished?: boolean;
   /** Muskeg Hub MCP tool calls (mcpToolCall items) of this turn not yet matched by a bridge call: item id → tool. */
   bridgeCalls?: Map<string, string>;
+  /** Call IDs reserved for this exact private turn; never evict while the turn is live. */
+  privateCallIds?: Set<string>;
   /** Resolves once turnId is known or the turn settles (approvals that arrive first wait for it). */
   turnKnown: Promise<void>;
   markTurnKnown: () => void;
@@ -783,7 +785,7 @@ export class NativeCodexAgent extends BaseAgent {
   }
 
   override getSessionId(): string | null {
-    return this.threadId ? `${SDK_ID_PREFIX}${this.threadId}` : null;
+    return !privateToolTransport() && this.threadId ? `${SDK_ID_PREFIX}${this.threadId}` : null;
   }
 
   override setSessionId(sessionId: string | null): void {
@@ -904,7 +906,7 @@ export class NativeCodexAgent extends BaseAgent {
       const tmpDir = mkdtempSync(join(tmpdir(), 'craft-codex-'));
       let client: CodexAppServerClient;
       try {
-        client = await startCodexSessionClient(sessionHost, cwd, (method, params, origin) => this.handleServerRequest(method, params, () => this.client === origin && !origin.isClosed), {
+        client = await startCodexSessionClient(sessionHost, cwd, (method, params, origin) => this.handleServerRequest(method, params, () => this.client === origin && !origin.isClosed && (!privateToolTransport() || this.active?.client === origin)), {
           restricted: profile === 'restricted', tmpDir, signal: startAbort.signal,
         });
       } catch (error) {
@@ -1324,8 +1326,8 @@ export class NativeCodexAgent extends BaseAgent {
     const result = object(await client.request('thread/start', {
       ...await common(false),
       ...(this.modelSlug() && { model: this.modelSlug() }),
-      ephemeral: false,
-      ...(privateMode ? { dynamicTools: PRIVATE_TOOLS, isolatedDynamicTools: true, environments: [] } : {}),
+      ephemeral: privateMode,
+      ...(privateMode ? { dynamicTools: PRIVATE_TOOLS, isolatedDynamicTools: true, environments: [], baseInstructions: 'You are a helpful assistant.' } : {}),
     }, 60_000));
     current();
     checkActiveProfile(result, policy.permissions);
@@ -1337,7 +1339,8 @@ export class NativeCodexAgent extends BaseAgent {
     this.loadedPermissionProfiles = JSON.stringify(profiles);
     const recovered = this.config.session?.sdkSessionId?.startsWith(SDK_ID_PREFIX) === true;
     // Persist now, not after turn/start: a failed turn/start must not orphan the thread.
-    this.persistThread(threadId);
+    if (privateMode) this.threadId = threadId;
+    else this.persistThread(threadId);
     return { threadId, recovered };
   }
 
@@ -1552,10 +1555,11 @@ export class NativeCodexAgent extends BaseAgent {
     const mode = this.permissionManager.getPermissionMode();
     const policy = this.policy(mode);
     active.mode = mode;
+    active.client = client;
     const result = object(await client.request('turn/start', {
       threadId,
       input: [{ type: 'text', text, text_elements: [] }, ...images],
-      cwd: this.clientCwd ?? this.runCwd(),
+      ...(!privateToolTransport() ? { cwd: this.clientCwd ?? this.runCwd() } : {}),
       ...codexTurnPermissions(policy),
       effort,
       ...(this.modelSlug() && { model: this.modelSlug() }),
@@ -1983,8 +1987,11 @@ export class NativeCodexAgent extends BaseAgent {
   private async handleServerRequest(method: string, raw: unknown, originCurrent: () => boolean = () => true): Promise<unknown> {
     const params = object(raw) ?? {};
     const declined = TURN_REQUEST_DECLINED.get(method);
+    const stale = method === 'item/tool/call' && privateToolTransport()
+      ? { success: false, contentItems: [{ type: 'inputText', text: 'This request was not dispatched because its turn or app-server is no longer active. Earlier requests may have completed.' }] }
+      : declined;
     if (!originCurrent()) {
-      if (declined) return declined;
+      if (declined) return stale;
       throw new Error('Codex app-server is no longer active');
     }
     if (!declined) return this.answerServerRequest(method, params);
@@ -1992,8 +1999,17 @@ export class NativeCodexAgent extends BaseAgent {
     // (app-server could not correlate one): its thread must still belong to the turn.
     const nullTurnOk = method === 'mcpServer/elicitation/request';
     const owner = this.active;
-    if (!originCurrent() || !owner || !(await this.ownsLiveTurn(params, nullTurnOk)) || !originCurrent() || !this.isOwnedActiveTurn(owner, params, nullTurnOk)) return declined;
+    if (!originCurrent() || !owner || !(await this.ownsLiveTurn(params, nullTurnOk)) || !originCurrent() || !this.isOwnedActiveTurn(owner, params, nullTurnOk)) return stale;
     if (method === 'item/tool/call') {
+      if (privateToolTransport()) {
+        const callId = params.callId;
+        const refuse = (text: string) => ({ success: false, contentItems: [{ type: 'inputText', text }] });
+        if (params.threadId !== owner.threadId || params.turnId !== owner.turnId || typeof callId !== 'string' || !callId || callId.length > 256) return refuse('Invalid private tool call identity; tool not run.');
+        const ids = owner.privateCallIds ??= new Set<string>();
+        if (ids.has(callId)) return refuse('This tool call was already issued and may have completed; it was not run again.');
+        if (ids.size >= 1024) return refuse('This turn reached its tool call limit; tool not run.');
+        ids.add(callId);
+      }
       return this.runDynamicTool(params, () => originCurrent() && this.isOwnedActiveTurn(owner, params));
     }
     const answer = await this.answerServerRequest(method, params);
@@ -2195,13 +2211,14 @@ export class NativeCodexAgent extends BaseAgent {
     if (!name.startsWith('mcp__session__') && !sourceIdentity) return reply(false, 'Tool is not available.');
     const stillAvailable = () => validOwner() && this.privateAvailableTools().some(tool => tool.name === name && boundedPrivateJson(tool, 64 * 1024) === fingerprint) &&
       (!sourceIdentity || this.config.mcpPool?.proxyToolIdentity(name) === sourceIdentity);
-    const result = await this.runCraftTool(name, object(input.arguments)!, callId, stillAvailable, args => !!boundedPrivateJson(args, 64 * 1024) && !!validate(args));
-    if (!stillAvailable()) return reply(false, 'Tool scope changed; tool result discarded.');
+    let issued = false;
+    const result = await this.runCraftTool(name, object(input.arguments)!, callId, stillAvailable, args => !!boundedPrivateJson(args, 64 * 1024) && !!validate(args), () => { issued = true; });
+    if (!stillAvailable()) return reply(false, issued ? 'Tool was issued and may have completed; its result was discarded.' : 'Tool scope changed; tool was not issued.');
     return reply(!result.isError, result.text);
   }
 
   /** Run a Craft session/source tool (by its Craft name) through Craft's permission pipeline. */
-  private async runCraftTool(toolName: string, input: Record<string, unknown>, callId?: string, mayDispatch?: () => boolean, validateAuthorizedInput?: (args: Record<string, unknown>) => boolean): Promise<{ text: string; isError: boolean }> {
+  private async runCraftTool(toolName: string, input: Record<string, unknown>, callId?: string, mayDispatch?: () => boolean, validateAuthorizedInput?: (args: Record<string, unknown>) => boolean, onIssue?: () => void): Promise<{ text: string; isError: boolean }> {
     const bare = toolName.startsWith('mcp__session__') ? toolName.slice('mcp__session__'.length) : toolName;
     const isSessionTool = SESSION_TOOL_NAMES.has(bare);
     if (!isSessionTool && !toolName.startsWith('mcp__')) return { text: `Unknown Muskeg Hub tool: ${toolName || '(none)'}`, isError: true };
@@ -2225,11 +2242,13 @@ export class NativeCodexAgent extends BaseAgent {
 
     try {
       if (isSessionTool) {
+        onIssue?.();
         const result = await this.executeSessionTool(bare, args, this.toolCallOptions(callId));
         return { text: result.content, isError: result.isError };
       }
       const pool = this.config.mcpPool;
       if (!pool?.isProxyTool(toolName)) return { text: `Muskeg Hub tool ${toolName} is not available. Its source may be off.`, isError: true };
+      onIssue?.();
       const result = await pool.callTool(toolName, args, { intent });
       return { text: result.content, isError: result.isError };
     } catch (error) {
