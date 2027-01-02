@@ -19,14 +19,18 @@ class FixtureStore implements TrustedStatusStore {
     if (this.fail) throw new Error('interrupted before publish')
     renameSync(join(this.dir, 'pending'), join(this.dir, 'current'))
     if (this.failAfterPublish) throw new Error('acknowledgement lost')
-    const dir = openSync(this.dir, 'r')
-    try { fsyncSync(dir) } finally { closeSync(dir) }
+    // Node cannot portably fsync a directory on Windows. This synthetic store
+    // tests transaction decisions, not native crash durability.
+    if (process.platform !== 'win32') {
+      const dir = openSync(this.dir, 'r')
+      try { fsyncSync(dir) } finally { closeSync(dir) }
+    }
   }
 }
 const scope = { provider: 'muse' as const, workspaceId: 'w', profileId: 'p' }
 const a = 'a'.repeat(32), b = 'b'.repeat(32)
 
-test('durable reserve, restart and exact drain preserve the operation fence', async () => {
+test('synthetic reserve, reopen and exact drain preserve the operation fence', async () => {
   const store = new FixtureStore(), first = new DurableStatusRegistry(store)
   await first.open()
   expect(await Promise.all([first.reserve(scope, a), first.reserve(scope, b)])).toEqual([true, false])
