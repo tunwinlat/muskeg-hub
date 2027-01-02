@@ -33,6 +33,7 @@ on:
       - 'packages/server-core/src/sessions/private-muse-admission*.ts'
       - 'packages/server-core/src/sessions/windows-direct-flow.isolated.ts'
       - 'packages/server-core/src/sessions/windows-direct-providers-flow.isolated.ts'
+      - 'packages/server-core/src/sessions/windows-standard-codex.isolated.ts'
       - 'packages/server-core/src/sessions/native-private.test.ts'
       - 'apps/electron/src/main/renderer-transport/host.ts'
 
@@ -156,7 +157,7 @@ jobs:
         with:
           bun-version: '1.3.10'
       - run: bun install --frozen-lockfile --ignore-scripts
-      - name: Exercise desktop provider grants and Standard Muse admission
+      - name: Exercise desktop grants, Standard Muse, and synthetic Standard Codex admission
         shell: bash
         run: |
           set -euo pipefail
@@ -168,6 +169,7 @@ jobs:
             ./packages/server-core/src/services/native-codex-account-lease.isolated.ts
             ./packages/server-core/src/sessions/windows-direct-flow.isolated.ts
             ./packages/server-core/src/sessions/windows-direct-providers-flow.isolated.ts
+            ./packages/server-core/src/sessions/windows-standard-codex.isolated.ts
             ./packages/server-core/src/sessions/private-muse-admission.test.ts
             ./packages/server-core/src/handlers/rpc/muse-pin-floor.isolated.ts
             ./packages/shared/src/agent/backend/native/login-drain.isolated.ts
