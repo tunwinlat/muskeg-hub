@@ -15,7 +15,7 @@ type DirectKind = 'status' | 'login' | 'turn'
 
 export function windowsDirectVendorGrant(authority: NativeWorkspaceAuthority | undefined, provider: NativeProvider, kind: DirectKind) {
   try {
-    const grant = authority?.windowsDirect as (WindowsDirectRuntimeGrant & { claimStandardFirstStart?: () => Promise<boolean> }) | undefined
+    const grant = authority?.windowsDirect
     if (!grant || !authority || authority.signal.aborted || grant.signal.aborted ||
         !authority.isCurrent() || !grant.isCurrent() || !isWindowsDirectApprovalIdentityCurrent(provider, grant.approvalIdentity) || grant.provider !== provider || grant.operation !== kind ||
         grant.workspaceId !== authority.workspaceId || grant.workspaceRoot !== authority.workspaceRoot ||
