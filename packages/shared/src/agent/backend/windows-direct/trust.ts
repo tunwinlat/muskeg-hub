@@ -84,11 +84,14 @@ function sameFile(a: BigIntStats, b: BigIntStats): boolean {
 
 /** Check and hash the bytes of one stable, local executable through the same open file. */
 export async function inspectWindowsDirectExecutable(
-  path: string, provider: WindowsDirectProvider,
+  path: string, provider: WindowsDirectProvider, onRefusal?: (check: string) => void,
 ): Promise<WindowsDirectFingerprint | undefined> {
-  if (process.platform !== 'win32' || !isWindowsDirectExecutablePath(path, provider)) return
+  let check = 'local executable path'
   try {
+    if (process.platform !== 'win32' || !isWindowsDirectExecutablePath(path, provider)) return
+    check = 'fixed drive'
     if (!await isWindowsDirectFixedDrive(path)) return
+    check = 'canonical file path'
     const executable = await realpath(path)
     if (executable.toLowerCase() !== path.toLowerCase() || !isWindowsDirectExecutablePath(executable, provider)) return
     if (!(await lstat(executable)).isFile()) return
@@ -96,20 +99,24 @@ export async function inspectWindowsDirectExecutable(
     try {
       // Path stats and handle stats can report different volume IDs on Windows.
       // Compare only handle stats, retaining the original handle through reopen.
+      check = 'opened file metadata'
       const before = await file.stat({ bigint: true })
       if (!before.isFile() || before.size < 88n || before.size > BigInt(MAX_EXE_BYTES)) return
       const byteLength = Number(before.size)
+      check = 'PE header'
       const dos = Buffer.alloc(64)
       if ((await file.read(dos, 0, dos.length, 0)).bytesRead !== dos.length || dos.toString('ascii', 0, 2) !== 'MZ') return
       const offset = dos.readUInt32LE(60)
       if (offset < 64 || offset > Math.min(1024 * 1024, byteLength - 24)) return
       const pe = Buffer.alloc(24)
       if ((await file.read(pe, 0, pe.length, offset)).bytesRead !== pe.length || pe.readUInt32LE(0) !== 0x4550) return
+      check = 'PE architecture and type'
       const machine = pe.readUInt16LE(4)
       const flags = pe.readUInt16LE(22)
       if (machine !== (process.arch === 'x64' ? 0x8664 : process.arch === 'arm64' ? 0xaa64 : -1) ||
           !(flags & 0x0002) || (flags & 0x2000)) return
 
+      check = 'held image bytes'
       const hash = createHash('sha256')
       const block = Buffer.alloc(1024 * 1024)
       let size = 0
@@ -119,11 +126,13 @@ export async function inspectWindowsDirectExecutable(
         hash.update(block.subarray(0, bytesRead))
         size += bytesRead
       }
+      check = 'reopened image identity'
       const reopened = await open(executable, 'r')
       try {
         if (!sameFile(before, await reopened.stat({ bigint: true })) ||
             !sameFile(before, await file.stat({ bigint: true })) ||
             !(await lstat(executable)).isFile() || await realpath(executable) !== executable) return
+        check = ''
         return { executable, digest: hash.digest('hex') }
       } finally {
         await reopened.close()
@@ -133,6 +142,8 @@ export async function inspectWindowsDirectExecutable(
     }
   } catch {
     return undefined
+  } finally {
+    if (check) onRefusal?.(check)
   }
 }
 
