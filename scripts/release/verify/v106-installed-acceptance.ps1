@@ -30,15 +30,78 @@ function Get-InstallEntries {
     )
     Get-ItemProperty $roots -ErrorAction SilentlyContinue | Where-Object DisplayName -Like 'Muskeg Hub*'
 }
-$existingPaths = @(
-    (Join-Path $env:LOCALAPPDATA 'Programs\muskeg-hub'),
-    (Join-Path $env:APPDATA 'Muskeg Hub'),
-    (Join-Path $env:APPDATA 'muskeg-hub'),
-    (Join-Path $env:LOCALAPPDATA 'muskeg-hub-updater'),
-    (Join-Path $env:USERPROFILE '.craft-agent')
-)
+
+function Resolve-DisposableProfile([string]$UserProfile, [string]$Roaming, [string]$Local) {
+    foreach ($path in @($UserProfile, $Roaming, $Local)) {
+        if (-not [IO.Path]::IsPathFullyQualified($path)) { throw 'Windows known profile directory is unavailable.' }
+    }
+    $profile = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($UserProfile))
+    $roamingPath = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($Roaming))
+    $localPath = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($Local))
+    $comparison = [StringComparison]::OrdinalIgnoreCase
+    if (-not $roamingPath.Equals((Join-Path $profile 'AppData\Roaming'), $comparison) -or
+        -not $localPath.Equals((Join-Path $profile 'AppData\Local'), $comparison)) {
+        throw 'Redirected Windows profile folders are unsupported.'
+    }
+    return @{ USERPROFILE = $profile; APPDATA = $roamingPath; LOCALAPPDATA = $localPath }
+}
+
+function Test-PlainDirectoryPath([string]$Path) {
+    $ancestors = [Collections.Generic.Stack[IO.DirectoryInfo]]::new()
+    for ($directory = [IO.DirectoryInfo]::new($Path); $null -ne $directory; $directory = $directory.Parent) {
+        $ancestors.Push($directory)
+    }
+    foreach ($directory in $ancestors) {
+        $attributes = [IO.File]::GetAttributes($directory.FullName)
+        if ($attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or
+            -not $attributes.HasFlag([IO.FileAttributes]::Directory)) { return $false }
+    }
+    return $true
+}
+
+$knownProfile = Resolve-DisposableProfile ([Environment]::GetFolderPath('UserProfile')) `
+    ([Environment]::GetFolderPath('ApplicationData')) ([Environment]::GetFolderPath('LocalApplicationData'))
+$profileRoot = [IO.Path]::GetPathRoot($knownProfile.USERPROFILE)
+if ($profileRoot -notmatch '\A[A-Za-z]:\\\z' -or $knownProfile.USERPROFILE -eq $profileRoot -or
+    [IO.DriveInfo]::new($profileRoot).DriveType -ne [IO.DriveType]::Fixed) {
+    throw 'Expected a disposable Windows profile on a local fixed drive.'
+}
+foreach ($name in $knownProfile.Keys) {
+    $value = [Environment]::GetEnvironmentVariable($name)
+    if ([string]::IsNullOrEmpty($value) -or -not [IO.Path]::IsPathFullyQualified($value) -or
+        -not $knownProfile[$name].Equals([IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($value)),
+            [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Process environment does not match the Windows known profile folders.'
+    }
+    if (-not (Test-PlainDirectoryPath $knownProfile[$name])) {
+        throw 'Windows known profile folder traverses a reparse point.'
+    }
+}
+$profilePaths = [ordered]@{
+    'default-install' = Join-Path $knownProfile.LOCALAPPDATA 'Programs\muskeg-hub'
+    'electron-roaming' = Join-Path $knownProfile.APPDATA 'Muskeg Hub'
+    'package-roaming' = Join-Path $knownProfile.APPDATA 'muskeg-hub'
+    'updater-cache' = Join-Path $knownProfile.LOCALAPPDATA 'muskeg-hub-updater'
+    'default-hub-config' = Join-Path $knownProfile.USERPROFILE '.craft-agent'
+}
+$profilePrefix = $knownProfile.USERPROFILE + [IO.Path]::DirectorySeparatorChar
+foreach ($path in $profilePaths.Values) {
+    if (-not [IO.Path]::GetFullPath($path).StartsWith($profilePrefix, [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Fixed cleanup target is outside the disposable Windows profile.'
+    }
+}
+function Get-ProfileResidue {
+    foreach ($entry in $profilePaths.GetEnumerator()) {
+        try {
+            $null = Get-Item -LiteralPath $entry.Value -Force -ErrorAction Stop
+            $entry
+        } catch [Management.Automation.ItemNotFoundException] {
+            # The fixed path is absent.
+        }
+    }
+}
 if ((Get-Process -Name 'Muskeg Hub' -ErrorAction SilentlyContinue) -or (Get-InstallEntries) -or
-    ($existingPaths | Where-Object { Test-Path -LiteralPath $_ })) {
+    (Get-ProfileResidue)) {
     throw 'Existing app state detected. Use a fresh disposable Windows account.'
 }
 if (Test-Path -LiteralPath $EvidenceDir) { throw 'Evidence directory must not exist.' }
@@ -89,6 +152,7 @@ $result = [ordered]@{
     }
     launch = [ordered]@{ mode = 'silent-nsis'; installerExitCode = $null; installedExeSha256 = $null }
     uninstall = [ordered]@{ status = 'not-started'; exitCode = $null }
+    profileResidue = [ordered]@{ status = 'not-checked'; labels = @() }
     providerAcceptance = 'not exercised'; version = $null
 }
 $environment = @{}
@@ -163,6 +227,33 @@ function Test-OwnedRegistration($Entry) {
         $Entry.UninstallString -eq "`"$uninstaller`" /currentuser")
 }
 
+$removeProfileResidue = {
+    $ErrorActionPreference = 'Stop'
+    $targets = ConvertFrom-Json -InputObject $env:V106_OWNED_PROFILE_TARGETS -AsHashtable
+    $scanClock = [Diagnostics.Stopwatch]::StartNew()
+    $entriesChecked = 0
+    foreach ($path in $targets.Values) {
+        # Check the path from the drive root down before opening descendants.
+        if (-not (Test-PlainDirectoryPath $path)) { exit 20 }
+        $pending = [Collections.Generic.Stack[string]]::new()
+        $pending.Push($path)
+        while ($pending.Count) {
+            foreach ($entry in [IO.Directory]::EnumerateFileSystemEntries($pending.Pop())) {
+                $entriesChecked++
+                if ($entriesChecked -gt 50000 -or $scanClock.Elapsed.TotalSeconds -gt 15) { exit 21 }
+                $attributes = [IO.File]::GetAttributes($entry)
+                if ($attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) { exit 20 }
+                if ($attributes.HasFlag([IO.FileAttributes]::Directory)) { $pending.Push($entry) }
+            }
+        }
+    }
+    # The account is disposable and the installed app and uninstaller have exited.
+    # Only the fixed, preflight-absent directories validated above are passed here.
+    foreach ($path in $targets.Values) {
+        Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction Stop
+    }
+}
+
 try {
     $result.phase = 'loopback-preflight'
     $result.launch.listenerPreflight = 'query-failed'
@@ -197,6 +288,8 @@ try {
     $result.observedSha256 = (Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash.ToLowerInvariant()
     if ($result.observedSha256 -ne $result.expectedSha256) { throw 'Installer SHA-256 mismatch.' }
 
+    $result.phase = 'profile-before-install'
+    if (Get-ProfileResidue) { throw 'Unexpected app state appeared before setup.' }
     $result.phase = 'nsis-install'
     $setupStarted = $true
     # Use the same one-click invocation as the Release installed smoke. The package
@@ -310,6 +403,36 @@ try {
             throw 'NSIS did not remove the owned installation and registration.'
         }
         if ($result.uninstall.status -eq 'exited') { $result.uninstall.status = 'verified' }
+        $cleanupPhase = 'verify-disposable-profile'
+        $residue = @(Get-ProfileResidue)
+        $result.profileResidue.labels = @($residue | ForEach-Object Key)
+        $result.profileResidue.status = 'clear'
+        if ($residue.Count) {
+            $result.profileResidue.status = 'unexpected'
+            if ($result.uninstall.status -ne 'verified') {
+                throw 'Cannot remove profile residue before verified uninstall.'
+            }
+            $targets = [ordered]@{}
+            foreach ($entry in $residue) { $targets[$entry.Key] = $entry.Value }
+            $env:V106_OWNED_PROFILE_TARGETS = $targets | ConvertTo-Json -Compress
+            try {
+                $cleanupPhase = 'remove-disposable-profile-residue'
+                $result.profileResidue.status = 'disposition-failed'
+                $pathCheck = "function Test-PlainDirectoryPath { ${function:Test-PlainDirectoryPath} }`n"
+                $command = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($pathCheck + $removeProfileResidue.ToString()))
+                Invoke-BoundedProcess $pwsh "-NoProfile -NonInteractive -EncodedCommand $command" 45 'profile-cleanup-private'
+            } finally {
+                Remove-Item Env:V106_OWNED_PROFILE_TARGETS
+            }
+            $cleanupPhase = 'verify-disposable-profile'
+            $remaining = @(Get-ProfileResidue)
+            if ($remaining.Count) {
+                $result.profileResidue.status = 'unexpected'
+                $result.profileResidue.remainingLabels = @($remaining | ForEach-Object Key)
+                throw 'Unexpected Muskeg Hub state remains outside the isolated directories.'
+            }
+            $result.profileResidue.status = 'removed'
+        }
         if (Test-Path -LiteralPath $scratch) {
             $cleanupPhase = 'remove-scratch'
             $env:V106_OWNED_SCRATCH = $scratch
@@ -317,10 +440,6 @@ try {
                 'Remove-Item -LiteralPath $env:V106_OWNED_SCRATCH -Recurse -Force -ErrorAction Stop'))
             Invoke-BoundedProcess $pwsh "-NoProfile -NonInteractive -EncodedCommand $command" 30 'cleanup-private'
             if (Test-Path -LiteralPath $scratch) { throw 'Scratch directory remains.' }
-        }
-        $cleanupPhase = 'verify-disposable-profile'
-        if ($existingPaths | Where-Object { Test-Path -LiteralPath $_ }) {
-            throw 'Unexpected Muskeg Hub state remains outside the isolated directories.'
         }
     } catch {
         $result.cleanup = 'failed'
