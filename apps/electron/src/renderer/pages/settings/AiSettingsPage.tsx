@@ -964,10 +964,11 @@ export default function AiSettingsPage() {
     attachment: string
     provider: NativeProvider
     connection?: LlmConnectionWithStatus
+    direct?: boolean
   }>()
-  const openNativeSetup = (provider: NativeProvider, connection?: LlmConnectionWithStatus) => {
+  const openNativeSetup = (provider: NativeProvider, connection?: LlmConnectionWithStatus, direct = false) => {
     if (activeWorkspaceId && transport?.nativeSetupAttachment && nativeSetupAvailable) {
-      setNativeSetupTarget({ workspaceId: activeWorkspaceId, hostUrl: transport.url, attachment: transport.nativeSetupAttachment, provider, connection })
+      setNativeSetupTarget({ workspaceId: activeWorkspaceId, hostUrl: transport.url, attachment: transport.nativeSetupAttachment, provider, connection, direct })
     }
   }
   useEffect(() => { setNativeSetupTarget(undefined) }, [activeWorkspaceId, transport?.status, transport?.url, transport?.nativeSetupAttachment, transport?.nativeSetupWorkspaceId])
@@ -1855,7 +1856,7 @@ export default function AiSettingsPage() {
           <WindowsDirectTrustSettings key={transport.nativeSetupAttachment} attachment={transport.nativeSetupAttachment}
             openAccount={provider => {
               if (provider !== 'codex') {
-                openNativeSetup(provider, llmConnections.find(connection => connection.providerType === provider))
+                openNativeSetup(provider, llmConnections.find(connection => connection.providerType === provider), true)
                 return
               }
               openApiSetup(llmConnections.find(connection => connection.providerType === 'codex')?.slug)
@@ -2188,9 +2189,10 @@ export default function AiSettingsPage() {
       {nativeSetupAvailable && transport && nativeSetupTarget &&
         nativeSetupTargetMatches(nativeSetupTarget, activeWorkspaceId, transport.url, attachment) && (
         <NativeAgentSetupDialog
-          key={nativeSetupTarget.provider}
+          key={`${nativeSetupTarget.attachment}:${nativeSetupTarget.provider}:${nativeSetupTarget.direct ? 'direct' : 'isolated'}`}
           provider={nativeSetupTarget.provider}
           attachment={nativeSetupTarget.attachment}
+          direct={nativeSetupTarget.direct}
           host={transport.mode === 'remote' ? new URL(transport.url).host : t('nativeAgent.thisComputer')}
           remote={transport.mode === 'remote'}
           secureTransport={secureNativeAuthorizationTransport(transport.url)}

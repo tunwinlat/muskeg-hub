@@ -21,6 +21,7 @@ import type { MediaModelChoice, MediaRole, MediaSelection } from '../media/types
 import type { SessionDelegation, SessionTeamBinding } from '../teams/types'
 import type { BoundPr, PrMonitorState } from './pr-watch'
 import type { FailedStatusDismissal } from '../sessions/failed-dismissal'
+import type { WindowsDirectRoute } from '../sessions/types'
 import type { CustomEndpointConfig } from '../config/llm-connections'
 import type {
   AuthRequest as SharedAuthRequest,
@@ -81,6 +82,7 @@ export interface Session {
   sharedId?: string
   model?: string
   llmConnection?: string
+  windowsDirectRoute?: WindowsDirectRoute
   thinkingLevel?: ThinkingLevel
   /** Media models picked in the chat's media picker, per role */
   mediaSelection?: MediaSelection
@@ -169,6 +171,8 @@ export interface Session {
 }
 
 export interface CreateSessionOptions {
+  /** Explicit foreground Windows direct route; the server resolves and authorizes it. */
+  windowsDirect?: { provider: 'codex' | 'muse' | 'antigravity' }
   name?: string
   /** Create the session in Private before it is persisted or announced. */
   isPrivate?: boolean
@@ -1024,9 +1028,24 @@ export type PrivatePinResult =
 
 export type PrivateMode = 'standard' | 'strict'
 export interface WorkspacePrivacyPolicy {
+  windowsDirect?: Array<{
+    connectionSlug: string
+    provider: 'codex' | 'muse' | 'antigravity'
+    model: string
+    availability: 'unsupported' | 'limited'
+    providerHistory: true
+    outsideWorkspace: true
+    canCreatePublic: boolean
+    canCreateStandard: boolean
+    acknowledged?: boolean
+    acknowledgementToken?: string
+    reason?: string
+  }>
   defaultPrivateMode: PrivateMode
   /** Admission is unavailable until authoritative runtime capability integration is ready. */
   admissionAvailable: boolean
+  /** Managed Pi host qualification; absent on older servers. */
+  managedPiHost?: { support: 'supported' | 'unsupported'; releaseQualified: boolean }
   consentScope: 'attachment'
   policyVersion: 'private-policy-v1'
   strictAvailable: false

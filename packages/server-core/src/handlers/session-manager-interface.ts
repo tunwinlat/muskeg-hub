@@ -50,6 +50,7 @@ export interface SendMessageAuthority {
   authorizeAdmission?: () => void
   authorizeDispatch?: () => void
   authorizePrivatePolicy?: (workspaceId: string, connectionSlug: string, model: string) => void
+  authorizeMusePolicy?: (workspaceId: string, connectionSlug: string, model: string) => void
   authorizeProtectedContext?: () => void
   nativeWorkspaceAuthority?: LocalNativeWorkspaceAuthority
   /** Host-only context approved for this exact private Codex first turn. */
@@ -99,8 +100,12 @@ export interface ISessionManager {
       emitCreatedEvent?: boolean
       privacySourceSessionId?: string
       preparePublication?: (isPrivate: boolean) => void
+      wireRequest?: boolean
       authorizeBranchSource?: (sessionId: string) => void
       authorizePrivatePolicy?: (workspaceId: string, connectionSlug: string, model: string) => void
+      nativeWorkspaceAuthority?: LocalNativeWorkspaceAuthority
+      authorizeMusePolicy?: (workspaceId: string, connectionSlug: string, model: string) => void
+      directAccountSnapshot?: import('../domain/native-account-revision').NativeAccountSnapshot
     },
   ): Promise<Session>
   /** Announce a session to the workspace's clients (`session_created`), except `exclude` (a client id). */
@@ -227,8 +232,8 @@ export interface ISessionManager {
     options?: SendMessageOptions,
     authorizeAdmission?: () => void,
   ): Promise<AdmittedMessage>
-  cancelProcessing(sessionId: string, silent?: boolean): Promise<void>
-  canControlNativeTurn?(sessionId: string, authority: LocalNativeWorkspaceAuthority | undefined): boolean
+  cancelProcessing(sessionId: string, silent?: boolean, origin?: 'user' | 'cascade', nativeAuthority?: LocalNativeWorkspaceAuthority): Promise<void>
+  canControlNativeTurn?(sessionId: string, authority: LocalNativeWorkspaceAuthority | undefined, action?: 'stop' | 'approve'): boolean
   /** Agent Teams: a team was deleted; stop its sessions still working and what they delegated. Returns how many it stopped. */
   stopTeamSessions(workspaceId: string, teamSlug: string): number
   /** Team workers: running worker tasks of a team, optionally of one member or one worker. */
@@ -280,6 +285,7 @@ export interface ISessionManager {
     allowed: boolean,
     alwaysAllow: boolean,
     options?: PermissionResponseOptions,
+    nativeAuthority?: LocalNativeWorkspaceAuthority,
   ): boolean
   respondToCredential(sessionId: string, requestId: string, response: CredentialResponse): Promise<boolean>
   getSessionPermissionModeState(sessionId: string): PermissionModeState | null

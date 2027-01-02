@@ -2462,7 +2462,9 @@ export class PiAgent extends BaseAgent {
   ): AsyncGenerator<AgentEvent> {
     if (this.config.privatePiModelPin && !options?.privatePiAuthorize) throw new Error('Private Pi authority unavailable');
     let message = messageParam;
-    const compactMatch = message.trim().match(/^\/compact(?:\s+([\s\S]+))?$/i);
+    const trimmedMessage = message.trim();
+    const compactMatch = trimmedMessage.slice(0, 8).toLowerCase() === '/compact'
+      && (trimmedMessage.length === 8 || /\s/.test(trimmedMessage[8]!));
     const compactEpoch = this.compactionEpoch;
     const release = this.holdSubprocess();
     // Reset state for new turn
@@ -2530,7 +2532,7 @@ export class PiAgent extends BaseAgent {
       if (turnSignal.aborted) return;
       if (compactMatch) {
         if (compactEpoch !== this.compactionEpoch) throw new Error('Compaction aborted');
-        const customInstructions = compactMatch[1]?.trim() || undefined;
+        const customInstructions = trimmedMessage.slice(8).trim() || undefined;
         const compactResult = await this.requestCompact(customInstructions);
         if (compactEpoch !== this.compactionEpoch) throw new Error('Compaction aborted');
         this.resetPrerequisiteState();

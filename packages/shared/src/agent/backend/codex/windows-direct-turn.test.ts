@@ -6,6 +6,7 @@ import type { AgentEvent } from '@craft-agent/core/types';
 import { resolveCodexRuntime } from './runtime-resolver.ts';
 import { NATIVE_CODEX_SESSION_DISABLED_FEATURES } from './session-runtime.ts';
 import { DIRECT_CODEX_ID_PREFIX, runWindowsDirectCodex } from './windows-direct-turn.ts';
+import { tryAcquireWindowsDirectCodexLease } from './windows-direct-lease.ts';
 
 const codex = resolveCodexRuntime({});
 const textMessage = (text: string) => ({
@@ -112,8 +113,12 @@ wire_api = "responses"
     const ongoing = run('Hold the local fixture turn.');
     // Stop while inference is held. The app-server must retire before we let the reply return.
     await Promise.race([holdReached.promise, ongoing.then(() => { throw new Error('Codex did not reach the held inference.'); })]);
+    expect(tryAcquireWindowsDirectCodexLease()).toBeUndefined();
     stop.abort();
     await ongoing;
+    const afterDrain = tryAcquireWindowsDirectCodexLease();
+    expect(afterDrain).toBeDefined();
+    afterDrain?.();
     releaseHold.resolve();
     expect(events).toHaveLength(beforeStop);
     const delivered = inputs.length;

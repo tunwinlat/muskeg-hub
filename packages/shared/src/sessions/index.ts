@@ -18,6 +18,7 @@ export type {
   SessionMetadata,
   SessionHeader,
   SessionPersistentField,
+  WindowsDirectRoute,
 } from './types.ts';
 
 // Failed-status dismissal (pure helpers shared by server and renderer)

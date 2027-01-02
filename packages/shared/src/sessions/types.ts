@@ -17,6 +17,13 @@ import type { PreTeamSettings, SessionDelegation, SessionTeamBinding } from '../
 import type { FailedStatusDismissal } from './failed-dismissal.ts';
 import type { StoredAttachment, MessageRole, ToolStatus, AuthRequestType, AuthStatus, CredentialInputMode, StoredMessage, ContextUsageSnapshot } from '@craft-agent/core/types';
 
+/** A user-selected route, never a runtime authority or an executable approval. */
+export type WindowsDirectRoute = Readonly<{
+  provider: 'codex' | 'muse' | 'antigravity';
+  connectionSlug: string;
+  model: string;
+}>;
+
 /**
  * Session fields that persist to disk.
  * Add new fields here - they automatically propagate to JSONL read/write
@@ -29,7 +36,7 @@ import type { StoredAttachment, MessageRole, ToolStatus, AuthRequestType, AuthSt
  */
 export const SESSION_PERSISTENT_FIELDS = [
   // Identity
-  'id', 'workspaceRootPath', 'sdkSessionId', 'sdkCwd', 'recoveredFrom', 'privateCodexBirthId',
+  'id', 'workspaceRootPath', 'sdkSessionId', 'sdkCwd', 'recoveredFrom', 'privateCodexBirthId', 'privateMuseBirthId',
   // Timestamps
   'createdAt', 'lastUsedAt', 'lastMessageAt',
   // Display
@@ -39,7 +46,7 @@ export const SESSION_PERSISTENT_FIELDS = [
   // Config
   'enabledSourceSlugs', 'permissionMode', 'previousPermissionMode', 'workingDirectory',
   // Model/Connection
-  'model', 'llmConnection', 'nativeProvider', 'connectionLocked', 'thinkingLevel',
+  'model', 'llmConnection', 'nativeProvider', 'windowsDirectRoute', 'connectionLocked', 'thinkingLevel',
   // Media models picked in the chat's media picker, per role
   'mediaSelection',
   // In the workspace's Private list
@@ -188,6 +195,8 @@ export interface SessionConfig {
   llmConnection?: string;
   /** Host provider selected for this chat, even before a provider session ID exists. */
   nativeProvider?: 'antigravity' | 'muse';
+  windowsDirectRoute?: WindowsDirectRoute;
+  privateMuseBirthId?: string;
   /** Whether the connection is locked (cannot be changed after first agent creation) */
   connectionLocked?: boolean;
   /** Thinking level for this session ('off', 'think', 'max') */
@@ -367,6 +376,8 @@ export interface SessionHeader {
   /** LLM connection slug for this session (locked after first message) */
   llmConnection?: string;
   nativeProvider?: 'antigravity' | 'muse';
+  windowsDirectRoute?: WindowsDirectRoute;
+  privateMuseBirthId?: string;
   /** Whether the connection is locked (cannot be changed after first agent creation) */
   connectionLocked?: boolean;
   /** Thinking level for this session ('off', 'think', 'max') */
@@ -516,6 +527,8 @@ export interface SessionMetadata {
   /** LLM connection slug for this session (locked after first message) */
   llmConnection?: string;
   nativeProvider?: 'antigravity' | 'muse';
+  windowsDirectRoute?: WindowsDirectRoute;
+  privateMuseBirthId?: string;
   /** Whether the connection is locked (cannot be changed after first agent creation) */
   connectionLocked?: boolean;
   /** Thinking level for this session ('off', 'think', 'max') */

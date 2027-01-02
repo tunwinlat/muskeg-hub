@@ -1,4 +1,4 @@
-import { expect, it } from 'bun:test'
+import { expect, it, mock } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -16,6 +16,11 @@ if (!process.env.PRIVATE_CONSENT_CHILD) {
   }, 30000)
 } else {
   it('binds acknowledgment to a live socket attachment', async () => {
+    const real = await import('./managed-pi')
+    let qualified = false
+    mock.module('./managed-pi', () => ({ ...real, managedPiHostReadiness: () => ({ support: 'supported', releaseQualified: qualified, ready: qualified }) }))
+    const muse = await import('./muse-consent')
+    mock.module('./muse-consent', () => ({ ...muse, WINDOWS_STANDARD_MUSE_ADMISSION_READY: false }))
     const { saveConfig, loadStoredConfig, addWorkspace, addLlmConnection, updateLlmConnection } = await import('@craft-agent/shared/config')
     const { getCredentialManager } = await import('@craft-agent/shared/credentials')
     const { RPC_CHANNELS } = await import('@craft-agent/shared/protocol')
@@ -48,8 +53,16 @@ if (!process.env.PRIVATE_CONSENT_CHILD) {
       await first.invoke(RPC_CHANNELS.workspace.PRIVATE_UNLOCK, workspace.id, '123456')
       const policy = await first.invoke(RPC_CHANNELS.privacy.GET_WORKSPACE_POLICY, workspace.id) as any
       const offer = policy.providers.find((provider: any) => provider.connectionSlug === 'pi-fixture')
-      expect(offer.acknowledgementToken).toBeString()
-      await first.invoke(RPC_CHANNELS.privacy.ACKNOWLEDGE_PROVIDER, workspace.id, 'pi-fixture', policy.policyVersion, offer.acknowledgementToken)
+      expect(policy.admissionAvailable).toBe(false)
+      expect(policy.managedPiHost).toEqual({ support: 'supported', releaseQualified: false })
+      expect(offer.availability).toBe('limited')
+      expect(offer.acknowledgementToken).toBeUndefined()
+      await expect(first.invoke(RPC_CHANNELS.privacy.ACKNOWLEDGE_PROVIDER, workspace.id, 'pi-fixture', policy.policyVersion, 'unavailable')).rejects.toThrow('Private consent unavailable')
+      qualified = true
+      const qualifiedPolicy = await first.invoke(RPC_CHANNELS.privacy.GET_WORKSPACE_POLICY, workspace.id) as any
+      const qualifiedOffer = qualifiedPolicy.providers.find((provider: any) => provider.connectionSlug === 'pi-fixture')
+      expect(qualifiedOffer.acknowledgementToken).toBeString()
+      await first.invoke(RPC_CHANNELS.privacy.ACKNOWLEDGE_PROVIDER, workspace.id, 'pi-fixture', qualifiedPolicy.policyVersion, qualifiedOffer.acknowledgementToken)
       const after = await first.invoke(RPC_CHANNELS.privacy.GET_WORKSPACE_POLICY, workspace.id) as any
       expect(after.providers[0].acknowledged).toBe(true)
       second = await connect()
@@ -79,6 +92,12 @@ if (!process.env.PRIVATE_CONSENT_CHILD) {
       updateLlmConnection('pi-fixture', { name: 'Fixture' })
       const reverted = await second.invoke(RPC_CHANNELS.privacy.GET_WORKSPACE_POLICY, workspace.id) as any
       expect(reverted.providers.find((p: any) => p.connectionSlug === 'pi-fixture').acknowledged).toBe(false)
+      const rotatedOffer = reverted.providers.find((p: any) => p.connectionSlug === 'pi-fixture')
+      await second.invoke(RPC_CHANNELS.privacy.ACKNOWLEDGE_PROVIDER, workspace.id, 'pi-fixture', reverted.policyVersion, rotatedOffer.acknowledgementToken)
+      expect((await second.invoke(RPC_CHANNELS.privacy.GET_WORKSPACE_POLICY, workspace.id) as any).providers.find((p: any) => p.connectionSlug === 'pi-fixture').acknowledged).toBe(true)
+      await getCredentialManager().setLlmApiKey('pi-fixture', 'rotated-synthetic-key')
+      expect((await second.invoke(RPC_CHANNELS.privacy.GET_WORKSPACE_POLICY, workspace.id) as any).providers.find((p: any) => p.connectionSlug === 'pi-fixture').acknowledged).toBe(false)
+      await expect(second.invoke(RPC_CHANNELS.privacy.ACKNOWLEDGE_PROVIDER, workspace.id, 'pi-fixture', reverted.policyVersion, rotatedOffer.acknowledgementToken)).rejects.toThrow()
     } finally {
       first.destroy(); second?.destroy(); await server.close()
     }

@@ -1422,7 +1422,7 @@ export class NativeCodexAgent extends BaseAgent {
   // ============================================================
 
   override async *chat(message: string, attachments?: FileAttachment[], options?: ChatOptions): AsyncGenerator<AgentEvent> {
-    if (process.platform === 'win32') {
+    if (process.platform === 'win32' || options?.windowsDirectSelected || options?.windowsDirect) {
       yield* this.chatWindowsDirect(message, attachments, options);
       return;
     }
@@ -1433,7 +1433,7 @@ export class NativeCodexAgent extends BaseAgent {
     const grant = options?.windowsDirect;
     const session = this.config.session;
     const host = getNativeCodexHost();
-    if (!grant || grant.privacy !== 'public' || !session || grant.sessionId !== session.id ||
+    if (process.platform !== 'win32' || !options?.windowsDirectSelected || !grant || grant.privacy !== 'public' || !session || grant.sessionId !== session.id ||
         grant.workspaceId !== this.config.workspace.id || !host || this.destroyed || this.disposed ||
         this.config.isHeadless || resolveSessionRole(session.id) !== 'user' ||
         this.permissionManager.getPermissionMode() !== 'allow-all' || this.active || this.directTurn ||
@@ -1458,8 +1458,18 @@ export class NativeCodexAgent extends BaseAgent {
       for (const id of pendingIds) this.respondToPermission(id, false);
     };
     stop.signal.addEventListener('abort', cancelPrompts, { once: true });
-    const current = () => this.directTurn === direct && !this.destroyed && !this.disposed &&
-      this.workingDirectory === cwd && this.permissionManager.getPermissionMode() === 'allow-all' && resolveSessionRole(session.id) === 'user';
+    const approvalIdentity = grant.approvalIdentity;
+    const grantSignal = grant.signal;
+    const grantCurrent = () => {
+      try { return !grantSignal.aborted && grant.signal === grantSignal &&
+        grant.approvalIdentity === approvalIdentity && grant.isCurrent(); } catch { return false; }
+    };
+    const current = () => {
+      try { return this.directTurn === direct && !stop.signal.aborted && grantCurrent() &&
+        !this.destroyed && !this.disposed && this.workingDirectory === cwd &&
+        this.permissionManager.getPermissionMode() === 'allow-all' && resolveSessionRole(session.id) === 'user'; }
+      catch { return false; }
+    };
     void (async () => {
       let usage: AgentEventUsage | undefined;
       let runtime: PreparedWindowsDirectRuntime | undefined;
@@ -1471,14 +1481,15 @@ export class NativeCodexAgent extends BaseAgent {
         try { runtime = await prepareWindowsDirectRuntime(grant, 'codex', 'turn', cwd, prepareAbort.signal); }
         finally { stop.signal.removeEventListener('abort', cancelPreparation); }
         if (stop.signal.aborted || !current()) return;
-        usage = await runWindowsDirectCodex({
+        const completedUsage = await runWindowsDirectCodex({
           host, runtime, workspaceId: grant.workspaceId, sessionId: session.id, savedId: this.directSavedSessionId,
           text: message, model: this.modelSlug(), stop: stop.signal, isCurrent: current,
           onThread: id => {
+            if (!current() || !runtime?.isCurrent()) return;
             this.directSavedSessionId = id;
             this.config.onSdkSessionIdUpdate?.(id);
           },
-          onEvent: event => queue.enqueue(event),
+          onEvent: event => { if (current() && runtime?.isCurrent()) queue.enqueue(event); },
           approve: async (request, live) => {
             if (!live() || !this.onPermissionRequest) return false;
             const requestId = `codex-direct-perm-${Date.now()}-${++this.permissionCounter}`;
@@ -1494,6 +1505,7 @@ export class NativeCodexAgent extends BaseAgent {
             }
           },
         });
+        if (current() && runtime.isCurrent()) usage = completedUsage;
       } catch {
         if (!stop.signal.aborted) queue.enqueue({ type: 'error', message: 'Windows direct Codex could not complete this turn. Check the host trust, account and saved conversation in Settings.' });
       } finally {
@@ -1509,11 +1521,7 @@ export class NativeCodexAgent extends BaseAgent {
     try {
       for await (const event of queue.drain()) {
         if (event.type === 'complete' || event.type === 'error') yield event;
-        else if (!stop.signal.aborted && !grant.signal.aborted) {
-          let stillGranted = false;
-          try { stillGranted = grant.isCurrent(); } catch { /* Revocation is a refusal. */ }
-          if (stillGranted) yield event;
-        }
+        else if (!stop.signal.aborted && grantCurrent()) yield event;
       }
     }
     finally { stop.abort(); await retired.promise; }

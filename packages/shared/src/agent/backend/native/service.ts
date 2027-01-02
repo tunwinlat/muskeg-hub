@@ -23,20 +23,36 @@ const draining = new Map<NativeProvider, Set<object>>()
 interface Login {
   id: string
   owner: string
+  windowsLogin: boolean
+  quarantined?: boolean
   controller: AbortController
   status: NativeStatus
   drains: Promise<void>[]
   authority?: NativeWorkspaceAuthority
-  authorityIdentity?: Readonly<{ workspaceId: string; workspaceRoot: string; attachmentId: string; policyGeneration: string; signal: AbortSignal }>
+  authorityIdentity?: Readonly<{ workspaceId: string; workspaceRoot: string; attachmentId: string; policyGeneration: string; signal: AbortSignal; approvalIdentity?: string; grantSignal?: AbortSignal }>
+  watch?: ReturnType<typeof setInterval>
   submitCode?: (code: string) => boolean
   expiry?: ReturnType<typeof setTimeout>
 }
 // The settings list can render repeatedly. Never cache a device challenge.
 const verified = new Map<NativeProvider, { until: number; status: NativeStatus }>()
 const logins = new Map<NativeProvider, Login>()
+/** True from accepted Windows login through confirmed retirement in either lane. */
+export function isWindowsNativeLoginBusy(provider: NativeProvider): boolean {
+  return logins.get(provider)?.windowsLogin === true
+}
+/** Compatibility alias. Both managed Windows lanes share the busy lifetime. */
+export const isWindowsDirectLoginBusy = isWindowsNativeLoginBusy
+
+/** Host-internal lifecycle notification; never populated from renderer options. */
+export interface NativeDirectLoginLifecycle {
+  onWindowsNativeLoginAccepted?(provider: NativeProvider): void
+  onWindowsDirectLoginAccepted?(provider: NativeProvider): void
+}
 type LoginResult = {
   owner: string; until: number; status: NativeStatus
-  workspaceId?: string; attachmentId?: string; policyGeneration?: string; windowsDirect: boolean
+  workspaceId?: string; workspaceRoot?: string; attachmentId?: string; policyGeneration?: string; signal?: AbortSignal
+  approvalIdentity?: string; grantSignal?: AbortSignal; authority?: NativeWorkspaceAuthority; windowsDirect: boolean
 }
 const loginResults = new Map<NativeProvider, Map<string, LoginResult>>()
 const loginResultLimit = 32
@@ -73,7 +89,7 @@ async function run<T>(provider: NativeProvider, controller: AbortController, tar
     if (owner.windowsDirect) {
       // Status probes made before and after sign-in belong to the same login grant.
       try { return await runWindowsDirectVendor(provider, login ? 'login' : kind, owner, controller, fn,
-        typeof target === 'object' ? target : undefined, gracefulLogin) }
+        typeof target === 'object' ? target : undefined, login ? closed => login.drains.push(closed) : undefined) }
       finally { clearTimeout(timeout); ops.delete(controller) }
     }
     const attachmentAbort = () => controller.abort()
@@ -84,7 +100,8 @@ async function run<T>(provider: NativeProvider, controller: AbortController, tar
       if (!cap) throw new UnsupportedHost()
       return await runWindowsNative(cap, provider, kind, owner, signal, fn,
         typeof target === 'object' ? target.privateFolders : undefined,
-        typeof target === 'object' ? target.cwd : owner.workspaceRoot)
+        typeof target === 'object' ? target.cwd : owner.workspaceRoot,
+        login ? () => { login.quarantined = true } : undefined)
     }
     finally { clearTimeout(timeout); attachmentSignal.removeEventListener('abort', attachmentAbort); ops.delete(controller) }
   }
@@ -262,8 +279,7 @@ function retainLoginResult(provider: NativeProvider, login: Login) {
     if (oldest !== undefined) results.delete(oldest)
   }
   results.set(login.id, { owner: login.owner, until: now + loginResultLifetime, status,
-    workspaceId: login.authorityIdentity?.workspaceId, attachmentId: login.authorityIdentity?.attachmentId,
-    policyGeneration: login.authorityIdentity?.policyGeneration, windowsDirect: !!login.authority?.windowsDirect })
+    ...login.authorityIdentity, authority: login.authority, windowsDirect: !!login.authority?.windowsDirect })
 }
 
 async function runLogin(provider: NativeProvider, login: Login, mode: NonNullable<NativeSetupOptions['loginMode']>) {
@@ -276,6 +292,7 @@ async function runLogin(provider: NativeProvider, login: Login, mode: NonNullabl
     return !!identity && authority.workspaceId === identity.workspaceId && authority.workspaceRoot === identity.workspaceRoot &&
       authority.attachmentId === identity.attachmentId && authority.policyGeneration === identity.policyGeneration &&
       authority.signal === identity.signal && !identity.signal.aborted && authority.isCurrent() &&
+      authority.windowsDirect?.approvalIdentity === identity.approvalIdentity && authority.windowsDirect?.signal === identity.grantSignal &&
       (!authority.windowsDirect || !!windowsDirectVendorGrant(authority, provider, 'login'))
   }
   const show = (status: NativeStatus) => {
@@ -298,17 +315,19 @@ async function runLogin(provider: NativeProvider, login: Login, mode: NonNullabl
   } catch (error) { status = failure(error) }
   await Promise.all(login.drains)
   clearTimeout(login.expiry)
+  clearInterval(login.watch)
   login.submitCode = undefined
   if (liveLogin()) login.status = status.state === 'pending' ? { state: 'error' } : status
   else if (login.status.state === 'pending') login.status = { state: 'expired' }
-  if (logins.get(provider) === login) {
+  if (logins.get(provider) === login && !login.quarantined) {
     logins.delete(provider)
     retainLoginResult(provider, login)
   }
 }
 
 export async function nativeSetup(provider: NativeProvider, action: NativeAccountAction,
-  owner: string, options?: NativeSetupOptions, authority?: NativeWorkspaceAuthority): Promise<NativeStatus> {
+  owner: string, options?: NativeSetupOptions, authority?: NativeWorkspaceAuthority,
+  lifecycle?: NativeDirectLoginLifecycle): Promise<NativeStatus> {
   if (!Object.hasOwn(adapters, provider) || !owner) return { state: 'error' }
   const windows = process.platform === 'win32'
   if (windows) {
@@ -323,14 +342,34 @@ export async function nativeSetup(provider: NativeProvider, action: NativeAccoun
     if (!mode || !(remoteLogin || (provider === 'antigravity' && mode === 'interactive') ||
       (provider === 'muse' && mode === 'device'))) return { state: 'unsupported' }
     if (login || active.get(provider)?.size || draining.get(provider)?.size) return { state: 'error' }
+    const accepted = lifecycle?.onWindowsNativeLoginAccepted ?? lifecycle?.onWindowsDirectLoginAccepted
+    if (windows && typeof accepted !== 'function') return { state: 'unsupported' }
     verified.delete(provider)
     const current: Login = {
-      id: randomUUID(), owner, controller: new AbortController(), drains: [], authority: windows ? authority : undefined,
+      id: randomUUID(), owner, windowsLogin: windows,
+      controller: new AbortController(), drains: [], authority: windows ? authority : undefined,
       authorityIdentity: windows && authority ? Object.freeze({ workspaceId: authority.workspaceId,
-        workspaceRoot: authority.workspaceRoot, attachmentId: authority.attachmentId, policyGeneration: authority.policyGeneration, signal: authority.signal }) : undefined,
+        workspaceRoot: authority.workspaceRoot, attachmentId: authority.attachmentId, policyGeneration: authority.policyGeneration, signal: authority.signal,
+        approvalIdentity: authority.windowsDirect?.approvalIdentity, grantSignal: authority.windowsDirect?.signal }) : undefined,
       status: { state: 'pending', remoteLogin: remoteLogin ? 'authorization-code' : undefined },
     }
     logins.set(provider, current)
+    if (current.windowsLogin) {
+      try { accepted!(provider) }
+      catch { logins.delete(provider); return { state: 'error' } }
+    }
+    if (windows && authority) {
+      current.watch = setInterval(() => {
+        const identity = current.authorityIdentity!
+        let valid = false
+        try { valid = !(identity.signal.aborted || !authority.isCurrent() || authority.signal !== identity.signal ||
+            authority.windowsDirect?.approvalIdentity !== identity.approvalIdentity ||
+            authority.windowsDirect?.signal !== identity.grantSignal ||
+            (authority.windowsDirect && !windowsDirectVendorGrant(authority, provider, 'login'))) } catch { /* Refuse malformed authority. */ }
+        if (!valid) stopLogin(current, 'expired')
+      }, 100)
+      current.watch.unref()
+    }
     current.expiry = setTimeout(() => stopLogin(current, 'expired'), 600_000)
     current.expiry.unref()
     void runLogin(provider, current, mode)
@@ -341,6 +380,10 @@ export async function nativeSetup(provider: NativeProvider, action: NativeAccoun
   if (!login || login.id !== loginId || login.owner !== owner || (windows &&
       (!authority || !login.authority || !login.authorityIdentity || login.authorityIdentity.signal.aborted || !login.authority.isCurrent() ||
        !!authority.windowsDirect !== !!login.authority.windowsDirect ||
+       authority.signal !== login.authorityIdentity.signal ||
+       authority.windowsDirect?.signal !== login.authorityIdentity.grantSignal ||
+       authority.windowsDirect?.approvalIdentity !== login.authorityIdentity.approvalIdentity ||
+       login.authority.windowsDirect?.approvalIdentity !== login.authorityIdentity.approvalIdentity ||
        (login.authority.windowsDirect && !windowsDirectVendorGrant(login.authority, provider, 'login')) ||
        login.authorityIdentity.workspaceId !== authority.workspaceId || login.authorityIdentity.workspaceRoot !== authority.workspaceRoot ||
        login.authorityIdentity.attachmentId !== authority.attachmentId || login.authorityIdentity.policyGeneration !== authority.policyGeneration ||
@@ -350,8 +393,11 @@ export async function nativeSetup(provider: NativeProvider, action: NativeAccoun
     if (action === 'poll' && loginId) {
       const result = loginResults.get(provider)?.get(loginId)
       if (result?.owner === owner && result.until > Date.now() && (!windows ||
-          (!!authority && result.workspaceId === authority.workspaceId && result.attachmentId === authority.attachmentId &&
-            result.policyGeneration === authority.policyGeneration && result.windowsDirect === !!authority.windowsDirect))) return result.status
+          (!!authority && result.workspaceId === authority.workspaceId && result.workspaceRoot === authority.workspaceRoot &&
+            result.attachmentId === authority.attachmentId && result.signal === authority.signal && !result.signal?.aborted &&
+            result.policyGeneration === authority.policyGeneration && result.windowsDirect === !!authority.windowsDirect &&
+            result.approvalIdentity === authority.windowsDirect?.approvalIdentity && result.grantSignal === authority.windowsDirect?.signal &&
+            result.authority?.isCurrent() && (!result.windowsDirect || !!windowsDirectVendorGrant(result.authority, provider, 'login'))))) return result.status
     }
     return { state: 'expired' }
   }

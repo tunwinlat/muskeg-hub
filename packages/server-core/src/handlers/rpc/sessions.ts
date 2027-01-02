@@ -12,14 +12,16 @@ import { isSessionPersistenceFile, validateSessionId } from '@craft-agent/shared
 const VALID_THINKING_LEVELS_LIST = THINKING_LEVEL_IDS.map(id => `'${id}'`).join(', ')
 import { pushTyped, type RequestContext, type RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handler-deps'
-import { bindLocalNativeWorkspace } from '../../domain/native-workspace-authority'
+import { bindLocalNativeWorkspace, type LocalNativeWorkspaceAuthority } from '../../domain/native-workspace-authority'
 import { claimPublicUploads } from './public-attachments'
 import { renderFilePreview } from './files'
 import { withValidatedFile } from '../file-access'
 import { setTransferableHandler } from './transfer'
 import { projectMoveDestination, projectMoveSelection, projectRestoreStates } from '../../sessions/project-move'
 import { getRecoveryWorkspaceRoot, isSessionStorageAbsent } from '../../sessions/recovery-absence'
-import { hasManagedPiConsent, managedPiBinding, STANDARD_PRIVATE_ADMISSION_READY } from '../../sessions/private-policy/managed-pi'
+import { attachmentConsent, hasManagedPiConsent, managedPiBinding, managedPiHostReadiness } from '../../sessions/private-policy/managed-pi'
+import { museConsentBinding, WINDOWS_STANDARD_MUSE_ADMISSION_READY } from '../../sessions/private-policy/muse-consent'
+import { captureNativeAccount } from '../../domain/native-account-revision'
 import {
   assertCanSeeSession,
   assertPathReadable,
@@ -198,7 +200,7 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
   const privatePolicyAuthority = (ctx: RequestContext) => {
     let first: string | undefined
     return (workspaceId: string, slug: string, model: string) => {
-    if (!STANDARD_PRIVATE_ADMISSION_READY) throw new Error('Private policy admission is unavailable')
+    if (!managedPiHostReadiness().ready) throw new Error('Private policy admission is unavailable')
     const workspace = getWorkspaceByNameOrId(workspaceId)
     if (!workspace || workspace.id !== workspaceId) throw new Error('Private policy consent is unavailable or expired')
     if (!privateUnlocks.isUnlocked(ctx.clientId, workspaceId)) throw privateLockedError()
@@ -208,6 +210,22 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
     const binding = JSON.stringify(managedPiBinding(ctx, workspaceId, workspace.rootPath, slug))
     if (first !== undefined && first !== binding) throw new Error('Private policy consent changed')
     first = binding
+    }
+  }
+  const musePolicyAuthority = (ctx: RequestContext, scope: LocalNativeWorkspaceAuthority | undefined) => {
+    let first: string | undefined
+    return (workspaceId: string, slug: string, model: string) => {
+      if (!WINDOWS_STANDARD_MUSE_ADMISSION_READY) throw new Error('Private Muse admission is unavailable')
+      const workspace = getWorkspaceByNameOrId(workspaceId)
+      const attachment = ctx.workspaceAttachment
+      if (!workspace || workspace.id !== workspaceId || !attachment || !privateUnlocks.isUnlocked(ctx.clientId, workspaceId)) {
+        throw privateLockedError()
+      }
+      const binding = museConsentBinding(ctx, scope, workspaceId, workspace.rootPath, slug, model)
+      if (!binding || !attachmentConsent.has(attachment, binding)) throw new Error('Private Muse consent is unavailable or expired')
+      const current = JSON.stringify(binding)
+      if (first !== undefined && first !== current) throw new Error('Private Muse consent changed')
+      first = current
     }
   }
   // Resolve from the authenticated transport, never from renderer arguments.
@@ -364,6 +382,8 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
 
   // Create a new session
   server.handle(RPC_CHANNELS.sessions.CREATE, async (ctx, workspaceId: string, options?: import('@craft-agent/shared/protocol').CreateSessionOptions) => {
+    const directAccountSnapshot = captureNativeAccount(options?.windowsDirect?.provider)
+    if (directAccountSnapshot?.busy) throw new Error('Windows direct provider account is busy')
     const end = perf.start('rpc.createSession', { workspaceId })
     if (options?.branchFromSessionId !== undefined || options?.branchFromMessageId !== undefined) {
       if (typeof options.branchFromSessionId !== 'string' || typeof options.branchFromMessageId !== 'string' || !options.branchFromMessageId) throw new Error('Invalid branch request')
@@ -375,9 +395,19 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
       if (options.isPrivate === true || (workspace && options.taskSlug && isTaskPrivate(workspace.rootPath, options.taskSlug))) {
         assertCanSeeSession(ctx, { workspaceId: workspace?.id ?? workspaceId, isPrivate: true }, privateUnlocks)
       }
+      // A client-selected private task slug is no more authority to mint Legacy than a parent ID.
+      if (managedPiHostReadiness().ready && workspace && options.taskSlug && isTaskPrivate(workspace.rootPath, options.taskSlug)) {
+        throw new Error('Private policy continuation is unavailable')
+      }
     }
     for (const sourceId of [options?.parentSessionId]) {
-      if (typeof sourceId === 'string' && sourceId) guardSession(ctx, sourceId)
+      if (typeof sourceId === 'string' && sourceId) {
+        guardSession(ctx, sourceId)
+        // A client-selected parent is not authority to mint another Legacy Private session.
+        if (managedPiHostReadiness().ready && sessionManager.getSessionSnapshot(sourceId)?.isPrivate === true) {
+          throw new Error('Private policy continuation is unavailable')
+        }
+      }
     }
     const authorizeBranchSource = (id: string) => {
       validateSessionId(id)
@@ -391,7 +421,14 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
       if (typeof options.branchFromSessionId !== 'string' || typeof options.branchFromMessageId !== 'string' || !options.branchFromMessageId) throw new Error('Invalid branch request')
       authorizeBranchSource(options.branchFromSessionId)
     }
-    const session = await sessionManager.createSession(workspaceId, options, { emitCreatedEvent: false, authorizeBranchSource, authorizePrivatePolicy: privatePolicyAuthority(ctx) })
+    const nativeWorkspaceAuthority = options?.windowsDirect && process.platform === 'win32'
+      ? bindLocalNativeWorkspace(ctx, (request, id) => request.webContentsId !== null &&
+        deps.ownsLocalNativeSetupConnection?.(request.webContentsId, request.clientId, id) === true)
+      : undefined
+    const session = await sessionManager.createSession(workspaceId, options, { emitCreatedEvent: false, wireRequest: true, authorizeBranchSource,
+      ...(directAccountSnapshot && { directAccountSnapshot }),
+      authorizePrivatePolicy: privatePolicyAuthority(ctx), ...(nativeWorkspaceAuthority && { nativeWorkspaceAuthority,
+        authorizeMusePolicy: musePolicyAuthority(ctx, nativeWorkspaceAuthority) }) })
     // The caller adds the session from this return value (App.tsx handleCreateSession), so it skips
     // the announcement and its hydrate round-trip; every other client of the workspace (another
     // window, Crafty, another device on this server) needs it to list the session.
@@ -446,8 +483,8 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
       deps.ownsLocalNativeSetupConnection?.(request.webContentsId, request.clientId, workspaceId) === true)
   const nativeWorkspaceAuthority = (ctx: RequestContext) =>
     process.platform === 'win32' ? localWorkspaceAuthority(ctx) : undefined
-  const authorizeNativeControl = (ctx: RequestContext, sessionId: string) => {
-    if (sessionManager.canControlNativeTurn?.(sessionId, nativeWorkspaceAuthority(ctx)) === false) {
+  const authorizeNativeControl = (ctx: RequestContext, sessionId: string, action: 'stop' | 'approve' = 'approve') => {
+    if (sessionManager.canControlNativeTurn?.(sessionId, nativeWorkspaceAuthority(ctx), action) === false) {
       throw new Error('This Windows native turn requires its owning desktop workspace.')
     }
   }
@@ -495,6 +532,7 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
         .sendMessage(sessionId, message, attachments, storedAttachments, options, undefined, undefined, onAck, {
           callerClientId,
           authorizePrivatePolicy: privatePolicyAuthority(ctx),
+          ...(nativeAuthority && { authorizeMusePolicy: musePolicyAuthority(ctx, nativeAuthority) }),
           ...(nativeAuthority && { nativeWorkspaceAuthority: nativeAuthority }),
           ...(authorizeAdmission && { authorizeAdmission }),
           authorizeProtectedContext: () => {
@@ -541,9 +579,10 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
 
   // Cancel processing
   server.handle(RPC_CHANNELS.sessions.CANCEL, async (ctx, sessionId: string, silent?: boolean) => {
-    if (sessionManager.getSessionSnapshot(sessionId)?.privacyMode !== undefined) guardSession(ctx, sessionId)
-    authorizeNativeControl(ctx, sessionId)
-    return sessionManager.cancelProcessing(sessionId, silent)
+    const session = sessionManager.getSessionSnapshot(sessionId)
+    if (session?.privacyMode !== undefined && !session.windowsDirectRoute) guardSession(ctx, sessionId)
+    authorizeNativeControl(ctx, sessionId, 'stop')
+    return sessionManager.cancelProcessing(sessionId, silent, 'user', nativeWorkspaceAuthority(ctx))
   })
 
   // Background tasks: what one has written so far (the task chip's card), and stopping one.
@@ -553,9 +592,11 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
     return sessionManager.getBackgroundTaskOutput(sessionId, taskId, kind)
   })
   server.handle(RPC_CHANNELS.sessions.STOP_BACKGROUND_TASK, async (_ctx, sessionId: string, taskId: string) => {
+    if (sessionManager.getSessionSnapshot(sessionId)?.windowsDirectRoute) throw new Error('Windows direct background control is unavailable')
     return sessionManager.stopBackgroundTask(sessionId, taskId)
   })
   server.handle(RPC_CHANNELS.sessions.KILL_SHELL, async (_ctx, sessionId: string, shellId: string) => {
+    if (sessionManager.getSessionSnapshot(sessionId)?.windowsDirectRoute) throw new Error('Windows direct background control is unavailable')
     return sessionManager.stopBackgroundTask(sessionId, shellId)
   })
 
@@ -564,13 +605,15 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
   server.handle(RPC_CHANNELS.sessions.RESPOND_TO_PERMISSION, async (ctx, sessionId: string, requestId: string, allowed: boolean, alwaysAllow: boolean) => {
     guardSession(ctx, sessionId)
     authorizeNativeControl(ctx, sessionId)
-    return sessionManager.respondToPermission(sessionId, requestId, allowed, alwaysAllow)
+    return sessionManager.respondToPermission(sessionId, requestId, allowed,
+      sessionManager.getSessionSnapshot(sessionId)?.windowsDirectRoute ? false : alwaysAllow, undefined, nativeWorkspaceAuthority(ctx))
   })
 
   // Respond to a credential request (secure auth input)
   // Returns true if the response was delivered, false if agent/session is gone
   server.handle(RPC_CHANNELS.sessions.RESPOND_TO_CREDENTIAL, async (ctx, sessionId: string, requestId: string, response: import('@craft-agent/shared/protocol').CredentialResponse) => {
     guardSession(ctx, sessionId)
+    if (sessionManager.getSessionSnapshot(sessionId)?.windowsDirectRoute) throw new Error('Windows direct credential responses are unavailable')
     return sessionManager.respondToCredential(sessionId, requestId, response)
   })
 
@@ -627,9 +670,9 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
         return sessionManager.setSessionTeam(sessionId, typeof command.teamSlug === 'string' && command.teamSlug ? command.teamSlug : null)
       case 'setPrivate':
         if (typeof command.isPrivate !== 'boolean') throw new Error('setPrivate expects isPrivate: boolean')
-        if (!STANDARD_PRIVATE_ADMISSION_READY && command.privacyMode !== undefined) throw new Error('Private policy transition is unavailable')
+        if (!managedPiHostReadiness().ready && command.privacyMode !== undefined) throw new Error('Private policy transition is unavailable')
         if (command.privacyMode !== undefined && command.privacyMode !== 'standard') throw new Error('Strict Private is unavailable')
-        if (STANDARD_PRIVATE_ADMISSION_READY && command.isPrivate && (!sessionManager.getSessionSnapshot(sessionId)?.isPrivate || sessionManager.getSessionSnapshot(sessionId)?.privacyMode === 'standard')) {
+        if (managedPiHostReadiness().ready && command.isPrivate && (!sessionManager.getSessionSnapshot(sessionId)?.isPrivate || sessionManager.getSessionSnapshot(sessionId)?.privacyMode === 'standard')) {
           return sessionManager.setSessionPrivateStandard(sessionId, privatePolicyAuthority(ctx), command.privacyMode)
         }
         if (command.privacyMode !== undefined) throw new Error('Private policy transition is unavailable')
@@ -945,6 +988,9 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
 
     const bundle = await sessionManager.exportSession(sessionId, workspaceId)
     if (!bundle) throw new Error(`Failed to export session ${sessionId}`)
+    const source = sessionManager.getSessionSnapshot(sessionId)
+    if (!source || source.workspaceId !== workspaceId || source.privacyMode !== undefined) throw new Error('Private policy transfer is unavailable')
+    guardSession(ctx, sessionId)
     return bundle
   })
 
@@ -971,6 +1017,9 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
 
     const payload = await sessionManager.exportRemoteSessionTransfer(sessionId, workspaceId)
     if (!payload) throw new Error(`Failed to export remote transfer for session ${sessionId}`)
+    const source = sessionManager.getSessionSnapshot(sessionId)
+    if (!source || source.workspaceId !== workspaceId || source.privacyMode !== undefined) throw new Error('Private policy transfer is unavailable')
+    guardSession(ctx, sessionId)
     return payload
   })
 

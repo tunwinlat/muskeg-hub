@@ -104,6 +104,25 @@ describe('session completion seam', () => {
     expect(completions[1]).toMatchObject({ finalMessageId: 'new', finalText: 'the site map' })
   })
 
+  it('completes a direct turn without sending its transcript to completion consumers or the decision model', async () => {
+    const managed = session('direct')
+    managed.windowsDirectRoute = { provider: 'muse', connectionSlug: 'fixture', model: 'fixture-model' }
+    managed.messages = [
+      { id: 'user', role: 'user', content: 'request-canary', timestamp: 1 },
+      { id: 'assistant', role: 'assistant', content: 'reply-canary', timestamp: 2 },
+    ] as any
+    let outcomes = 0
+    const events: any[] = []
+    ;(sm as any).applyTurnOutcome = async () => { outcomes++ }
+    sm.setEventSink((...args: unknown[]) => { events.push(args) })
+    await (sm as any).onProcessingStopped(managed.id, 'complete')
+    expect(outcomes).toBe(0)
+    expect(completions).toEqual([])
+    expect(JSON.stringify(events)).toContain('complete')
+    expect(JSON.stringify(events)).not.toContain('request-canary')
+    expect(JSON.stringify(events)).not.toContain('reply-canary')
+  })
+
   it('reports activity for every agent event of the session, until unsubscribed', async () => {
     const managed = session('busy')
     session('quiet')

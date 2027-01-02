@@ -284,7 +284,9 @@ export interface ElectronAPI {
   createSession(workspaceId: string, options?: CreateSessionOptions): Promise<Session>
   deleteSession(sessionId: string): Promise<void>
   sendMessage(sessionId: string, message: string, attachments?: FileAttachment[], storedAttachments?: StoredAttachmentType[], options?: SendMessageOptions): Promise<void>
+  sendMessageDirect(attachment: string, sessionId: string, message: string, attachments?: FileAttachment[], storedAttachments?: StoredAttachmentType[], options?: SendMessageOptions): Promise<void>
   cancelProcessing(sessionId: string, silent?: boolean): Promise<void>
+  cancelProcessingDirect(attachment: string, sessionId: string, silent?: boolean): Promise<void>
   /** A background task's output so far (shell tail, or an agent's latest message + steps); null when there is none */
   getBackgroundTaskOutput(sessionId: string, taskId: string, kind?: 'agent' | 'shell' | 'workflow'): Promise<BackgroundTaskOutput | null>
   /** Stop one background task (shell, agent or workflow); the stopped status arrives as a task_completed event */
@@ -305,6 +307,7 @@ export interface ElectronAPI {
   getTaskResults(workspaceId: string, slug: string, runId?: string): Promise<TaskResultsDto>
 
   respondToPermission(sessionId: string, requestId: string, allowed: boolean, alwaysAllow: boolean, options?: PermissionResponseOptions): Promise<boolean>
+  respondToPermissionDirect(attachment: string, sessionId: string, requestId: string, allowed: boolean, alwaysAllow: boolean, options?: PermissionResponseOptions): Promise<boolean>
   /** Permission prompts still pending in this window's workspace (a server older than #23 has no such channel and rejects). */
   getPendingPermissions(): Promise<PermissionRequest[]>
   respondToCredential(sessionId: string, requestId: string, response: CredentialResponse): Promise<boolean>
@@ -566,8 +569,7 @@ export interface ElectronAPI {
     provider: import('@craft-agent/shared/agent/native').NativeProvider,
     action: import('@craft-agent/shared/agent/native').NativeAccountAction | import('@craft-agent/shared/agent/native').NativeManagementAction,
     attachment: string,
-    loginId?: string,
-    authorizationCode?: string,
+    ...args: string[]
   ): Promise<import('@craft-agent/shared/agent/native').NativeStatus>
   logoutCodex(): Promise<{ success: boolean; error?: string }>
   onCodexDeviceCode(callback: (data: { userCode: string; verificationUri: string }) => void): () => void

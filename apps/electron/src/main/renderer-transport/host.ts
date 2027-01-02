@@ -151,7 +151,8 @@ export class RendererTransportHost {
         if (!current()) {
           throw new Error('Windows provider approval unavailable')
         }
-        const value = await client.invokeInNativeSetupAttachment(attachment, channel, ...wireArgs)
+        const forwardedArgs = codexConnectionTest ? [...wireArgs, 'windows-direct'] : wireArgs
+        const value = await client.invokeInNativeSetupAttachment(attachment, channel, ...forwardedArgs)
         if (!scope() || !current()) throw staleWorkspaceAttachment()
         return { ok: true, value }
       }
@@ -180,6 +181,10 @@ export class RendererTransportHost {
             return { ok: true, value }
           }
         }
+      }
+      if ((channel === RPC_CHANNELS.sessions.CREATE && args.length === 3 && (args[2] as { windowsDirect?: unknown } | undefined)?.windowsDirect) || (channel === RPC_CHANNELS.sessions.SEND_MESSAGE && args.length === 6) || (channel === RPC_CHANNELS.sessions.CANCEL && args.length === 3) || (channel === RPC_CHANNELS.sessions.RESPOND_TO_PERMISSION && args.length === 6)) {
+        const scope = this.localProviderTrustScope(args[0])
+        if (!scope || !scope()) throw staleWorkspaceAttachment()
       }
       const value = needsNativeSetupAttachment(channel, args)
         ? await invokeAttachedNativeSetup(client, channel, args)

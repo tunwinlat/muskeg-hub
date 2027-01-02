@@ -12,11 +12,23 @@ writeFileSync(join(root, 'fixture.txt'), 'synthetic workspace file')
 const script = fileURLToPath(new URL('./fixtures/windows-direct-runtime.ts', import.meta.url))
 let launches = 0
 Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+const trust = await import('../windows-direct/trust.ts')
+let approvalId = '11111111-1111-4111-8111-111111111111'
+let prepareGate: Promise<void> | undefined
+let prepareEntered: (() => void) | undefined
+let holdChildExit = false
+trust.bindWindowsDirectTrustStore({
+  snapshot(provider) { return { executable: `C:\\fixture\\${provider === 'antigravity' ? 'agy' : provider}.exe`, digest: 'a'.repeat(64), approvalId } },
+  async read(provider) { return this.snapshot(provider) },
+  isCurrent(_provider, record) { return record.approvalId === approvalId },
+})
 mock.module('../windows-direct/runtime.ts', () => ({
   async prepareWindowsDirectRuntime(grant: WindowsDirectRuntimeGrant, provider: WindowsDirectRuntimeGrant['provider'],
     operation: WindowsDirectRuntimeGrant['operation'], cwd: string, signal: AbortSignal) {
     expect(grant.provider).toBe(provider)
     expect(grant.operation).toBe(operation)
+    prepareEntered?.()
+    if (prepareGate) await prepareGate
     signal.throwIfAborted()
     if (!grant.isCurrent()) throw new Error('Fixture authority expired')
     const accountCwd = operation !== 'turn' ? mkdtempSync(join(root, 'account-')) : undefined
@@ -24,7 +36,7 @@ mock.module('../windows-direct/runtime.ts', () => ({
       cwd: accountCwd ?? cwd ?? root,
       runtimeIdentity: 'fixture-executable',
       temporaryRoot: grant.privacy === 'standard-private' ? root : undefined,
-      env: {},
+      env: holdChildExit ? { FIXTURE_HOLD_EXIT: '1' } : {},
       dispose: async () => { if (accountCwd) rmdirSync(accountCwd) },
       isCurrent: () => !signal.aborted && grant.isCurrent(),
       command: (args: string[]) => {
@@ -34,7 +46,8 @@ mock.module('../windows-direct/runtime.ts', () => ({
     }
   },
 }))
-const { nativeSetup, nativeTurn } = await import('./service.ts')
+const { nativeSetup, nativeTurn, isWindowsDirectLoginBusy } = await import('./service.ts')
+const lifecycle = { onWindowsDirectLoginAccepted: (_provider: NativeProvider) => {} }
 
 afterAll(() => {
   Object.defineProperty(process, 'platform', { value: platform, configurable: true })
@@ -52,7 +65,7 @@ const authority = (
   const signal = options.signal ?? new AbortController().signal
   const base = { workspaceId: 'fixture-workspace', workspaceRoot: root, attachmentId: 'fixture-attachment',
     policyGeneration: 'fixture-revision', signal, isCurrent: () => !signal.aborted }
-  return { ...base, windowsDirect: Object.freeze({ ...base, provider, operation, privacy: 'public',
+  return { ...base, windowsDirect: Object.freeze({ ...base, provider, operation, privacy: 'public', approvalIdentity: `${provider}:${approvalId}`,
     sessionId: operation === 'turn' ? provider + '-public-session' : undefined, ...options }) }
 }
 const wait = async <T>(observe: () => T | undefined): Promise<T> => {
@@ -79,7 +92,7 @@ test('direct vendor setup, scoped live resume, one-use approval and cancellation
     expect(launches).toBe(start)
     expect((await nativeSetup(provider, 'status', 'desktop', undefined, account)).state).toBe('signed-out')
     const entered = await nativeSetup(provider, 'login', 'desktop',
-      { loginMode: provider === 'muse' ? 'device' : 'interactive' }, login)
+      { loginMode: provider === 'muse' ? 'device' : 'interactive' }, login, lifecycle)
     expect(entered).toMatchObject({ state: 'pending' })
     expect(entered.loginId).toBeDefined()
     const result = { status: entered, polling: false }
@@ -129,7 +142,7 @@ test('direct vendor setup, scoped live resume, one-use approval and cancellation
         .includes(provider === 'muse' ? 'turn/start' : 'session/prompt') ? true : undefined)
       stop.abort()
       expect(await inFlight).toBe('cancelled')
-      expect(trace(provider).slice(priorTrace.length)).toContain('turn-interrupted')
+      expect(trace(provider).slice(priorTrace.length)).not.toContain('turn-interrupted')
     } finally { stop.abort(); await inFlight }
 
     const detached = new AbortController()
@@ -149,6 +162,90 @@ test('direct vendor setup, scoped live resume, one-use approval and cancellation
     } finally { detached.abort(); approval.resolve(false); await revocable }
   }
 }, 20_000)
+
+test('same executable reapproval during preparation cannot launch under the captured approval', async () => {
+  const owner = authority('muse', 'status')
+  const before = launches
+  const entered = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>()
+  prepareGate = resume.promise
+  prepareEntered = entered.resolve
+  try {
+    const pending = nativeSetup('muse', 'status', 'desktop', undefined, owner)
+    await entered.promise
+    approvalId = '22222222-2222-4222-8222-222222222222'
+    resume.resolve()
+    expect((await pending).state).not.toBe('connected')
+    expect(launches).toBe(before)
+  } finally {
+    approvalId = '11111111-1111-4111-8111-111111111111'
+    prepareGate = undefined
+    prepareEntered = undefined
+    resume.resolve()
+  }
+})
+
+test('login controls reject a replacement attachment signal with the same IDs', async () => {
+  const owner = authority('antigravity', 'login')
+  const replacement = authority('antigravity', 'login')
+  const started = await nativeSetup('antigravity', 'login', 'desktop', { loginMode: 'interactive' }, owner, lifecycle)
+  expect(started.state).toBe('pending')
+  expect(await nativeSetup('antigravity', 'poll', 'desktop', { loginId: started.loginId }, replacement)).toEqual({ state: 'expired' })
+  expect(await nativeSetup('antigravity', 'cancel', 'desktop', { loginId: started.loginId }, replacement)).toEqual({ state: 'expired' })
+  await nativeSetup('antigravity', 'cancel', 'desktop', { loginId: started.loginId }, owner)
+  await wait(() => !isWindowsDirectLoginBusy('antigravity') ? true : undefined)
+}, 10_000)
+
+test('direct login busy survives cancellation until an owned child actually closes', async () => {
+  const provider = 'muse'
+  const login = authority(provider, 'login')
+  const prior = trace(provider)
+  holdChildExit = true
+  try {
+    const started = await nativeSetup(provider, 'login', 'owner', { loginMode: 'device' }, login, lifecycle)
+    expect(started.state).toBe('pending')
+    await wait(() => trace(provider).slice(prior.length).includes('eof') ? true : undefined)
+    expect((await nativeSetup(provider, 'cancel', 'owner', { loginId: started.loginId }, login)).state).toBe('cancelled')
+    expect(isWindowsDirectLoginBusy(provider)).toBe(true)
+    await wait(() => !isWindowsDirectLoginBusy(provider) ? true : undefined)
+  } finally { holdChildExit = false }
+}, 10_000)
+
+test('accepted direct login rotates once and remains busy through cancellation and preparation drain', async () => {
+  for (const provider of ['muse', 'antigravity'] as const) {
+    const login = authority(provider, 'login')
+    const entered = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>()
+    let changes = 0
+    prepareGate = resume.promise
+    prepareEntered = entered.resolve
+    const hooks = { onWindowsNativeLoginAccepted(p: NativeProvider) { expect(p).toBe(provider); expect(isWindowsDirectLoginBusy(p)).toBe(true); changes++ } }
+    try {
+      const mode = { loginMode: provider === 'muse' ? 'device' as const : 'interactive' as const }
+      expect((await nativeSetup(provider, 'login', 'owner', mode, login)).state).toBe('unsupported')
+      const started = await nativeSetup(provider, 'login', 'owner', mode, login, hooks)
+      expect(started.state).toBe('pending')
+      await entered.promise
+      expect(isWindowsDirectLoginBusy(provider)).toBe(true)
+      expect((await nativeSetup(provider, 'login', 'owner', mode, login, hooks)).state).toBe('error')
+      expect(changes).toBe(1)
+      expect((await nativeSetup(provider, 'poll', 'owner', { loginId: started.loginId }, login)).state).toBe('pending')
+      expect((await nativeSetup(provider, 'cancel', 'owner', { loginId: started.loginId }, login)).state).toBe('cancelled')
+      expect(isWindowsDirectLoginBusy(provider)).toBe(true)
+      resume.resolve()
+      await wait(() => !isWindowsDirectLoginBusy(provider) ? true : undefined)
+      expect(changes).toBe(1)
+    } finally { resume.resolve(); prepareGate = undefined; prepareEntered = undefined }
+  }
+}, 10_000)
+
+test('a failing internal login admission callback refuses before launching', async () => {
+  const before = launches
+  const owner = authority('muse', 'login')
+  const result = await nativeSetup('muse', 'login', 'owner', { loginMode: 'device' }, owner,
+    { onWindowsDirectLoginAccepted() { throw new Error('synthetic failure') } })
+  expect(result.state).toBe('error')
+  expect(isWindowsDirectLoginBusy('muse')).toBe(false)
+  expect(launches).toBe(before)
+})
 
 test('Standard Private requires an acknowledged ephemeral Muse path and a one-shot host claim', async () => {
   const claim = (sessionId: string) => {

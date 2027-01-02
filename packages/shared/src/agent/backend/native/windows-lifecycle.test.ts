@@ -94,12 +94,14 @@ test('unexpected launch rejection retains the workspace fence', async () => {
   const owner = authority('failed-launch')
   const grant = { provider: 'muse' as const, kind: 'status' as const, workspaceId: owner.workspaceId,
     attachmentId: owner.attachmentId, profileId: 'profile', operationId: 'operation', hostSessionId: 'host', requestedCwd: 'trusted-root', policyGeneration: 'policy', cwd: 'scope' }
-  let launched = 0
+  let launched = 0, quarantined = 0
   const cap: WindowsNativeLaunchCapability = { permits: () => true, authorize: () => grant,
     async launch() { launched++; throw new Error('unknown launch outcome') } }
-  expect(await runWindowsNative(cap, 'muse', 'status', owner, new AbortController().signal, async () => 1).catch(() => null)).toBeNull()
+  expect(await runWindowsNative(cap, 'muse', 'status', owner, new AbortController().signal, async () => 1,
+    [], owner.workspaceRoot, () => { quarantined++ }).catch(() => null)).toBeNull()
   expect(await runWindowsNative(cap, 'muse', 'status', owner, new AbortController().signal, async () => 1).catch(() => null)).toBeNull()
   expect(launched).toBe(1)
+  expect(quarantined).toBe(1)
 })
 
 test('cancelled launch retires a late process without admitting its protocol or clearing quarantine', async () => {
@@ -256,13 +258,15 @@ test('binding accessor failure revokes and attempts retirement', async () => {
   const owner = authority('broken-binding')
   const grant = { provider: 'antigravity' as const, kind: 'status' as const, workspaceId: owner.workspaceId,
     attachmentId: owner.attachmentId, profileId: 'profile', operationId: 'operation', hostSessionId: 'host', requestedCwd: 'trusted-root', policyGeneration: 'policy', cwd: 'scope' }
-  let revoked = false, retired = false
+  let revoked = false, retired = false, quarantined = false
   const cap: WindowsNativeLaunchCapability = { permits: () => true, authorize: () => grant,
     async launch() { return { get binding(): typeof grant { throw new Error('bad binding') }, protocol: null as never,
       revoke() { revoked = true }, async retire() { retired = true; return { ...grant, kindOfRetirement: 'Drained' } } } },
   }
-  expect(await runWindowsNative(cap, 'antigravity', 'status', owner, new AbortController().signal, async () => 1).catch(() => null)).toBeNull()
+  expect(await runWindowsNative(cap, 'antigravity', 'status', owner, new AbortController().signal, async () => 1,
+    [], owner.workspaceRoot, () => { quarantined = true }).catch(() => null)).toBeNull()
   expect(revoked && retired).toBe(true)
+  expect(quarantined).toBe(true)
 })
 
 test('changed authority suppresses an otherwise successful result', async () => {

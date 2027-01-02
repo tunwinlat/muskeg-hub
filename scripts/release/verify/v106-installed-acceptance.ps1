@@ -12,9 +12,51 @@ param(
     [Parameter(Mandatory)][ValidatePattern('\A[1-9][0-9]*\z')][string]$ReleaseArtifactId,
     [Parameter(Mandatory)][string]$EvidenceDir,
     [Parameter(Mandatory)][switch]$DisposableUser,
-    [ValidateRange(1024, 65535)][int]$Port = 9337
+    [ValidateRange(1024, 65535)][int]$Port = 9337,
+    [ValidateSet('Baseline', 'Candidate')][string]$Mode = 'Baseline',
+    [string]$BuildBinding,
+    [ValidatePattern('\A[a-f0-9]{40}\z')][string]$HarnessSha
 )
 $ErrorActionPreference = 'Stop'
+if ($Mode -eq 'Candidate') {
+    if (-not $IsWindows -or -not $BuildBinding -or -not $HarnessSha) {
+        throw 'Windows candidate requires Windows, an exact harness commit and Release build binding.'
+    }
+    $checkout = (git -C $PSScriptRoot rev-parse --verify HEAD)
+    if ($LASTEXITCODE -ne 0 -or $checkout -cne $HarnessSha) { throw 'Candidate harness commit does not match.' }
+    $binding = Get-Content -Raw -LiteralPath $BuildBinding | ConvertFrom-Json
+    if ($binding.schema -cne 'v106-installed-release-metadata/v1' -or
+        $binding.harnessSha -cne $HarnessSha -or $binding.releaseSourceSha -cne $SourceSha.ToLowerInvariant() -or
+        $binding.releaseRunId -cne $ReleaseRunId -or $binding.releaseArtifactId -cne $ReleaseArtifactId -or
+        $binding.releaseRunLatestAttempt -lt 1 -or
+        $binding.expectedArtifactArchiveDigest -cnotmatch '\Asha256:[a-f0-9]{64}\z' -or
+        $binding.sha256SumsSha256 -cnotmatch '\A[a-f0-9]{64}\z') {
+        throw 'Candidate Release build binding does not match.'
+    }
+    $Installer = (Resolve-Path -LiteralPath $Installer).Path
+    if ((Split-Path $Installer -Leaf) -cne 'Muskeg-Hub-x64.exe') { throw 'Expected the canonical Release NSIS installer.' }
+    $observedHash = (Get-FileHash -LiteralPath $Installer -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($observedHash -cne $ExpectedSha256.ToLowerInvariant() -or $observedHash -cne $binding.windowsPackageSha256) {
+        throw 'Candidate installer SHA-256 mismatch.'
+    }
+    if (Test-Path -LiteralPath $EvidenceDir) { throw 'Evidence directory must not exist.' }
+    $evidence = (New-Item -ItemType Directory -Path $EvidenceDir).FullName
+    # A fresh user or a Windows Server runner does not establish loopback-only egress,
+    # trusted Windows 11 host identity, or ownership across NSIS/helper descendants.
+    $module = Join-Path $PSScriptRoot 'v106-installed-acceptance-runner.mjs'
+    $trackedPaths = @(':(top)scripts/release/verify/v106-installed-acceptance.ps1',
+        ':(top)scripts/release/verify/v106-installed-acceptance-runner.mjs')
+    git -C $PSScriptRoot diff --quiet $HarnessSha -- $trackedPaths
+    if ($LASTEXITCODE -ne 0) { throw 'Candidate runner differs from the expected commit.' }
+    $node = (Get-Command node -CommandType Application -TotalCount 1).Source
+    $json = & $node $module windows-blocked $HarnessSha $binding.releaseSourceSha $observedHash `
+        $ReleaseRunId $ReleaseArtifactId $binding.releaseRunLatestAttempt `
+        $binding.expectedArtifactArchiveDigest $binding.sha256SumsSha256
+    if ($LASTEXITCODE -ne 0) { throw 'Candidate result serialization failed.' }
+    $json | Set-Content -LiteralPath (Join-Path $evidence 'result.json')
+    Write-Output $json
+    throw 'Windows installed candidate is blocked before installer execution.'
+}
 if (-not $IsWindows -or -not [Environment]::UserInteractive -or -not $DisposableUser) {
     throw 'A disposable interactive Windows user and PowerShell 7 are required.'
 }

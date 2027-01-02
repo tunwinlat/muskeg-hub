@@ -42,6 +42,12 @@ describe('channel routing exhaustiveness', () => {
 })
 
 describe('channel routing behavior', () => {
+  test('privacy policy and consent route to the workspace host', () => {
+    for (const channel of Object.values(RPC_CHANNELS.privacy)) {
+      expect(REMOTE_ELIGIBLE_CHANNELS.has(channel)).toBe(true)
+      expect(LOCAL_ONLY_CHANNELS.has(channel)).toBe(false)
+    }
+  })
   test('LOCAL_ONLY and REMOTE_ELIGIBLE have zero intersection', () => {
     const intersection: string[] = []
     for (const ch of LOCAL_ONLY_CHANNELS) {
