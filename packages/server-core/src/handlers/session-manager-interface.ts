@@ -100,6 +100,7 @@ export interface ISessionManager {
       emitCreatedEvent?: boolean
       privacySourceSessionId?: string
       preparePublication?: (isPrivate: boolean) => void
+      wireRequest?: boolean
       authorizeBranchSource?: (sessionId: string) => void
       authorizePrivatePolicy?: (workspaceId: string, connectionSlug: string, model: string) => void
       nativeWorkspaceAuthority?: LocalNativeWorkspaceAuthority

@@ -11,7 +11,7 @@ import type { HandlerDeps } from '../handler-deps'
 import { requestClientOpenFileDialog } from '@craft-agent/server-core/transport'
 import { isValidWorkingDirectory } from '../../utils/path-validation'
 import { assertCanSeeSession, canSeeSession, privateLockedError, privateUnlocks as defaultPrivateUnlocks, sessionsLoaded } from '../../sessions/private-access'
-import { attachmentConsent, qualifiedManagedPi, revokeAttachmentConsent, revokeWorkspaceConsent, PRIVATE_POLICY_VERSION, STANDARD_PRIVATE_ADMISSION_READY } from '../../sessions/private-policy/managed-pi'
+import { attachmentConsent, qualifiedManagedPi, revokeAttachmentConsent, revokeWorkspaceConsent, PRIVATE_POLICY_VERSION, STANDARD_PRIVATE_ADMISSION_READY, managedPiHostReadiness } from '../../sessions/private-policy/managed-pi'
 import { workspaceHasPrivatePolicyEvidence } from '../../sessions/private-policy/workspace-floor'
 import { musePublicationPending, musePublicationRevision } from '../../sessions/private-policy/muse-publication-window'
 import { PrivateMuseAdmission } from '../../sessions/private-muse-admission'
@@ -218,13 +218,14 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
     }
     const value = current.config.defaultPrivateMode
     if (value !== undefined && value !== 'standard' && value !== 'strict') throw new Error('Invalid stored Private policy')
+    const host = managedPiHostReadiness()
     const providers = await Promise.all(getLlmConnections().map(async connection => {
       const binding = await qualifiedManagedPi(ctx, current.workspace.id, current.workspace.rootPath, connection.slug).catch(() => undefined)
       const unlocked = privateUnlocks.isUnlocked(ctx.clientId, current.workspace.id)
-      const acknowledged = !!binding && unlocked && attachmentConsent.has(ctx.workspaceAttachment!, binding)
+      const acknowledged = host.ready && !!binding && unlocked && attachmentConsent.has(ctx.workspaceAttachment!, binding)
       return { connectionSlug: connection.slug, name: connection.name,
         availability: binding ? 'limited' : 'unsupported', providerHistory: true, outsideWorkspace: true,
-        acknowledged, ...(binding ? { model: binding.model } : {}), ...(binding && unlocked && !acknowledged ? {
+        acknowledged, ...(binding ? { model: binding.model } : {}), ...(host.ready && binding && unlocked && !acknowledged ? {
           acknowledgementToken: attachmentConsent.offer(ctx.workspaceAttachment!, binding),
         } : {}) }
     }))
@@ -291,9 +292,8 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
         if ('acknowledged' in row && row.acknowledged !== undefined) row.acknowledged = false
       }
     }
-    return { defaultPrivateMode: value ?? 'standard', admissionAvailable: STANDARD_PRIVATE_ADMISSION_READY, consentScope: 'attachment',
-      policyVersion: PRIVATE_POLICY_VERSION, strictAvailable: false, providers,
-      ...(directScope ? { windowsDirect } : {}) }
+    return { defaultPrivateMode: value ?? 'standard', admissionAvailable: host.ready, managedPiHost: { support: host.support, releaseQualified: host.releaseQualified }, consentScope: 'attachment',
+      policyVersion: PRIVATE_POLICY_VERSION, strictAvailable: false, providers, ...(directScope ? { windowsDirect } : {}) }
   })
 
   server.handle(RPC_CHANNELS.privacy.ACKNOWLEDGE_PROVIDER, async (ctx, workspaceId: string, slug: unknown, policyVersion: unknown, token: unknown) => {
@@ -307,13 +307,17 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
         !privateUnlocks.isUnlocked(ctx.clientId, current.workspace.id)) throw privateLockedError()
     let model: string | undefined
     await attachmentConsent.acknowledgeResolved(attachment, token, async offered => {
+      const museOffer = offered.credentialClass === 'embedded' && offered.providerIdentity.startsWith('windows-muse:')
+      const piOffer = offered.credentialClass !== 'embedded' && offered.providerIdentity.startsWith('pi:')
+      if (!museOffer && !piOffer) throw new Error('Private consent unavailable')
+      if (piOffer && !managedPiHostReadiness().ready) throw new Error('Private consent unavailable')
       const scope = offered.credentialClass === 'embedded' && WINDOWS_STANDARD_MUSE_ADMISSION_READY
         ? bindLocalNativeWorkspace(ctx, (request, id) => request.webContentsId !== null &&
           deps.ownsLocalNativeSetupConnection?.(request.webContentsId, request.clientId, id) === true) : undefined
       const binding = offered.credentialClass === 'embedded'
         ? await qualifiedMuseConsent(ctx, scope, current.workspace.id, current.workspace.rootPath, slug, offered.model)
         : await qualifiedManagedPi(ctx, current.workspace.id, current.workspace.rootPath, slug)
-      if (!binding || !privateUnlocks.isUnlocked(ctx.clientId, current.workspace.id)) throw new Error('Private consent unavailable')
+      if ((piOffer && !managedPiHostReadiness().ready) || !binding || !privateUnlocks.isUnlocked(ctx.clientId, current.workspace.id)) throw new Error('Private consent unavailable')
       model = binding.model
       return binding
     })
@@ -330,7 +334,8 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
     if (mode === 'strict') throw new Error('Strict Private is unavailable without a verified runtime')
     current.config.defaultPrivateMode = mode
     current.save()
-    return { defaultPrivateMode: mode, admissionAvailable: STANDARD_PRIVATE_ADMISSION_READY, consentScope: 'attachment',
+    const host = managedPiHostReadiness()
+    return { defaultPrivateMode: mode, admissionAvailable: host.ready, managedPiHost: { support: host.support, releaseQualified: host.releaseQualified }, consentScope: 'attachment',
       policyVersion: 'private-policy-v1', strictAvailable: false, providers: [] }
   })
 

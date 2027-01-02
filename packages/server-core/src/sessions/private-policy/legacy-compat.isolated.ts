@@ -16,14 +16,14 @@ if (!process.env.LEGACY_COMPAT_CHILD) {
 } else {
   it('permits trusted Legacy continuation and rejects a naked wire parent', async () => {
     const real = await import('./managed-pi')
-    mock.module('./managed-pi', () => ({ ...real, STANDARD_PRIVATE_ADMISSION_READY: true }))
+    mock.module('./managed-pi', () => ({ ...real, STANDARD_PRIVATE_ADMISSION_READY: true, managedPiHostReadiness: () => ({ support: 'supported', releaseQualified: true, ready: true }) }))
     const backend = await import('@craft-agent/shared/agent/backend')
     mock.module('@craft-agent/shared/agent/backend', () => ({ ...backend, createBackendFromResolvedContext: () => ({
       supportsBranching: false, postInit: async () => ({}), getSummarizeCallback: () => undefined,
       setPermissionMode: () => {}, destroy: () => {},
     }) }))
     const { saveConfig, addWorkspace, addLlmConnection } = await import('@craft-agent/shared/config')
-    const { createSession: createStored, loadSession, writeSessionJsonl, getSessionFilePath } = await import('@craft-agent/shared/sessions')
+    const { createSession: createStored, loadSession, writeSessionJsonl, getSessionFilePath, sessionPersistenceQueue } = await import('@craft-agent/shared/sessions')
     const { loadWorkspaceConfig, saveWorkspaceConfig, hashPrivatePin } = await import('@craft-agent/shared/workspaces')
     const { RPC_CHANNELS } = await import('@craft-agent/shared/protocol')
     const { SessionManager, createManagedSession, setSessionPlatform } = await import('../SessionManager')
@@ -134,6 +134,75 @@ if (!process.env.LEGACY_COMPAT_CHILD) {
       await raceMove
       expect(loadSession(workspace.rootPath, race.id)?.privacyMode).toBe('standard')
       expect(loadSession(workspace.rootPath, publicBranch.id)?.isPrivate).toBeUndefined()
+
+      // A client task marker can change while branch preflight is suspended.
+      const taskRace = await manager.createSession(workspace.id, { llmConnection: 'pi-fixture', model: 'gpt-4.1' })
+      const taskRaceManaged = (manager as any).sessions.get(taskRace.id)
+      taskRaceManaged.sdkSessionId = 'task-race-sdk'
+      taskRaceManaged.messages.push({ id: 'task-race-message', role: 'user', content: 'fixture', timestamp: 1 })
+      ;(manager as any).persistSession(taskRaceManaged)
+      await manager.flushAllSessions()
+      ;(manager as any).getOrCreateAgent = async (session: any) => {
+        setTaskPrivate(workspace.rootPath, 'changing-task', true)
+        session.agent = { ensureBranchReady: async () => {}, destroy: () => {} }
+        return session.agent
+      }
+      await expect(create(ctx, workspace.id, { taskSlug: 'changing-task', branchFromSessionId: taskRace.id,
+        branchFromMessageId: 'task-race-message', llmConnection: 'pi-fixture', model: 'gpt-4.1' })).rejects.toThrow('Private policy continuation')
+
+      // A family release can downgrade a branch source without acquiring that child's slot.
+      let readyCalls = 0
+      ;(manager as any).getOrCreateAgent = async (session: any) => {
+        managed.isPrivate = false
+        session.agent = { ensureBranchReady: async () => { readyCalls++ }, destroy: () => {} }
+        return session.agent
+      }
+      await expect(create(ctx, workspace.id, branchOptions)).rejects.toThrow('Private policy continuation')
+      expect(readyCalls).toBe(0)
+      managed.isPrivate = true
+      await expect(create(ctx, workspace.id, { ...branchOptions, taskSlug: 'legacy-branch-task' })).rejects.toThrow('Private policy continuation')
+
+      const serializedTransfer = await manager.createSession(workspace.id, { llmConnection: 'pi-fixture', model: 'gpt-4.1' })
+      let summaryEntered!: () => void, releaseTransfer!: () => void
+      const summaryRunning = new Promise<void>(resolve => { summaryEntered = resolve })
+      const transferGate = new Promise<void>(resolve => { releaseTransfer = resolve })
+      ;(manager as any).generateSessionHandoffSummary = async () => { summaryEntered(); await transferGate; return 'synthetic summary' }
+      const exporting = manager.exportRemoteSessionTransfer(serializedTransfer.id, workspace.id)
+      await summaryRunning
+      const transferMove = manager.setSessionPrivateStandard(serializedTransfer.id, () => {}, 'standard')
+      try {
+        await new Promise(resolve => setTimeout(resolve, 30))
+        expect(manager.getSessionSnapshot(serializedTransfer.id)?.privacyMode).toBeUndefined()
+      } finally { releaseTransfer() }
+      expect((await exporting)?.summary).toBe('synthetic summary')
+      await transferMove
+      await expect(manager.exportRemoteSessionTransfer(serializedTransfer.id, workspace.id)).rejects.toThrow('Private policy transfer')
+
+      const failedTransfer = await manager.createSession(workspace.id, { llmConnection: 'pi-fixture', model: 'gpt-4.1' })
+      ;(manager as any).generateSessionHandoffSummary = async () => { throw new Error('synthetic timeout') }
+      await expect(manager.exportRemoteSessionTransfer(failedTransfer.id, workspace.id)).rejects.toThrow('synthetic timeout')
+      await manager.setSessionPrivateStandard(failedTransfer.id, () => {}, 'standard')
+      expect(manager.getSessionSnapshot(failedTransfer.id)?.privacyMode).toBe('standard')
+
+      const transfer = await manager.createSession(workspace.id, { llmConnection: 'pi-fixture', model: 'gpt-4.1' })
+      const transferManaged = (manager as any).sessions.get(transfer.id)
+      ;(manager as any).generateSessionHandoffSummary = async () => {
+        transferManaged.isPrivate = true
+        transferManaged.privacyMode = 'standard'
+        return 'synthetic summary'
+      }
+      await expect(manager.exportRemoteSessionTransfer(transfer.id, workspace.id)).rejects.toThrow('Private policy transfer')
+      await expect(manager.exportSession(transfer.id, workspace.id)).rejects.toThrow('Private policy transfer')
+
+      const portable = await manager.createSession(workspace.id, { llmConnection: 'pi-fixture', model: 'gpt-4.1' })
+      const portableManaged = (manager as any).sessions.get(portable.id)
+      const flush = sessionPersistenceQueue.flush
+      sessionPersistenceQueue.flush = async function (id: string) {
+        await flush.call(this, id)
+        if (id === portable.id) { portableManaged.isPrivate = true; portableManaged.privacyMode = 'standard' }
+      }
+      try { await expect(manager.exportSession(portable.id, workspace.id)).rejects.toThrow('Private policy transfer') }
+      finally { sessionPersistenceQueue.flush = flush }
     } finally { await manager.flushAllSessions(); manager.cleanup() }
   }, 30000)
 }

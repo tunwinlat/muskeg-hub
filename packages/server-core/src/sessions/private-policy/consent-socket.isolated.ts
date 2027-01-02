@@ -1,4 +1,4 @@
-import { expect, it } from 'bun:test'
+import { expect, it, mock } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -16,6 +16,9 @@ if (!process.env.PRIVATE_CONSENT_CHILD) {
   }, 30000)
 } else {
   it('binds acknowledgment to a live socket attachment', async () => {
+    const real = await import('./managed-pi')
+    let qualified = false
+    mock.module('./managed-pi', () => ({ ...real, managedPiHostReadiness: () => ({ support: 'supported', releaseQualified: qualified, ready: qualified }) }))
     const { saveConfig, loadStoredConfig, addWorkspace, addLlmConnection, updateLlmConnection } = await import('@craft-agent/shared/config')
     const { getCredentialManager } = await import('@craft-agent/shared/credentials')
     const { RPC_CHANNELS } = await import('@craft-agent/shared/protocol')
@@ -48,8 +51,16 @@ if (!process.env.PRIVATE_CONSENT_CHILD) {
       await first.invoke(RPC_CHANNELS.workspace.PRIVATE_UNLOCK, workspace.id, '123456')
       const policy = await first.invoke(RPC_CHANNELS.privacy.GET_WORKSPACE_POLICY, workspace.id) as any
       const offer = policy.providers.find((provider: any) => provider.connectionSlug === 'pi-fixture')
-      expect(offer.acknowledgementToken).toBeString()
-      await first.invoke(RPC_CHANNELS.privacy.ACKNOWLEDGE_PROVIDER, workspace.id, 'pi-fixture', policy.policyVersion, offer.acknowledgementToken)
+      expect(policy.admissionAvailable).toBe(false)
+      expect(policy.managedPiHost).toEqual({ support: 'supported', releaseQualified: false })
+      expect(offer.availability).toBe('limited')
+      expect(offer.acknowledgementToken).toBeUndefined()
+      await expect(first.invoke(RPC_CHANNELS.privacy.ACKNOWLEDGE_PROVIDER, workspace.id, 'pi-fixture', policy.policyVersion, 'unavailable')).rejects.toThrow('Private consent unavailable')
+      qualified = true
+      const qualifiedPolicy = await first.invoke(RPC_CHANNELS.privacy.GET_WORKSPACE_POLICY, workspace.id) as any
+      const qualifiedOffer = qualifiedPolicy.providers.find((provider: any) => provider.connectionSlug === 'pi-fixture')
+      expect(qualifiedOffer.acknowledgementToken).toBeString()
+      await first.invoke(RPC_CHANNELS.privacy.ACKNOWLEDGE_PROVIDER, workspace.id, 'pi-fixture', qualifiedPolicy.policyVersion, qualifiedOffer.acknowledgementToken)
       const after = await first.invoke(RPC_CHANNELS.privacy.GET_WORKSPACE_POLICY, workspace.id) as any
       expect(after.providers[0].acknowledged).toBe(true)
       second = await connect()

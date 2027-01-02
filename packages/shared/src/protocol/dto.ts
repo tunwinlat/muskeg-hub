@@ -1044,6 +1044,8 @@ export interface WorkspacePrivacyPolicy {
   defaultPrivateMode: PrivateMode
   /** Admission is unavailable until authoritative runtime capability integration is ready. */
   admissionAvailable: boolean
+  /** Managed Pi host qualification; absent on older servers. */
+  managedPiHost?: { support: 'supported' | 'unsupported'; releaseQualified: boolean }
   consentScope: 'attachment'
   policyVersion: 'private-policy-v1'
   strictAvailable: false

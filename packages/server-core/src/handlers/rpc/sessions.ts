@@ -19,7 +19,7 @@ import { withValidatedFile } from '../file-access'
 import { setTransferableHandler } from './transfer'
 import { projectMoveDestination, projectMoveSelection, projectRestoreStates } from '../../sessions/project-move'
 import { getRecoveryWorkspaceRoot, isSessionStorageAbsent } from '../../sessions/recovery-absence'
-import { attachmentConsent, hasManagedPiConsent, managedPiBinding, STANDARD_PRIVATE_ADMISSION_READY } from '../../sessions/private-policy/managed-pi'
+import { attachmentConsent, hasManagedPiConsent, managedPiBinding, STANDARD_PRIVATE_ADMISSION_READY, managedPiHostReadiness } from '../../sessions/private-policy/managed-pi'
 import { museConsentBinding, WINDOWS_STANDARD_MUSE_ADMISSION_READY } from '../../sessions/private-policy/muse-consent'
 import {
   assertCanSeeSession,
@@ -199,7 +199,7 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
   const privatePolicyAuthority = (ctx: RequestContext) => {
     let first: string | undefined
     return (workspaceId: string, slug: string, model: string) => {
-    if (!STANDARD_PRIVATE_ADMISSION_READY) throw new Error('Private policy admission is unavailable')
+    if (!managedPiHostReadiness().ready) throw new Error('Private policy admission is unavailable')
     const workspace = getWorkspaceByNameOrId(workspaceId)
     if (!workspace || workspace.id !== workspaceId) throw new Error('Private policy consent is unavailable or expired')
     if (!privateUnlocks.isUnlocked(ctx.clientId, workspaceId)) throw privateLockedError()
@@ -422,7 +422,7 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
       ? bindLocalNativeWorkspace(ctx, (request, id) => request.webContentsId !== null &&
         deps.ownsLocalNativeSetupConnection?.(request.webContentsId, request.clientId, id) === true)
       : undefined
-    const session = await sessionManager.createSession(workspaceId, options, { emitCreatedEvent: false, authorizeBranchSource,
+    const session = await sessionManager.createSession(workspaceId, options, { emitCreatedEvent: false, wireRequest: true, authorizeBranchSource,
       authorizePrivatePolicy: privatePolicyAuthority(ctx), ...(nativeWorkspaceAuthority && { nativeWorkspaceAuthority,
         authorizeMusePolicy: musePolicyAuthority(ctx, nativeWorkspaceAuthority) }) })
     // The caller adds the session from this return value (App.tsx handleCreateSession), so it skips
@@ -984,6 +984,9 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
 
     const bundle = await sessionManager.exportSession(sessionId, workspaceId)
     if (!bundle) throw new Error(`Failed to export session ${sessionId}`)
+    const source = sessionManager.getSessionSnapshot(sessionId)
+    if (!source || source.workspaceId !== workspaceId || source.privacyMode !== undefined) throw new Error('Private policy transfer is unavailable')
+    guardSession(ctx, sessionId)
     return bundle
   })
 
@@ -1010,6 +1013,9 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
 
     const payload = await sessionManager.exportRemoteSessionTransfer(sessionId, workspaceId)
     if (!payload) throw new Error(`Failed to export remote transfer for session ${sessionId}`)
+    const source = sessionManager.getSessionSnapshot(sessionId)
+    if (!source || source.workspaceId !== workspaceId || source.privacyMode !== undefined) throw new Error('Private policy transfer is unavailable')
+    guardSession(ctx, sessionId)
     return payload
   })
 
