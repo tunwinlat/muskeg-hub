@@ -16,7 +16,7 @@ if (!process.env.PRIVATE_FLOW_CHILD) {
 } else {
   it('rechecks consent on create, move and send', async () => {
     const real = await import('./managed-pi')
-    mock.module('./managed-pi', () => ({ ...real, STANDARD_PRIVATE_ADMISSION_READY: true }))
+    mock.module('./managed-pi', () => ({ ...real, STANDARD_PRIVATE_ADMISSION_READY: true, managedPiHostReadiness: () => ({ support: 'supported', releaseQualified: true, ready: true }) }))
     const { saveConfig, addWorkspace, addLlmConnection } = await import('@craft-agent/shared/config')
     const { getCredentialManager } = await import('@craft-agent/shared/credentials')
     const { RPC_CHANNELS } = await import('@craft-agent/shared/protocol')
@@ -106,8 +106,9 @@ if (!process.env.PRIVATE_FLOW_CHILD) {
       const moving = client.invoke(RPC_CHANNELS.sessions.COMMAND, source.id, { type: 'setPrivate', isPrivate: true, privacyMode: 'standard' }).then(() => false, () => true)
       await new Promise(r => setTimeout(r, 30))
       slot.release()
-      await continuing
-      expect(await moving).toBe(true)
+      const continued = await continuing as { sessionId: string }
+      expect(await moving).toBe(false)
+      expect(manager.getSessionSnapshot(continued.sessionId)?.isPrivate).not.toBe(true)
       let releaseSetup!: () => void
       let setupStarted!: () => void
       const entered = new Promise<void>(resolve => { setupStarted = resolve })

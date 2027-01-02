@@ -19,7 +19,7 @@ import { withValidatedFile } from '../file-access'
 import { setTransferableHandler } from './transfer'
 import { projectMoveDestination, projectMoveSelection, projectRestoreStates } from '../../sessions/project-move'
 import { getRecoveryWorkspaceRoot, isSessionStorageAbsent } from '../../sessions/recovery-absence'
-import { hasManagedPiConsent, managedPiBinding, STANDARD_PRIVATE_ADMISSION_READY } from '../../sessions/private-policy/managed-pi'
+import { hasManagedPiConsent, managedPiBinding, STANDARD_PRIVATE_ADMISSION_READY, managedPiHostReadiness } from '../../sessions/private-policy/managed-pi'
 import {
   assertCanSeeSession,
   assertPathReadable,
@@ -198,7 +198,7 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
   const privatePolicyAuthority = (ctx: RequestContext) => {
     let first: string | undefined
     return (workspaceId: string, slug: string, model: string) => {
-    if (!STANDARD_PRIVATE_ADMISSION_READY) throw new Error('Private policy admission is unavailable')
+    if (!managedPiHostReadiness().ready) throw new Error('Private policy admission is unavailable')
     const workspace = getWorkspaceByNameOrId(workspaceId)
     if (!workspace || workspace.id !== workspaceId) throw new Error('Private policy consent is unavailable or expired')
     if (!privateUnlocks.isUnlocked(ctx.clientId, workspaceId)) throw privateLockedError()
@@ -375,9 +375,19 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
       if (options.isPrivate === true || (workspace && options.taskSlug && isTaskPrivate(workspace.rootPath, options.taskSlug))) {
         assertCanSeeSession(ctx, { workspaceId: workspace?.id ?? workspaceId, isPrivate: true }, privateUnlocks)
       }
+      // A client-selected private task slug is no more authority to mint Legacy than a parent ID.
+      if (STANDARD_PRIVATE_ADMISSION_READY && workspace && options.taskSlug && isTaskPrivate(workspace.rootPath, options.taskSlug)) {
+        throw new Error('Private policy continuation is unavailable')
+      }
     }
     for (const sourceId of [options?.parentSessionId]) {
-      if (typeof sourceId === 'string' && sourceId) guardSession(ctx, sourceId)
+      if (typeof sourceId === 'string' && sourceId) {
+        guardSession(ctx, sourceId)
+        // A client-selected parent is not authority to mint another Legacy Private session.
+        if (STANDARD_PRIVATE_ADMISSION_READY && sessionManager.getSessionSnapshot(sourceId)?.isPrivate === true) {
+          throw new Error('Private policy continuation is unavailable')
+        }
+      }
     }
     const authorizeBranchSource = (id: string) => {
       validateSessionId(id)
@@ -391,7 +401,7 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
       if (typeof options.branchFromSessionId !== 'string' || typeof options.branchFromMessageId !== 'string' || !options.branchFromMessageId) throw new Error('Invalid branch request')
       authorizeBranchSource(options.branchFromSessionId)
     }
-    const session = await sessionManager.createSession(workspaceId, options, { emitCreatedEvent: false, authorizeBranchSource, authorizePrivatePolicy: privatePolicyAuthority(ctx) })
+    const session = await sessionManager.createSession(workspaceId, options, { emitCreatedEvent: false, wireRequest: true, authorizeBranchSource, authorizePrivatePolicy: privatePolicyAuthority(ctx) })
     // The caller adds the session from this return value (App.tsx handleCreateSession), so it skips
     // the announcement and its hydrate round-trip; every other client of the workspace (another
     // window, Crafty, another device on this server) needs it to list the session.
@@ -945,6 +955,9 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
 
     const bundle = await sessionManager.exportSession(sessionId, workspaceId)
     if (!bundle) throw new Error(`Failed to export session ${sessionId}`)
+    const source = sessionManager.getSessionSnapshot(sessionId)
+    if (!source || source.workspaceId !== workspaceId || source.privacyMode !== undefined) throw new Error('Private policy transfer is unavailable')
+    guardSession(ctx, sessionId)
     return bundle
   })
 
@@ -971,6 +984,9 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
 
     const payload = await sessionManager.exportRemoteSessionTransfer(sessionId, workspaceId)
     if (!payload) throw new Error(`Failed to export remote transfer for session ${sessionId}`)
+    const source = sessionManager.getSessionSnapshot(sessionId)
+    if (!source || source.workspaceId !== workspaceId || source.privacyMode !== undefined) throw new Error('Private policy transfer is unavailable')
+    guardSession(ctx, sessionId)
     return payload
   })
 

@@ -11,7 +11,7 @@ import type { HandlerDeps } from '../handler-deps'
 import { requestClientOpenFileDialog } from '@craft-agent/server-core/transport'
 import { isValidWorkingDirectory } from '../../utils/path-validation'
 import { assertCanSeeSession, canSeeSession, privateLockedError, privateUnlocks as defaultPrivateUnlocks, sessionsLoaded } from '../../sessions/private-access'
-import { attachmentConsent, qualifiedManagedPi, revokeAttachmentConsent, revokeWorkspaceConsent, PRIVATE_POLICY_VERSION, STANDARD_PRIVATE_ADMISSION_READY } from '../../sessions/private-policy/managed-pi'
+import { attachmentConsent, qualifiedManagedPi, revokeAttachmentConsent, revokeWorkspaceConsent, PRIVATE_POLICY_VERSION, STANDARD_PRIVATE_ADMISSION_READY, managedPiHostReadiness } from '../../sessions/private-policy/managed-pi'
 import { workspaceHasPrivatePolicyEvidence } from '../../sessions/private-policy/workspace-floor'
 
 export const HANDLED_CHANNELS = [
@@ -208,13 +208,14 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
     }
     const value = current.config.defaultPrivateMode
     if (value !== undefined && value !== 'standard' && value !== 'strict') throw new Error('Invalid stored Private policy')
+    const host = managedPiHostReadiness()
     const providers = await Promise.all(getLlmConnections().map(async connection => {
       const binding = await qualifiedManagedPi(ctx, current.workspace.id, current.workspace.rootPath, connection.slug).catch(() => undefined)
       const unlocked = privateUnlocks.isUnlocked(ctx.clientId, current.workspace.id)
-      const acknowledged = !!binding && unlocked && attachmentConsent.has(ctx.workspaceAttachment!, binding)
+      const acknowledged = host.ready && !!binding && unlocked && attachmentConsent.has(ctx.workspaceAttachment!, binding)
       return { connectionSlug: connection.slug, name: connection.name,
         availability: binding ? 'limited' : 'unsupported', providerHistory: true, outsideWorkspace: true,
-        acknowledged, ...(binding ? { model: binding.model } : {}), ...(binding && unlocked && !acknowledged ? {
+        acknowledged, ...(binding ? { model: binding.model } : {}), ...(host.ready && binding && unlocked && !acknowledged ? {
           acknowledgementToken: attachmentConsent.offer(ctx.workspaceAttachment!, binding),
         } : {}) }
     }))
@@ -222,7 +223,7 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
     if (!privateUnlocks.isUnlocked(ctx.clientId, current.workspace.id)) {
       for (const provider of providers) { delete provider.acknowledgementToken; provider.acknowledged = false }
     }
-    return { defaultPrivateMode: value ?? 'standard', admissionAvailable: STANDARD_PRIVATE_ADMISSION_READY, consentScope: 'attachment',
+    return { defaultPrivateMode: value ?? 'standard', admissionAvailable: host.ready, managedPiHost: { support: host.support, releaseQualified: host.releaseQualified }, consentScope: 'attachment',
       policyVersion: PRIVATE_POLICY_VERSION, strictAvailable: false, providers }
   })
 
@@ -235,8 +236,9 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
     const attachment = ctx.workspaceAttachment
     if (!attachment || attachment.signal.aborted || ctx.workspaceId !== current.workspace.id ||
         !privateUnlocks.isUnlocked(ctx.clientId, current.workspace.id)) throw privateLockedError()
+    if (!managedPiHostReadiness().ready) throw new Error('Private consent unavailable')
     const binding = await qualifiedManagedPi(ctx, current.workspace.id, current.workspace.rootPath, slug)
-    if (!binding || !privateUnlocks.isUnlocked(ctx.clientId, current.workspace.id)) throw new Error('Private consent unavailable')
+    if (!managedPiHostReadiness().ready || !binding || !privateUnlocks.isUnlocked(ctx.clientId, current.workspace.id)) throw new Error('Private consent unavailable')
     attachmentConsent.acknowledge(attachment, token, binding)
     return { acknowledged: true, model: binding.model }
   })
@@ -251,7 +253,8 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
     if (mode === 'strict') throw new Error('Strict Private is unavailable without a verified runtime')
     current.config.defaultPrivateMode = mode
     current.save()
-    return { defaultPrivateMode: mode, admissionAvailable: STANDARD_PRIVATE_ADMISSION_READY, consentScope: 'attachment',
+    const host = managedPiHostReadiness()
+    return { defaultPrivateMode: mode, admissionAvailable: host.ready, managedPiHost: { support: host.support, releaseQualified: host.releaseQualified }, consentScope: 'attachment',
       policyVersion: 'private-policy-v1', strictAvailable: false, providers: [] }
   })
 

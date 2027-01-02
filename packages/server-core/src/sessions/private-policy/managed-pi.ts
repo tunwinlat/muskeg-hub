@@ -9,6 +9,15 @@ import { AttachmentConsentStore, type ConsentBinding } from './attachment-consen
 export const PRIVATE_POLICY_VERSION = 'private-policy-v1'
 /** Keep closed until foreground admission and all output boundaries are verified together. */
 export const STANDARD_PRIVATE_ADMISSION_READY = false
+/** Offline synthetic runs are not installed release qualification. */
+export function managedPiHostSupport(platform: NodeJS.Platform): 'supported' | 'unsupported' {
+  return platform === 'linux' ? 'supported' : 'unsupported'
+}
+export function managedPiHostReadiness(): { support: 'supported' | 'unsupported'; releaseQualified: boolean; ready: boolean } {
+  const support = managedPiHostSupport(process.platform)
+  const releaseQualified = false
+  return { support, releaseQualified, ready: STANDARD_PRIVATE_ADMISSION_READY && support === 'supported' && releaseQualified }
+}
 export const attachmentConsent = new AttachmentConsentStore()
 const workspaceGenerations = new Map<string, number>()
 const attachmentGenerations = new WeakMap<AbortSignal, Map<string, number>>()
