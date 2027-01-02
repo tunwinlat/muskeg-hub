@@ -14,6 +14,7 @@ import { assertCanSeeSession, canSeeSession, privateLockedError, privateUnlocks 
 import { attachmentConsent, qualifiedManagedPi, revokeAttachmentConsent, revokeWorkspaceConsent, PRIVATE_POLICY_VERSION, managedPiHostReadiness } from '../../sessions/private-policy/managed-pi'
 import { workspaceHasPrivatePolicyEvidence } from '../../sessions/private-policy/workspace-floor'
 import { musePublicationPending, musePublicationRevision } from '../../sessions/private-policy/muse-publication-window'
+import { withPrivateDefaultPublication } from '../../sessions/private-policy/default-publication'
 import { PrivateMuseAdmission } from '../../sessions/private-muse-admission'
 import { CONFIG_DIR } from '@craft-agent/shared/config/paths'
 import { bindLocalNativeWorkspace } from '../../domain/native-workspace-authority'
@@ -294,7 +295,7 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
         if ('acknowledged' in row && row.acknowledged !== undefined) row.acknowledged = false
       }
     }
-    return { defaultPrivateMode: value ?? 'standard', admissionAvailable: host.ready, managedPiHost: { support: host.support, releaseQualified: host.releaseQualified }, consentScope: 'attachment',
+    return { defaultPrivateMode: value ?? 'standard', legacyPrivateFallbackAvailable: value === undefined && !host.ready, admissionAvailable: host.ready, managedPiHost: { support: host.support, releaseQualified: host.releaseQualified }, consentScope: 'attachment',
       policyVersion: PRIVATE_POLICY_VERSION, strictAvailable: false, providers, ...(directScope ? { windowsDirect } : {}) }
   })
 
@@ -330,21 +331,23 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
   server.handle(RPC_CHANNELS.privacy.SET_DEFAULT_PRIVATE_MODE, async (ctx, workspaceId: string, mode: unknown) => {
     if (mode !== 'standard' && mode !== 'strict') throw new Error('Invalid Private mode')
     const ws = await import('@craft-agent/shared/workspaces')
-    const current = loadPrivateSync(ws, workspaceId)
-    if (ctx.workspaceId !== current.workspace.id || !ctx.workspaceAttachment || ctx.workspaceAttachment.signal.aborted) {
-      throw new Error('Workspace attachment required')
-    }
-    if (mode === 'strict') throw new Error('Strict Private is unavailable without a verified runtime')
-    current.config.defaultPrivateMode = mode
-    current.save()
-    const host = managedPiHostReadiness()
-    return { defaultPrivateMode: mode, admissionAvailable: host.ready, managedPiHost: { support: host.support, releaseQualified: host.releaseQualified }, consentScope: 'attachment',
-      policyVersion: 'private-policy-v1', strictAvailable: false, providers: [] }
+    const workspace = getWorkspaceOrThrow(workspaceId)
+    return withPrivateDefaultPublication(workspace.id, () => {
+      const current = loadPrivateSync(ws, workspace.id)
+      if (ctx.workspaceId !== current.workspace.id || !ctx.workspaceAttachment || ctx.workspaceAttachment.signal.aborted) {
+        throw new Error('Workspace attachment required')
+      }
+      current.config.defaultPrivateMode = mode
+      current.save()
+      const host = managedPiHostReadiness()
+      return { defaultPrivateMode: mode, legacyPrivateFallbackAvailable: false, admissionAvailable: host.ready, managedPiHost: { support: host.support, releaseQualified: host.releaseQualified }, consentScope: 'attachment',
+        policyVersion: 'private-policy-v1', strictAvailable: false, providers: [] }
+    })
   })
 
   /** A legacy hash re-hashed on unlock: (workspace, old hash) → new hash. The same PIN, so a check that verified the old hash is still good. */
   const migratedHashes = new Map<string, string>()
-  const migrationKey = (workspaceId: string, hash: string) => `${workspaceId} ${hash}`
+  const migrationKey = (workspaceId: string, hash: string) => `${workspaceId}\u0000${hash}`
 
   /** Whether the PIN stored now is the one a check verified (unchanged, or only re-hashed from it). */
   const isSameStoredPin = (workspaceId: string, verifiedHash: string | undefined, currentHash: string | undefined) =>
@@ -484,29 +487,35 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
     const revision = target ? musePublicationRevision(target.id) : undefined
     if (target && musePublicationPending(target.id)) throw new Error('Private policy publication is in progress')
     const museEvidence = target ? await new PrivateMuseAdmission(CONFIG_DIR).workspaceEvidence(target.id) : undefined
-    const { workspace, result: check } = await checkPin(ctx, workspaceId, pin, current => {
-      // Policy-managed sessions cannot be implicitly released by an older PIN settings client.
-      if ((target && (current.workspace.id !== target.id || current.workspace.rootPath !== target.rootPath ||
-            ctx.workspaceId !== target.id || !attachment || attachment.signal.aborted ||
-            ctx.workspaceAttachment?.id !== attachment.id || ctx.workspaceAttachment.signal !== attachment.signal ||
-            !readWorkspaceRecoveryRegistrations().some(entry => entry.id === target.id && entry.epoch === registration?.epoch &&
-              resolve(entry.rootPath) === resolve(target.rootPath)) ||
-            museEvidence !== 'absent' || musePublicationRevision(current.workspace.id) !== revision)) ||
-          musePublicationPending(current.workspace.id) ||
-          workspaceHasPrivatePolicyEvidence(current.workspace.rootPath, !!target || managedPiHostReadiness().ready) ||
-          deps.sessionManager.getSessions(current.workspace.id).some(session => session.privacyMode !== undefined)) {
-        throw new Error('Private policy sessions must be resolved before disabling Private')
-      }
-      delete current.config.privateSessions
-      current.save()
-      revokeWorkspaceConsent(current.workspace.id)
-      privateUnlocks.lockWorkspace(current.workspace.id)
-    })
-    if (!check.ok) return check
-    // Nothing stays hidden behind a PIN that no longer exists
-    const moved = await deps.sessionManager.clearPrivateSessions(workspace.id)
-    deps.platform.logger.info(`Private sessions disabled for workspace ${workspaceId}; ${moved} session(s) moved back`)
-    return { ok: true, moved }
+    let finishDisable: (() => void) | undefined
+    try {
+      const { workspace, result: check } = await checkPin(ctx, workspaceId, pin, current => {
+        // Policy-managed sessions cannot be implicitly released by an older PIN settings client.
+        if ((target && (current.workspace.id !== target.id || current.workspace.rootPath !== target.rootPath ||
+              ctx.workspaceId !== target.id || !attachment || attachment.signal.aborted ||
+              ctx.workspaceAttachment?.id !== attachment.id || ctx.workspaceAttachment.signal !== attachment.signal ||
+              !readWorkspaceRecoveryRegistrations().some(entry => entry.id === target.id && entry.epoch === registration?.epoch &&
+                resolve(entry.rootPath) === resolve(target.rootPath)) ||
+              museEvidence !== 'absent' || musePublicationRevision(current.workspace.id) !== revision)) ||
+            musePublicationPending(current.workspace.id) ||
+            workspaceHasPrivatePolicyEvidence(current.workspace.rootPath, !!target || managedPiHostReadiness().ready) ||
+            deps.sessionManager.getSessions(current.workspace.id).some(session => session.privacyMode !== undefined)) {
+          throw new Error('Private policy sessions must be resolved before disabling Private')
+        }
+        finishDisable = deps.sessionManager.beginPrivateDisable?.(current.workspace.id)
+        delete current.config.privateSessions
+        current.save()
+        revokeWorkspaceConsent(current.workspace.id)
+        privateUnlocks.lockWorkspace(current.workspace.id)
+      })
+      if (!check.ok) return check
+      // Nothing stays hidden behind a PIN that no longer exists
+      const moved = await deps.sessionManager.clearPrivateSessions(workspace.id)
+      deps.platform.logger.info(`Private sessions disabled for workspace ${workspaceId}; ${moved} session(s) moved back`)
+      return { ok: true, moved }
+    } finally {
+      finishDisable?.()
+    }
   })
 
   // Update a workspace setting

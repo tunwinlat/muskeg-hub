@@ -102,6 +102,7 @@ export type ErrorCode =
   /** A bounded preview cannot safely determine the image dimensions. */
   | 'IMAGE_PREVIEW_UNSUPPORTED'
   | 'PROJECT_LINK_BUSY'
+  | 'HANDOFF_DRAIN_PENDING'
   | 'PROJECT_LINK_UNAVAILABLE'
   | 'PROJECT_LINK_INVALID'
   | 'COORDINATION_INVALID'
@@ -137,6 +138,7 @@ const KNOWN_ERROR_CODES: ReadonlySet<string> = new Set<ErrorCode>([
   'IMAGE_TOO_LARGE',
   'IMAGE_PREVIEW_UNSUPPORTED',
   'PROJECT_LINK_BUSY',
+  'HANDOFF_DRAIN_PENDING',
   'PROJECT_LINK_UNAVAILABLE',
   'PROJECT_LINK_INVALID',
   'COORDINATION_INVALID',

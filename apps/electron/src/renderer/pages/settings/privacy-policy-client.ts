@@ -4,6 +4,8 @@ import type { WorkspacePrivacyPolicy } from '../../../shared/privacy-policy'
 export function parsePrivacyPolicy(value: unknown): WorkspacePrivacyPolicy | undefined {
   if (!value || typeof value !== 'object') return
   const p = value as Record<string, unknown>
+  if (p.legacyPrivateFallbackAvailable !== undefined && typeof p.legacyPrivateFallbackAvailable !== 'boolean') return
+  if (p.legacyPrivateFallbackAvailable === true && (p.admissionAvailable !== false || p.defaultPrivateMode !== 'standard')) return
   const windowsDirect = (() => {
     if (p.windowsDirect === undefined) return undefined
     if (!Array.isArray(p.windowsDirect)) return
@@ -30,7 +32,7 @@ export function parsePrivacyPolicy(value: unknown): WorkspacePrivacyPolicy | und
   })()
   if (p.admissionAvailable === false && p.consentScope === 'attachment' && !('providers' in p) &&
       (p.defaultPrivateMode === 'standard' || p.defaultPrivateMode === 'strict')) {
-    return { admissionAvailable: false, policyVersion: typeof p.policyVersion === 'string' ? p.policyVersion : '', defaultPrivateMode: p.defaultPrivateMode, strictAvailable: false, providers: [], ...(windowsDirect ? { windowsDirect } : {}) }
+    return { admissionAvailable: false, policyVersion: typeof p.policyVersion === 'string' ? p.policyVersion : '', defaultPrivateMode: p.defaultPrivateMode, strictAvailable: false, providers: [], ...(p.legacyPrivateFallbackAvailable === true ? { legacyPrivateFallbackAvailable: true } : {}), ...(windowsDirect ? { windowsDirect } : {}) }
   }
   if ((p.admissionAvailable !== true && p.admissionAvailable !== false) || p.consentScope !== 'attachment') return
   if (typeof p.policyVersion !== 'string' || !p.policyVersion ||

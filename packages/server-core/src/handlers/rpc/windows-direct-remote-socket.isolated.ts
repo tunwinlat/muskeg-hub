@@ -31,6 +31,7 @@ test('remote socket cannot start direct account setup or bypass closed direct me
     nativeProvider: 'muse', isPrivate: false, isProcessing: false, messageQueue: [] as unknown[] }
   const manager = Object.assign(Object.create(SessionManager.prototype), {
     sessions: new Map([['session', session]]), replacingOrchestrators: new Set(), admissionTails: new Map(),
+    activeHandoffSources: new Map(),
     pendingDirectAdmissions: new WeakMap(),
     waitForSessionsLoaded: async () => { phases.push('sessions-loaded') }, getSessionSnapshot: () => session,
     getOrCreateAgent: async () => { providerLaunches++; throw new Error('unexpected provider launch') },

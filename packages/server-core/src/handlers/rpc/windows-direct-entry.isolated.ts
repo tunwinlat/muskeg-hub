@@ -34,6 +34,7 @@ test('closed direct create and send reject before publication or queue; controls
   const controls: string[] = [], events: unknown[] = []
   const manager = Object.assign(Object.create(SessionManager.prototype), {
     sessions: new Map([['session', session]]), replacingOrchestrators: new Set(), admissionTails: new Map(),
+    activeHandoffSources: new Map(),
     pendingDirectAdmissions: pendingAdmissions,
     nativeSessionRegistrations: registrations, nativeTurnOwners: owners,
     waitForSessionsLoaded: async () => {}, getSessionSnapshot: () => session,

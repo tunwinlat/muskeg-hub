@@ -31,6 +31,8 @@ export interface PrivacyProvider {
 }
 export interface WorkspacePrivacyPolicy {
   admissionAvailable: boolean
+  /** True only when no default is saved and closed-host Legacy fallback is available. */
+  legacyPrivateFallbackAvailable?: boolean
   policyVersion: string
   defaultPrivateMode: PrivateMode
   strictAvailable: boolean

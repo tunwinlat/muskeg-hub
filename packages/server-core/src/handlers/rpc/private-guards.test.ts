@@ -413,6 +413,21 @@ describe('copies of a private session', () => {
     expect(await call(UNLOCKED, RPC_CHANNELS.sessions.COMMAND, 'priv', { type: 'continueInNewSession' })).toEqual({ sessionId: 'continued' })
     expect(calls.map(c => c.method)).toEqual(['continueSessionInNewSession'])
   })
+
+  it('binds an attached coding handoff to its original workspace and live attachment', async () => {
+    const { callContext, calls } = unlockedHarness()
+    const controller = new AbortController()
+    const ctx: RequestContext = { clientId: UNLOCKED, workspaceId: 'ws', webContentsId: null,
+      workspaceAttachment: { id: 'attached', signal: controller.signal } }
+    await callContext(ctx, RPC_CHANNELS.sessions.COMMAND, 'pub', { type: 'continueInNewSession' })
+    const authorize = calls.find(call => call.method === 'continueSessionInNewSession')!.args[2] as (id?: string) => void
+    expect(() => authorize()).not.toThrow()
+    ctx.workspaceId = 'other'
+    expect(() => authorize()).toThrow('Workspace attachment required')
+    ctx.workspaceId = 'ws'
+    controller.abort()
+    expect(() => authorize()).toThrow('Workspace attachment required')
+  })
 })
 
 describe('other session reads', () => {

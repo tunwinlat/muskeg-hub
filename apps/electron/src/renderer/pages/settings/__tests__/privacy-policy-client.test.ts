@@ -36,3 +36,13 @@ test('incomplete, unknown, or ambiguous enabled responses fail closed', () => {
   expect(parsePrivacyPolicy({ ...candidate, providers: [candidate.providers[0], candidate.providers[0]] })).toBeUndefined()
   expect(parsePrivacyPolicy({ ...candidate, providers: [{ ...candidate.providers[0], outsideWorkspace: undefined }] })).toBeUndefined()
 })
+
+
+test('legacy fallback attestation is validated and absent on older responses', () => {
+  const base = { defaultPrivateMode: 'standard', admissionAvailable: false, consentScope: 'attachment', policyVersion: 'v1', strictAvailable: false, providers: [] } as const
+  expect(parsePrivacyPolicy({ ...base, legacyPrivateFallbackAvailable: true })).toMatchObject({ legacyPrivateFallbackAvailable: true })
+  expect(parsePrivacyPolicy({ ...base, legacyPrivateFallbackAvailable: 'true' })).toBeUndefined()
+  expect(parsePrivacyPolicy({ ...base, legacyPrivateFallbackAvailable: true, defaultPrivateMode: 'strict' })).toBeUndefined()
+  expect(parsePrivacyPolicy({ ...base, legacyPrivateFallbackAvailable: true, admissionAvailable: true })).toBeUndefined()
+  expect(parsePrivacyPolicy(base)).not.toHaveProperty('legacyPrivateFallbackAvailable')
+})
