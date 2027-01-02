@@ -75,6 +75,13 @@ boundary; the anchor does not authenticate snapshot provenance or implement
 atomic publication, schema validation, or production routing. The standalone
 anchor fixture is only for a fresh disposable Windows profile and creates a
 new synthetic file without deleting or overwriting existing content.
+The TypeScript snapshot codec produces deterministic, bounded UTF-8 and rejects
+malformed or noncanonical input. It supplies neither authenticity nor rollback
+protection. The existing directory pins deny delete sharing; the receipt code
+already avoids rename through such pins. A qualified publication protocol must
+reconcile that lifetime pin with atomic replacement and crash durability before
+the store can acknowledge a write. The synthetic rename fixture does not prove
+Windows behavior.
 
 `StartBoundStatusOperation` creates the candidate native worker and its control
 handler together, checking the grant against the admitted vendor, workspace ID
