@@ -16,7 +16,8 @@ afterEach(async () => {
 });
 
 async function startFixture(disabledFeatures?: readonly string[], onServerRequest?: import("./app-server-client.ts").CodexServerRequestHandler,
-  windowsDirect?: Omit<NonNullable<CodexAppServerOptions['windowsDirect']>, 'command'>) {
+  windowsDirect?: Omit<NonNullable<CodexAppServerOptions['windowsDirect']>, 'command'>,
+  onSpawn?: CodexAppServerOptions['onSpawn']) {
   home = mkdtempSync(join(tmpdir(), 'craft-codex-rpc-test-'));
   // Exercise Node's stdio behavior on the Windows runner, the same API the
   // embedded Electron process uses. The fixture is a normal script, not Codex.
@@ -67,10 +68,51 @@ createInterface({ input: process.stdin }).on('line', line => {
 `);
   client = await CodexAppServerClient.start({
     executable, cwd: home, env: { CODEX_HOME: home, ...(process.env.SystemRoot && { SystemRoot: process.env.SystemRoot }) },
-    disabledFeatures, onServerRequest,
+    disabledFeatures, onServerRequest, onSpawn,
     windowsDirect: windowsDirect && { ...windowsDirect, command: args => ({ executable, args: [...args] }) },
   });
   return client;
+}
+
+for (const state of ['current', 'revoked', 'throws'] as const) {
+  for (const outcome of ['success', 'error'] as const) {
+    test(`direct ${outcome} callback counts every pipe write when authority ${state}`, async () => {
+      const entered = Promise.withResolvers<void>();
+      const deferred = Promise.withResolvers<unknown>();
+      let current = true, boundary = false;
+      const counts = { requests: 0, replies: 0, notifications: 0, bytes: 0 };
+      const rpc = await startFixture(undefined, () => { entered.resolve(); return deferred.promise; }, {
+        operation: 'turn', isCurrent: () => {
+          if (!current && state === 'throws') throw new Error('synthetic authority failure');
+          return current;
+        },
+      }, instance => {
+        const stdin = (instance as any).child.stdin as import('node:stream').Writable;
+        const write = stdin.write.bind(stdin);
+        stdin.write = ((data: string | Uint8Array, ...args: unknown[]) => {
+          if (boundary) {
+            const frame = JSON.parse(data.toString());
+            counts.bytes += Buffer.byteLength(data);
+            if (typeof frame.method === 'string') counts[frame.id === undefined ? 'notifications' : 'requests']++;
+            else counts.replies++;
+          }
+          return (write as any)(data, ...args);
+        }) as typeof stdin.write;
+      });
+      const pending = rpc.request('account/read', { fixture: 'check' }).then(() => 'completed', () => 'refused');
+      await entered.promise;
+      boundary = true;
+      if (state !== 'current') current = false;
+      if (outcome === 'success') deferred.resolve({});
+      else deferred.reject(new Error('synthetic callback failure'));
+      expect(await pending).toBe(state === 'current' ? 'completed' : 'refused');
+      expect(counts.requests).toBe(0);
+      expect(counts.replies).toBe(state === 'current' ? 1 : 0);
+      expect(counts.notifications).toBe(0);
+      if (state === 'current') expect(counts.bytes).toBeGreaterThan(0);
+      else expect(counts.bytes).toBe(0);
+    }, 10_000);
+  }
 }
 
 function fixtureControls() {
