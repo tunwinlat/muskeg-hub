@@ -36,7 +36,7 @@ jobs:
           $rendezvous = git rev-parse 'HEAD:packages/shared/src/agent/backend/native/windows/installer-rendezvous.cpp'
           $peer = git rev-parse 'HEAD:packages/shared/src/agent/backend/native/windows/installer-peer.cpp'
           Write-Host "Source $source launcher-core.cpp $foundation installer-peer.cpp $peer installer-rendezvous.cpp $rendezvous"
-          Write-Host 'Vendor foundation 38c829ecb210f43a2e0ba9b9fe91b1ab2d424770, peer foundation 4d40b9b1c8f9b26df3e40393d683e7f834cd2c90, installer rendezvous 755a0c8e4df45b6b8306dcd84244d74351700f9f'
+          Write-Host 'Vendor status f56f52bd7a1e06e593bd9d0b838454711df0d5a3, peer foundation 4d40b9b1c8f9b26df3e40393d683e7f834cd2c90, installer rendezvous 755a0c8e4df45b6b8306dcd84244d74351700f9f'
           Push-Location $work.FullName
           try {
             $vcvars = Join-Path $vs 'VC/Auxiliary/Build/vcvars64.bat'
@@ -71,4 +71,4 @@ jobs:
       - name: Install locked dependencies without lifecycle scripts
         run: bun install --frozen-lockfile --ignore-scripts
       - name: Exercise production adapters over synthetic private stdio
-        run: bun test --no-env-file --config=scripts/ci/windows-vendor-hosted-rehearsal.toml packages/shared/src/agent/backend/native/synthetic-status-stdio.test.ts
+        run: bun test --no-env-file --config=scripts/ci/windows-vendor-hosted-rehearsal.toml packages/shared/src/agent/backend/native/synthetic-status-stdio.test.ts packages/shared/src/agent/backend/native/owned-status.test.ts
