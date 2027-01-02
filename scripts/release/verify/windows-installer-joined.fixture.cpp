@@ -6,6 +6,7 @@
 #include "installer-framing.h"
 #include <cstdlib>
 #include <string>
+#include <thread>
 
 static HANDLE cancelOnVerify = nullptr;
 static DWORD delayOnVerify = 0;
@@ -40,10 +41,12 @@ std::wstring nonce() {
   for (size_t i = 0; i < sizeof(guid); ++i) { result += hex[bytes[i] >> 4]; result += hex[bytes[i] & 15]; }
   return result;
 }
-int client(const wchar_t* name, HANDLE host, HANDLE hostReady, HANDLE clientReady) {
+int client(const wchar_t* name, HANDLE host, HANDLE hostReady, HANDLE clientReady, const std::wstring& mode) {
   Handle pipe{muskeg::windows::OpenOverlappedInstallerRendezvous(name, GetCurrentProcess(), host, 5000, nullptr)};
   if (pipe.value == INVALID_HANDLE_VALUE) return 10;
   if (!SetEvent(clientReady) || WaitForSingleObject(hostReady, 5000) != WAIT_OBJECT_0) return 11;
+  if (mode == L"cancel") { Sleep(1000); return 0; }
+  if (mode == L"peer-exit") { Sleep(100); return 0; }
   HANDLE owned = pipe.value; pipe.value = nullptr;
   const auto result = muskeg::windows::ExchangeInstallerFrames(owned, host, nullptr, 5000,
       muskeg::windows::InstallerFrameOrder::SendThenReceive, std::vector<uint8_t>{7});
@@ -52,8 +55,7 @@ int client(const wchar_t* name, HANDLE host, HANDLE hostReady, HANDLE clientRead
   return 0;
 }
 int server(const wchar_t* executable, const std::wstring& mode, DWORD unrelatedPid) {
-  if (mode != L"mutual" && mode != L"wrong-host" && mode != L"wrong-client" && mode != L"cancel-server" && mode != L"cancel-client" &&
-      mode != L"deadline-server" && mode != L"deadline-client") return 20;
+  if (mode != L"mutual" && mode != L"cancel" && mode != L"peer-exit") return 20;
   const std::wstring name = nonce();
   if (name.empty()) return 21;
   Handle host{OpenProcess(kAccess, FALSE, GetCurrentProcessId())};
@@ -81,7 +83,7 @@ int server(const wchar_t* executable, const std::wstring& mode, DWORD unrelatedP
   std::wstring command = L"\"" + std::wstring(executable) + L"\" client " + name + L" " +
       std::to_wstring(reinterpret_cast<UINT_PTR>(inherited.value)) + L" " +
       std::to_wstring(reinterpret_cast<UINT_PTR>(hostReady.value)) + L" " +
-      std::to_wstring(reinterpret_cast<UINT_PTR>(clientReady.value));
+      std::to_wstring(reinterpret_cast<UINT_PTR>(clientReady.value)) + L" " + mode;
   STARTUPINFOEXW startup{}; startup.StartupInfo.cb = sizeof(startup); startup.lpAttributeList = attrs;
   PROCESS_INFORMATION created{};
   const BOOL started = updated && CreateProcessW(executable, command.data(), nullptr, nullptr, TRUE,
@@ -98,9 +100,23 @@ int server(const wchar_t* executable, const std::wstring& mode, DWORD unrelatedP
   if (accepted.value == INVALID_HANDLE_VALUE || !SetEvent(hostReady.value) ||
       WaitForSingleObject(clientReady.value, 5000) != WAIT_OBJECT_0) return 37;
   HANDLE owned = accepted.value; accepted.value = nullptr;
-  const auto exchange = muskeg::windows::ExchangeInstallerFrames(owned, child.value, nullptr, 5000,
-      muskeg::windows::InstallerFrameOrder::ReceiveThenSend, std::vector<uint8_t>{8});
-  if (exchange.status != muskeg::windows::InstallerFrameStatus::Complete || exchange.received != std::vector<uint8_t>{7}) return 38;
+  const ULONGLONG startedAt = GetTickCount64();
+  if (mode == L"mutual") {
+    const auto exchange = muskeg::windows::ExchangeInstallerFrames(owned, child.value, nullptr, 5000,
+        muskeg::windows::InstallerFrameOrder::ReceiveThenSend, std::vector<uint8_t>{8});
+    if (exchange.status != muskeg::windows::InstallerFrameStatus::Complete || exchange.received != std::vector<uint8_t>{7}) return 38;
+  } else if (mode == L"cancel") {
+    std::thread trigger([&] { Sleep(100); SetEvent(cancel.value); });
+    const auto exchange = muskeg::windows::ExchangeInstallerFrames(owned, child.value, cancel.value, 5000,
+        muskeg::windows::InstallerFrameOrder::SendThenReceive, std::vector<uint8_t>{7});
+    trigger.join();
+    if (exchange.status != muskeg::windows::InstallerFrameStatus::Cancelled || GetTickCount64() - startedAt >= 4000) return 39;
+  } else {
+    const auto exchange = muskeg::windows::ExchangeInstallerFrames(owned, child.value, nullptr, 5000,
+        muskeg::windows::InstallerFrameOrder::SendThenReceive, std::vector<uint8_t>{7});
+    if ((exchange.status != muskeg::windows::InstallerFrameStatus::PeerGone &&
+         exchange.status != muskeg::windows::InstallerFrameStatus::Refused) || GetTickCount64() - startedAt >= 4000) return 40;
+  }
   if (WaitForSingleObject(child.value, 5000) != WAIT_OBJECT_0) return 28;
   DWORD status = 0;
   if (!GetExitCodeProcess(child.value, &status)) return 29;
@@ -108,12 +124,13 @@ int server(const wchar_t* executable, const std::wstring& mode, DWORD unrelatedP
 }
 }
 int wmain(int argc, wchar_t** argv) {
-  if (argc == 6 && std::wstring(argv[1]) == L"client") {
+  if (argc == 7 && std::wstring(argv[1]) == L"client") {
     Handle host{reinterpret_cast<HANDLE>(static_cast<UINT_PTR>(_wcstoui64(argv[3], nullptr, 10)))};
     Handle hostReady{reinterpret_cast<HANDLE>(static_cast<UINT_PTR>(_wcstoui64(argv[4], nullptr, 10)))};
     Handle clientReady{reinterpret_cast<HANDLE>(static_cast<UINT_PTR>(_wcstoui64(argv[5], nullptr, 10)))};
-    return client(argv[2], host.value, hostReady.value, clientReady.value);
+    return client(argv[2], host.value, hostReady.value, clientReady.value, argv[6]);
   }
-  if (argc != 2) return 1;
-  return server(argv[0], L"mutual", std::wcstoul(argv[1], nullptr, 10));
+  if (argc == 2) return server(argv[0], L"mutual", std::wcstoul(argv[1], nullptr, 10));
+  if (argc != 3) return 1;
+  return server(argv[0], argv[1], std::wcstoul(argv[2], nullptr, 10));
 }
