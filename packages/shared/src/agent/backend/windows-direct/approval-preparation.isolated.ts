@@ -27,6 +27,14 @@ mock.module('./trust.ts', () => ({
 const realFs = await import('node:fs/promises')
 mock.module('node:fs/promises', () => ({ ...realFs, realpath: async (path: string) => path,
   stat: async () => ({ isDirectory: () => true }) }))
+const realFsSync = await import('node:fs')
+let directoryInode = 2n
+mock.module('node:fs', () => ({ ...realFsSync,
+  realpathSync: (path: string) => path === 'C:\\workspace' ? path : realFsSync.realpathSync(path),
+  statSync: (path: string, options?: unknown) => path === 'C:\\workspace'
+    ? { isDirectory: () => true, dev: 1n, ino: directoryInode }
+    : (realFsSync.statSync as any)(path, options),
+}))
 const execFile = Object.assign(() => {}, { [promisify.custom]: async (_exe: string, args: string[]) => {
   if (!['--probe', '--probe-directory'].includes(args[0]!)) throw new Error('Unexpected process launch')
   probes++
@@ -47,7 +55,7 @@ function issued() {
   const identity = `muse:${first.approvalId}`
   const snapshot: DirectTurnSnapshot = { provider: 'muse', workspaceId: 'workspace', workspaceRoot: 'C:\\workspace',
     attachmentId: 'attachment', sessionId: 'session', connectionSlug: 'connection', model: 'model', cwd: 'C:\\workspace',
-    cwdIdentity: 'device:inode', registrationEpoch: '1', connectionEpoch: '1', accountRevision: '1',
+    cwdIdentity: '1:2', registrationEpoch: '1', connectionEpoch: '1', accountRevision: '1',
     connectionFingerprint: 'fingerprint', approvalIdentity: identity, policyGeneration: '1', turnGeneration: 1,
     signal: new AbortController().signal }
   return captureDirectTurnGrant(() => current && same(current, first) ? snapshot : undefined)
@@ -68,11 +76,24 @@ test('issued identity reaches real preparation and the exact approved hash reach
   const grant = issued()
   const { prepared, command } = await syntheticDispatch(grant)
   expect(grant.approvalIdentity).toBe(`muse:${first.approvalId}`)
+  expect(grant.expectedCwd).toBe('C:\\workspace')
+  expect(grant.expectedCwdIdentity).toBe('1:2')
   expect(prepared.runtimeIdentity).toBe(`${first.approvalId}:${first.digest}`)
   expect(command.args).toEqual(['--run', String(process.pid), 'muse', first.digest, first.executable, 'serve'])
   expect(probes).toBeGreaterThan(0)
   expect(launchCommits).toBe(1)
   expect(stdioWrites).toBe(1)
+})
+
+test('a replaced working directory refuses before launch', async () => {
+  current = first; refreshed = first; launchCommits = 0; stdioWrites = 0
+  const grant = issued()
+  directoryInode = 3n
+  try {
+    await expect(syntheticDispatch(grant)).rejects.toThrow()
+    expect(launchCommits).toBe(0)
+    expect(stdioWrites).toBe(0)
+  } finally { directoryInode = 2n }
 })
 
 test('different approval, revoked approval, changed digest and same-byte reapproval refuse before launch', async () => {
