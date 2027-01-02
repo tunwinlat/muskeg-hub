@@ -39,14 +39,14 @@ jobs:
           $rendezvous = git rev-parse 'HEAD:packages/shared/src/agent/backend/native/windows/installer-rendezvous.cpp'
           $peer = git rev-parse 'HEAD:packages/shared/src/agent/backend/native/windows/installer-peer.cpp'
           Write-Host "Source $source launcher-core.cpp $foundation installer-peer.cpp $peer installer-rendezvous.cpp $rendezvous installer-framing.cpp $framing status-control.ts $codec status-control.h $nativeControl"
-          Write-Host 'Vendor status f56f52bd7a1e06e593bd9d0b838454711df0d5a3, peer foundation 4d40b9b1c8f9b26df3e40393d683e7f834cd2c90, installer rendezvous 755a0c8e4df45b6b8306dcd84244d74351700f9f, installer framing 173a6f90c55ca093347fcb552b60505e0cd2b5b3, vendor native control 63cb4e7f09af38fae428af9985c56a06ee28f474'
+          Write-Host 'Vendor status f56f52bd7a1e06e593bd9d0b838454711df0d5a3, peer foundation 4d40b9b1c8f9b26df3e40393d683e7f834cd2c90, joined installer framing 69db2a9b1e32b43784813254914f2fd405c9d1ed, vendor native control 63cb4e7f09af38fae428af9985c56a06ee28f474'
           Push-Location $work.FullName
           try {
             $vcvars = Join-Path $vs 'VC/Auxiliary/Build/vcvars64.bat'
             cmd.exe /d /c ('call "{0}" && cl.exe /nologo /std:c++17 /EHsc /W4 /WX /MT /c /I"{1}" "{1}/image-admission.cpp" "{1}/launcher-core.cpp" "{1}/installer-peer.cpp" "{1}/installer-rendezvous.cpp" "{1}/installer-framing.cpp" "{2}/windows-installer-framing.fixture.cpp" "{1}/tests/vendor-command.test.cpp" "{1}/tests/status-control-fixture.cpp" "{2}/windows-installer-peer-policy.fixture.cpp" "{2}/windows-local-installer-endpoints.fixture.cpp" && link.exe /nologo vendor-command.test.obj /out:vendor-command.exe && link.exe /nologo windows-installer-peer-policy.fixture.obj /out:split-policy.exe && link.exe /nologo installer-peer.obj windows-local-installer-endpoints.fixture.obj advapi32.lib ole32.lib /out:endpoints.exe && link.exe /nologo installer-framing.obj windows-installer-framing.fixture.obj ole32.lib /out:framing.exe && link.exe /nologo status-control-fixture.obj /out:status-control.exe' -f $vcvars, $native, $fixture)
             if ($LASTEXITCODE) { throw 'Native compile or fixture link failed.' }
-            # Only the test EXE links same-logon replacements for the split verifier.
-            cmd.exe /d /c ('call "{0}" && cl.exe /nologo /std:c++17 /EHsc /W4 /WX /MT /c /I"{1}" /DVerifyElevatedInstallerClient=FixtureUnusedElevatedClient /DVerifyFilteredHostServer=FixtureUnusedFilteredHost "{1}/installer-peer.cpp" /Fo:installer-peer-fixture.obj && cl.exe /nologo /std:c++17 /EHsc /W4 /WX /MT /c /I"{1}" "{2}/windows-installer-rendezvous.fixture.cpp" && link.exe /nologo installer-peer-fixture.obj installer-rendezvous.obj windows-installer-rendezvous.fixture.obj advapi32.lib ole32.lib /out:rendezvous.exe' -f $vcvars, $native, $fixture)
+            # Only the test EXEs link same-logon replacements for the split verifier.
+            cmd.exe /d /c ('call "{0}" && cl.exe /nologo /std:c++17 /EHsc /W4 /WX /MT /c /I"{1}" /DVerifyElevatedInstallerClient=FixtureUnusedElevatedClient /DVerifyFilteredHostServer=FixtureUnusedFilteredHost "{1}/installer-peer.cpp" /Fo:installer-peer-fixture.obj && cl.exe /nologo /std:c++17 /EHsc /W4 /WX /MT /c /I"{1}" "{2}/windows-installer-rendezvous.fixture.cpp" "{2}/windows-installer-joined.fixture.cpp" && link.exe /nologo installer-peer-fixture.obj installer-rendezvous.obj windows-installer-rendezvous.fixture.obj advapi32.lib ole32.lib /out:rendezvous.exe && link.exe /nologo installer-peer-fixture.obj installer-rendezvous.obj installer-framing.obj windows-installer-joined.fixture.obj advapi32.lib ole32.lib /out:joined.exe' -f $vcvars, $native, $fixture)
             if ($LASTEXITCODE) { throw 'Rendezvous fixture compile or link failed.' }
             & ./vendor-command.exe
             if ($LASTEXITCODE) { throw 'Vendor command mapping failed.' }
@@ -82,12 +82,38 @@ jobs:
                 $process.Dispose()
               }
             }
-            Get-FileHash -Algorithm SHA256 installer-framing.obj, framing.exe, status-control.exe, installer-rendezvous.obj, rendezvous.exe, image-admission.obj, launcher-core.obj, installer-peer.obj, vendor-command.exe, split-policy.exe, endpoints.exe |
+            $joined = Start-Process -FilePath (Join-Path $work.FullName 'joined.exe') -ArgumentList $PID -PassThru
+            try {
+              if (!$joined.WaitForExit(20000)) {
+                $joined.Kill($true)
+                $null = $joined.WaitForExit(5000)
+                throw 'Two-process joined fixture timed out.'
+              }
+              if ($joined.ExitCode) { throw "Two-process joined fixture failed (exit $($joined.ExitCode))." }
+              Write-Host 'Two-process joined fixture passed with reciprocal framed payloads.'
+            } finally {
+              $joined.Dispose()
+            }
+            Get-FileHash -Algorithm SHA256 joined.exe, installer-framing.obj, framing.exe, status-control.exe, installer-rendezvous.obj, rendezvous.exe, image-admission.obj, launcher-core.obj, installer-peer.obj, vendor-command.exe, split-policy.exe, endpoints.exe |
               Select-Object Hash, @{Name='File';Expression={Split-Path $_.Path -Leaf}} |
               ConvertTo-Json -Compress
           } finally {
             Pop-Location
           }
+      - name: Retain exact joined rehearsal outputs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: joined-installer-native-fixtures
+          path: |
+            ${{ runner.temp }}/vendor fixture/joined.exe
+            ${{ runner.temp }}/vendor fixture/framing.exe
+            ${{ runner.temp }}/vendor fixture/status-control.exe
+            ${{ runner.temp }}/vendor fixture/installer-peer.obj
+            ${{ runner.temp }}/vendor fixture/installer-rendezvous.obj
+            ${{ runner.temp }}/vendor fixture/installer-framing.obj
+            ${{ runner.temp }}/vendor fixture/launcher-core.obj
+          if-no-files-found: error
+          retention-days: 7
       - name: Install locked dependencies without lifecycle scripts
         run: bun install --frozen-lockfile --ignore-scripts
       - name: Exercise production adapters over synthetic private stdio
