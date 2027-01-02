@@ -13,6 +13,11 @@ export interface NativeProtocolConnection {
   closed: Promise<unknown>
 }
 
+/** Keep the admission lease on failed or unavailable drain evidence. */
+export function retainUntilDrain(drained: Promise<boolean>, release: () => void): void {
+  void drained.then(verified => { if (verified) release() }, () => { /* Quarantine the lease. */ })
+}
+
 /** Linux child exit ends protocol authority; resource release still waits for close. */
 export function childProtocolConnection(child: ChildProcessWithoutNullStreams): NativeProtocolConnection {
   const closed = new Promise<void>(resolve => {

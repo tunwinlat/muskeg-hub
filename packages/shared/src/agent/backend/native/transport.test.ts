@@ -1,8 +1,23 @@
 import { describe, expect, test } from 'bun:test'
 import { PassThrough } from 'node:stream'
-import { NativeTransport } from './transport.ts'
+import { NativeTransport, retainUntilDrain } from './transport.ts'
 
 describe('native protocol pipe ownership', () => {
+  test('releases only after affirmative drain evidence', async () => {
+    let releaseCount = 0
+    let finish!: (value: boolean) => void
+    const drain = new Promise<boolean>(resolve => { finish = resolve })
+    retainUntilDrain(drain, () => { releaseCount++ })
+    await Promise.resolve()
+    expect(releaseCount).toBe(0)
+    finish(true)
+    await Promise.resolve()
+    expect(releaseCount).toBe(1)
+    retainUntilDrain(Promise.resolve(false), () => { releaseCount++ })
+    retainUntilDrain(Promise.reject(new Error('no evidence')), () => { releaseCount++ })
+    await Promise.resolve()
+    expect(releaseCount).toBe(1)
+  })
   test('exchanges a response and rejects a reply after connection closure', async () => {
     const stdin = new PassThrough()
     const stdout = new PassThrough()

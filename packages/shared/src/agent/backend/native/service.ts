@@ -7,7 +7,7 @@ import { findExternalRuntime, MissingRuntime, probeManagedNative, remoteAntigrav
 import { startNative as startProductionTurn, supportsIsolation as supportsProductionIsolation } from './process.ts'
 import { managedRuntimeStatus, manageNativeRuntime } from './managed-runtime.ts'
 import { nativeRuntimeAdmission } from './managed-runtime-lock.ts'
-import { childProtocolConnection, NativeTransport } from './transport.ts'
+import { childProtocolConnection, NativeTransport, retainUntilDrain } from './transport.ts'
 import type { NativeAdapter, NativeAccountAction, NativeManagementAction, NativeProvider, NativeRpc, NativeSetupOptions, NativeStatus, NativeTurn } from './types.ts'
 export type * from './types.ts'
 
@@ -56,13 +56,13 @@ async function run<T>(provider: NativeProvider, controller: AbortController, tar
       : target === 'interactive' ? startNative(provider) : startConfinedSetup(provider, target === 'muse-login' ? target : undefined)
   }
   catch (error) { release(); throw error }
-  host.child.once('close', release)
   let childClosed = false
   const closed = new Promise<void>(resolve => host.child.once('close', () => {
     childClosed = true
     draining.get(provider)?.delete(host.child)
     resolve()
   }))
+  retainUntilDrain(closed.then(() => true), release)
   login?.drains.push(closed)
   const rpc = new NativeTransport(childProtocolConnection(host.child), host.cwd)
   const ops = active.get(provider) ?? new Set<AbortController>()
