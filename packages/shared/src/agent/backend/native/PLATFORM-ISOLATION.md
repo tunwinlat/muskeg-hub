@@ -15,6 +15,11 @@ the broker and its per-operation host-session grant, scope workspace and profile
 access, enforce protected and private paths, and return an independently verified
 drain result. Synthetic protocol fixtures do not establish any of those facts.
 The in-process re-entry fence does not replace durable restart recovery.
+Windows saved native session IDs are refused before launch until a broker can
+attest that the session belongs to the same admitted scope and profile. Grants
+must bind both the server-requested cwd and the broker-derived cwd, as well as
+the current host-owned protected/private policy generation. Authority loss
+revokes immediately; user cancellation gives the adapter a bounded interrupt.
 
 ## Windows implementation gate
 

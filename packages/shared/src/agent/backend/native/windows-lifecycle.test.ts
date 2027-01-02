@@ -5,11 +5,11 @@ import { PassThrough } from 'node:stream'
 import { antigravity } from './antigravity.ts'
 import { muse } from './muse.ts'
 import { childProtocolConnection } from './transport.ts'
-import { runWindowsNative, type WindowsNativeLaunchCapability } from './windows-lifecycle.ts'
+import { guardedNativeApproval, runWindowsNative, type WindowsNativeLaunchCapability } from './windows-lifecycle.ts'
 import type { NativeWorkspaceAuthority } from './types.ts'
 
 const authority = (workspaceId: string): NativeWorkspaceAuthority => ({
-  workspaceId, workspaceRoot: 'trusted-root', attachmentId: 'attachment', signal: new AbortController().signal, isCurrent: () => true,
+  workspaceId, workspaceRoot: 'trusted-root', attachmentId: 'attachment', policyGeneration: 'policy', signal: new AbortController().signal, isCurrent: () => true,
 })
 
 for (const provider of ['antigravity', 'muse'] as const) {
@@ -18,9 +18,9 @@ for (const provider of ['antigravity', 'muse'] as const) {
     let revoked = false, retired = false
     const cap: WindowsNativeLaunchCapability = {
       permits(_provider, kind) { return kind === 'status' },
-      authorize(selected, kind, incoming) {
+      authorize(selected, kind, incoming, _privateFolders, requestedCwd) {
         return { provider: selected, kind, workspaceId: incoming.workspaceId, attachmentId: incoming.attachmentId,
-          profileId: 'profile', operationId: 'operation', hostSessionId: 'host', cwd: 'C:\\synthetic\\workspace' }
+          profileId: 'profile', operationId: 'operation', hostSessionId: 'host', requestedCwd, policyGeneration: incoming.policyGeneration, cwd: 'C:\\synthetic\\workspace' }
       },
       async launch(binding) {
         const child = spawn(process.execPath, [join(import.meta.dir, 'fixtures', 'synthetic-status.mjs'),
@@ -47,11 +47,68 @@ test('unavailable operation is refused before launch', async () => {
   expect(launched).toBe(false)
 })
 
+test('grant must bind the requested cwd and current policy before launch', async () => {
+  const owner = authority('wrong-scope')
+  let launched = false
+  const cap: WindowsNativeLaunchCapability = { permits: () => true,
+    authorize: () => ({ provider: 'muse', kind: 'turn', workspaceId: owner.workspaceId,
+      attachmentId: owner.attachmentId, profileId: 'profile', operationId: 'operation', hostSessionId: 'host',
+      requestedCwd: 'wrong', policyGeneration: 'old-policy', cwd: 'scope' }),
+    async launch() { launched = true; throw new Error('unexpected') },
+  }
+  expect(await runWindowsNative(cap, 'muse', 'turn', owner, new AbortController().signal, async () => 1,
+    [], 'requested').catch(() => null)).toBeNull()
+  expect(launched).toBe(false)
+})
+
+test('approval is denied if authority expires while the prompt is open', async () => {
+  let live = true, finish!: (value: boolean) => void
+  const pending = guardedNativeApproval(() => live, () => new Promise(resolve => { finish = resolve }))
+  live = false
+  finish(true)
+  expect(await pending).toBe(false)
+  let prompted = false
+  expect(await guardedNativeApproval(() => false, async () => { prompted = true; return true })).toBe(false)
+  expect(prompted).toBe(false)
+})
+
+test('unexpected launch rejection retains the workspace fence', async () => {
+  const owner = authority('failed-launch')
+  const grant = { provider: 'muse' as const, kind: 'status' as const, workspaceId: owner.workspaceId,
+    attachmentId: owner.attachmentId, profileId: 'profile', operationId: 'operation', hostSessionId: 'host', requestedCwd: 'trusted-root', policyGeneration: 'policy', cwd: 'scope' }
+  let launched = 0
+  const cap: WindowsNativeLaunchCapability = { permits: () => true, authorize: () => grant,
+    async launch() { launched++; throw new Error('unknown launch outcome') } }
+  expect(await runWindowsNative(cap, 'muse', 'status', owner, new AbortController().signal, async () => 1).catch(() => null)).toBeNull()
+  expect(await runWindowsNative(cap, 'muse', 'status', owner, new AbortController().signal, async () => 1).catch(() => null)).toBeNull()
+  expect(launched).toBe(1)
+})
+
+test('authority loss forces immediate revoke without login cancellation grace', async () => {
+  const owner = { ...authority('lost-authority') }
+  let live = true, entered!: () => void, stopped!: () => void
+  owner.isCurrent = () => live
+  const grant = { provider: 'muse' as const, kind: 'login' as const, workspaceId: owner.workspaceId,
+    attachmentId: owner.attachmentId, profileId: 'profile', operationId: 'operation', hostSessionId: 'host', requestedCwd: 'trusted-root', policyGeneration: 'policy', cwd: 'scope' }
+  const ready = new Promise<void>(resolve => { entered = resolve })
+  const revoked = new Promise<void>(resolve => { stopped = resolve })
+  const cap: WindowsNativeLaunchCapability = { permits: () => true, authorize: () => grant,
+    async launch() { return { binding: grant, protocol: { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), closed: new Promise(() => {}) },
+      revoke() { stopped() }, async retire() { return { ...grant, kindOfRetirement: 'Drained' } } } },
+  }
+  const pending = runWindowsNative(cap, 'muse', 'login', owner, new AbortController().signal,
+    async () => { entered(); return await new Promise<never>(() => {}) }).catch(() => null)
+  await ready
+  live = false
+  expect(await Promise.race([revoked.then(() => 'revoked'), new Promise(resolve => setTimeout(() => resolve('late'), 1000))])).toBe('revoked')
+  expect(await pending).toBeNull()
+})
+
 test('malformed protocol is revoked and retired after binding validation', async () => {
   let revoked = false, retired = false
   const owner = authority('malformed-stream')
   const grant = { provider: 'muse' as const, kind: 'status' as const, workspaceId: owner.workspaceId,
-    attachmentId: owner.attachmentId, profileId: 'profile', operationId: 'operation', hostSessionId: 'host', cwd: 'scope' }
+    attachmentId: owner.attachmentId, profileId: 'profile', operationId: 'operation', hostSessionId: 'host', requestedCwd: 'trusted-root', policyGeneration: 'policy', cwd: 'scope' }
   const cap: WindowsNativeLaunchCapability = {
     permits: () => true, authorize: () => grant,
     async launch() { return { binding: grant, protocol: null as never, revoke() { revoked = true },
@@ -64,7 +121,7 @@ test('malformed protocol is revoked and retired after binding validation', async
 test('turn cancellation allows a bounded protocol interrupt before revoke', async () => {
   const owner = authority('cancel-turn'), controller = new AbortController()
   const grant = { provider: 'muse' as const, kind: 'turn' as const, workspaceId: owner.workspaceId,
-    attachmentId: owner.attachmentId, profileId: 'profile', operationId: 'operation', hostSessionId: 'host', cwd: 'scope' }
+    attachmentId: owner.attachmentId, profileId: 'profile', operationId: 'operation', hostSessionId: 'host', requestedCwd: 'trusted-root', policyGeneration: 'policy', cwd: 'scope' }
   const stdin = new PassThrough(), stdout = new PassThrough(), stderr = new PassThrough()
   let received = '', revoked = false, entered!: () => void
   stdin.on('data', data => { received += data.toString() })
@@ -90,7 +147,7 @@ test('turn cancellation allows a bounded protocol interrupt before revoke', asyn
 test('wrong host-session binding retires but keeps the scope fenced', async () => {
   const owner = authority('wrong-host')
   const grant = { provider: 'muse' as const, kind: 'status' as const, workspaceId: owner.workspaceId,
-    attachmentId: owner.attachmentId, profileId: 'profile', operationId: 'operation', hostSessionId: 'expected-host', cwd: 'scope' }
+    attachmentId: owner.attachmentId, profileId: 'profile', operationId: 'operation', hostSessionId: 'expected-host', requestedCwd: 'trusted-root', policyGeneration: 'policy', cwd: 'scope' }
   let retired = false, launches = 0
   const cap: WindowsNativeLaunchCapability = {
     permits: () => true, authorize: () => grant,
@@ -106,7 +163,7 @@ test('wrong host-session binding retires but keeps the scope fenced', async () =
 test('binding accessor failure revokes and attempts retirement', async () => {
   const owner = authority('broken-binding')
   const grant = { provider: 'antigravity' as const, kind: 'status' as const, workspaceId: owner.workspaceId,
-    attachmentId: owner.attachmentId, profileId: 'profile', operationId: 'operation', hostSessionId: 'host', cwd: 'scope' }
+    attachmentId: owner.attachmentId, profileId: 'profile', operationId: 'operation', hostSessionId: 'host', requestedCwd: 'trusted-root', policyGeneration: 'policy', cwd: 'scope' }
   let revoked = false, retired = false
   const cap: WindowsNativeLaunchCapability = { permits: () => true, authorize: () => grant,
     async launch() { return { get binding(): typeof grant { throw new Error('bad binding') }, protocol: null as never,
@@ -119,7 +176,7 @@ test('binding accessor failure revokes and attempts retirement', async () => {
 test('changed authority suppresses an otherwise successful result', async () => {
   const owner = { ...authority('changed-authority') }
   const grant = { provider: 'muse' as const, kind: 'status' as const, workspaceId: owner.workspaceId,
-    attachmentId: owner.attachmentId, profileId: 'profile', operationId: 'operation', hostSessionId: 'host', cwd: 'scope' }
+    attachmentId: owner.attachmentId, profileId: 'profile', operationId: 'operation', hostSessionId: 'host', requestedCwd: 'trusted-root', policyGeneration: 'policy', cwd: 'scope' }
   let finish!: () => void, entered!: () => void
   const ready = new Promise<void>(resolve => { entered = resolve })
   const cap: WindowsNativeLaunchCapability = { permits: () => true, authorize: () => grant,
@@ -138,7 +195,7 @@ test('changed authority suppresses an otherwise successful result', async () => 
 test('device login cancellation sends adapter cancel before hard revoke', async () => {
   const owner = authority('cancel-login'), controller = new AbortController()
   const grant = { provider: 'muse' as const, kind: 'login' as const, workspaceId: owner.workspaceId,
-    attachmentId: owner.attachmentId, profileId: 'profile', operationId: 'operation', hostSessionId: 'host', cwd: 'scope' }
+    attachmentId: owner.attachmentId, profileId: 'profile', operationId: 'operation', hostSessionId: 'host', requestedCwd: 'trusted-root', policyGeneration: 'policy', cwd: 'scope' }
   let entered!: () => void, transcript = ''
   const ready = new Promise<void>(resolve => { entered = resolve })
   const cap: WindowsNativeLaunchCapability = { permits: () => true, authorize: () => grant,

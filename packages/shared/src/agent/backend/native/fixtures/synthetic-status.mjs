@@ -5,6 +5,7 @@ const provider = process.argv[2]
 const disconnect = process.argv[3] === 'disconnect'
 const signedOut = ['signed-out', 'delayed-login'].includes(process.argv[3])
 let deviceSignedOut = process.argv[3] === 'device-success'
+let acpSignedOut = ['signed-out', 'acp-status', 'acp-login'].includes(process.argv[3])
 for await (const line of createInterface({ input: process.stdin })) {
   const request = JSON.parse(line)
   if (request.id === undefined) continue
@@ -12,15 +13,22 @@ for await (const line of createInterface({ input: process.stdin })) {
   let result
   if (provider === 'acp' && request.method === 'initialize') {
     result = { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { close: {} } } }
+    if (['acp-status', 'acp-login'].includes(process.argv[3])) result.authMethods = [{ id: 'oauth-personal', type: 'agent' }]
   } else if (provider === 'acp' && request.method === 'session/new') {
     if (request.params?.cwd !== 'C:\\synthetic\\workspace') process.exit(2)
-    if (signedOut) {
+    if (acpSignedOut) {
       process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, error: { code: -32000, message: 'Synthetic signed-out state' } }) + '\n')
       continue
     }
     result = { sessionId: 'synthetic-session', configOptions: [{ id: 'model', category: 'model', type: 'select', currentValue: 'synthetic-model', options: [{ value: 'synthetic-model', name: 'Synthetic model' }] }] }
   } else if (provider === 'acp' && request.method === 'session/close') {
     result = {}
+  } else if (provider === 'acp' && request.method === 'authenticate' && process.argv[3] === 'acp-login') {
+    acpSignedOut = false
+    result = {}
+  } else if (provider === 'acp' && request.method === 'session/prompt' && process.argv[3] === 'acp-turn') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'synthetic-session', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'synthetic acp reply' } } } }) + '\n')
+    result = { stopReason: 'end_turn' }
   } else if (provider === 'msp' && request.method === 'initialize') {
     result = { experimentalApi: true }
   } else if (provider === 'msp' && request.method === 'account/read') {

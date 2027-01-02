@@ -10,7 +10,7 @@ import { nativeRuntimeAdmission } from './managed-runtime-lock.ts'
 import { probeManagedProtocol } from './managed-protocol-probe.ts'
 import { childProtocolConnection, NativeTransport, retainUntilDrain } from './transport.ts'
 import { nativeProviderStatus } from './owned-status.ts'
-import { runWindowsNative } from './windows-lifecycle.ts'
+import { guardedNativeApproval, runWindowsNative } from './windows-lifecycle.ts'
 import type { NativeAdapter, NativeAccountAction, NativeManagementAction, NativeProvider, NativeRpc, NativeSetupOptions, NativeStatus, NativeTurn, NativeWorkspaceAuthority } from './types.ts'
 export type * from './types.ts'
 
@@ -26,13 +26,14 @@ interface Login {
   status: NativeStatus
   drains: Promise<void>[]
   authority?: NativeWorkspaceAuthority
+  authorityIdentity?: Readonly<{ workspaceId: string; workspaceRoot: string; attachmentId: string; policyGeneration: string; signal: AbortSignal }>
   submitCode?: (code: string) => boolean
   expiry?: ReturnType<typeof setTimeout>
 }
 // The settings list can render repeatedly. Never cache a device challenge.
 const verified = new Map<NativeProvider, { until: number; status: NativeStatus }>()
 const logins = new Map<NativeProvider, Login>()
-type LoginResult = { owner: string; until: number; status: NativeStatus; workspaceId?: string; attachmentId?: string }
+type LoginResult = { owner: string; until: number; status: NativeStatus; workspaceId?: string; attachmentId?: string; policyGeneration?: string }
 const loginResults = new Map<NativeProvider, Map<string, LoginResult>>()
 const loginResultLimit = 32
 const loginResultLifetime = 5 * 60_000
@@ -62,7 +63,8 @@ async function run<T>(provider: NativeProvider, controller: AbortController, tar
     attachmentSignal.addEventListener('abort', attachmentAbort, { once: true })
     const timeout = login ? undefined : setTimeout(() => controller.abort(), kind === 'turn' ? 3_600_000 : 600_000)
     try { return await runWindowsNative(cap, provider, kind, owner, signal, fn,
-      typeof target === 'object' ? target.privateFolders : undefined) }
+      typeof target === 'object' ? target.privateFolders : undefined,
+      typeof target === 'object' ? target.cwd : owner.workspaceRoot) }
     finally { clearTimeout(timeout); attachmentSignal.removeEventListener('abort', attachmentAbort); ops.delete(controller) }
   }
   const release = nativeRuntimeAdmission.enterProcess(provider)
@@ -235,14 +237,23 @@ function retainLoginResult(provider: NativeProvider, login: Login) {
     if (oldest !== undefined) results.delete(oldest)
   }
   results.set(login.id, { owner: login.owner, until: now + loginResultLifetime, status,
-    workspaceId: login.authority?.workspaceId, attachmentId: login.authority?.attachmentId })
+    workspaceId: login.authorityIdentity?.workspaceId, attachmentId: login.authorityIdentity?.attachmentId,
+    policyGeneration: login.authorityIdentity?.policyGeneration })
 }
 
 async function runLogin(provider: NativeProvider, login: Login, mode: NonNullable<NativeSetupOptions['loginMode']>) {
   const { controller } = login
   const adapter = adapters[provider]
+  const liveLogin = () => {
+    if (controller.signal.aborted) return false
+    const authority = login.authority, identity = login.authorityIdentity
+    if (!authority) return true
+    return !!identity && authority.workspaceId === identity.workspaceId && authority.workspaceRoot === identity.workspaceRoot &&
+      authority.attachmentId === identity.attachmentId && authority.policyGeneration === identity.policyGeneration &&
+      authority.signal === identity.signal && !identity.signal.aborted && authority.isCurrent()
+  }
   const show = (status: NativeStatus) => {
-    if (!controller.signal.aborted && (!login.authority || (!login.authority.signal.aborted && login.authority.isCurrent()))) login.status = status
+    if (liveLogin()) login.status = status
   }
   let status: NativeStatus
   try {
@@ -262,7 +273,7 @@ async function runLogin(provider: NativeProvider, login: Login, mode: NonNullabl
   await Promise.all(login.drains)
   clearTimeout(login.expiry)
   login.submitCode = undefined
-  if (!controller.signal.aborted) login.status = status.state === 'pending' ? { state: 'error' } : status
+  if (liveLogin()) login.status = status.state === 'pending' ? { state: 'error' } : status
   if (logins.get(provider) === login) {
     logins.delete(provider)
     retainLoginResult(provider, login)
@@ -289,6 +300,8 @@ export async function nativeSetup(provider: NativeProvider, action: NativeAccoun
     verified.delete(provider)
     const current: Login = {
       id: randomUUID(), owner, controller: new AbortController(), drains: [], authority: process.platform === 'win32' ? authority : undefined,
+      authorityIdentity: process.platform === 'win32' && authority ? Object.freeze({ workspaceId: authority.workspaceId,
+        workspaceRoot: authority.workspaceRoot, attachmentId: authority.attachmentId, policyGeneration: authority.policyGeneration, signal: authority.signal }) : undefined,
       status: { state: 'pending', remoteLogin: remoteLogin ? 'authorization-code' : undefined },
     }
     logins.set(provider, current)
@@ -300,12 +313,17 @@ export async function nativeSetup(provider: NativeProvider, action: NativeAccoun
 
   const loginId = options?.loginId
   if (!login || login.id !== loginId || login.owner !== owner || (process.platform === 'win32' &&
-      (!authority || !login.authority || login.authority.signal.aborted || !login.authority.isCurrent() ||
-       login.authority.workspaceId !== authority.workspaceId || login.authority.attachmentId !== authority.attachmentId))) {
+      (!authority || !login.authority || !login.authorityIdentity || login.authorityIdentity.signal.aborted || !login.authority.isCurrent() ||
+       login.authorityIdentity.workspaceId !== authority.workspaceId || login.authorityIdentity.workspaceRoot !== authority.workspaceRoot ||
+       login.authorityIdentity.attachmentId !== authority.attachmentId || login.authorityIdentity.policyGeneration !== authority.policyGeneration ||
+       login.authority.workspaceId !== login.authorityIdentity.workspaceId || login.authority.workspaceRoot !== login.authorityIdentity.workspaceRoot ||
+       login.authority.attachmentId !== login.authorityIdentity.attachmentId || login.authority.policyGeneration !== login.authorityIdentity.policyGeneration ||
+       login.authority.signal !== login.authorityIdentity.signal))) {
     if (action === 'poll' && loginId) {
       const result = loginResults.get(provider)?.get(loginId)
       if (result?.owner === owner && result.until > Date.now() && (process.platform !== 'win32' ||
-          (!!authority && result.workspaceId === authority.workspaceId && result.attachmentId === authority.attachmentId))) return result.status
+          (!!authority && result.workspaceId === authority.workspaceId && result.attachmentId === authority.attachmentId &&
+            result.policyGeneration === authority.policyGeneration))) return result.status
     }
     return { state: 'expired' }
   }
@@ -325,17 +343,25 @@ export async function nativeTurn(provider: NativeProvider, turn: NativeTurn) {
   const permitted = windows ? !!turn.authority && !turn.authority.signal.aborted && turn.authority.isCurrent() &&
     !!windowsNativeCapability()?.permits(provider, 'turn') : supportsProductionIsolation()
   if (!permitted || !Object.hasOwn(adapters, provider) || turn.permissionMode !== 'allow-all' ||
-    !turn.cwd || logins.has(provider) || draining.get(provider)?.size ||
+    !turn.cwd || (windows && !!turn.sessionId) || logins.has(provider) || draining.get(provider)?.size ||
     [...(active.get(provider) ?? [])].some(op => op.signal.aborted)) throw new Error('Native agent turn unavailable')
   const controller = new AbortController()
+  const turnAuthority = turn.authority
+  const authoritySnapshot = turnAuthority && { workspaceId: turnAuthority.workspaceId, workspaceRoot: turnAuthority.workspaceRoot,
+    attachmentId: turnAuthority.attachmentId, policyGeneration: turnAuthority.policyGeneration, signal: turnAuthority.signal }
+  const live = () => !controller.signal.aborted && (!windows || (!!turnAuthority && !!authoritySnapshot &&
+    turnAuthority.workspaceId === authoritySnapshot.workspaceId && turnAuthority.workspaceRoot === authoritySnapshot.workspaceRoot &&
+    turnAuthority.attachmentId === authoritySnapshot.attachmentId && turnAuthority.policyGeneration === authoritySnapshot.policyGeneration &&
+    turnAuthority.signal === authoritySnapshot.signal && !authoritySnapshot.signal.aborted && turnAuthority.isCurrent()))
   const abort = () => controller.abort()
   turn.signal.throwIfAborted()
   turn.signal.addEventListener('abort', abort, { once: true })
   try {
     await run(provider, controller, { cwd: turn.cwd, privateFolders: turn.privateFolders }, rpc => adapters[provider].turn(rpc, {
       ...turn, cwd: windows ? rpc.cwd : turn.cwd, signal: controller.signal,
-      onEvent: event => { if (!controller.signal.aborted && (!windows || (!!turn.authority && !turn.authority.signal.aborted && turn.authority.isCurrent()))) turn.onEvent(event) },
-      onSession: id => { if (!controller.signal.aborted && (!windows || (!!turn.authority && !turn.authority.signal.aborted && turn.authority.isCurrent()))) turn.onSession(id) },
+      approve: windows ? (tool, input) => guardedNativeApproval(live, () => turn.approve(tool, input)) : turn.approve,
+      onEvent: event => { if (live()) turn.onEvent(event) },
+      onSession: id => { if (live()) turn.onSession(id) },
     }), undefined, false, turn.authority)
   } catch (error) {
     if (error instanceof MissingRuntime) throw new Error('Install the native agent on the workspace host')

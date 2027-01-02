@@ -8,6 +8,8 @@ export interface NativeWorkspaceAuthority {
   readonly workspaceId: string
   readonly workspaceRoot: string
   readonly attachmentId: string
+  /** Host-owned revision covering protected/private policy. */
+  readonly policyGeneration: string
   readonly signal: AbortSignal
   isCurrent(): boolean
 }
