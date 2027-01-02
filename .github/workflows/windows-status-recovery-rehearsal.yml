@@ -15,7 +15,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - name: Compile native recovery seam without invoking it
+      - name: Compile native reader and recovery without invoking them
         shell: pwsh
         run: |
           $source = git rev-parse HEAD
@@ -29,13 +29,13 @@ jobs:
           if (!$vs) { throw 'MSVC x64 is unavailable.' }
           $build = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'status-recovery-compile')
           Write-Host "Source $source"
-          Write-Host 'Stable scope 7206bde7352fd92e53a7355dc4bffc145f5a42eb; recovery seam b0f1aaf1b499229545f09e6206efa5586093663f'
-          git ls-tree HEAD packages/shared/src/agent/backend/native/windows/scope-admission.cpp packages/shared/src/agent/backend/native/windows/launcher-core.cpp packages/shared/src/agent/backend/native/status-recovery.test.ts
+          Write-Host 'Stable scope 7206bde7352fd92e53a7355dc4bffc145f5a42eb; recovery seam b0f1aaf1b499229545f09e6206efa5586093663f; snapshot reader d02bd0ca4b6509ba56184a633945d80cc229d1aa'
+          git ls-tree HEAD packages/shared/src/agent/backend/native/windows/scope-admission.cpp packages/shared/src/agent/backend/native/windows/launcher-core.cpp packages/shared/src/agent/backend/native/status-recovery.test.ts packages/shared/src/agent/backend/native/windows/status-snapshot-policy.h packages/shared/src/agent/backend/native/status-registry.test.ts
           Push-Location $build.FullName
           try {
             $vcvars = Join-Path $vs 'VC/Auxiliary/Build/vcvars64.bat'
-            cmd.exe /d /c ('call "{0}" && cl.exe /nologo /std:c++17 /EHsc /W4 /WX /MT /c "{1}/scope-admission.cpp" "{1}/launcher-core.cpp"' -f $vcvars, $native)
-            if ($LASTEXITCODE) { throw 'Native recovery compilation failed.' }
+            cmd.exe /d /c ('call "{0}" && cl.exe /nologo /std:c++17 /EHsc /W4 /WX /MT /c "{1}/scope-admission.cpp" "{1}/launcher-core.cpp" "{1}/tests/status-snapshot-policy.test.cpp" && link.exe /nologo status-snapshot-policy.test.obj /out:status-snapshot-policy.exe && status-snapshot-policy.exe' -f $vcvars, $native)
+            if ($LASTEXITCODE) { throw 'Native recovery compile or size-policy fixture failed.' }
             Get-FileHash -Algorithm SHA256 scope-admission.obj, launcher-core.obj |
               Select-Object Hash, @{Name='File';Expression={Split-Path $_.Path -Leaf}} |
               ConvertTo-Json -Compress
@@ -51,5 +51,6 @@ jobs:
         run: >
           bun test --no-env-file --config=scripts/ci/windows-vendor-hosted-rehearsal.toml
           packages/shared/src/agent/backend/native/status-recovery.test.ts
+          packages/shared/src/agent/backend/native/status-registry.test.ts
           packages/shared/src/agent/backend/native/owned-status.test.ts
           packages/shared/src/agent/backend/native/status-control.test.ts
