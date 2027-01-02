@@ -86,6 +86,7 @@ class StatusOperation {
   explicit StatusOperation(std::unique_ptr<LaunchedProcess> process);
   std::unique_ptr<LaunchedProcess> process_;
   StatusRetirement state_ = StatusRetirement::Active;
+  bool retirementAttempted_ = false;
   friend std::unique_ptr<StatusOperation> StartStatusOperation(
       std::unique_ptr<AdmittedImage>, std::unique_ptr<PreparedScope>, LaunchStatus&);
 };
