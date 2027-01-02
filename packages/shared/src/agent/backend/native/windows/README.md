@@ -101,6 +101,11 @@ Comparison of the old snapshot assumes cooperating brokers: same-user
 unrestricted processes remain outside the boundary between comparison and rename.
 Directory-pin compatibility, process interruption, power loss, and recovery of
 an ambiguous publication require separate qualification before any admission.
+The standalone `status-handle-rename-fixture` calls the same handle-rename
+helper using disposable temporary files and the candidate sharing modes. It
+tests replacement and refusal while the target is held open; it does not test
+anchor admission, account policy, authentication, or crash durability. It runs
+only with `--disposable-profile` and leaves its unique fixture directories.
 
 `StartBoundStatusOperation` creates the candidate native worker and its control
 handler together, checking the grant against the admitted vendor, workspace ID

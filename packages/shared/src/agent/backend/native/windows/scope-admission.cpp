@@ -1,5 +1,6 @@
 #include "scope-admission.h"
 #include "status-snapshot-policy.h"
+#include "status-handle-rename.h"
 
 #define SECURITY_WIN32
 #include <ntsecapi.h>
@@ -438,14 +439,7 @@ StatusPublication StatusRegistryAnchor::attemptSnapshotReplacement(const std::ve
     return StatusPublication::Uncertain;
   // The source is the still-held verified file; the relative target resolves
   // under the pinned directory, not a separately supplied path.
-  constexpr wchar_t targetName[] = L"status.registry";
-  alignas(FILE_RENAME_INFO) BYTE renameStorage[offsetof(FILE_RENAME_INFO, FileName) + sizeof(targetName) - sizeof(wchar_t)]{};
-  auto* rename = reinterpret_cast<FILE_RENAME_INFO*>(renameStorage);
-  rename->ReplaceIfExists = TRUE;
-  rename->RootDirectory = state_->pins.back().get();
-  rename->FileNameLength = sizeof(targetName) - sizeof(wchar_t);
-  std::memcpy(rename->FileName, targetName, rename->FileNameLength);
-  if (!SetFileInformationByHandle(raw, FileRenameInfo, rename, static_cast<DWORD>(sizeof(renameStorage))))
+  if (!renameStatusFileByHandle(raw, state_->pins.back().get()))
     return StatusPublication::Uncertain;
   FILE_ID_INFO renamed{};
   if (!VerifyOwnedFile(raw, targetPath, state_->userSid, renamed) || !SameId(identity, renamed) ||
