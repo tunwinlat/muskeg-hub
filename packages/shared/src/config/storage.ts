@@ -359,8 +359,12 @@ export function saveConfig(config: StoredConfig): void {
 
   const changesRegistration = process.platform === 'win32' && (previousRoots.size !== nextRoots.size ||
     Object.entries(storageConfig.workspaceRegistrationEpochs).some(([id, epoch]) => previous?.workspaceRegistrationEpochs?.[id] !== epoch));
-  using scopeChange = changesRegistration ? beginWindowsNativeScopeChange() : undefined;
-  atomicWriteFileSync(CONFIG_FILE, JSON.stringify(storageConfig, null, 2), { mode: 0o600 });
+  const finishScopeChange = changesRegistration ? beginWindowsNativeScopeChange() : undefined;
+  try {
+    atomicWriteFileSync(CONFIG_FILE, JSON.stringify(storageConfig, null, 2), { mode: 0o600 });
+  } finally {
+    finishScopeChange?.();
+  }
 }
 
 function isWorkspaceRegistrationEpoch(value: unknown): value is string {

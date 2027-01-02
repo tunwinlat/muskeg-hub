@@ -159,14 +159,12 @@ test.skipIf(process.platform !== 'win32')('a policy change and revert revokes au
     }).then(() => 'complete', error => error.message)
     try {
       await ready.promise
-      {
-        using change = beginWindowsNativeScopeChange()
-        expect(getWindowsNativeScopePolicy()).toBeUndefined()
-        expect(policy.signal.aborted).toBe(true)
-      }
-      {
-        using revert = beginWindowsNativeScopeChange()
-        expect(getWindowsNativeScopePolicy()).toBeUndefined()
+      for (const _step of ['change', 'revert']) {
+        const finish = beginWindowsNativeScopeChange()
+        try {
+          expect(getWindowsNativeScopePolicy()).toBeUndefined()
+          expect(policy.signal.aborted).toBe(true)
+        } finally { finish?.() }
       }
       expect(getWindowsNativeScopePolicy()?.generation).not.toBe(policy.generation)
       expect(await outcome).toBe(phase === 'launch' ? 'Native launch outcome quarantined' : 'Native authority expired')

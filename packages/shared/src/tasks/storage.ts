@@ -92,14 +92,16 @@ export function listPrivateTaskSlugs(workspaceRoot: string): string[] {
 export function setTaskPrivate(workspaceRoot: string, slug: string, isPrivate: boolean): void {
   if (!SLUG_RE.test(slug)) throw new Error('Invalid task slug')
   const marker = taskPrivacyPath(workspaceRoot, slug)
-  using scopeChange = process.platform === 'win32' && existsSync(marker) !== isPrivate
+  const finishScopeChange = process.platform === 'win32' && existsSync(marker) !== isPrivate
     ? beginWindowsNativeScopeChange() : undefined
-  if (isPrivate) {
-    ensureDir(taskDir(workspaceRoot, slug))
-    atomicWriteFileSync(marker, '')
-  } else {
-    rmSync(marker, { force: true })
-  }
+  try {
+    if (isPrivate) {
+      ensureDir(taskDir(workspaceRoot, slug))
+      atomicWriteFileSync(marker, '')
+    } else {
+      rmSync(marker, { force: true })
+    }
+  } finally { finishScopeChange?.() }
 }
 
 function ensureDir(dir: string): void {

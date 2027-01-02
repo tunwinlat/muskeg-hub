@@ -3602,8 +3602,6 @@ export class SessionManager implements ISessionManager {
    * number of sessions ingested.
    */
   private ingestWorkspaceSessions(workspace: Workspace, sessionMetadata: SessionMetadata[]): number {
-    using scopeChange = process.platform === 'win32' && sessionMetadata.some(session => session.isPrivate)
-      ? beginWindowsNativeScopeChange() : undefined
     const workspaceRootPath = workspace.rootPath
     const nativeRegistration = this.readNativeSessionRegistration(workspace)
     // Load workspace config once per workspace for default working directory
@@ -3652,7 +3650,9 @@ export class SessionManager implements ISessionManager {
         hydratePreviousPermissionMode(meta.id, managed.previousPermissionMode)
       }
 
-      this.sessions.set(meta.id, managed)
+      const finishScopeChange = managed.isPrivate ? beginWindowsNativeScopeChange() : undefined
+      try { this.sessions.set(meta.id, managed) }
+      finally { finishScopeChange?.() }
 
       // Initialize session metadata in AutomationSystem for diffing
       const automationSystem = this.automationSystems.get(workspaceRootPath)
@@ -5011,10 +5011,8 @@ export class SessionManager implements ISessionManager {
     if (isPrivate && !loadWorkspaceConfig(workspaceRootPath)?.privateSessions) {
       throw new Error('Private sessions are not enabled for this workspace. Turn them on in Workspace settings.')
     }
-    using scopeChange = isPrivate || validatedBranch ? beginWindowsNativeScopeChange() : undefined
     const initialPermissionMode = defaultPermissionMode
-    // Use storage layer to create and persist the session
-    const storedSession = await createStoredSession(workspaceRootPath, {
+    const storageOptions: Parameters<typeof createStoredSession>[1] = {
       name: options?.name,
       permissionMode: initialPermissionMode,
       workingDirectory: resolvedWorkingDir,
@@ -5037,21 +5035,27 @@ export class SessionManager implements ISessionManager {
       // The workspace-default fallback stays dynamic — freezing it into the header would
       // pin every ordinary session to the defaults as of its creation time.
       enabledSourceSlugs: options?.enabledSourceSlugs,
-    })
-
-    if (isPrivate || internal?.preparePublication) {
-      const header = readSessionHeader(getSessionFilePath(workspaceRootPath, storedSession.id))
-      if (!header || (isPrivate && header.isPrivate !== true)) {
-        deleteStoredSession(workspaceRootPath, storedSession.id)
-        throw new Error('Could not persist the new session before publication')
-      }
     }
+    const finishScopeChange = isPrivate || validatedBranch ? beginWindowsNativeScopeChange() : undefined
+    const storedSession = await createStoredSession(workspaceRootPath, storageOptions)
+      .catch(error => { finishScopeChange?.(); throw error })
 
-    const pendingBranchDir = validatedBranch ? getSessionStoragePath(workspaceRootPath, storedSession.id) : undefined
+    let pendingBranchDir: string | undefined
     const isBranch = !!validatedBranch
     let managed!: ManagedSession
+    let finishInheritedScopeChange: (() => void) | undefined
     try {
-      if (pendingBranchDir) this.pendingBranchFiles.register(pendingBranchDir)
+      if (isPrivate || internal?.preparePublication) {
+        const header = readSessionHeader(getSessionFilePath(workspaceRootPath, storedSession.id))
+        if (!header || (isPrivate && header.isPrivate !== true)) {
+          deleteStoredSession(workspaceRootPath, storedSession.id)
+          throw new Error('Could not persist the new session before publication')
+        }
+      }
+      if (validatedBranch) {
+        pendingBranchDir = getSessionStoragePath(workspaceRootPath, storedSession.id)
+        this.pendingBranchFiles.register(pendingBranchDir)
+      }
 
       // Branch: copy messages from source session up to and including the branch point
       if (validatedBranch) {
@@ -5185,7 +5189,7 @@ export class SessionManager implements ISessionManager {
       // A source can move into Private while the initial save or branch copy is in flight.
       // Recheck before publishing the new session through the runtime map or the event stream.
       const inheritedDuringSave = !managed.isPrivate && inheritsPrivacy()
-      using inheritedScopeChange = inheritedDuringSave ? beginWindowsNativeScopeChange() : undefined
+      if (inheritedDuringSave && !finishScopeChange) finishInheritedScopeChange = beginWindowsNativeScopeChange()
       try {
         if (inheritedDuringSave) {
           managed.isPrivate = true
@@ -5240,6 +5244,9 @@ export class SessionManager implements ISessionManager {
         if (deleted) this.pendingBranchFiles.deleted(pendingBranchDir)
       }
       throw error
+    } finally {
+      finishInheritedScopeChange?.()
+      finishScopeChange?.()
     }
 
     // Initialize session metadata in AutomationSystem for diffing
@@ -8493,7 +8500,6 @@ export class SessionManager implements ISessionManager {
       return
     }
 
-    using scopeChange = managed.isPrivate ? beginWindowsNativeScopeChange() : undefined
     // Get workspace slug before deleting
     const workspaceRootPath = managed.workspace.rootPath
     this.protectedDelegationRecovery?.revokeSession(realpathSync(workspaceRootPath), sessionId)
@@ -8578,23 +8584,26 @@ export class SessionManager implements ISessionManager {
     }
     managed.autoRetryPending = undefined
 
-    this.sessions.delete(sessionId)
-    if (managed.isPrivate === true) {
-      this.deletedPrivateSessions.set(sessionId, managed.workspace.id)
-      if (this.deletedPrivateSessions.size > DELETED_PRIVATE_SESSIONS_KEPT) {
-        const oldest = this.deletedPrivateSessions.keys().next().value
-        if (oldest !== undefined) this.deletedPrivateSessions.delete(oldest)
+    const finishScopeChange = managed.isPrivate ? beginWindowsNativeScopeChange() : undefined
+    try {
+      this.sessions.delete(sessionId)
+      if (managed.isPrivate === true) {
+        this.deletedPrivateSessions.set(sessionId, managed.workspace.id)
+        if (this.deletedPrivateSessions.size > DELETED_PRIVATE_SESSIONS_KEPT) {
+          const oldest = this.deletedPrivateSessions.keys().next().value
+          if (oldest !== undefined) this.deletedPrivateSessions.delete(oldest)
+        }
       }
-    }
 
-    // Clean up session metadata in AutomationSystem (prevents memory leak)
-    const automationSystem = this.automationSystems.get(workspaceRootPath)
-    if (automationSystem) {
-      automationSystem.removeSessionMetadata(sessionId)
-    }
+      // Clean up session metadata in AutomationSystem (prevents memory leak)
+      const automationSystem = this.automationSystems.get(workspaceRootPath)
+      if (automationSystem) {
+        automationSystem.removeSessionMetadata(sessionId)
+      }
 
-    // Delete from disk too
-    deleteStoredSession(workspaceRootPath, sessionId)
+      // Delete from disk too
+      deleteStoredSession(workspaceRootPath, sessionId)
+    } finally { finishScopeChange?.() }
 
     // Notify all windows for this workspace that the session was deleted
     this.sendEvent({ type: 'session_deleted', sessionId }, managed.workspace.id)
@@ -11249,7 +11258,6 @@ export class SessionManager implements ISessionManager {
       }).provider
       return provider === 'antigravity' || provider === 'muse'
     })) throw new Error('Native agent sessions cannot be made Private.')
-    using scopeChange = changed.length ? beginWindowsNativeScopeChange() : undefined
     if (isPrivate && changed.length) {
       const directory = this.projectLinkDirectory(root.workspace.rootPath)
       const inbox = readProjectLinkInbox(directory)
@@ -11261,6 +11269,7 @@ export class SessionManager implements ISessionManager {
       this.recoveryPrivacyRevisions.set(session.id, (this.recoveryPrivacyRevisions.get(session.id) ?? 0) + 1)
       this.recoveryPrivacyInFlight.set(session.id, (this.recoveryPrivacyInFlight.get(session.id) ?? 0) + 1)
     }
+    const finishScopeChange = changed.length ? beginWindowsNativeScopeChange() : undefined
     try {
       if (isPrivate) {
         for (const session of changed) {
@@ -11325,6 +11334,7 @@ export class SessionManager implements ISessionManager {
         if (count) this.recoveryPrivacyInFlight.set(session.id, count)
         else this.recoveryPrivacyInFlight.delete(session.id)
       }
+      finishScopeChange?.()
     }
   }
 
@@ -15207,7 +15217,7 @@ export class SessionManager implements ISessionManager {
     const result = await this.readRecovery(workspaceId, id, canReadPrivate)
     const permitted = canReadPrivate()
     if (result.candidate.isPrivate && !permitted) throw new Error('Recovery is unavailable')
-    using scopeChange = result.candidate.isPrivate ? beginWindowsNativeScopeChange() : undefined
+    const finishScopeChange = result.candidate.isPrivate ? beginWindowsNativeScopeChange() : undefined
     let managed: ManagedSession | undefined
     const config = await persistSdkRecovery(result.workspace.rootPath, result.candidate, result.messages, {
       generateId: () => {
@@ -15224,7 +15234,7 @@ export class SessionManager implements ISessionManager {
         managed.messages = result.messages.map(storedToMessage)
       },
       onPublished: config => { this.sessions.set(config.id, managed!) },
-    })
+    }).finally(finishScopeChange)
     let canAdopt = false
     if (!result.candidate.isPrivate) {
       try {
@@ -15389,33 +15399,32 @@ export class SessionManager implements ISessionManager {
     for (const m of storedSession.messages) stripResizedBase64InPlace(m)
 
     // Write JSONL file (after compatibility checks so remapped values are persisted)
-    using scopeChange = storedSession.isPrivate ? beginWindowsNativeScopeChange() : undefined
-    const sessionFile = getSessionFilePath(workspaceRootPath, sessionId)
-    sessionLog.info(`[import] Writing JSONL: ${sessionFile} (llmConnection=${storedSession.llmConnection ?? 'default'}, messages=${storedSession.messages.length})`)
-    writeSessionJsonl(sessionFile, storedSession)
+    const finishScopeChange = storedSession.isPrivate ? beginWindowsNativeScopeChange() : undefined
+    let managed: ManagedSession
+    try {
+      const sessionFile = getSessionFilePath(workspaceRootPath, sessionId)
+      sessionLog.info(`[import] Writing JSONL: ${sessionFile} (llmConnection=${storedSession.llmConnection ?? 'default'}, messages=${storedSession.messages.length})`)
+      writeSessionJsonl(sessionFile, storedSession)
 
-    // Write all bundle files (attachments, plans, data, downloads, etc.)
-    // Uses restoreFiles() for path traversal, size, and base64 validation.
-    restoreFiles(sessionDir, bundle.files)
+      // Write bundle files through the path, size, and encoding checks in restoreFiles.
+      restoreFiles(sessionDir, bundle.files)
 
-    // Register in-memory — pass session metadata without messages to avoid
-    // StoredMessage[] vs Message[] type mismatch, then convert messages separately
-    const { messages: bundleMessages, ...sessionMeta } = storedSession
-    const managed = createManagedSession(sessionMeta, workspace, {
-      messagesLoaded: true,
-      workingDirectory: storedSession.workingDirectory,
-    })
-    // Bundles do not carry the internal wait snapshot, so a copied header alone is not evidence of
-    // a pending child report on this host.
-    this.recoverChildReportWait(managed)
-    managed.messages = bundleMessages.map(storedToMessage)
+      const { messages: bundleMessages, ...sessionMeta } = storedSession
+      managed = createManagedSession(sessionMeta, workspace, {
+        messagesLoaded: true,
+        workingDirectory: storedSession.workingDirectory,
+      })
+      // Bundles omit the internal child-report wait snapshot.
+      this.recoverChildReportWait(managed)
+      managed.messages = bundleMessages.map(storedToMessage)
 
-    setPermissionMode(sessionId, managed.permissionMode ?? 'ask', { changedBy: 'restore' })
-    if (managed.previousPermissionMode) {
-      hydratePreviousPermissionMode(sessionId, managed.previousPermissionMode)
-    }
+      setPermissionMode(sessionId, managed.permissionMode ?? 'ask', { changedBy: 'restore' })
+      if (managed.previousPermissionMode) {
+        hydratePreviousPermissionMode(sessionId, managed.previousPermissionMode)
+      }
 
-    this.sessions.set(sessionId, managed)
+      this.sessions.set(sessionId, managed)
+    } finally { finishScopeChange?.() }
 
     // Initialize automation metadata
     const automationSystem = this.automationSystems.get(workspaceRootPath)

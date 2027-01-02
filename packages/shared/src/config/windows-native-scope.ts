@@ -14,7 +14,7 @@ export function getWindowsNativeScopePolicy() {
 }
 
 /** Invalidate existing grants before publishing a change and block admission until it settles. */
-export function beginWindowsNativeScopeChange(): Disposable | undefined {
+export function beginWindowsNativeScopeChange(): (() => void) | undefined {
   if (process.platform !== 'win32') return
   changing++
   revision++
@@ -22,11 +22,9 @@ export function beginWindowsNativeScopeChange(): Disposable | undefined {
   controller = undefined
   previous?.abort()
   let finished = false
-  return {
-    [Symbol.dispose]() {
-      if (finished) return
-      finished = true
-      changing--
-    },
+  return () => {
+    if (finished) return
+    finished = true
+    changing--
   }
 }
