@@ -5,7 +5,7 @@ import type { DirectTurnSnapshot } from '../../../../../server-core/src/sessions
 // Exercise production grant capture and preparation with test-owned Windows host inputs.
 // Probe calls are simulated; no Windows launcher, provider process, or pipe is created.
 const originalPlatform = process.platform
-const originalResources = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath
+const originalResources = Object.getOwnPropertyDescriptor(process, 'resourcesPath')
 Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
 Object.defineProperty(process, 'resourcesPath', { value: 'C:\\app', configurable: true })
 const first = { executable: 'C:\\vendor\\muse.exe', digest: 'a'.repeat(64), approvalId: '11111111-1111-4111-8111-111111111111' }
@@ -39,8 +39,8 @@ const { prepareWindowsDirectRuntime } = await import('./runtime.ts')
 afterAll(() => {
   mock.restore()
   Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true })
-  if (originalResources === undefined) delete (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath
-  else Object.defineProperty(process, 'resourcesPath', { value: originalResources, configurable: true })
+  if (originalResources) Object.defineProperty(process, 'resourcesPath', originalResources)
+  else Reflect.deleteProperty(process, 'resourcesPath')
 })
 
 function issued() {
