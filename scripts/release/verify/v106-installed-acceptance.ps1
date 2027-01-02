@@ -33,6 +33,7 @@ function Get-InstallEntries {
 $existingPaths = @(
     (Join-Path $env:LOCALAPPDATA 'Programs\muskeg-hub'),
     (Join-Path $env:APPDATA 'Muskeg Hub'),
+    (Join-Path $env:APPDATA 'muskeg-hub'),
     (Join-Path $env:LOCALAPPDATA 'muskeg-hub-updater'),
     (Join-Path $env:USERPROFILE '.craft-agent')
 )
@@ -74,8 +75,6 @@ $exe = Join-Path $install 'Muskeg Hub.exe'
 $uninstaller = Join-Path $install 'Uninstall Muskeg Hub.exe'
 $isolatedHome = Join-Path $scratch 'Home'
 $profile = Join-Path $scratch 'Electron Profile'
-$appData = Join-Path $scratch 'Roaming'
-$localAppData = Join-Path $scratch 'Local'
 $temp = Join-Path $scratch 'Temp'
 $result = [ordered]@{
     schema = 'v106-installed-acceptance/v1'; status = 'failed'; phase = 'package-verification'; cleanup = 'pass'
@@ -89,6 +88,7 @@ $result = [ordered]@{
         tokenElevated = $elevated; tokenElevationType = $elevationType; administratorsRoleEnabled = $adminEnabled
     }
     launch = [ordered]@{ mode = 'silent-nsis'; installerExitCode = $null; installedExeSha256 = $null }
+    uninstall = [ordered]@{ status = 'not-started'; exitCode = $null }
     providerAcceptance = 'not exercised'; version = $null
 }
 $environment = @{}
@@ -110,8 +110,14 @@ function Invoke-BoundedProcess([string]$File, [string]$Arguments, [int]$Timeout,
     $process = Start-Process -FilePath $File -ArgumentList $Arguments -WorkingDirectory $evidence -PassThru `
         -RedirectStandardOutput (Join-Path $evidence "$Log.out.log") -RedirectStandardError (Join-Path $evidence "$Log.err.log")
     try {
-        if (-not $process.WaitForExit($Timeout * 1000)) { throw "Timed out during $Log." }
-        if ($process.ExitCode -ne 0) { throw "Process failed during $Log." }
+        if (-not $process.WaitForExit($Timeout * 1000)) {
+            $result.helperFailure = [ordered]@{ step = $Log; status = 'timeout'; exitCode = $null }
+            throw "Timed out during $Log."
+        }
+        if ($process.ExitCode -ne 0) {
+            $result.helperFailure = [ordered]@{ step = $Log; status = 'nonzero-exit'; exitCode = $process.ExitCode }
+            throw "Process failed during $Log."
+        }
     } finally {
         Stop-OwnedProcess $process
         $process.Dispose()
@@ -119,15 +125,26 @@ function Invoke-BoundedProcess([string]$File, [string]$Arguments, [int]$Timeout,
 }
 
 function Get-Listener {
-    # A filtered CIM query emits an error when it finds no matching instance.
-    # Query the table first so an empty port is distinct from a failed query.
-    NetTCPIP\Get-NetTCPConnection -ErrorAction Stop |
-        Where-Object { $_.State -eq 'Listen' -and $_.LocalPort -eq $Port }
+    # Use the Windows cmdlet's native port and state filters, as in the installed Pi smoke.
+    try {
+        NetTCPIP\Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction Stop
+    } catch {
+        if ($_.CategoryInfo.Category -ne [Management.Automation.ErrorCategory]::ObjectNotFound -or
+            $_.FullyQualifiedErrorId -notlike 'CmdletizationQuery_NotFound*') { throw }
+    }
+}
+
+function Assert-AppRunning {
+    $app.Refresh()
+    if ($app.HasExited) {
+        $result.launch.listenerOwnership = 'app-exited'
+        $result.launch.appExitCode = $app.ExitCode
+        throw 'Owned app is no longer running.'
+    }
 }
 
 function Require-OwnedListener {
-    $result.launch.listenerOwnership = 'app-exited'
-    if ($app.HasExited) { throw 'Owned app is no longer running.' }
+    Assert-AppRunning
     $result.launch.listenerOwnership = 'query-failed'
     $listeners = @(Get-Listener)
     if ($listeners.Count -ne 1) {
@@ -139,6 +156,11 @@ function Require-OwnedListener {
         throw 'Expected a loopback CDP listener owned by the installed app.'
     }
     $result.launch.listenerOwnership = 'verified'
+}
+
+function Test-OwnedRegistration($Entry) {
+    return ($Entry.PSPath -like '*HKEY_CURRENT_USER*' -and
+        $Entry.UninstallString -eq "`"$uninstaller`" /currentuser")
 }
 
 try {
@@ -163,7 +185,7 @@ try {
     Get-ChildItem Env: | Where-Object { $_.Name -notin $keep } |
         ForEach-Object { [Environment]::SetEnvironmentVariable($_.Name, $null, 'Process') }
     $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
-    New-Item -ItemType Directory -Path $scratch, $temp, $isolatedHome, $profile, $appData, $localAppData | Out-Null
+    New-Item -ItemType Directory -Path $scratch, $temp, $isolatedHome, $profile | Out-Null
     $env:HOME = $isolatedHome
     $env:TEMP = $temp
     $env:TMP = $temp
@@ -199,25 +221,26 @@ try {
     $result.phase = 'nsis-registration-scope'
     if ($registration[0].PSPath -notlike '*HKEY_CURRENT_USER*') { throw 'Expected per-user NSIS registration.' }
     $result.phase = 'nsis-registration-command'
-    if ($registration[0].UninstallString -ne "`"$uninstaller`" /currentuser") {
+    if (-not (Test-OwnedRegistration $registration[0])) {
         throw 'Expected the per-user uninstall command for the owned installation.'
     }
     $result.launch.registration = 'per-user'
 
     $result.phase = 'owned-local-launch'
-    $env:USERPROFILE = $isolatedHome
-    $env:HOMEDRIVE = [IO.Path]::GetPathRoot($isolatedHome).TrimEnd('\')
-    $env:HOMEPATH = $isolatedHome.Substring($env:HOMEDRIVE.Length)
-    $env:APPDATA = $appData
-    $env:LOCALAPPDATA = $localAppData
+    # Match the installed Pi smoke's Windows shell profile on the fresh disposable account.
+    # Explicit directories isolate Electron, Hub config, HOME and temporary files.
     $env:CRAFT_CONFIG_DIR = Join-Path $scratch 'Hub Config'
+    if ((Get-Process -Name 'Muskeg Hub' -ErrorAction SilentlyContinue) -or (Get-Listener)) {
+        throw 'Expected a fresh owned launch after silent installation.'
+    }
     $app = Start-Process -FilePath $exe -WorkingDirectory $install -PassThru `
-        -ArgumentList "--remote-debugging-address=127.0.0.1 --remote-debugging-port=$Port --user-data-dir=`"$profile`"" `
+        -ArgumentList "--remote-debugging-port=$Port --user-data-dir=`"$profile`"" `
         -RedirectStandardOutput (Join-Path $evidence 'app-private.out.log') -RedirectStandardError (Join-Path $evidence 'app-private.err.log')
     $result.phase = 'owned-loopback-listener'
     $clock = [Diagnostics.Stopwatch]::StartNew()
     do {
-        if ($app.HasExited) { throw 'App exited before opening CDP.' }
+        Assert-AppRunning
+        $result.launch.listenerOwnership = 'query-failed'
         $listeners = @(Get-Listener)
         if ($listeners.Count) { break }
         Start-Sleep -Milliseconds 500
@@ -255,21 +278,38 @@ try {
         Stop-OwnedProcess $app -Graceful
         if ($null -ne $app) { $app.Dispose() }
         if (Get-Process -Name 'Muskeg Hub' -ErrorAction SilentlyContinue) { throw 'App process still running on disposable host.' }
-        $cleanupPhase = 'restore-profile'
-        foreach ($name in @('USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'APPDATA', 'LOCALAPPDATA')) {
-            [Environment]::SetEnvironmentVariable($name, $environment[$name], 'Process')
-        }
         if ($setupStarted -and (Test-Path -LiteralPath $uninstaller -PathType Leaf)) {
-            # Run a separate copy with an explicit install target so NSIS waits for the actual uninstall.
+            $cleanupPhase = 'verify-uninstall-target'
+            $entries = @(Get-InstallEntries)
+            if ($entries.Count -ne 1 -or -not (Test-OwnedRegistration $entries[0])) {
+                throw 'Cannot identify the owned per-user uninstall target.'
+            }
+            # Match electron-builder's synchronous NSIS invocation. The executable copy and
+            # working directory are outside the install target that the uninstaller deletes.
             $cleanupPhase = 'run-uninstaller'
-            $cleanupUninstaller = Join-Path $scratch 'cleanup-uninstaller.exe'
+            $cleanupDir = (New-Item -ItemType Directory -Path (Join-Path $scratch 'Uninstall')).FullName
+            $cleanupUninstaller = Join-Path $cleanupDir (Split-Path $uninstaller -Leaf)
             Copy-Item -LiteralPath $uninstaller -Destination $cleanupUninstaller
-            Invoke-BoundedProcess $cleanupUninstaller "/S /currentuser _?=$install" 90 'uninstall-private'
+            $result.uninstall.status = 'launch-failed'
+            $uninstallProcess = Start-Process -FilePath $cleanupUninstaller -WorkingDirectory $cleanupDir `
+                -ArgumentList "/S /currentuser _?=$install" -PassThru
+            try {
+                $result.uninstall.status = 'timeout'
+                if (-not $uninstallProcess.WaitForExit(120000)) { throw 'Uninstall timed out.' }
+                $result.uninstall.exitCode = $uninstallProcess.ExitCode
+                $result.uninstall.status = 'nonzero-exit'
+                if ($uninstallProcess.ExitCode -ne 0) { throw 'Uninstaller returned a nonzero exit code.' }
+                $result.uninstall.status = 'exited'
+            } finally {
+                Stop-OwnedProcess $uninstallProcess
+                $uninstallProcess.Dispose()
+            }
         }
         $cleanupPhase = 'verify-uninstall'
-        if ($setupStarted -and ((Test-Path -LiteralPath $exe) -or (Get-InstallEntries))) {
+        if ($setupStarted -and ((Test-Path -LiteralPath $install) -or (Get-InstallEntries))) {
             throw 'NSIS did not remove the owned installation and registration.'
         }
+        if ($result.uninstall.status -eq 'exited') { $result.uninstall.status = 'verified' }
         if (Test-Path -LiteralPath $scratch) {
             $cleanupPhase = 'remove-scratch'
             $env:V106_OWNED_SCRATCH = $scratch
@@ -277,6 +317,10 @@ try {
                 'Remove-Item -LiteralPath $env:V106_OWNED_SCRATCH -Recurse -Force -ErrorAction Stop'))
             Invoke-BoundedProcess $pwsh "-NoProfile -NonInteractive -EncodedCommand $command" 30 'cleanup-private'
             if (Test-Path -LiteralPath $scratch) { throw 'Scratch directory remains.' }
+        }
+        $cleanupPhase = 'verify-disposable-profile'
+        if ($existingPaths | Where-Object { Test-Path -LiteralPath $_ }) {
+            throw 'Unexpected Muskeg Hub state remains outside the isolated directories.'
         }
     } catch {
         $result.cleanup = 'failed'
