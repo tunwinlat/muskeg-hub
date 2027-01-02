@@ -5,6 +5,7 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { currentProtectedReadPaths } from '../../core/current-protected-paths.ts'
 import { isProtectedReadPath } from '../../core/protected-paths.ts'
 import type { PreparedWindowsDirectRuntime, WindowsDirectRuntimeGrant } from '../windows-direct/runtime.ts'
+import { windowsDosPath } from '../windows-direct/trust.ts'
 import { nativeRuntimeAdmission } from './managed-runtime-lock.ts'
 import { UnsupportedHost, retire } from './process.ts'
 import { childProtocolConnection, NativeTransport } from './transport.ts'
@@ -48,7 +49,7 @@ function safeApprovalPath(input: Record<string, unknown>, cwd: string, privateFo
   if (typeof value !== 'string' || !value || isAbsolute(value)) return false
   try {
     const requested = resolve(cwd, value)
-    const path = realpathSync(requested)
+    const path = windowsDosPath(realpathSync(requested))
     const displacement = relative(cwd, path)
     const entry = statSync(path)
     return path === requested && !!displacement && displacement !== '..' && !displacement.startsWith('..' + sep) &&

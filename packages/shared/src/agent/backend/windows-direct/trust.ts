@@ -77,6 +77,12 @@ async function isWindowsDirectFixedDrive(path: string): Promise<boolean> {
   })
 }
 
+export function windowsDosPath(resolved: string): string {
+  // Windows can spell a resolved DOS path with the extended-length prefix.
+  // The approval stores a regular absolute DOS path for the native launcher.
+  return /^\\\\\?\\[a-z]:\\/i.test(resolved) ? resolved.slice(4) : resolved
+}
+
 function sameFile(a: BigIntStats, b: BigIntStats): boolean {
   return a.isFile() && b.isFile() && a.dev === b.dev && a.ino !== 0n && a.ino === b.ino &&
     a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs
@@ -92,8 +98,9 @@ export async function inspectWindowsDirectExecutable(
     check = 'fixed drive'
     if (!await isWindowsDirectFixedDrive(path)) return
     check = 'canonical file path'
-    const executable = await realpath(path)
-    if (executable.toLowerCase() !== path.toLowerCase() || !isWindowsDirectExecutablePath(executable, provider)) return
+    const executable = windowsDosPath(await realpath(path))
+    if (!isWindowsDirectExecutablePath(executable, provider) ||
+        win32.parse(executable).root.toLowerCase() !== win32.parse(path).root.toLowerCase()) return
     if (!(await lstat(executable)).isFile()) return
     const file = await open(executable, 'r')
     try {
@@ -131,7 +138,7 @@ export async function inspectWindowsDirectExecutable(
       try {
         if (!sameFile(before, await reopened.stat({ bigint: true })) ||
             !sameFile(before, await file.stat({ bigint: true })) ||
-            !(await lstat(executable)).isFile() || await realpath(executable) !== executable) return
+            !(await lstat(executable)).isFile() || windowsDosPath(await realpath(executable)) !== executable) return
         check = ''
         return { executable, digest: hash.digest('hex') }
       } finally {

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { win32 } from 'node:path'
 import { promisify } from 'node:util'
 import type { WindowsDirectOperation, WindowsDirectProvider, WindowsDirectRuntimeGrant } from './contract.ts'
-import { getTrustedWindowsDirectExecutable, isWindowsDirectTrustCurrent, readWindowsDirectApproval } from './trust.ts'
+import { getTrustedWindowsDirectExecutable, isWindowsDirectTrustCurrent, readWindowsDirectApproval, windowsDosPath } from './trust.ts'
 
 export type { WindowsDirectOperation, WindowsDirectProvider, WindowsDirectRuntimeGrant } from './contract.ts'
 
@@ -52,7 +52,7 @@ export interface PreparedWindowsDirectRuntime {
 
 async function canonicalDirectory(path: string): Promise<string> {
   if (!local(path)) throw new Error('Windows direct provider requires a local directory.')
-  const directory = await realpath(path)
+  const directory = windowsDosPath(await realpath(path))
   if (!local(directory) || !(await stat(directory)).isDirectory()) throw new Error('Windows direct provider directory is unavailable.')
   return directory
 }

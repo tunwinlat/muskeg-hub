@@ -4,7 +4,7 @@ import { appendFileSync, copyFileSync, mkdtempSync, realpathSync, rmSync, writeF
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { getTrustedWindowsDirectExecutable, isWindowsDirectExecutablePath, readWindowsDirectMachineBinding } from './trust.ts'
+import { getTrustedWindowsDirectExecutable, isWindowsDirectExecutablePath, readWindowsDirectMachineBinding, windowsDosPath } from './trust.ts'
 
 test('Windows provider paths reject remote, alternate data stream, wrapper and wrong-provider names', async () => {
   expect(isWindowsDirectExecutablePath('C:\\Program Files\\Antigravity\\agy.exe', 'antigravity')).toBe(true)
@@ -14,6 +14,12 @@ test('Windows provider paths reject remote, alternate data stream, wrapper and w
     'C:\\Vendor\\..\\agy.exe', 'C:\\Vendor.\\agy.exe', 'C:/Vendor/agy.exe',
   ]) expect(isWindowsDirectExecutablePath(path, 'antigravity')).toBe(false)
   expect(await getTrustedWindowsDirectExecutable('antigravity')).toBeUndefined()
+})
+
+test('canonicalize only extended DOS paths', () => {
+  expect(windowsDosPath(String.raw`\\?\C:\Vendor\agy.exe`)).toBe(String.raw`C:\Vendor\agy.exe`)
+  const remote = String.raw`\\?\UNC\server\share\agy.exe`
+  expect(windowsDosPath(remote)).toBe(remote)
 })
 
 test.skipIf(process.platform !== 'win32')('fingerprints actual Windows PE bytes and rejects unknown executable content', async () => {

@@ -3,6 +3,7 @@ import { lstat, mkdir, open, readFile, realpath } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import type { AgentEvent, AgentEventUsage } from '@craft-agent/core/types';
 import type { PreparedWindowsDirectRuntime } from '../windows-direct/runtime.ts';
+import { windowsDosPath } from '../windows-direct/trust.ts';
 import type { PermissionCallback } from '../types.ts';
 import type { CodexAppServerClient } from './app-server-client.ts';
 import { nativeCodexAuthGeneration } from './auth-change.ts';
@@ -17,7 +18,7 @@ const heldSessions = new Set<string>();
 type RecordValue = Record<string, unknown>;
 const object = (value: unknown): RecordValue | undefined => value && typeof value === 'object' && !Array.isArray(value)
   ? value as RecordValue : undefined;
-const pathIdentity = (path: string) => process.platform === 'win32' ? path.toLowerCase() : path;
+const pathIdentity = (path: string) => process.platform === 'win32' ? windowsDosPath(path).toLowerCase() : path;
 
 async function commitNewFile(path: string, content: string) {
   // An interrupted first-start or binding file is never replaced by another launch.
