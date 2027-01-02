@@ -437,8 +437,8 @@ StatusPublication StatusRegistryAnchor::attemptSnapshotReplacement(const std::ve
   if (!state_->lock || !VerifyOwnedFile(state_->lock.get(), state_->path + L"\\registry.lock", state_->userSid, lockId) ||
       !SameId(lockId, state_->lockIdentity) || !PrivateSnapshotAcl(state_->lock.get(), state_->userSid))
     return StatusPublication::Uncertain;
-  // The source is the still-held verified file; the relative target resolves
-  // under the pinned directory, not a separately supplied path.
+  // The source is still held; the fixed absolute target derives solely from
+  // the final path of the verified and pinned directory handle.
   if (!renameStatusFileByHandle(raw, state_->pins.back().get()))
     return StatusPublication::Uncertain;
   FILE_ID_INFO renamed{};

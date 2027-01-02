@@ -96,7 +96,9 @@ preparation or rename is uncertain. Microsoft's
 [`FlushFileBuffers`](https://learn.microsoft.com/windows/win32/api/fileapi/nf-fileapi-flushfilebuffers)
 describes flushing file buffers. [`SetFileInformationByHandle`](https://learn.microsoft.com/windows/win32/api/fileapi/nf-fileapi-setfileinformationbyhandle)
 and [`FILE_RENAME_INFO`](https://learn.microsoft.com/windows/win32/api/winbase/ns-winbase-file_rename_info)
-describe the handle rename and relative target, not the required restart durability.
+describe the handle rename and absolute target, not the required restart durability.
+The fixed target name is appended to the normalized final path obtained from
+the held directory handle; no process working-directory change is used.
 Comparison of the old snapshot assumes cooperating brokers: same-user
 unrestricted processes remain outside the boundary between comparison and rename.
 Directory-pin compatibility, process interruption, power loss, and recovery of
