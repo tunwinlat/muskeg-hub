@@ -50,8 +50,8 @@ import { extractWorkspaceSlug } from '../utils/workspace.ts';
 import { EventQueue } from './backend/event-queue.ts';
 import type { CodexAppServerClient } from './backend/codex/app-server-client.ts';
 import { privateToolTransport } from './backend/codex/private-tool-binding.ts';
-import { PRIVATE_TOOLS, PRIVATE_LIST_TOOL, PRIVATE_CALL_TOOL } from './backend/codex/private-tool-contract.ts';
-import Ajv from 'ajv';
+import { PRIVATE_TOOLS, PRIVATE_LIST_TOOL, PRIVATE_CALL_TOOL, boundedPrivateJson } from './backend/codex/private-tool-contract.ts';
+import Ajv, { type ValidateFunction } from 'ajv';
 import { assertWindowsCodexExecutionAvailable, CodexExecutionUnavailableError, CodexRpcError } from './backend/codex/app-server-client.ts';
 import { CRAFT_CALL_TOOL, CodexTurnEventMapper, fromCodexToolName, tokenTotals, type CodexTokenTotals } from './backend/codex/event-mapper.ts';
 import { getCraftMcpBridgePath, MUSKEG_MCP_SECRET_ENV, MUSKEG_MCP_SERVER_NAME, CraftCodexMcpServer, defaultCraftMcpRuntimeDirs, fromMuskegMcpToolName, toMuskegMcpToolName } from './backend/codex/mcp-server.ts';
@@ -757,6 +757,7 @@ export class NativeCodexAgent extends BaseAgent {
   private permissionCounter = 0;
   private mcp?: CraftCodexMcpServer;
   private qualifiedPrivateThread: string | null = null;
+  private readonly privateValidators = new Map<string, ValidateFunction>();
   private idleTimer?: ReturnType<typeof setTimeout>;
   /** Codex model slug → supported efforts; '' → the account default model. */
   private modelEfforts?: Promise<Map<string, string[]>>;
@@ -1164,8 +1165,10 @@ export class NativeCodexAgent extends BaseAgent {
     const codexNotes = [
       '<codex_runtime>',
       'You are running as the native Codex runtime inside Muskeg Hub. Use your own shell and apply_patch tools for files and commands.',
-      'Muskeg Hub tools come from the `muskeg` MCP server. A Muskeg Hub tool named `mcp__<server>__<tool>` is the muskeg MCP tool `<server>__<tool>`',
-      '(session tools: session__*, the user\'s sources: <source>__*). When Muskeg Hub instructions mention mcp__x__y, call the muskeg tool x__y.',
+      ...(privateToolTransport()
+        ? ['Discover and call current session tools using the private dynamic tools. Tool names in the catalog are passed unchanged.']
+        : ['Muskeg Hub tools come from the `muskeg` MCP server. A Muskeg Hub tool named `mcp__<server>__<tool>` is the muskeg MCP tool `<server>__<tool>`',
+          '(session tools: session__*, the user\'s sources: <source>__*). When Muskeg Hub instructions mention mcp__x__y, call the muskeg tool x__y.']),
       // Resumed/forked threads only: history from before the rename names the bridge `craft`.
       ...(resumed ? [LEGACY_BRIDGE_NOTE] : []),
       'The tool list updates when the user enables or disables sources during the conversation.',
@@ -1322,10 +1325,11 @@ export class NativeCodexAgent extends BaseAgent {
       ...await common(false),
       ...(this.modelSlug() && { model: this.modelSlug() }),
       ephemeral: false,
-      ...(privateMode ? { dynamicTools: PRIVATE_TOOLS } : {}),
+      ...(privateMode ? { dynamicTools: PRIVATE_TOOLS, isolatedDynamicTools: true, environments: [] } : {}),
     }, 60_000));
     current();
     checkActiveProfile(result, policy.permissions);
+    if (privateMode && result?.isolatedDynamicTools !== true) throw new Error('Codex did not confirm isolated private tools.');
     const threadId = object(result?.thread)?.id;
     if (typeof threadId !== 'string' || !THREAD_ID.test(threadId)) throw new Error('Codex did not return a thread.');
     this.loadedThreadId = threadId;
@@ -2165,33 +2169,39 @@ export class NativeCodexAgent extends BaseAgent {
     if (!input) return reply(false, 'Invalid tool arguments.');
     if (params.tool === PRIVATE_LIST_TOOL) {
       if (Object.keys(input).length) return reply(false, 'Invalid tool arguments.');
-      return reply(true, JSON.stringify(this.privateAvailableTools()));
+      const catalog = boundedPrivateJson(this.privateAvailableTools(), 512 * 1024);
+      return catalog ? reply(true, catalog) : reply(false, 'Tool catalog exceeds the supported limits.');
     }
     if (params.tool !== PRIVATE_CALL_TOOL || Object.keys(input).some(k => k !== 'name' && k !== 'arguments') || typeof input.name !== 'string' || !object(input.arguments)) return reply(false, 'Invalid tool arguments.');
     const name = input.name;
     const definition = this.privateAvailableTools().find(tool => tool.name === name);
     if (!definition) return reply(false, 'Tool is not available.');
-    const fingerprint = JSON.stringify(definition);
-    if (fingerprint.length > 262144) return reply(false, 'Tool schema is too large.');
+    const fingerprint = boundedPrivateJson(definition, 64 * 1024);
+    if (!fingerprint || !boundedPrivateJson(input.arguments, 64 * 1024)) return reply(false, 'Tool schema or arguments exceed the supported limits.');
+    let validate: ValidateFunction;
     try {
-      // Compile a fresh validator so a source cannot reuse an earlier source's $id or schema.
+      // Each cached schema has its own compiler, so a source cannot reuse another source's $id.
       // Unsupported or invalid schemas fail closed; no network schema loading is configured.
-      const validate = new Ajv({ strict: true }).compile(definition.inputSchema);
+      validate = this.privateValidators.get(fingerprint) ?? new Ajv({ strict: true }).compile(definition.inputSchema);
+      if (!this.privateValidators.has(fingerprint)) {
+        if (this.privateValidators.size >= 32) this.privateValidators.delete(this.privateValidators.keys().next().value!);
+        this.privateValidators.set(fingerprint, validate);
+      }
       if (!validate(input.arguments)) return reply(false, 'Tool arguments do not match its schema.');
     } catch {
       return reply(false, 'Tool schema is not supported.');
     }
     const sourceIdentity = name.startsWith('mcp__session__') ? undefined : this.config.mcpPool?.proxyToolIdentity(name);
     if (!name.startsWith('mcp__session__') && !sourceIdentity) return reply(false, 'Tool is not available.');
-    const stillAvailable = () => validOwner() && this.privateAvailableTools().some(tool => tool.name === name && JSON.stringify(tool) === fingerprint) &&
+    const stillAvailable = () => validOwner() && this.privateAvailableTools().some(tool => tool.name === name && boundedPrivateJson(tool, 64 * 1024) === fingerprint) &&
       (!sourceIdentity || this.config.mcpPool?.proxyToolIdentity(name) === sourceIdentity);
-    const result = await this.runCraftTool(name, object(input.arguments)!, callId, stillAvailable);
+    const result = await this.runCraftTool(name, object(input.arguments)!, callId, stillAvailable, args => !!boundedPrivateJson(args, 64 * 1024) && !!validate(args));
     if (!stillAvailable()) return reply(false, 'Tool scope changed; tool result discarded.');
     return reply(!result.isError, result.text);
   }
 
   /** Run a Craft session/source tool (by its Craft name) through Craft's permission pipeline. */
-  private async runCraftTool(toolName: string, input: Record<string, unknown>, callId?: string, mayDispatch?: () => boolean): Promise<{ text: string; isError: boolean }> {
+  private async runCraftTool(toolName: string, input: Record<string, unknown>, callId?: string, mayDispatch?: () => boolean, validateAuthorizedInput?: (args: Record<string, unknown>) => boolean): Promise<{ text: string; isError: boolean }> {
     const bare = toolName.startsWith('mcp__session__') ? toolName.slice('mcp__session__'.length) : toolName;
     const isSessionTool = SESSION_TOOL_NAMES.has(bare);
     if (!isSessionTool && !toolName.startsWith('mcp__')) return { text: `Unknown Muskeg Hub tool: ${toolName || '(none)'}`, isError: true };
@@ -2211,6 +2221,7 @@ export class NativeCodexAgent extends BaseAgent {
     const args = { ...auth.input };
     delete args._intent;
     delete args._displayName;
+    if (validateAuthorizedInput && !validateAuthorizedInput(args)) return { text: 'Authorized tool arguments do not match its schema.', isError: true };
 
     try {
       if (isSessionTool) {

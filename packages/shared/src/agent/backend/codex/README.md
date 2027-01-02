@@ -4,6 +4,10 @@ The production Codex provider uses the bundled app-server runtime and a Craft-ow
 
 Native Codex thread and turn operations are unavailable on macOS in all permission modes while Private session isolation is being verified. This includes resumed sessions, compaction, and auxiliary completions. The transport allows only explicitly listed setup, account, model and cleanup RPCs; unknown RPCs are refused. A server or desktop restart is required when installing this guard so that previously running turns are stopped.
 
+The private dynamic-tool transport is qualification-only: its production binding is off, and the Windows execution guard remains closed. A new qualification thread requests `isolatedDynamicTools` with no environments and refuses to start a turn unless the app-server confirms isolation. This mode may suppress Codex built-ins, including shell tools; it does not establish shell parity. Resume and fork remain unavailable until the restored tool registration can be verified.
+
+The discovery response is limited to 512 KiB; individual definitions and call arguments to 64 KiB. Traversal is limited to 4,096 nodes and depth 24. The dispatcher validates source schemas with strict AJV draft-07 support and a per-agent cache of at most 32 validators; unknown formats, unsupported schema keywords, external references, oversized inputs, and invalid schemas fail closed. Argument validation is repeated after authorization transforms the arguments. Schema compilation and validation are synchronous, so these bounds do not establish a hard execution-time limit for all schemas. No credentials or private profile content belong in the catalog.
+
 ## Permission modes
 
 Every thread start, resume, fork and turn start explicitly selects `approvalsReviewer: "user"`, so Codex 0.180.0's eligible automatic-review default cannot bypass Muskeg Hub's approval handling. Thread responses must report that reviewer or the backend refuses to start a turn. Utility completion threads use the same reviewer and refuse all server requests.
