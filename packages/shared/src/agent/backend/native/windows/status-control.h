@@ -44,6 +44,11 @@ inline std::string statusControlFrame(const StatusControlBinding& b, const char*
   return frame.size() <= 4096 ? frame : std::string{};
 }
 
+inline bool statusControlMatches(const StatusControlBinding& b, std::string_view input) {
+  const auto expected = statusControlFrame(b, "revoke");
+  return !expected.empty() && input.size() <= 4096 && input == expected;
+}
+
 // Worker owns the operation. Call exactly once after authenticating the host
 // and stopping all pipe forwarding. No response is sent for an invalid frame;
 // the operation is still revoked and drained. `owner.drain()` returns true only
@@ -53,18 +58,18 @@ class StatusControlHandler {
   explicit StatusControlHandler(StatusControlBinding binding) : binding_(std::move(binding)) {}
   StatusControlHandler(const StatusControlHandler&) = delete;
   StatusControlHandler& operator=(const StatusControlHandler&) = delete;
+ private:
+  friend class BoundStatusOperation;
   template <typename Owner>
   std::string handle(Owner& owner, std::string_view input) {
     if (used_) return {};
     used_ = true;
-    const auto expected = statusControlFrame(binding_, "revoke");
-    const bool valid = !expected.empty() && input.size() <= 4096 && input == expected;
+    const bool valid = statusControlMatches(binding_, input);
     owner.revoke();
     const bool drained = owner.drain();
     if (!valid) return {};
     return statusControlFrame(binding_, drained ? "Drained" : "Quarantined");
   }
- private:
   StatusControlBinding binding_;
   bool used_ = false;
 };

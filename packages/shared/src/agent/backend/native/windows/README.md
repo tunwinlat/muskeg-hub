@@ -37,12 +37,15 @@ never supply a control line. The process-local reservation does not survive
 restart; routing must stay closed until the trusted host checks outstanding
 scope receipts and handles unknown or quarantined scopes.
 
-`HandleNativeStatusControl` provides the candidate native worker handler. It
+`StartBoundStatusOperation` creates the candidate native worker and its control
+handler together, checking the grant against the admitted vendor, workspace ID
+and launch ID. Workspace and profile paths are derived from the pinned scope;
+the fresh scope launch ID is the control operation ID. The separately trusted
+host remains responsible for authorizing the grant and attachment. The handler
 compares one bounded frame to the exact encoding of a host-owned binding,
 revokes and drains even on malformed input, and derives a reply only from the
 native operation's terminal state. The caller must authenticate and pin the
-peer, bind the handler's immutable values to that specific operation, stop pipe
-forwarders, and schedule the call on an owned worker. This handler supplies no
+peer, stop pipe forwarders, and schedule the call on an owned worker. This handler supplies no
 transport, peer authentication, persistent reservation, or production route.
 
 This describes a test-only helper; it does not enable Windows provider setup or turns.

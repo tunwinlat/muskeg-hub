@@ -94,6 +94,34 @@ class StatusOperation {
 
 std::unique_ptr<StatusOperation> StartStatusOperation(
     std::unique_ptr<AdmittedImage> image, std::unique_ptr<PreparedScope> scope, LaunchStatus& status);
-std::string HandleNativeStatusControl(StatusControlHandler& handler, StatusOperation& operation,
-                                      std::string_view frame);
+// Issued by the separately authenticated host after authorizing one status
+// operation. Paths are never accepted here; they come from the pinned scope.
+struct HostStatusGrant {
+  Vendor provider;
+  std::wstring workspaceId, launchId;
+  std::string attachment, peerInstance;
+};
+class BoundStatusOperation {
+ public:
+  ~BoundStatusOperation() = default;
+  BoundStatusOperation(const BoundStatusOperation&) = delete;
+  BoundStatusOperation& operator=(const BoundStatusOperation&) = delete;
+  HANDLE input() const { return operation_->input(); }
+  HANDLE output() const { return operation_->output(); }
+  HANDLE error() const { return operation_->error(); }
+  const std::wstring& protocolCwd() const { return operation_->protocolCwd(); }
+  void revoke() { operation_->revoke(); }
+  StatusRetirement drain() { return operation_->drain(); }
+  // Serialized broker worker only, after pipe forwarders stop.
+  std::string handle(std::string_view frame);
+ private:
+  BoundStatusOperation(std::unique_ptr<StatusOperation> operation, StatusControlBinding binding)
+      : operation_(std::move(operation)), handler_(std::move(binding)) {}
+  std::unique_ptr<StatusOperation> operation_;
+  StatusControlHandler handler_;
+  friend std::unique_ptr<BoundStatusOperation> StartBoundStatusOperation(
+      const HostStatusGrant&, std::unique_ptr<AdmittedImage>, std::unique_ptr<PreparedScope>, LaunchStatus&);
+};
+std::unique_ptr<BoundStatusOperation> StartBoundStatusOperation(const HostStatusGrant& grant,
+    std::unique_ptr<AdmittedImage> image, std::unique_ptr<PreparedScope> scope, LaunchStatus& status);
 }  // namespace muskeg::windows
