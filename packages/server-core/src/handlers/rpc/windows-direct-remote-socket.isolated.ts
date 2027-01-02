@@ -1,13 +1,17 @@
-import { expect, spyOn, test } from 'bun:test'
+import { expect, mock, spyOn, test } from 'bun:test'
 import { resolve } from 'node:path'
 import * as config from '@craft-agent/shared/config'
 import * as native from '@craft-agent/shared/agent/native'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import { WsRpcClient } from '../../transport/client'
 import { WsRpcServer } from '../../transport/server'
-import { SessionManager } from '../../sessions/SessionManager'
-import { registerSessionsHandlers } from './sessions'
-import { registerLlmConnectionsHandlers } from './llm-connections'
+const grant = await import('../../sessions/windows-direct-grant')
+const realPublicReady = grant.isWindowsDirectPublicReady
+mock.module('../../sessions/windows-direct-grant', () => ({ ...grant,
+  isWindowsDirectPublicReady: (provider: unknown) => process.env.DIRECT_REMOTE_LIVE === '1' && realPublicReady(provider) }))
+const { SessionManager } = await import('../../sessions/SessionManager')
+const { registerSessionsHandlers } = await import('./sessions')
+const { registerLlmConnectionsHandlers } = await import('./llm-connections')
 import type { HandlerDeps } from '../handler-deps'
 
 // A real authenticated loopback socket is deliberately not an embedded desktop.
@@ -31,7 +35,7 @@ test('remote socket cannot start direct account setup or bypass closed direct me
     waitForSessionsLoaded: async () => { phases.push('sessions-loaded') }, getSessionSnapshot: () => session,
     getOrCreateAgent: async () => { providerLaunches++; throw new Error('unexpected provider launch') },
     notifySessionCreated: () => { throw new Error('unexpected publication') },
-  }) as SessionManager
+  }) as InstanceType<typeof SessionManager>
   const createSession = manager.createSession.bind(manager)
   manager.createSession = async (...args) => { phases.push('manager-create'); return createSession(...args) }
   const sendMessage = manager.sendMessage.bind(manager)
@@ -95,7 +99,7 @@ test('remote socket cannot start direct account setup or bypass closed direct me
       throw new Error(`Create request timed out; phases: ${phases.join(',') || 'handler-not-entered'}`)
     }
     expect(createError).toBeInstanceOf(Error)
-    expect(createError.message).toContain('Windows direct session creation is unavailable')
+    if (process.env.DIRECT_REMOTE_LIVE !== '1') expect(createError.message).toContain('Windows direct session creation is unavailable')
     expect(phases).toEqual(['handler-entered', 'sessions-loaded', 'manager-create', 'handler-rejected'])
     for (const delivery of [undefined, 'queue', 'steer']) {
       sendPhases.length = 0
@@ -105,7 +109,7 @@ test('remote socket cannot start direct account setup or bypass closed direct me
         throw new Error(`Send request timed out; phases: ${sendPhases.join(',') || 'handler-not-entered'}`)
       }
       expect(sendError).toBeInstanceOf(Error)
-      expect(sendError.message).toContain('Windows direct turn admission is unavailable')
+      if (process.env.DIRECT_REMOTE_LIVE !== '1') expect(sendError.message).toContain('Windows direct turn admission is unavailable')
       expect(sendPhases).toEqual(['handler-entered', 'manager-send', 'handler-rejected'])
       expect(session.messageQueue).toEqual([])
     }

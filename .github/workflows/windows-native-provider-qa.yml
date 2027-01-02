@@ -155,4 +155,8 @@ jobs:
               result=1
             fi
           done
+          if ! DIRECT_REMOTE_LIVE=1 bun test --no-env-file ./packages/server-core/src/handlers/rpc/windows-direct-remote-socket.isolated.ts; then
+            echo "::error::Live direct admission must refuse remote sockets"
+            result=1
+          fi
           exit "$result"

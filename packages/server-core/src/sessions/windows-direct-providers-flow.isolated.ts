@@ -16,7 +16,8 @@ if (!process.env.DIRECT_PROVIDERS_CHILD) {
 } else {
   it('binds each created route to its foreground provider and model', async () => {
     const realGrant = await import('./windows-direct-grant')
-    mock.module('./windows-direct-grant', () => ({ ...realGrant, WINDOWS_DIRECT_SERVER_ADMISSION_READY: true }))
+    mock.module('./windows-direct-grant', () => ({ ...realGrant, WINDOWS_DIRECT_SERVER_ADMISSION_READY: true,
+      isWindowsDirectPublicReady: () => true }))
     const direct = await import('@craft-agent/shared/agent/windows-direct')
     mock.module('@craft-agent/shared/agent/windows-direct', () => ({ ...direct,
       windowsDirectProviderReport: async (provider: string) => ({ availability: 'limited',

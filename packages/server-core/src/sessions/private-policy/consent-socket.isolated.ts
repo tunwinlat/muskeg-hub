@@ -19,6 +19,8 @@ if (!process.env.PRIVATE_CONSENT_CHILD) {
     const real = await import('./managed-pi')
     let qualified = false
     mock.module('./managed-pi', () => ({ ...real, managedPiHostReadiness: () => ({ support: 'supported', releaseQualified: qualified, ready: qualified }) }))
+    const muse = await import('./muse-consent')
+    mock.module('./muse-consent', () => ({ ...muse, WINDOWS_STANDARD_MUSE_ADMISSION_READY: false }))
     const { saveConfig, loadStoredConfig, addWorkspace, addLlmConnection, updateLlmConnection } = await import('@craft-agent/shared/config')
     const { getCredentialManager } = await import('@craft-agent/shared/credentials')
     const { RPC_CHANNELS } = await import('@craft-agent/shared/protocol')
