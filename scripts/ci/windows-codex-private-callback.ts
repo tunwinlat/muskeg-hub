@@ -90,6 +90,7 @@ async function vendorStdio() {
         input?: Array<{ type?: string; call_id?: string; output?: unknown }>;
       };
       if (modelRequests === 0 && (!JSON.stringify(body).includes('HOSTED_PROMPT')
+          || body.tools?.length !== PRIVATE_TOOLS.length
           || !PRIVATE_TOOLS.every(tool => body.tools?.some(candidate => candidate.name === tool.name)))) {
         return new Response(null, { status: 400 });
       }
@@ -170,10 +171,11 @@ base_url = "http://127.0.0.1:${model.port}/v1"
               send('thread/start', {
                 cwd, model: 'gpt-5.4', ephemeral: true, approvalPolicy: 'never', sandbox: 'read-only',
                 baseInstructions: 'Fixed synthetic fixture.', developerInstructions: 'Only use the fixed synthetic fixture.',
-                dynamicTools: PRIVATE_TOOLS.map(({ type: _, ...tool }) => tool),
+                dynamicTools: PRIVATE_TOOLS, isolatedDynamicTools: true, environments: [],
               }, 2);
             }
             if (event.id === 2) {
+              assert.equal(event.result.isolatedDynamicTools, true, 'Vendor did not acknowledge isolated dynamic tools');
               threadId = event.result.thread.id;
               send('turn/start', {
                 threadId, input: [{ type: 'text', text: 'HOSTED_PROMPT', text_elements: [] }],
