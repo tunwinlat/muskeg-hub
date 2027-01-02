@@ -13,6 +13,11 @@ export const attachmentConsent = new AttachmentConsentStore()
 const workspaceGenerations = new Map<string, number>()
 const attachmentGenerations = new WeakMap<AbortSignal, Map<string, number>>()
 
+/** Shared PIN/lock revision; a lock and later unlock must not revive any provider receipt. */
+export function privateConsentGeneration(signal: AbortSignal, workspaceId: string): string {
+  return `${workspaceGenerations.get(workspaceId) ?? 0}:${attachmentGenerations.get(signal)?.get(workspaceId) ?? 0}`
+}
+
 export function revokeAttachmentConsent(signal: AbortSignal | undefined, workspaceId: string): void {
   if (!signal) return
   const revisions = attachmentGenerations.get(signal) ?? new Map<string, number>()
@@ -44,7 +49,7 @@ export function managedPiBinding(ctx: RequestContext, workspaceId: string, works
   const root = createHash('sha256').update(workspaceRoot).digest('hex')
   return { workspaceId, providerIdentity: `pi:${slug}:${digest}`, model: c.defaultModel,
     policyVersion: PRIVATE_POLICY_VERSION,
-    generation: `${root}:${registration.epoch}:${revision}:${getManagedConnectionEpoch(slug)}:${workspaceGenerations.get(workspaceId) ?? 0}:${attachmentGenerations.get(attachment.signal)?.get(workspaceId) ?? 0}`,
+    generation: `${root}:${registration.epoch}:${revision}:${getManagedConnectionEpoch(slug)}:${privateConsentGeneration(attachment.signal, workspaceId)}`,
     credentialClass: ctx.authenticatedByCookie ? 'cookie' : 'bearer' }
 }
 

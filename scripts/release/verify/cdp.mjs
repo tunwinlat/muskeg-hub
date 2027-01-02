@@ -16,6 +16,8 @@
 //   install-update                    "Restart to update" (installUpdate -> quitAndInstall)
 //   seed <out.json>                   create settings, a workspace, a session and markers; record them
 //   assert-seed <seed.json>           verify everything `seed` recorded is still there
+//   local-attachment <workspace-id>  list workspaces and select the seeded workspace
+//   session-evidence <session-id>     read seeded session metadata and notes
 //   whats-new <ver> <out.png> <expect|any> [release-body.md]
 //                                     What's New is keyed to <ver>, its first note is <ver>'s (and
 //                                     matches the GitHub release body if given), the unseen dot is
@@ -162,6 +164,20 @@ const api = (body) => `(async () => { const a = window.electronAPI; ${body} })()
 
 async function updateInfo(c) {
   return c.eval(api(`const i = await a.getUpdateInfo(); return { current: i.currentVersion, latest: i.latestVersion, available: i.available, state: i.downloadState, supported: i.updatesSupported, reason: i.unsupportedReason ?? null }`))
+}
+
+async function localAttachment(workspaceId) {
+  const a = window.electronAPI
+  const workspaces = await a.getWorkspaces()
+  const selected = await a.switchWorkspace(workspaceId)
+  return { workspaces, selected }
+}
+
+async function sessionEvidence(sessionId) {
+  const a = window.electronAPI
+  const metadata = await a.getSessionMetadata(sessionId)
+  const notes = await a.getSessionNotes(sessionId)
+  return { metadata, notes }
 }
 
 // ---- seed / assert -------------------------------------------------------------------------------
@@ -342,6 +358,14 @@ async function main() {
         break
       case 'assert-seed':
         await assertSeed(c, args[0])
+        break
+      case 'local-attachment':
+        if (args.length !== 1 || !args[0]) throw new Error('usage: local-attachment <workspace-id>')
+        console.log(JSON.stringify(await c.callFunction(localAttachment, args)))
+        break
+      case 'session-evidence':
+        if (args.length !== 1 || !args[0]) throw new Error('usage: session-evidence <session-id>')
+        console.log(JSON.stringify(await c.callFunction(sessionEvidence, args)))
         break
       case 'whats-new':
         await whatsNew(c, args[0], args[1], args[2] ?? 'any', args[3])

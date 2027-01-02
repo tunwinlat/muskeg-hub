@@ -64,8 +64,8 @@ export function parseArgs(args) {
   return values
 }
 
-export async function checkLocal(port, home, seedFile, evaluate = async expression => {
-  const { stdout } = await exec(process.execPath, [cdp, String(port), 'eval', expression], { timeout: 150000, maxBuffer: 1024 * 1024 })
+export async function checkLocal(port, home, seedFile, call = async (...args) => {
+  const { stdout } = await exec(process.execPath, [cdp, String(port), ...args], { timeout: 150000, maxBuffer: 1024 * 1024 })
   return JSON.parse(stdout)
 }, mode = 'baseline') {
   const seed = JSON.parse(await readFile(seedFile, 'utf8'))
@@ -74,24 +74,9 @@ export async function checkLocal(port, home, seedFile, evaluate = async expressi
   const [homePath, workspacePath] = await Promise.all([realpath(home), realpath(seed.workspace.rootPath)])
   if (!(await stat(homePath)).isDirectory() || !(await stat(workspacePath)).isDirectory()) throw new Error('home and workspace must be directories')
   assertChildPath(homePath, workspacePath)
-  const id = JSON.stringify(seed.workspace.id)
   let attachmentRevision
   const attachment = async () => {
-    const expression = mode === 'candidate'
-      ? `(async () => {
-        const a = window.electronAPI;
-        const before = await a.getTransportConnectionState();
-        const workspaces = await a.getWorkspaces();
-        const current = await a.getWindowWorkspace();
-        const after = await a.getTransportConnectionState();
-        const matches = state => state?.mode === 'local' && state.status === 'connected' &&
-          state.nativeSetupWorkspaceId === ${id} && typeof state.nativeSetupAttachment === 'string' &&
-          !!state.nativeSetupAttachment && state.nativeSetupAttachment === before?.nativeSetupAttachment;
-        if (current !== ${id} || !matches(before) || !matches(after)) return { workspaces };
-        return { workspaces, selected: { workspaceId: current, remoteServer: null }, revision: after.nativeSetupAttachment };
-      })()`
-      : `(async () => { const a = window.electronAPI; const workspaces = await a.getWorkspaces(); const selected = await a.switchWorkspace(${id}); return {workspaces, selected}; })()`
-    const { workspaces, selected, revision } = await evaluate(expression)
+    const { workspaces, selected, revision } = await call('local-attachment', seed.workspace.id)
     assertLocalAttachment(workspaces, selected, seed.workspace.id)
     if (mode === 'candidate') {
       if (!revision || (attachmentRevision !== undefined && attachmentRevision !== revision)) throw new Error('Local attachment revision changed')
@@ -103,14 +88,13 @@ export async function checkLocal(port, home, seedFile, evaluate = async expressi
   await attachment()
   let disclosure
   try {
-    const sessionId = JSON.stringify(seed.session.id)
-    const { metadata, notes } = await evaluate(`(async () => { const a = window.electronAPI; return { metadata: await a.getSessionMetadata(${sessionId}), notes: await a.getSessionNotes(${sessionId}) }; })()`)
+    const { metadata, notes } = await call('session-evidence', seed.session.id)
     if (metadata?.id !== seed.session.id || metadata.workspaceId !== seed.workspace.id || metadata.name !== seed.session.name || notes !== `notes ${seed.marker}`) throw new Error('seeded session metadata or notes differ')
     if (mode === 'candidate') return
     // The partial UI contract defines these exact English strings. Scroll each into view
     // before checking its rendered bounds; never infer visibility from hidden DOM text.
     try {
-      disclosure = await evaluate(`(async () => {
+      disclosure = await call('eval', `(async () => {
       await window.electronAPI.openUrl('muskeghub://settings/privacy');
       const texts = {
         'private.cli-file-disclosure': 'The PIN hides Private sessions in the app. A CLI or other process running as the same user can directly access their files.',
@@ -257,7 +241,7 @@ export async function main(args) {
     catch { ownershipBlocked = true }
   }
   if (!ownershipBlocked) {
-    try { disclosure = await checkLocal(Number(options['cdp-port']), options.home, options.seed, cdpClient?.evaluate, options.mode) }
+    try { disclosure = await checkLocal(Number(options['cdp-port']), options.home, options.seed, cdpClient?.call, options.mode) }
     catch { error = 'Could not verify local attachment, workspace root, or seeded session.' }
   }
   let results = makeResults(error, disclosure, options.mode)

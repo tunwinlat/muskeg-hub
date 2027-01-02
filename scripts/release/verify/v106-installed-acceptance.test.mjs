@@ -5,6 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import vm from 'node:vm'
 import { applyProbeRows, baselineCriteria, candidateCriteria, checkLocal, collectCandidateProbes, disclosureExpectations, exitCode, main, makeResults, parseArgs, probeDisclosureRows } from './v106-installed-acceptance.mjs'
+import { candidateLocalAttachment, candidateSessionEvidence } from './v106-installed-acceptance-cdp.mjs'
 
 test('baseline reports each unavailable candidate assertion as blocked', () => {
   const results = makeResults()
@@ -63,25 +64,37 @@ test('local API checks canonical workspace, session notes, and remote state befo
   try {
     const root = path.join(home, 'workspace')
     await mkdir(root)
-    const seed = { marker: 'marker', workspace: { id: 'ws', rootPath: root }, session: { id: 'session', workspaceId: 'ws', name: 'Session marker' } }
+    const workspaceId = 'workspace "quoted"'
+    const sessionId = "session 'quoted' \\ café"
+    const seed = { marker: 'marker', workspace: { id: workspaceId, rootPath: root }, session: { id: sessionId, workspaceId, name: 'Session marker' } }
     const seedFile = path.join(home, 'seed.json')
     await writeFile(seedFile, JSON.stringify(seed))
     const run = async ({ wrongRoot = false, remoteAt = 0, badNotes = false, failRead = false, failDisclosure = false, mode = 'baseline', revisionChanges = false } = {}) => {
       let reads = 0
-      const api = {
-        async getWorkspaces() { reads++; return [{ id: 'ws', rootPath: wrongRoot ? home : root, ...(reads === remoteAt ? { remoteServer: {} } : {}) }] },
-        async switchWorkspace() { assert.equal(mode, 'baseline'); return { workspaceId: 'ws', remoteServer: null } },
-        async getWindowWorkspace() { return 'ws' },
-        async getTransportConnectionState() {
-          return { mode: 'local', status: 'connected', nativeSetupWorkspaceId: 'ws', nativeSetupAttachment: revisionChanges && reads > 0 ? 'replacement' : 'initial' }
-        },
-        async getSessionMetadata() { if (failRead) throw new Error('read failed'); return { ...seed.session } },
-        async getSessionNotes() { return badNotes ? 'wrong' : 'notes marker' },
+      const call = async (command, ...args) => {
+        switch (command) {
+          case 'local-attachment':
+            assert.deepEqual(args, [workspaceId])
+            reads++
+            return {
+              workspaces: [{ id: workspaceId, rootPath: wrongRoot ? home : root, ...(reads === remoteAt ? { remoteServer: {} } : {}) }],
+              selected: revisionChanges ? undefined : { workspaceId, remoteServer: null },
+              revision: 'initial',
+            }
+          case 'session-evidence':
+            assert.deepEqual(args, [sessionId])
+            if (failRead) throw new Error('read failed')
+            return { metadata: { ...seed.session }, notes: badNotes ? 'wrong' : 'notes marker' }
+          case 'eval':
+            assert.equal(args.length, 1)
+            assert.ok(args[0].includes("openUrl('muskeghub://settings/privacy')"))
+            assert.ok(!args[0].includes(workspaceId) && !args[0].includes(sessionId))
+            if (failDisclosure) throw new Error('disclosure probe failed')
+            return { 'private.cli-file-disclosure': false, 'private.unencrypted-session-disclosure': false }
+          default: assert.fail(`Unexpected CDP command ${command}`)
+        }
       }
-      const evaluate = expression => expression.includes("openUrl('muskeghub://settings/privacy')")
-        ? (failDisclosure || mode === 'candidate' ? Promise.reject(new Error('disclosure probe failed')) : { 'private.cli-file-disclosure': false, 'private.unencrypted-session-disclosure': false })
-        : vm.runInNewContext(expression, { window: { electronAPI: api } })
-      try { return await checkLocal(9222, home, seedFile, evaluate, mode) } finally { assert.equal(reads, wrongRoot || remoteAt === 1 || revisionChanges ? 1 : 2) }
+      try { return await checkLocal(9222, home, seedFile, call, mode) } finally { assert.equal(reads, wrongRoot || remoteAt === 1 || revisionChanges ? 1 : 2) }
     }
     await run()
     const unavailable = await run({ failDisclosure: true })
@@ -136,8 +149,8 @@ test('candidate reads a stable local attachment without switching workspaces', a
         async getSessionMetadata() { return { ...seed.session } },
         async getSessionNotes() { return badNotes ? 'wrong' : 'notes marker' },
       }
-      const evaluate = expression => vm.runInNewContext(expression, { window: { electronAPI: api } })
-      try { await checkLocal(9222, home, seedFile, evaluate, 'candidate') }
+      const call = (command, id) => vm.runInNewContext(`(${(command === 'local-attachment' ? candidateLocalAttachment : candidateSessionEvidence).toString()})(id)`, { window: { electronAPI: api }, id })
+      try { await checkLocal(9222, home, seedFile, call, 'candidate') }
       finally { assert.equal(switches, 0) }
       return { stateReads, workspaceReads }
     }

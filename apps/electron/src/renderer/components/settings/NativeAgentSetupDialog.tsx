@@ -9,6 +9,7 @@ import { connectionSavePayload } from '@/lib/connection-save'
 import { isStaleNativeSetup } from './native-setup-target'
 import { canRefreshNativeStatus, mergeSetupReply, runtimeView, showRuntimeKind, type SetupAction } from './native-runtime-view'
 import { googleAuthorizationChallenge, googleRemoteLoginAvailable } from './native-google-auth'
+import { nativeSetupArguments } from './native-setup-arguments'
 
 export const nativeAgentNames: Record<NativeProvider, string> = {
   antigravity: 'Google Antigravity',
@@ -28,9 +29,10 @@ function verificationUrl(value?: string): string | undefined {
   } catch { /* A malformed challenge cannot be opened. */ }
 }
 
-export function NativeAgentSetupDialog({ provider, attachment, host, remote, secureTransport, connection, close, onSaved }: {
+export function NativeAgentSetupDialog({ provider, attachment, direct = false, host, remote, secureTransport, connection, close, onSaved }: {
   provider: NativeProvider
   attachment: string
+  direct?: boolean
   host: string
   remote: boolean
   secureTransport: boolean
@@ -62,11 +64,8 @@ export function NativeAgentSetupDialog({ provider, attachment, host, remote, sec
     const polling = action === 'poll' || action === 'operationStatus'
     if (!polling) setBusy(true)
     try {
-      let result = action === 'submitLoginCode'
-        ? await window.electronAPI.setupNativeAgent(provider, action, attachment, currentLogin, value ?? '')
-        : controlsLogin
-          ? await window.electronAPI.setupNativeAgent(provider, action, attachment, currentLogin)
-          : await window.electronAPI.setupNativeAgent(provider, action, attachment)
+      const args = nativeSetupArguments(action, currentLogin, value, direct)
+      let result = await window.electronAPI.setupNativeAgent(provider, action, attachment, ...args)
       if (action === 'submitLoginCode' && id === requestId.current) setCodeError(result.awaitingCode === true)
       if (id !== requestId.current) return
       if (action === 'login' || controlsLogin) {
@@ -85,9 +84,9 @@ export function NativeAgentSetupDialog({ provider, attachment, host, remote, sec
       if (action === 'submitLoginCode') submitting.current = false
       if (id === requestId.current) setBusy(false)
     }
-  }, [provider, attachment])
+  }, [provider, attachment, direct])
 
-  useLayoutEffect(() => () => { requestId.current++; loginId.current = undefined }, [attachment, provider])
+  useLayoutEffect(() => () => { requestId.current++; loginId.current = undefined }, [attachment, provider, direct])
 
   useEffect(() => {
     void request('status')
@@ -102,10 +101,10 @@ export function NativeAgentSetupDialog({ provider, attachment, host, remote, sec
 
   const runtime = runtimeView(status?.runtime)
   useEffect(() => {
-    if (!runtime.active || busy) return
+    if (direct || !runtime.active || busy) return
     const poll = setTimeout(() => { void request('operationStatus') }, 1500)
     return () => clearTimeout(poll)
-  }, [request, runtime.active, busy, status])
+  }, [request, runtime.active, busy, status, direct])
 
   useEffect(() => {
     const operation = status?.runtime?.operation
@@ -173,6 +172,7 @@ export function NativeAgentSetupDialog({ provider, attachment, host, remote, sec
           <DialogTitle>{nativeAgentNames[provider]}</DialogTitle>
           <DialogDescription>{t('nativeAgent.host', { host })}</DialogDescription>
         </DialogHeader>
+        {direct && <p className="text-sm text-muted-foreground">{t('windowsDirectTrust.title')}: {t('windowsDirectTrust.description')}</p>}
         <p className="text-sm text-muted-foreground">{t('nativeAgent.accountScope')}</p>
         <p className="text-sm text-muted-foreground">{t('nativeAgent.modeRequirement')}</p>
         <div className="grid gap-1 text-sm" aria-live="polite">
@@ -191,7 +191,7 @@ export function NativeAgentSetupDialog({ provider, attachment, host, remote, sec
             <a href={providerHelp[provider].install} target="_blank" rel="noreferrer">{t('nativeAgent.install')}</a>
           </Button>
         )}
-        {runtime.action && (
+        {!direct && runtime.action && (
           <p className="text-sm">
             <a className="underline" href={providerHelp[provider].terms} target="_blank" rel="noreferrer">
               {t('nativeAgent.runtime.terms')}
@@ -244,11 +244,11 @@ export function NativeAgentSetupDialog({ provider, attachment, host, remote, sec
         {saveError && <p role="alert" className="text-sm text-destructive">{t('nativeAgent.saveFailed')}</p>}
         <DialogFooter>
           <Button variant="ghost" onClick={dismiss}>{t('common.close')}</Button>
-          {runtime.active ? (
+          {!direct && (runtime.active ? (
             <Button variant="secondary" disabled={busy} onClick={() => { void request('cancelOperation') }}>{t('common.cancel')}</Button>
           ) : runtime.action && (
             <Button disabled={busy || status?.state === 'pending'} onClick={() => { void request(runtime.action!) }}>{t(`nativeAgent.runtime.${runtime.action}`)}</Button>
-          )}
+          ))}
           {status?.state === 'pending' && !runtime.active ? (
             <Button variant="secondary" disabled={busy} onClick={() => { clearCode(); setCodeError(false); void request('cancel') }}>{t('common.cancel')}</Button>
           ) : canRefreshNativeStatus(status) && (

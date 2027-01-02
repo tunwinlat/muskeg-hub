@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { WindowsDirectProvider } from '@craft-agent/shared/agent/windows-direct-trust'
 import { Button } from '@/components/ui/button'
@@ -17,39 +17,49 @@ export function WindowsDirectTrustSettings({ attachment, openAccount }: {
   const [statuses, setStatuses] = useState<WindowsDirectTrustStatus[]>()
   const [working, setWorking] = useState(false)
   const [error, setError] = useState(false)
+  const target = useRef<{ attachment: string; busy: boolean } | null>(null)
 
   useEffect(() => {
-    let live = true
+    const current = { attachment, busy: false }
+    target.current = current
+    setStatuses(undefined)
+    setWorking(false)
+    setError(false)
     void window.electronAPI.windowsDirectTrust?.(attachment, 'list')
-      .then(value => { if (live) setStatuses(value) })
-      .catch(() => { if (live) setError(true) })
-    return () => { live = false }
+      .then(value => { if (target.current === current) setStatuses(value) })
+      .catch(() => { if (target.current === current) setError(true) })
+    return () => { if (target.current === current) target.current = null }
   }, [attachment])
 
   const update = async (provider: WindowsDirectProvider, action: 'select' | 'revoke') => {
-    if (!window.electronAPI.windowsDirectTrust || working) return
+    const current = target.current
+    if (!window.electronAPI.windowsDirectTrust || !current || current.attachment !== attachment || current.busy) return
+    current.busy = true
     setWorking(true)
     setError(false)
     try {
-      setStatuses(await window.electronAPI.windowsDirectTrust(attachment, action, provider))
+      const statuses = await window.electronAPI.windowsDirectTrust(attachment, action, provider)
+      if (target.current === current) setStatuses(statuses)
     } catch {
-      setError(true)
+      if (target.current === current) setError(true)
     } finally {
-      setWorking(false)
+      current.busy = false
+      if (target.current === current) setWorking(false)
     }
   }
+  const visibleStatuses = target.current?.attachment === attachment ? statuses : undefined
 
   return (
     <SettingsSection title={t('windowsDirectTrust.title')} description={t('windowsDirectTrust.description')}>
       <SettingsCard>
         {(Object.keys(PROVIDERS) as WindowsDirectProvider[]).map(provider => {
-          const executable = statuses?.find(status => status.provider === provider)?.executable
+          const executable = visibleStatuses?.find(status => status.provider === provider)?.executable
           return (
             <div key={provider} className="flex flex-wrap items-center justify-between gap-2 border-b border-border/40 px-3.5 py-3 last:border-b-0">
               <div className="min-w-0 space-y-1">
                 <div className="text-label font-medium">{PROVIDERS[provider]}</div>
                 <div className="break-all text-xs text-muted-foreground" dir="auto">
-                  {executable ?? (statuses ? t('windowsDirectTrust.unapproved') : t('windowsDirectTrust.pending'))}
+                  {executable ?? (visibleStatuses ? t('windowsDirectTrust.unapproved') : t('windowsDirectTrust.pending'))}
                 </div>
               </div>
               <div className="flex shrink-0 gap-2">
@@ -58,7 +68,7 @@ export function WindowsDirectTrustSettings({ attachment, openAccount }: {
                     {t('windowsDirectTrust.setupAccount')}
                   </Button>
                 )}
-                <Button size="sm" variant="secondary" disabled={working || !statuses} onClick={() => void update(provider, 'select')}>
+                <Button size="sm" variant="secondary" disabled={working || !visibleStatuses} onClick={() => void update(provider, 'select')}>
                   {executable ? t('windowsDirectTrust.review') : t('windowsDirectTrust.select')}
                 </Button>
                 {executable && (

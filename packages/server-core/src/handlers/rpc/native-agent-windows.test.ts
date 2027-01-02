@@ -11,6 +11,37 @@ import type { SendMessageAuthority } from '../session-manager-interface'
 import { registerLlmConnectionsHandlers } from './llm-connections'
 import { registerSessionsHandlers } from './sessions'
 
+it.skipIf(process.platform !== 'win32')('does not fall through to isolated setup when direct is unavailable', async () => {
+  const handlers = new Map<string, HandlerFn>()
+  const server: RpcServer = {
+    handle(channel, handler) { handlers.set(channel, handler) },
+    push() {}, async invokeClient() {}, hasClientCapability: () => false, findClientsWithCapability: () => [],
+  }
+  const attachment = new AbortController()
+  const ctx: RequestContext = { clientId: 'embedded', webContentsId: 12, workspaceId: 'workspace',
+    workspaceAttachment: { id: 'attachment', signal: attachment.signal } }
+  const rootPath = resolve('fixture-workspace')
+  const registration = spyOn(storage, 'readWorkspaceRecoveryRegistrations')
+    .mockReturnValue([{ id: 'workspace', rootPath, epoch: 'registration' }])
+  const workspace = spyOn(config, 'getWorkspaceByNameOrId').mockReturnValue({ id: 'workspace', rootPath } as config.Workspace)
+  const capability = spyOn(direct, 'windowsDirectProviderReport').mockResolvedValue({
+    availability: 'unsupported', providerHistory: true, outsideWorkspace: true,
+  })
+  const setup = spyOn(native, 'nativeSetup').mockResolvedValue({ state: 'signed-out' })
+  try {
+    registerLlmConnectionsHandlers(server, {
+      sessionManager: {}, platform: {}, ownsLocalNativeSetupConnection: () => true,
+    } as unknown as HandlerDeps)
+    const invoke = handlers.get(RPC_CHANNELS.nativeAgent.SETUP)!
+    expect(await invoke(ctx, 'muse', 'status', 'direct')).toMatchObject({ state: 'unsupported' })
+    expect(setup).not.toHaveBeenCalled()
+    expect(await invoke(ctx, 'muse', 'status', 'isolated')).toMatchObject({ state: 'signed-out' })
+    expect(setup).toHaveBeenCalledTimes(1)
+  } finally {
+    registration.mockRestore(); workspace.mockRestore(); capability.mockRestore(); setup.mockRestore()
+  }
+})
+
 it.skipIf(process.platform !== 'win32')('cancels Windows Codex account startup only from its original local attachment', async () => {
   const handlers = new Map<string, HandlerFn>()
   const server: RpcServer = {

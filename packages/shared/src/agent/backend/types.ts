@@ -317,6 +317,8 @@ export interface CoreBackendConfig {
  * Options for the chat method.
  */
 export interface ChatOptions {
+  /** Server-selected direct route; remains true even when the transient proof is unavailable. */
+  windowsDirectSelected?: boolean;
   /** Transient server authorization for a direct Windows provider turn. */
   windowsDirect?: WindowsDirectRuntimeGrant;
   /** Host-owned recheck, invoked after Pi startup immediately before prompt publication. */

@@ -12,6 +12,8 @@ export function usePrivacyPolicy(workspaceId: string | null | undefined, unlocke
   const current = useRef<{ workspaceId: string; attachment: string; serial: number; busy: boolean } | null>(null)
   const serial = useRef(0)
   const policySerial = useRef<number | null>(null)
+  const currentUnlock = useRef(unlocked)
+  currentUnlock.current = unlocked
   useEffect(() => {
     let stopped = false
     let sawEvent = false
@@ -78,6 +80,16 @@ export function usePrivacyPolicy(workspaceId: string | null | undefined, unlocke
       const provider = policy?.providers.find(p => p.connectionSlug === connectionSlug)
       if (!unlocked || !policy?.admissionAvailable || !provider || provider.availability !== 'limited' || provider.acknowledged || !provider.acknowledgementToken) return
       return run(target => window.electronAPI.acknowledgePrivateProvider(target.attachment, target.workspaceId, connectionSlug, policy.policyVersion, provider.acknowledgementToken!))
+    },
+    acknowledgeDirect: (connectionSlug: string, model: string) => {
+      const policy = view.policy
+      const provider = policy?.windowsDirect?.find(p => p.connectionSlug === connectionSlug && p.model === model && p.provider === 'muse')
+      if (!unlocked || !policy?.policyVersion || !provider || provider.availability !== 'limited' || provider.acknowledged !== false || !provider.acknowledgementToken) return
+      return run(async target => {
+        const state = await window.electronAPI.getTransportConnectionState()
+        if (!currentUnlock.current || current.current !== target || state.mode !== 'local' || nativeSetupAttachment(target.workspaceId, state) !== target.attachment) throw new Error('Desktop consent unavailable')
+        return window.electronAPI.acknowledgePrivateProvider(target.attachment, target.workspaceId, connectionSlug, policy.policyVersion, provider.acknowledgementToken!)
+      })
     },
   }
 }

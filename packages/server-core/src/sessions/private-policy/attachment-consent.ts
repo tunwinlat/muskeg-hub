@@ -54,6 +54,24 @@ export class AttachmentConsentStore {
     this.offers.delete(challenge)
     if (!offer || offer.signal !== attachment.signal || offer.attachmentId !== attachment.id || attachment.signal.aborted || offer.expiresAt <= this.now() ||
         !valid(current) || !same(offer.binding, current)) throw new Error('Privacy consent expired or changed')
+    this.record(attachment, current)
+  }
+
+  /** Spend first, then resolve the offer's exact model and current authority on the server. */
+  async acknowledgeResolved(attachment: ConsentAttachment, challenge: string,
+    resolveCurrent: (offered: Readonly<ConsentBinding>) => Promise<ConsentBinding | undefined>): Promise<void> {
+    const offer = this.offers.get(challenge)
+    this.offers.delete(challenge)
+    if (!offer || offer.signal !== attachment.signal || offer.attachmentId !== attachment.id ||
+        attachment.signal.aborted || offer.expiresAt <= this.now()) throw new Error('Privacy consent expired or changed')
+    const current = await resolveCurrent(Object.freeze({ ...offer.binding }))
+    if (!current || attachment.signal.aborted || offer.expiresAt <= this.now() || !valid(current) || !same(offer.binding, current)) {
+      throw new Error('Privacy consent expired or changed')
+    }
+    this.record(attachment, current)
+  }
+
+  private record(attachment: ConsentAttachment, current: ConsentBinding): void {
     const existing = this.receipts.get(attachment.signal) ?? []
     if (!existing.some(receipt => receipt.attachmentId === attachment.id && same(receipt.binding, current))) {
       if (existing.length >= 128) throw new Error('Privacy consent unavailable')

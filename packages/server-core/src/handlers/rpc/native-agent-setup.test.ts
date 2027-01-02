@@ -7,13 +7,49 @@ import * as modelFetchers from '@craft-agent/server-core/model-fetchers'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import type { HandlerFn, RequestContext, RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handler-deps'
-import { registerLlmConnectionsHandlers } from './llm-connections'
+import { registerLlmConnectionsHandlers, selectWindowsSetupLane } from './llm-connections'
 import { createNativeSetupHandler } from './native-agent-setup'
 import { bindLocalNativeWorkspace } from '../../domain/native-workspace-authority'
 
 const loginId = '10000000-0000-4000-8000-000000000001'
 
 describe('native setup request boundary', () => {
+  it('refuses unavailable direct setup without trying isolated and discards revoked results', async () => {
+    let current = true
+    const available = mock(async () => false)
+    const run = mock(async (lane: 'direct' | 'isolated') => lane)
+    const refuse = 'unsupported'
+    expect(await selectWindowsSetupLane('direct', () => current, available, run, refuse)).toBe(refuse)
+    expect(run).not.toHaveBeenCalled()
+    expect(await selectWindowsSetupLane('isolated', () => current, available, run, refuse)).toBe('isolated')
+    expect(available).toHaveBeenCalledTimes(1)
+    available.mockResolvedValue(true)
+    expect(await selectWindowsSetupLane('direct', () => current, available, run, refuse)).toBe('direct')
+    const pending = Promise.withResolvers<string>()
+    const started = Promise.withResolvers<void>()
+    const operation = selectWindowsSetupLane('direct', () => current, available, async () => {
+      started.resolve()
+      return pending.promise
+    }, refuse)
+    await started.promise
+    current = false
+    pending.resolve('sensitive result')
+    expect(await operation).toBe(refuse)
+  })
+  it('passes only an explicit execution choice and preserves it for login controls', async () => {
+    const setup = mock(async (..._args: unknown[]) => ({ state: 'pending' as const }))
+    const handler = createNativeSetupHandler({ workspaceExists: () => true, canLogin: () => true, setup })
+    const ctx = { clientId: 'client', workspaceId: 'ws', webContentsId: null }
+    await handler(ctx, 'muse', 'status', 'direct')
+    expect(setup).toHaveBeenLastCalledWith('muse', 'status', { clientId: 'client', workspaceId: 'ws' }, undefined, ctx, 'direct')
+    await handler(ctx, 'muse', 'poll', loginId, 'direct')
+    expect(setup).toHaveBeenLastCalledWith('muse', 'poll', { clientId: 'client', workspaceId: 'ws' },
+      { loginMode: undefined, loginId, authorizationCode: undefined }, ctx, 'direct')
+    await handler(ctx, 'muse', 'status', 'isolated')
+    expect(setup).toHaveBeenLastCalledWith('muse', 'status', { clientId: 'client', workspaceId: 'ws' }, undefined, ctx, 'isolated')
+    await expect(handler(ctx, 'muse', 'status', 'other')).rejects.toThrow('Invalid native setup request')
+    await expect(handler(ctx, 'muse', 'install', 'direct')).rejects.toThrow('Invalid native setup request')
+  })
   it('derives the owner from the attached client and workspace', async () => {
     const setup = mock(async (..._args: unknown[]) => ({ state: 'pending' as const }))
     const handler = createNativeSetupHandler({ workspaceExists: id => id === 'ws', canLogin: () => true, setup })

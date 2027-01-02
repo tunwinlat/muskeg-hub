@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { connectCandidate, jsonEndpoint, linuxWitness, isSameCandidateTarget, matchingRendererTargets, socketUrl, uniqueRendererTarget } from './v106-installed-acceptance-cdp.mjs'
+import { candidateCallParams, candidateLocalAttachment, candidateSessionEvidence, connectCandidate, jsonEndpoint, linuxWitness, isSameCandidateTarget, matchingRendererTargets, socketUrl, uniqueRendererTarget } from './v106-installed-acceptance-cdp.mjs'
 
 test('CDP socket URLs require exact numeric loopback, port and target kind', () => {
   assert.equal(socketUrl('ws://127.0.0.1:9222/devtools/page/ABC-1', 9222, 'page'), 'ws://127.0.0.1:9222/devtools/page/ABC-1')
@@ -92,4 +92,20 @@ test('SPA query updates retain the pinned file, page and local workspace', () =>
   assert.equal(isSameCandidateTarget(before, after, 'other'), false)
   assert.equal(isSameCandidateTarget({ ...before, url: before.url + '&unknown=1' }, { ...after, url: after.url + '&unknown=1' }, 'ws'), false)
   assert.equal(isSameCandidateTarget({ ...before, url: before.url + '&focused=false' }, { ...after, url: after.url + '&focused=false' }, 'ws'), false)
+})
+
+
+test('candidate typed calls pass fixture IDs and navigation URL by value', () => {
+  const fixture = `quoted '\" \\ café </script>`
+  const url = 'file:///app/renderer/index.html?workspaceId=quoted'
+  for (const fn of [candidateLocalAttachment, candidateSessionEvidence]) {
+    const params = candidateCallParams('object', url, fn, [fixture])
+    assert.deepEqual(params.arguments, [{ value: url }, { value: fixture }])
+    assert.equal(params.objectId, 'object')
+    assert.equal(params.awaitPromise, true)
+    assert.equal(params.returnByValue, true)
+    assert.ok(!params.functionDeclaration.includes(fixture))
+    assert.ok(!params.functionDeclaration.includes(url))
+    assert.match(params.functionDeclaration, /location.href !== url/)
+  }
 })

@@ -5,6 +5,11 @@ operation, attachment and workspace. A turn also binds the owning Hub session
 and the server's privacy and policy generation. Desktop settings separately
 approve a canonical provider executable and fingerprint for the local host.
 Changing or removing that approval invalidates the earlier runtime identity.
+The issuer captures the advisory report's `providerIdentity` as the grant's
+`approvalIdentity` and checks `isWindowsDirectApprovalIdentityCurrent` whenever
+grant liveness is checked. Preparation rejects missing or changed identities.
+Login polling and cancellation must use the original attachment and grant signals
+and approval identity throughout all phases and retained results.
 
 Direct providers run at medium integrity in the interactive Windows session.
 The packaged launcher pins the local vendor path and file, checks its approved
@@ -15,6 +20,12 @@ workspace over its own protocol. The fixed commands are Codex
 the process and its ordinary descendants. It closes on launcher exit and drains
 after the vendor or embedded desktop exits. OS-managed applications launched
 outside the job, such as an external browser, follow their own lifecycle.
+The parent checks authority synchronously before launch and each vendor protocol
+write or received message. Stop closes the protocol and retires the job without
+sending a graceful cancellation frame. Already queued bytes cannot be recalled.
+The launcher pins the image bytes but does not check logical grant revocation
+before resuming its suspended child; a revocation during that interval can
+therefore occur after the parent's last pre-launch check.
 
 Direct mode uses each provider's native approvals and safeguards. The parent
 copies an allowlist of host environment values. Provider credentials belong to

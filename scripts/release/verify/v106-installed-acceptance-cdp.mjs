@@ -61,10 +61,10 @@ export function socketUrl(value, port, kind) {
 // Node's built-in WebSocket assembles each frame/message before delivering it.
 // LIMIT bounds our parsing, not transport allocation. Run only against the
 // witnessed trusted offline package inside a runner-enforced memory limit.
-async function request(url, method, params = {}, timeout = TIMEOUT) {
+async function request(url, method, params = {}, timeout = TIMEOUT, next) {
   const ws = new WebSocket(url)
   return await new Promise((resolve, reject) => {
-    let settled = false
+    let settled = false, expectedId = 1
     const finish = (error, value) => { if (settled) return; settled = true; clearTimeout(timer); try { ws.close() } catch {} ; error ? reject(error) : resolve(value) }
     const timer = setTimeout(() => finish(new Error('CDP timeout')), timeout)
     ws.addEventListener('open', () => ws.send(JSON.stringify({ id: 1, method, params })), { once: true })
@@ -73,8 +73,16 @@ async function request(url, method, params = {}, timeout = TIMEOUT) {
     ws.addEventListener('message', event => {
       if (typeof event.data !== 'string' || Buffer.byteLength(event.data) > LIMIT) return finish(new Error('invalid CDP frame'))
       const reply = parseCdpReply(event.data)
-      if (!reply || reply.id !== 1) return
+      if (!reply || reply.id !== expectedId) return
       if (reply.error) return finish(new Error('CDP request rejected'))
+      if (next && expectedId === 1) {
+        try {
+          const second = next(reply.result)
+          expectedId = 2
+          ws.send(JSON.stringify({ id: 2, ...second }))
+        } catch (error) { finish(error) }
+        return
+      }
       finish(null, reply.result)
     })
   })
@@ -114,6 +122,34 @@ export function isSameCandidateTarget(anchor, candidate, workspaceId) {
     if (a.searchParams.has('ws') && a.searchParams.get('ws') !== b.searchParams.get('ws')) return false
     return true
   } catch { return false }
+}
+
+// Fixed renderer functions receive fixture identifiers only as CDP by-value arguments.
+export async function candidateLocalAttachment(workspaceId) {
+  const a = window.electronAPI
+  const before = await a.getTransportConnectionState()
+  const workspaces = await a.getWorkspaces()
+  const current = await a.getWindowWorkspace()
+  const after = await a.getTransportConnectionState()
+  const matches = state => state?.mode === 'local' && state.status === 'connected' &&
+    state.nativeSetupWorkspaceId === workspaceId && typeof state.nativeSetupAttachment === 'string' &&
+    !!state.nativeSetupAttachment && state.nativeSetupAttachment === before?.nativeSetupAttachment
+  if (current !== workspaceId || !matches(before) || !matches(after)) return { workspaces }
+  return { workspaces, selected: { workspaceId: current, remoteServer: null }, revision: after.nativeSetupAttachment }
+}
+
+export async function candidateSessionEvidence(sessionId) {
+  const a = window.electronAPI
+  return { metadata: await a.getSessionMetadata(sessionId), notes: await a.getSessionNotes(sessionId) }
+}
+
+export function candidateCallParams(objectId, url, fn, args) {
+  return {
+    objectId,
+    functionDeclaration: `function(url, ...args) { if (location.href !== url) throw new Error('renderer navigation'); return (${fn.toString()})(...args); }`,
+    arguments: [url, ...args].map(value => ({ value })),
+    awaitPromise: true, returnByValue: true,
+  }
 }
 
 export async function connectCandidate({ port, appPid, appExe, rendererUrl }) {
@@ -168,5 +204,18 @@ export async function connectCandidate({ port, appPid, appExe, rendererUrl }) {
     if (result.exceptionDetails || !result.result || !Object.hasOwn(result.result, 'value')) throw new Error('renderer evaluation failed')
     return result.result.value
   }
-  return { send, evaluate }
+  const call = async (command, ...args) => {
+    const fn = { 'local-attachment': candidateLocalAttachment, 'session-evidence': candidateSessionEvidence }[command]
+    if (!fn || args.length !== 1 || typeof args[0] !== 'string' || !args[0]) throw new Error('unsupported candidate command')
+    const current = await checked()
+    const result = await request(current.page, 'Runtime.evaluate', { expression: 'globalThis' }, 20000, root => {
+      const objectId = root?.result?.objectId
+      if (!objectId || root.exceptionDetails) throw new Error('renderer global object unavailable')
+      return { method: 'Runtime.callFunctionOn', params: candidateCallParams(objectId, current.url, fn, args) }
+    })
+    await checked()
+    if (result.exceptionDetails || !result.result || !Object.hasOwn(result.result, 'value')) throw new Error('renderer call failed')
+    return result.result.value
+  }
+  return { send, evaluate, call }
 }
