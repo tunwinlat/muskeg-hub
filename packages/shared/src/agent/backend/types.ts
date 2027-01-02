@@ -156,7 +156,7 @@ export interface CoreBackendConfig {
   /** Host-owned history check; false proves a fresh Codex conversation for private qualification. */
   hasPriorCodexConversation?: () => boolean;
   /** Server-owned session binding for a native Windows turn. */
-  getNativeTurnAuthority?: (signal: AbortSignal) => NativeWorkspaceAuthority | undefined;
+  getNativeTurnAuthority?: (signal: AbortSignal, privateFolders: readonly string[]) => NativeWorkspaceAuthority | undefined;
   /** Live, server-owned file deny list for this session. Independent of any window's PIN unlock. */
   getPrivateToolFolders?: () => Promise<readonly string[]>;
   /** Workspace configuration */

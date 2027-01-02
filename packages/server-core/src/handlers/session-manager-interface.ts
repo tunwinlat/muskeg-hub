@@ -32,6 +32,7 @@ import type {
 } from '@craft-agent/shared/protocol'
 import type { SessionBundle, DispatchMode } from '@craft-agent/shared/sessions'
 import type { EventSink } from '../transport'
+import type { LocalNativeWorkspaceAuthority } from '../domain/native-workspace-authority'
 
 /**
  * How a session took a message: it `started` a turn (the session was idle), was `queued`
@@ -42,6 +43,14 @@ export type MessageAdmission = 'started' | 'queued' | 'steered'
 export interface AdmittedMessage {
   messageId: string
   outcome: MessageAdmission
+}
+
+export interface SendMessageAuthority {
+  callerClientId?: string
+  authorizeAdmission?: () => void
+  authorizeDispatch?: () => void
+  authorizeProtectedContext?: () => void
+  nativeWorkspaceAuthority?: LocalNativeWorkspaceAuthority
 }
 
 export interface ISessionManager {
@@ -194,7 +203,7 @@ export interface ISessionManager {
     existingMessageId?: string,
     _isAuthRetry?: boolean,
     onAck?: (messageId: string, outcome: MessageAdmission) => void,
-    rpcContext?: { callerClientId?: string; authorizeAdmission?: () => void; authorizeProtectedContext?: () => void },
+    rpcContext?: SendMessageAuthority,
   ): Promise<void>
   /**
    * Hand a message to a session without waiting for its turn. Resolves once the message is on
@@ -211,6 +220,7 @@ export interface ISessionManager {
     authorizeAdmission?: () => void,
   ): Promise<AdmittedMessage>
   cancelProcessing(sessionId: string, silent?: boolean): Promise<void>
+  canControlNativeTurn?(sessionId: string, authority: LocalNativeWorkspaceAuthority | undefined): boolean
   /** Agent Teams: a team was deleted; stop its sessions still working and what they delegated. Returns how many it stopped. */
   stopTeamSessions(workspaceId: string, teamSlug: string): number
   /** Team workers: running worker tasks of a team, optionally of one member or one worker. */

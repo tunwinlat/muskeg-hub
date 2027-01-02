@@ -5,11 +5,12 @@ import { assertUnconfiguredDelegationRecovery } from './delegation-recovery-prof
 import type { DispatchEntry } from './delegation-recovery-dispatch'
 import { legacyDeferredDisplayBodies, legacyPendingMigrationCandidate } from './delegation-recovery-legacy'
 import { nativeWorkingDirectory } from './native-working-directory'
+import { captureNativeWorkspaceAuthority, type LocalNativeWorkspaceAuthority } from '../domain/native-workspace-authority'
 import type { EventSink, RpcServer } from '@craft-agent/server-core/transport'
 import type { PrivateSessionRef } from './private-access'
 import { isPrivateSession, CodedError } from '@craft-agent/shared/protocol'
 import { CLIENT_BROWSER_INVOKE } from '@craft-agent/server-core/transport'
-import type { ISessionManager, IBrowserPaneManager, ExecutePromptAutomationInput, AdmittedMessage, MessageAdmission } from '@craft-agent/server-core/handlers'
+import type { ISessionManager, IBrowserPaneManager, ExecutePromptAutomationInput, AdmittedMessage, MessageAdmission, SendMessageAuthority } from '@craft-agent/server-core/handlers'
 import { RemoteBrowserPaneManager } from './RemoteBrowserPaneManager'
 import { withVerifiedReadFile } from '@craft-agent/shared/agent/core/verified-read'
 import { privateToolDenial } from '@craft-agent/shared/agent/core/private-tool-access'
@@ -1010,6 +1011,8 @@ export interface ManagedSession {
   // Auth retry tracking (for mid-session token expiry)
   // Store last sent message/attachments to enable retry after token refresh
   lastSentMessage?: string
+  /** Captured before persistence of the current turn's new user message. */
+  hasPriorConversationForTurn?: boolean
   // IDs of the user bubbles the last send stands for (several for a merged replay); the auth retry
   // removes exactly these for ordinary messages before resending. Report retries preserve their cards.
   lastSentMessageIds?: string[]
@@ -1640,6 +1643,9 @@ export class SessionManager implements ISessionManager {
   }>()
 
   private readonly coordinationInstanceNonce = randomUUID()
+  /** Internal admission pin carried by the managed session, never by its serialized header. */
+  private readonly nativeSessionRegistrations = new WeakMap<ManagedSession, { workspaceId: string; rootPath: string; epoch: string }>()
+  private readonly nativeTurnOwners = new WeakMap<ManagedSession, { authority: LocalNativeWorkspaceAuthority; generation: number }>()
 
   /** Only a separately qualified direct transport may enable provider dispatch. */
   protected coordinationTransport(): CoordinationFetch | undefined {
@@ -2781,6 +2787,7 @@ export class SessionManager implements ISessionManager {
   private setProcessing(managed: ManagedSession, processing: boolean): void {
     const was = managed.isProcessing
     managed.isProcessing = processing
+    if (!processing) this.nativeTurnOwners.delete(managed)
     if (!was && processing) {
       sessionRuntimeHooks.onSessionStarted()
     } else if (was && !processing) {
@@ -3594,6 +3601,7 @@ export class SessionManager implements ISessionManager {
    */
   private ingestWorkspaceSessions(workspace: Workspace, sessionMetadata: SessionMetadata[]): number {
     const workspaceRootPath = workspace.rootPath
+    const nativeRegistration = this.readNativeSessionRegistration(workspace)
     // Load workspace config once per workspace for default working directory
     const wsConfig = loadWorkspaceConfig(workspaceRootPath)
     const wsDefaultWorkingDir = wsConfig?.defaults?.workingDirectory
@@ -3615,6 +3623,7 @@ export class SessionManager implements ISessionManager {
         enabledSourceSlugs: meta.enabledSourceSlugs,
         workingDirectory: meta.workingDirectory ?? wsDefaultWorkingDir,
       })
+      if (nativeRegistration) this.nativeSessionRegistrations.set(managed, nativeRegistration)
       this.recoverChildReportWait(managed)
 
       // Older auto-labelling stored values on plain labels (`bug::bug`, `bug::Bug`) and empty values
@@ -4657,6 +4666,7 @@ export class SessionManager implements ISessionManager {
     if (!workspace) {
       throw new Error(`Workspace ${workspaceId} not found`)
     }
+    const nativeRegistration = this.readNativeSessionRegistration(workspace)
 
     let branchSource: ManagedSession | undefined
     if (options?.branchFromSessionId !== undefined || options?.branchFromMessageId !== undefined) {
@@ -5134,6 +5144,7 @@ export class SessionManager implements ISessionManager {
         branchSeedApplied: validatedBranch ? validatedBranch.branchContextStrategy === 'sdk-fork' : undefined,
         messagesLoaded: !isBranch,  // Branched sessions: lazy-load messages from JSONL
       })
+      if (nativeRegistration) this.nativeSessionRegistrations.set(managed, nativeRegistration)
       if (options?.unattended) managed.unattended = true
 
       // Eagerly load messages for branched sessions so the renderer gets the full
@@ -5507,6 +5518,54 @@ export class SessionManager implements ISessionManager {
    * 3. global defaultLlmConnection
    * 4. fallback: no connection configured
    */
+  private readNativeSessionRegistration(workspace: Workspace) {
+    if (process.platform !== 'win32') return
+    try {
+      const workspaceRoot = resolve(workspace.rootPath)
+      const registration = readWorkspaceRecoveryRegistrations().find(entry => entry.id === workspace.id &&
+        !!entry.epoch && resolve(entry.rootPath) === workspaceRoot)
+      if (registration?.epoch) return Object.freeze({ workspaceId: workspace.id, rootPath: workspaceRoot, epoch: registration.epoch })
+    } catch { /* Missing or unreadable registration gives no authority. */ }
+  }
+
+  private matchesNativeRegistration(managed: ManagedSession, authority: LocalNativeWorkspaceAuthority | undefined): authority is LocalNativeWorkspaceAuthority {
+    const registration = this.nativeSessionRegistrations.get(managed)
+    return !!authority && !!registration && !managed.isPrivate && !this.isDeletedOrDeleting(managed) &&
+      registration.workspaceId === authority.workspaceId && registration.epoch === authority.registrationEpoch &&
+      registration.rootPath === resolve(authority.workspaceRoot) && authority.isCurrent()
+  }
+
+  canControlNativeTurn(sessionId: string, authority: LocalNativeWorkspaceAuthority | undefined): boolean {
+    if (process.platform !== 'win32') return true
+    const managed = this.sessions.get(sessionId)
+    if (!managed || !boundNativeProvider(managed)) return true
+    if (!this.matchesNativeRegistration(managed, authority)) return false
+    const active = this.nativeTurnOwners.get(managed)
+    return !active || !managed.isProcessing || active.generation !== managed.processingGeneration ||
+      (active.authority.attachmentId === authority.attachmentId && active.authority.signal === authority.signal)
+  }
+
+  private nativeTurnAuthority(managed: ManagedSession, privateFolders: readonly string[] = []) {
+    const registration = this.nativeSessionRegistrations.get(managed)
+    const agent = managed.agent
+    const owner = this.nativeTurnOwners.get(managed)
+    if (!registration || !agent || !owner || !managed.isProcessing || owner.generation !== managed.processingGeneration) return
+    if (!this.matchesNativeRegistration(managed, owner.authority)) return
+    const { workspaceId, rootPath, epoch } = registration
+    const { attachmentId, signal } = owner.authority
+    const deniedAtAdmission = JSON.stringify([...privateFolders].sort())
+    return captureNativeWorkspaceAuthority({ workspaceId, attachmentId, signal },
+      () => this.sessions.get(managed.id) === managed && managed.isProcessing && this.nativeTurnOwners.get(managed) === owner &&
+        managed.processingGeneration === owner.generation && managed.agent === agent &&
+        managed.workspace.id === workspaceId && resolve(managed.workspace.rootPath) === rootPath &&
+        this.matchesNativeRegistration(managed, owner.authority) &&
+        JSON.stringify(this.privateToolFolders(managed.id).sort()) === deniedAtAdmission,
+      () => {
+        const current = this.readNativeSessionRegistration(managed.workspace)
+        return current?.epoch === epoch && current.rootPath === rootPath ? current : undefined
+      }, randomUUID())
+  }
+
   private async getOrCreateAgent(managed: ManagedSession): Promise<AgentInstance> {
     // Refresh runtime config in-place when the connection has drifted since
     // the agent was created. May null out `managed.agent` if the in-place
@@ -5735,6 +5794,13 @@ export class SessionManager implements ISessionManager {
         thinkingLevel: managed.thinkingLevel,
         session: sessionConfig,
         getPrivateToolFolders: () => this.getPrivateToolFolders(managed.id),
+        ...(provider === 'codex' && {
+          hasPriorCodexConversation: () => managed.hasPriorConversationForTurn !== false,
+        }),
+        ...(nativeHost && process.platform === 'win32' && {
+          getNativeTurnAuthority: (_signal: AbortSignal, privateFolders: readonly string[]) =>
+            this.nativeTurnAuthority(managed, privateFolders),
+        }),
         onSdkSessionIdUpdate,
         onFreshClaudeSession: async ({ sdkSessionId, sdkCwd }) => {
           await this.captureFreshRecoveryOwnership(managed, sdkSessionId, sdkCwd)
@@ -8562,7 +8628,7 @@ export class SessionManager implements ISessionManager {
      * that should host this session's browser tools. Pass undefined when calling
      * directly (tests, intra-server flows) to leave the existing pin in place.
      */
-    rpcContext?: { callerClientId?: string; authorizeAdmission?: () => void; authorizeDispatch?: () => void; authorizeProtectedContext?: () => void },
+    rpcContext?: SendMessageAuthority,
   ): Promise<void> {
     if (options?.delivery !== undefined && options.delivery !== 'queue' && options.delivery !== 'steer') {
       throw new Error('Invalid message delivery preference')
@@ -8735,12 +8801,17 @@ export class SessionManager implements ISessionManager {
     existingMessageId?: string,
     _isAuthRetry?: boolean,
     onAck?: (messageId: string, outcome: MessageAdmission) => void,
-    rpcContext?: { callerClientId?: string; authorizeAdmission?: () => void; authorizeDispatch?: () => void; authorizeProtectedContext?: () => void },
+    rpcContext?: SendMessageAuthority,
     reportMessageIds?: string[],
   ): Promise<void> {
     const managed = this.sessions.get(sessionId)
     if (!managed) {
       throw new Error(`Session ${sessionId} not found`)
+    }
+    const windowsNative = process.platform === 'win32' && !!boundNativeProvider(managed)
+    const nativeAuthority = rpcContext?.nativeWorkspaceAuthority
+    if (windowsNative && !this.matchesNativeRegistration(managed, nativeAuthority)) {
+      throw new Error('This Windows native session requires a live desktop workspace.')
     }
     rpcContext?.authorizeAdmission?.()
     this.setLastMessageClientId(sessionId, rpcContext?.callerClientId)
@@ -8798,6 +8869,9 @@ export class SessionManager implements ISessionManager {
     // Ensure messages are loaded before we try to add new ones
     await this.ensureMessagesLoaded(managed)
     rpcContext?.authorizeAdmission?.()
+    if (windowsNative && (existingMessageId || _isAuthRetry || hasConversationStarted(managed))) {
+      throw new Error('Windows native conversation recovery is unavailable. Start a new session.')
+    }
 
     // A message someone sent (not a hidden system nudge) resumes a session the user stopped (#23)
     if (!protectedContinuationId && !options?.hidden && !teamReport && !_isAuthRetry && !existingMessageId && managed.stoppedByUser) {
@@ -8861,6 +8935,7 @@ export class SessionManager implements ISessionManager {
     const behindQueuedMessages = !managed.isProcessing && !existingMessageId && !_isAuthRetry
       && ((managed.pendingQueueReplays ?? 0) > 0 || managed.messageQueue[0]?.reportQueuedAt !== undefined)
     if (managed.isProcessing || behindQueuedMessages) {
+      if (windowsNative) throw new Error('Wait for the Windows native turn to finish before sending another message.')
       if (existingMessageId) {
         // A replay checks for an idle session in its admission slot (processNextQueuedMessage), and
         // only a send holding the slot claims the session.
@@ -8957,6 +9032,9 @@ export class SessionManager implements ISessionManager {
       return
     }
 
+    // Existing/replayed messages can already have reached an ephemeral runtime before restart.
+    const hadPriorConversation = !!existingMessageId || !!_isAuthRetry || !managed.messagesLoaded ||
+      hasConversationStarted(managed) || managed.messages.some(message => message.role === 'assistant' && !message.isIntermediate)
     // Add user message with stored attachments for persistence
     // Skip if existingMessageId is provided (message was already created when queued)
     let userMessage: Message
@@ -9116,6 +9194,11 @@ export class SessionManager implements ISessionManager {
     managed.streamingText = ''
     managed.streamingTurnId = undefined
     managed.processingGeneration++
+    if (windowsNative && nativeAuthority) {
+      this.nativeTurnOwners.set(managed, { authority: nativeAuthority, generation: managed.processingGeneration })
+    } else {
+      this.nativeTurnOwners.delete(managed)
+    }
     if (managed.projectId && !managed.parentSessionId && rpcContext?.callerClientId && !options?.hidden && !teamReport && !_isAuthRetry) this.projectWakeBudget.set(sessionId, managed.processingGeneration)
     else this.projectWakeBudget.delete(sessionId)
     managed.turnStartFinalMessageId = this.getLastFinalAssistantMessageId(managed.messages)
@@ -9134,6 +9217,7 @@ export class SessionManager implements ISessionManager {
     // (SDK subprocess caches token at startup, so if it expires mid-session,
     // we need to recreate the agent and retry the message)
     managed.lastSentMessage = message
+    managed.hasPriorConversationForTurn = hadPriorConversation
     managed.lastSentAttachments = attachments
     managed.lastSentStoredAttachments = storedAttachments
     managed.lastSentOptions = options
@@ -13398,6 +13482,10 @@ export class SessionManager implements ISessionManager {
   /** Agents have session identity, independent of the PIN state of any UI connection. */
   private async getPrivateToolFolders(sessionId: string): Promise<string[]> {
     await this.waitForSessionsLoaded()
+    return this.privateToolFolders(sessionId)
+  }
+
+  private privateToolFolders(sessionId: string): string[] {
     const caller = this.sessions.get(sessionId)
     const privateWorkspace = caller?.isPrivate === true ? caller.workspace.id : undefined
     const folders: string[] = []

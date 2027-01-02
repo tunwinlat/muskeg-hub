@@ -1,7 +1,7 @@
 import { afterEach, expect, mock, spyOn, test } from 'bun:test'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import * as backend from '../../../shared/src/agent/backend/factory.ts'
 import * as storage from '@craft-agent/shared/config/storage'
 import type { LlmConnection } from '@craft-agent/shared/config'
@@ -9,6 +9,44 @@ import { loadSession } from '@craft-agent/shared/sessions'
 import { SessionManager, createManagedSession } from './SessionManager.ts'
 
 afterEach(() => { mock.restore() })
+
+test.skipIf(process.platform !== 'win32')('native turn registration, attachment, and private folders stay pinned', () => {
+  const rootPath = resolve('fixture-workspace')
+  const workspace = { id: 'workspace', name: 'Fixture', rootPath, createdAt: 0 }
+  const managed = createManagedSession({ id: 'session', nativeProvider: 'muse' }, workspace as never)
+  managed.agent = {} as never
+  managed.isProcessing = true
+  const manager = new SessionManager() as any
+  let epoch = 'old-registration'
+  spyOn(storage, 'readWorkspaceRecoveryRegistrations').mockImplementation(() => [{ id: workspace.id, rootPath, epoch }])
+  manager.sessions.set(managed.id, managed)
+  manager.nativeSessionRegistrations.set(managed, manager.readNativeSessionRegistration(workspace))
+  let denied = ['first-private-folder']
+  spyOn(manager, 'privateToolFolders').mockImplementation(() => [...denied])
+  expect(manager.nativeTurnAuthority(managed, denied)).toBeUndefined()
+  const controller = new AbortController()
+  const owner = { workspaceId: workspace.id, workspaceRoot: rootPath, registrationEpoch: epoch,
+    attachmentId: 'desktop-attachment', policyGeneration: epoch, signal: controller.signal,
+    isCurrent: () => !controller.signal.aborted }
+  manager.nativeTurnOwners.set(managed, { authority: owner, generation: managed.processingGeneration })
+  const admitted = manager.nativeTurnAuthority(managed, denied)!
+  expect(admitted.isCurrent()).toBe(true)
+  expect(manager.canControlNativeTurn(managed.id, owner)).toBe(true)
+  expect(manager.canControlNativeTurn(managed.id, { ...owner, attachmentId: 'other-window' })).toBe(false)
+  expect(manager.canControlNativeTurn(managed.id, undefined)).toBe(false)
+
+  denied = ['changed-private-folder']
+  expect(admitted.isCurrent()).toBe(false)
+  expect(manager.nativeTurnAuthority(managed, ['first-private-folder'])).toBeUndefined()
+  const current = manager.nativeTurnAuthority(managed, denied)!
+  expect(current.isCurrent()).toBe(true)
+
+  epoch = 'new-registration'
+  expect(current.isCurrent()).toBe(false)
+  expect(manager.nativeTurnAuthority(managed, denied)).toBeUndefined()
+  controller.abort()
+  expect(manager.canControlNativeTurn(managed.id, owner)).toBe(false)
+})
 
 for (const provider of ['antigravity', 'muse'] as const) {
   for (const cached of [false, true]) {

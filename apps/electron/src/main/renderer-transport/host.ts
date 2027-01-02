@@ -7,6 +7,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import type { NativeStatus } from '@craft-agent/shared/agent/native'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import {
   RENDERER_RPC,
@@ -16,6 +17,7 @@ import {
 } from '../../shared/renderer-transport'
 import { RPC_INVOKE_CHANNELS, RPC_KNOWN_CHANNELS, RPC_LISTEN_CHANNELS } from './channel-allowlist'
 import { createHostOAuth, type HostOAuth } from './oauth'
+import { staleWorkspaceAttachment } from '../../transport/client'
 import { invokeAttachedNativeSetup, needsNativeSetupAttachment } from '../../transport/native-setup-attachment'
 import { createWindowsLocalInstallerClient, isLocalInstallerIntent, type WindowsLocalInstallerClient } from './windows-installer-client'
 import type { TransportHandle, TransportLogger, WebContentsLike } from './types'
@@ -130,10 +132,22 @@ export class RendererTransportHost {
           const resolveWorkspace = () => this.handle.localInstallerWorkspace?.(attachment)
           const workspace = resolveWorkspace()
           if (workspace) {
-            const value = await this.windowsInstaller.invoke({
+            const binding = {
               host: this.id, workspace, attachment,
               current: () => !this.disposed && !this.webContents.isDestroyed() && resolveWorkspace() === workspace,
-            }, provider, action)
+            }
+            if (action === 'status' && (provider === 'muse' || provider === 'antigravity')) {
+              const account = await invokeAttachedNativeSetup(client, channel, args) as NativeStatus
+              if (!binding.current()) throw staleWorkspaceAttachment()
+              const installer = await this.windowsInstaller.invoke(binding, provider, 'status')
+              if (!binding.current()) throw staleWorkspaceAttachment()
+              const runtime = installer.runtime
+              const value = runtime && runtime.blockedReason !== 'unsupported-isolation'
+                ? { ...account, runtime }
+                : account
+              return { ok: true, value }
+            }
+            const value = await this.windowsInstaller.invoke(binding, provider, action)
             return { ok: true, value }
           }
         }

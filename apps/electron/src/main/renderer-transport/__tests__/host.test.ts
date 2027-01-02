@@ -54,6 +54,55 @@ it('removes remote URL secrets and peer-supplied error text from renderer state 
 })
 
 describe('Windows installer attachment', () => {
+  it('preserves the attached account and models with or without installer metadata', async () => {
+    const handle = fakeHandle()
+    const account = { state: 'connected', models: [{ id: 'fixture-model', name: 'Fixture' }] }
+    handle.client.invokeInNativeSetupAttachment = async () => account
+    handle.localInstallerWorkspace = attachment => attachment === 'local-attachment' ? 'local-workspace' : undefined
+    let provisioned = false
+    let updating = false
+    const windowsInstaller = new WindowsLocalInstallerClient(async () => provisioned ? {
+      attest: () => true,
+      exchange: async request => ({ ...request, kind: 'managed', installedVersion: 'fixture-1',
+        ...(updating && { phase: 'checking' as const }) }),
+      close: () => {},
+    } : undefined)
+    const host = new RendererTransportHost({
+      webContents: new FakeWebContents(1), handle, windowsInstaller,
+      openExternal: async () => {}, vcredist: () => ({ missing: false }), log: silentLog(),
+    })
+    const read = () => host.invoke(RPC_CHANNELS.nativeAgent.SETUP, ['muse', 'status', 'local-attachment'])
+    try {
+      expect(await read()).toEqual({ ok: true, value: account })
+      provisioned = true
+      expect(await read()).toEqual({ ok: true, value: { ...account, runtime: expect.objectContaining({
+        kind: 'managed', installedVersion: 'fixture-1',
+      }) } })
+      updating = true
+      expect(await host.invoke(RPC_CHANNELS.nativeAgent.SETUP, ['muse', 'update', 'local-attachment'])).toMatchObject({ ok: true })
+      expect(await read()).toMatchObject({ ok: true, value: { ...account, runtime: { operation: { phase: 'checking' } } } })
+    } finally { await host.dispose() }
+  })
+
+  it('suppresses local Windows status after its workspace attachment changes', async () => {
+    const handle = fakeHandle()
+    let active = true
+    handle.localInstallerWorkspace = () => active ? 'local-workspace' : undefined
+    handle.client.invokeInNativeSetupAttachment = async () => {
+      active = false
+      return { state: 'connected' }
+    }
+    const host = new RendererTransportHost({
+      webContents: new FakeWebContents(1), handle,
+      windowsInstaller: new WindowsLocalInstallerClient(async () => { throw new Error('stale installer read') }),
+      openExternal: async () => {}, vcredist: () => ({ missing: false }), log: silentLog(),
+    })
+    try {
+      expect(await host.invoke(RPC_CHANNELS.nativeAgent.SETUP, ['muse', 'status', 'local-attachment']))
+        .toMatchObject({ ok: false, error: { code: 'STALE_WORKSPACE_ATTACHMENT' } })
+    } finally { await host.dispose() }
+  })
+
   it('derives the owner in main and revokes it when the managed local workspace changes', async () => {
     const handle = fakeHandle()
     const calls: InstallerRequest[] = []

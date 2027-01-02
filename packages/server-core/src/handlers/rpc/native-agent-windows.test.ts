@@ -1,0 +1,116 @@
+import { expect, it, spyOn } from 'bun:test'
+import { resolve } from 'node:path'
+import * as config from '@craft-agent/shared/config'
+import * as storage from '@craft-agent/shared/config/storage'
+import * as native from '@craft-agent/shared/agent/native'
+import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
+import type { HandlerFn, RequestContext, RpcServer } from '@craft-agent/server-core/transport'
+import type { HandlerDeps } from '../handler-deps'
+import type { SendMessageAuthority } from '../session-manager-interface'
+import { registerLlmConnectionsHandlers } from './llm-connections'
+import { registerSessionsHandlers } from './sessions'
+
+it.skipIf(process.platform !== 'win32')('binds a Windows account operation to the embedded attachment and suppresses revoked results', async () => {
+  const handlers = new Map<string, HandlerFn>()
+  const server: RpcServer = {
+    handle(channel, handler) { handlers.set(channel, handler) },
+    push() {}, async invokeClient() {}, hasClientCapability: () => false, findClientsWithCapability: () => [],
+  }
+  const workspaceRoot = resolve('fixture-workspace')
+  const revocation = new AbortController()
+  const reply = Promise.withResolvers<native.NativeStatus>()
+  const admitted = Promise.withResolvers<native.NativeWorkspaceAuthority | undefined>()
+  const setup = spyOn(native, 'nativeSetup').mockImplementation(async (_provider, _action, _owner, _options, authority) => {
+    admitted.resolve(authority)
+    return reply.promise
+  })
+  const spies = [
+    setup,
+    spyOn(native, 'nativeSetupRuntime').mockReturnValue({ kind: 'managed', canInstall: false, canUpdate: false }),
+    spyOn(config, 'getWorkspaceByNameOrId').mockImplementation(id => ({ id, rootPath: workspaceRoot } as config.Workspace)),
+    spyOn(storage, 'readWorkspaceRecoveryRegistrations').mockReturnValue([{ id: 'workspace', rootPath: workspaceRoot, epoch: 'registration' }]),
+  ]
+  const ctx: RequestContext = { clientId: 'embedded', webContentsId: 12, workspaceId: 'workspace',
+    workspaceAttachment: { id: 'attachment', signal: revocation.signal } }
+  try {
+    registerLlmConnectionsHandlers(server, {
+      sessionManager: {}, platform: {},
+      ownsLocalNativeSetupConnection: (windowId: number, clientId: string, workspaceId: string) =>
+        windowId === 12 && clientId === 'embedded' && workspaceId === 'workspace',
+    } as unknown as HandlerDeps)
+    const invoke = handlers.get(RPC_CHANNELS.nativeAgent.SETUP)!
+    expect(await invoke({ ...ctx, clientId: 'elsewhere' }, 'muse', 'status')).toEqual({ state: 'unsupported' })
+    expect(await invoke({ ...ctx, authenticatedByCookie: true }, 'muse', 'status')).toEqual({ state: 'unsupported' })
+    expect(await invoke({ ...ctx, workspaceAttachment: undefined }, 'muse', 'status')).toEqual({ state: 'unsupported' })
+    expect(setup).not.toHaveBeenCalled()
+
+    const pending = invoke(ctx, 'muse', 'status')
+    const authority = await Promise.race([admitted.promise, pending.then(() => {
+      throw new Error('The embedded request never reached the native service')
+    })])
+    expect(authority).toMatchObject({ workspaceRoot, workspaceId: 'workspace', attachmentId: 'attachment' })
+    expect(authority?.isCurrent()).toBe(true)
+    revocation.abort()
+    expect(authority?.isCurrent()).toBe(false)
+    reply.resolve({ state: 'connected', models: [{ id: 'fixture-model', name: 'Fixture' }] })
+    expect(await pending).toMatchObject({ state: 'unsupported' })
+    expect(await pending).not.toHaveProperty('models')
+    expect(setup).toHaveBeenCalledTimes(1)
+  } finally {
+    reply.resolve({ state: 'cancelled' })
+    for (const spy of spies) spy.mockRestore()
+  }
+})
+
+it.skipIf(process.platform !== 'win32')('binds Windows turn input and controls to the owning desktop socket', async () => {
+  const handlers = new Map<string, HandlerFn>()
+  const server: RpcServer = {
+    handle(channel, handler) { handlers.set(channel, handler) },
+    push() {}, async invokeClient() {}, hasClientCapability: () => false, findClientsWithCapability: () => [],
+  }
+  const workspaceRoot = resolve('fixture-workspace')
+  const controller = new AbortController()
+  const ctx: RequestContext = { clientId: 'owner', webContentsId: 12, workspaceId: 'workspace',
+    workspaceAttachment: { id: 'turn-owner', signal: controller.signal } }
+  const registration = spyOn(storage, 'readWorkspaceRecoveryRegistrations')
+    .mockReturnValue([{ id: 'workspace', rootPath: workspaceRoot, epoch: 'registration' }])
+  let owner: SendMessageAuthority['nativeWorkspaceAuthority']
+  const controls: string[] = []
+  try {
+    registerSessionsHandlers(server, {
+      platform: { logger: { info() {}, warn() {}, error() {}, debug() {} } },
+      ownsLocalNativeSetupConnection: (windowId: number, clientId: string, workspaceId: string) =>
+        windowId === 12 && clientId === 'owner' && workspaceId === 'workspace',
+      sessionManager: {
+        getSessionSnapshot: () => ({ id: 'session', workspaceId: 'workspace', messages: [] }),
+        async sendMessage(...args: unknown[]) {
+          owner = (args[8] as SendMessageAuthority).nativeWorkspaceAuthority
+          ;(args[7] as (id: string) => void)('message')
+        },
+        canControlNativeTurn: (_id: string, authority: SendMessageAuthority['nativeWorkspaceAuthority']) =>
+          authority?.signal === owner?.signal && authority?.isCurrent() === true,
+        async cancelProcessing() { controls.push('stop') },
+        async respondToPermission() { controls.push('approval'); return true },
+      },
+    } as unknown as HandlerDeps)
+    const send = handlers.get(RPC_CHANNELS.sessions.SEND_MESSAGE)!
+    const cancel = handlers.get(RPC_CHANNELS.sessions.CANCEL)!
+    const approve = handlers.get(RPC_CHANNELS.sessions.RESPOND_TO_PERMISSION)!
+    const remote = { ...ctx, authenticatedByCookie: true }
+    await send(remote, 'session', 'hello', undefined, undefined, { nativeWorkspaceAuthority: ctx.workspaceAttachment })
+    expect(owner).toBeUndefined()
+
+    await send(ctx, 'session', 'hello')
+    expect(owner).toMatchObject({ attachmentId: 'turn-owner', registrationEpoch: 'registration' })
+    expect(owner?.isCurrent()).toBe(true)
+    await expect(cancel(remote, 'session')).rejects.toThrow('owning desktop workspace')
+    await expect(approve({ ...ctx, clientId: 'other' }, 'session', 'request', true, false)).rejects.toThrow('owning desktop workspace')
+    expect(controls).toEqual([])
+    await approve(ctx, 'session', 'request', true, false)
+    await cancel(ctx, 'session')
+    expect(controls).toEqual(['approval', 'stop'])
+    controller.abort()
+    expect(owner?.isCurrent()).toBe(false)
+    await expect(cancel(ctx, 'session')).rejects.toThrow('owning desktop workspace')
+  } finally { registration.mockRestore() }
+})

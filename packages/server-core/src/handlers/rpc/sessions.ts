@@ -10,8 +10,9 @@ import { isPermissionMode, PERMISSION_MODE_ORDER } from '@craft-agent/shared/age
 import { isSessionPersistenceFile, validateSessionId } from '@craft-agent/shared/sessions'
 
 const VALID_THINKING_LEVELS_LIST = THINKING_LEVEL_IDS.map(id => `'${id}'`).join(', ')
-import { pushTyped, type RpcServer } from '@craft-agent/server-core/transport'
+import { pushTyped, type RequestContext, type RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handler-deps'
+import { bindLocalNativeWorkspace } from '../../domain/native-workspace-authority'
 import { claimPublicUploads } from './public-attachments'
 import { renderFilePreview } from './files'
 import { withValidatedFile } from '../file-access'
@@ -422,11 +423,22 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
   //   - Post-persist errors (model API failures, etc.) are routed via the
   //     event stream as today.
   // attachments: FileAttachment[] for Claude (has content), storedAttachments: StoredAttachment[] for persistence (has thumbnailBase64)
+  const nativeWorkspaceAuthority = (ctx: RequestContext) =>
+    process.platform === 'win32' ? bindLocalNativeWorkspace(ctx, (request, workspaceId) =>
+      request.webContentsId !== null &&
+      deps.ownsLocalNativeSetupConnection?.(request.webContentsId, request.clientId, workspaceId) === true) : undefined
+  const authorizeNativeControl = (ctx: RequestContext, sessionId: string) => {
+    if (sessionManager.canControlNativeTurn?.(sessionId, nativeWorkspaceAuthority(ctx)) === false) {
+      throw new Error('This Windows native turn requires its owning desktop workspace.')
+    }
+  }
+
   server.handle(RPC_CHANNELS.sessions.SEND_MESSAGE, async (ctx, sessionId: string, message: string, attachments?: FileAttachment[], storedAttachments?: StoredAttachment[], rawOptions?: SendMessageOptions) => {
     // Only the server itself marks a message hidden or as a team report, never a client (#21)
     const options = sanitizeClientSendOptions(rawOptions)
     // Claim uploaded files before guarding the send so a privacy refusal can roll them back.
     const callerClientId = ctx.clientId
+    const nativeAuthority = nativeWorkspaceAuthority(ctx)
     const uploads = claimPublicUploads(sessionManager, callerClientId, sessionId, storedAttachments)
     let privacyDenied = false
     const publicOnly = options?.publicSessionOnly === true || !!uploads
@@ -463,6 +475,7 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
       sessionManager
         .sendMessage(sessionId, message, attachments, storedAttachments, options, undefined, undefined, onAck, {
           callerClientId,
+          ...(nativeAuthority && { nativeWorkspaceAuthority: nativeAuthority }),
           ...(authorizeAdmission && { authorizeAdmission }),
           authorizeProtectedContext: () => {
             const session = sessionManager.getSessionSnapshot(sessionId)
@@ -507,7 +520,8 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
   })
 
   // Cancel processing
-  server.handle(RPC_CHANNELS.sessions.CANCEL, async (_ctx, sessionId: string, silent?: boolean) => {
+  server.handle(RPC_CHANNELS.sessions.CANCEL, async (ctx, sessionId: string, silent?: boolean) => {
+    authorizeNativeControl(ctx, sessionId)
     return sessionManager.cancelProcessing(sessionId, silent)
   })
 
@@ -528,6 +542,7 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
   // Returns true if the response was delivered, false if agent/session is gone
   server.handle(RPC_CHANNELS.sessions.RESPOND_TO_PERMISSION, async (ctx, sessionId: string, requestId: string, allowed: boolean, alwaysAllow: boolean) => {
     guardSession(ctx, sessionId)
+    authorizeNativeControl(ctx, sessionId)
     return sessionManager.respondToPermission(sessionId, requestId, allowed, alwaysAllow)
   })
 

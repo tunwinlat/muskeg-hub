@@ -9,6 +9,7 @@ function isManagementAction(action: unknown): action is NativeManagementAction {
 }
 
 type NativeSetupOwner = { clientId: string; workspaceId: string }
+
 const loginIdPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
 
 function isMetaVerificationUrl(value: string): boolean {
@@ -27,8 +28,9 @@ export function createNativeSetupHandler(deps: {
     owner: NativeSetupOwner) => NativeRuntimeStatus
   canLogin?: (provider: NativeProvider, ctx: RequestContext, owner: NativeSetupOwner) => boolean
   remoteAntigravity?: (ctx: RequestContext, owner: NativeSetupOwner) => boolean
+  canAccessAccount?: (ctx: RequestContext, owner: NativeSetupOwner) => boolean
   setup: (provider: NativeProvider, action: NativeAccountAction, owner: NativeSetupOwner,
-    options?: NativeSetupOptions) => Promise<NativeStatus>
+    options: NativeSetupOptions | undefined, ctx: RequestContext) => Promise<NativeStatus>
 }) {
   return async (ctx: RequestContext, ...args: unknown[]): Promise<NativeStatus> => {
     if (!ctx.clientId || !ctx.workspaceId || !deps.workspaceExists(ctx.workspaceId)) {
@@ -49,6 +51,7 @@ export function createNativeSetupHandler(deps: {
       throw new Error('Invalid native setup request')
     }
     const owner = { clientId: ctx.clientId, workspaceId: ctx.workspaceId }
+    if (!isManagementAction(action) && deps.canAccessAccount?.(ctx, owner) === false) return { state: 'unsupported' }
     const remoteAntigravity = provider === 'antigravity' && deps.remoteAntigravity?.(ctx, owner) === true
     if (submitting && !remoteAntigravity) return { state: 'unsupported' }
     const loginMode = remoteAntigravity ? 'remote-antigravity'
@@ -59,8 +62,8 @@ export function createNativeSetupHandler(deps: {
       ? deps.setup(provider, setupAction, owner, {
         loginMode, loginId: typeof loginId === 'string' ? loginId : undefined,
         authorizationCode: submitting ? codeInput as string : undefined,
-      })
-      : deps.setup(provider, setupAction, owner)
+      }, ctx)
+      : deps.setup(provider, setupAction, owner, undefined, ctx)
     if (isManagementAction(action)) {
       const runtime = deps.runtime?.(provider, action, ctx, owner)
       if (!runtime) return { state: 'unsupported' }
@@ -82,7 +85,7 @@ export function createNativeSetupHandler(deps: {
     if (remoteAntigravity && status.remoteLogin === 'authorization-code' && status.awaitingCode && url && !code
       && isAntigravityAuthorizationUrl(url)) return { ...status, url }
     if (status.loginId && loginIdPattern.test(status.loginId)) {
-      await deps.setup(provider, 'cancel', owner, { loginId: status.loginId })
+      await deps.setup(provider, 'cancel', owner, { loginId: status.loginId }, ctx)
     }
     return { state: 'signed-out', terminalLogin: true }
   }

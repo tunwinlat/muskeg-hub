@@ -39,7 +39,7 @@ export class NativeAgent extends BaseAgent {
       controller.signal.throwIfAborted();
       return this.turn(this.nativeProvider, {
         privateFolders,
-        authority: process.platform === 'win32' ? this.config.getNativeTurnAuthority?.(controller.signal) : undefined,
+        authority: process.platform === 'win32' ? this.config.getNativeTurnAuthority?.(controller.signal, privateFolders ?? []) : undefined,
         cwd: this.workingDirectory, model: this._model, prompt: message,
         sessionId: this.nativeSessionId, signal: controller.signal, permissionMode: 'allow-all',
         approve: async (tool, input) => {

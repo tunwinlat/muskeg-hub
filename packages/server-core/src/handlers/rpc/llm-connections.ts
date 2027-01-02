@@ -20,8 +20,9 @@ import { CLIENT_OPEN_EXTERNAL } from '@craft-agent/server-core/transport'
 import { loadStoredConfig, saveConfig, MediaApiSchema } from '@craft-agent/shared/config'
 import { discoverMediaModels, invalidateMediaToolCaches, mediaApiFor, mediaPathOverrideError, MEDIA_ROLES, type MediaApiConfig, type MediaModelDefinition } from '@craft-agent/shared/media'
 import { NATIVE_CODEX_CONNECTION_SLUG, prepareNativeCodexConnection } from '../../domain/native-codex-connection'
-import { nativeSetup, nativeSetupRuntime, supportsRemoteAntigravityLogin, type NativeProvider } from '@craft-agent/shared/agent/native'
+import { nativeSetup, nativeSetupRuntime, supportsRemoteAntigravityLogin, type NativeAccountAction, type NativeProvider, type NativeSetupOptions, type NativeStatus } from '@craft-agent/shared/agent/native'
 import { createNativeSetupHandler } from './native-agent-setup'
+import { bindLocalNativeWorkspace } from '../../domain/native-workspace-authority'
 import {
   cancelNativeCodexSignIn, getCachedNativeCodexAccountStatus, getNativeCodexAccountStatus, signInNativeCodex, signOutNativeCodex,
   type NativeCodexAccountStatus,
@@ -118,10 +119,21 @@ export function parseMediaApi(value: unknown, baseUrl: string | undefined): { me
 
 export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerDeps): void {
   const { sessionManager } = deps
+  const windowsProviderHost = process.platform === 'win32'
   const setupOwner = (clientId: string, workspaceId: string) => JSON.stringify([clientId, workspaceId])
   const localNativeSetupConnection = (ctx: RequestContext, workspaceId: string) =>
     !ctx.authenticatedByCookie && ctx.webContentsId !== null &&
     deps.ownsLocalNativeSetupConnection?.(ctx.webContentsId, ctx.clientId, workspaceId) === true
+  const windowsNativeScope = (ctx: RequestContext) => bindLocalNativeWorkspace(ctx, localNativeSetupConnection)
+  const nativeSetupForRequest = async (ctx: RequestContext, provider: NativeProvider, action: NativeAccountAction,
+    owner: string, options?: NativeSetupOptions): Promise<NativeStatus> => {
+    if (!windowsProviderHost) return options ? nativeSetup(provider, action, owner, options) : nativeSetup(provider, action, owner)
+    const authority = windowsNativeScope(ctx)
+    if (!authority) return { state: 'unsupported' }
+    const attachedOwner = JSON.stringify([ctx.clientId, authority.workspaceId, authority.attachmentId, authority.registrationEpoch])
+    const status = await nativeSetup(provider, action, attachedOwner, options, authority)
+    return authority.isCurrent() ? status : { state: 'unsupported' }
+  }
   const authorizedNativeSetupWorkspace = (ctx: RequestContext, workspaceId: string) => {
     // Headless RPC authentication grants workspace access. Host mutation also
     // needs the operator to designate the management workspace.
@@ -135,14 +147,15 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
     },
     runtime: (provider, action, ctx, owner) => nativeSetupRuntime(provider, action,
       setupOwner(owner.clientId, owner.workspaceId), authorizedNativeSetupWorkspace(ctx, owner.workspaceId)),
+    canAccessAccount: (ctx, owner) => !windowsProviderHost ||
+      (!!ctx.workspaceAttachment && !ctx.workspaceAttachment.signal.aborted && localNativeSetupConnection(ctx, owner.workspaceId)),
     canLogin: (provider, ctx, owner) => provider === 'antigravity'
       ? localNativeSetupConnection(ctx, owner.workspaceId)
       : authorizedNativeSetupWorkspace(ctx, owner.workspaceId),
-    remoteAntigravity: (ctx, owner) => ctx.tlsOrLoopback === true && !localNativeSetupConnection(ctx, owner.workspaceId) &&
+    remoteAntigravity: (ctx, owner) => !windowsProviderHost && ctx.tlsOrLoopback === true && !localNativeSetupConnection(ctx, owner.workspaceId) &&
       authorizedNativeSetupWorkspace(ctx, owner.workspaceId) && supportsRemoteAntigravityLogin(),
-    setup: (provider, action, owner, options) => options
-      ? nativeSetup(provider, action, setupOwner(owner.clientId, owner.workspaceId), options)
-      : nativeSetup(provider, action, setupOwner(owner.clientId, owner.workspaceId)),
+    setup: (provider, action, owner, options, ctx) =>
+      nativeSetupForRequest(ctx, provider, action, setupOwner(owner.clientId, owner.workspaceId), options),
   }))
 
   // The RPC can ship separately from the discovery service. Older service
@@ -574,14 +587,14 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
   })
 
   // List all LLM connections with authentication status
-  server.handle(RPC_CHANNELS.llmConnections.LIST_WITH_STATUS, async (): Promise<LlmConnectionWithStatus[]> => {
+  server.handle(RPC_CHANNELS.llmConnections.LIST_WITH_STATUS, async (ctx): Promise<LlmConnectionWithStatus[]> => {
     const connections = getLlmConnections()
     const credentialManager = getCredentialManager()
     const defaultSlug = getDefaultLlmConnection()
 
     return Promise.all(connections.map(async (conn): Promise<LlmConnectionWithStatus> => {
       if (isNativeHostProvider(conn.providerType)) {
-        const result = await nativeSetup(conn.providerType, 'status', 'connection-list')
+        const result = await nativeSetupForRequest(ctx, conn.providerType, 'status', 'connection-list')
         return { ...conn, isAuthenticated: result.state === 'connected', isDefault: conn.slug === defaultSlug }
       }
       if (conn.providerType === 'codex') {
@@ -622,7 +635,9 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
       // Check if this is an update or create
       const existing = getLlmConnection(connection.slug)
       if (isNativeHostProvider(connection.providerType)) {
+        const windowsAuthority = windowsProviderHost ? windowsNativeScope(ctx) : undefined
         if (!ctx.workspaceId || getWorkspaceOrThrow(ctx.workspaceId).id !== ctx.workspaceId ||
+          (windowsProviderHost && !windowsAuthority) ||
           connection.authType !== 'none' || connection.baseUrl !== undefined ||
           connection.customEndpoint !== undefined || connection.piAuthProvider !== undefined ||
           (existing && existing.providerType !== connection.providerType)) {
@@ -632,10 +647,10 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
         const selected = modelIds(connection.models)
         if (!existing || existing.defaultModel !== connection.defaultModel ||
           JSON.stringify(selected) !== JSON.stringify(modelIds(existing.models))) {
-          const status = await nativeSetup(connection.providerType, 'status', setupOwner(ctx.clientId, ctx.workspaceId))
+          const status = await nativeSetupForRequest(ctx, connection.providerType, 'status', setupOwner(ctx.clientId, ctx.workspaceId))
           const available = new Set(status.models?.map(model => model.id))
           if (status.state !== 'connected' || !connection.defaultModel || !selected.includes(connection.defaultModel) ||
-            selected.some(model => !available.has(model))) {
+            selected.some(model => !available.has(model)) || (windowsAuthority && !windowsAuthority.isCurrent())) {
             return { success: false, error: 'Verify the native account and select an available model.' }
           }
         }
@@ -721,7 +736,7 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
     try {
       const provider = getLlmConnection(slug)?.providerType
       if (isNativeHostProvider(provider)) {
-        const status = await nativeSetup(provider, 'status', setupOwner(ctx.clientId, ctx.workspaceId ?? ''))
+        const status = await nativeSetupForRequest(ctx, provider, 'status', setupOwner(ctx.clientId, ctx.workspaceId ?? ''))
         return status.state === 'connected'
           ? { success: true }
           : { success: false, error: 'Check the native agent sign-in and requirements on the workspace host.' }
