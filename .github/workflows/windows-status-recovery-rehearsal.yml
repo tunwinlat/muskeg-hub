@@ -29,7 +29,7 @@ jobs:
           if (!$vs) { throw 'MSVC x64 is unavailable.' }
           $build = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'status-recovery-compile')
           Write-Host "Source $source"
-          Write-Host 'Stable scope 7206bde7352fd92e53a7355dc4bffc145f5a42eb; recovery seam b0f1aaf1b499229545f09e6206efa5586093663f; snapshot reader d02bd0ca4b6509ba56184a633945d80cc229d1aa; registry anchor 9eb61e9ca9b73dc0f67281ac1861752329d18198'
+          Write-Host 'Stable scope 7206bde7352fd92e53a7355dc4bffc145f5a42eb; recovery seam b0f1aaf1b499229545f09e6206efa5586093663f; snapshot reader d02bd0ca4b6509ba56184a633945d80cc229d1aa; registry anchor 9eb61e9ca9b73dc0f67281ac1861752329d18198; registry fixture and codec d2652c98a4663bd935631d237a5564e50ecdab3e'
           git ls-tree HEAD packages/shared/src/agent/backend/native/windows/scope-admission.cpp packages/shared/src/agent/backend/native/windows/launcher-core.cpp packages/shared/src/agent/backend/native/status-recovery.test.ts packages/shared/src/agent/backend/native/windows/status-snapshot-policy.h packages/shared/src/agent/backend/native/status-registry.test.ts packages/shared/src/agent/backend/native/windows/tests/status-registry-anchor-fixture.cpp
           Push-Location $build.FullName
           try {
@@ -64,5 +64,6 @@ jobs:
           bun test --no-env-file --config=scripts/ci/windows-vendor-hosted-rehearsal.toml
           packages/shared/src/agent/backend/native/status-recovery.test.ts
           packages/shared/src/agent/backend/native/status-registry.test.ts
+          packages/shared/src/agent/backend/native/status-snapshot-codec.test.ts
           packages/shared/src/agent/backend/native/owned-status.test.ts
           packages/shared/src/agent/backend/native/status-control.test.ts
