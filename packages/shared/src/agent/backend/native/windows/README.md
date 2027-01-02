@@ -40,6 +40,15 @@ The in-memory status reservation keys on separate stable host-authorized
 workspace and provider-profile identities, not the per-launch paths in the
 control frame. Those stable IDs must come from the trusted host; the in-memory
 fence does not authenticate them or persist them across a restart.
+The unrouted `StatusRecoveryGate` requires a complete authenticated registry
+snapshot, bounds it to 256 unresolved operations, and serially inspects each
+exact workspace and launch ID. Active, Quarantined and Unknown all remain held;
+malformed records, unavailable inspection or a 20-second deadline close the
+gate. A verified empty snapshot can allow a fresh reservation. The native
+`InspectStatusRecoveryRecord` calls the existing receipt inspector; the
+receipt itself does not authenticate the provider/profile mapping. This gate
+does not implement registry storage, single-broker locking, durable new-operation
+commit, IPC, or an authenticated adapter. All are required before routing.
 
 `StartBoundStatusOperation` creates the candidate native worker and its control
 handler together, checking the grant against the admitted vendor, workspace ID
