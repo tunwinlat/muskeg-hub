@@ -17,6 +17,7 @@ on:
       - 'packages/shared/src/tasks/storage.ts'
       - 'packages/server-core/src/handlers/rpc/native-agent-*.ts'
       - 'packages/server-core/src/handlers/rpc/llm-connections.ts'
+      - 'packages/server-core/src/handlers/rpc/muse-pin-floor.isolated.ts'
       - 'packages/server-core/src/handlers/rpc/native-setup-integration.isolated.ts'
       - 'packages/server-core/src/handlers/rpc/sessions.ts'
       - 'packages/server-core/src/handlers/rpc/windows-direct-entry.isolated.ts'
@@ -26,6 +27,7 @@ on:
       - 'packages/server-core/src/sessions/SessionManager.ts'
       - 'packages/server-core/src/sessions/private-codex-*.ts'
       - 'packages/server-core/src/sessions/private-muse-admission*.ts'
+      - 'packages/server-core/src/sessions/windows-direct-flow.isolated.ts'
       - 'packages/server-core/src/sessions/native-private.test.ts'
       - 'apps/electron/src/main/renderer-transport/host.ts'
 
@@ -125,7 +127,7 @@ jobs:
         with:
           bun-version: '1.3.10'
       - run: bun install --frozen-lockfile --ignore-scripts
-      - name: Exercise registered setup, turns, remote refusal, and the Muse claim ledger
+      - name: Exercise desktop provider grants and Standard Muse admission
         shell: bash
         run: |
           set -euo pipefail
@@ -133,9 +135,18 @@ jobs:
             ./packages/server-core/src/handlers/rpc/native-setup-integration.isolated.ts
             ./packages/server-core/src/handlers/rpc/windows-direct-entry.isolated.ts
             ./packages/server-core/src/handlers/rpc/windows-direct-remote-socket.isolated.ts
+            ./packages/server-core/src/sessions/windows-direct-flow.isolated.ts
             ./packages/server-core/src/sessions/private-muse-admission.test.ts
+            ./packages/server-core/src/handlers/rpc/muse-pin-floor.isolated.ts
           )
+          result=0
           for file in "${files[@]}"; do
-            test -f "$file" || { echo "::error::Missing test: $file"; exit 1; }
-            bun test --no-env-file "$file"
+            if [[ ! -f "$file" ]]; then
+              echo "::error::Missing test: $file"
+              result=1
+            elif ! bun test --no-env-file "$file"; then
+              echo "::error::Test failed: $file"
+              result=1
+            fi
           done
+          exit "$result"
