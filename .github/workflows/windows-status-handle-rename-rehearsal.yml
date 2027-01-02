@@ -1,7 +1,7 @@
 name: Windows status handle rename rehearsal
 on:
   push:
-    branches: [test/windows-status-handle-rename-rehearsal]
+    branches: [test/windows-status-handle-rename-diagnostic]
 permissions:
   contents: read
 jobs:
@@ -17,7 +17,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $candidate = 'd0ee4bc35398dedb7a006668f8d9b2ef00a02635'
+          $candidate = '6a3066b70a7f6273f6a626ae2a53e6a26c614054'
           $relative = 'packages/shared/src/agent/backend/native/windows'
           git diff --exit-code $candidate HEAD -- $relative
           if ($LASTEXITCODE -ne 0) { throw 'Native source differs from the reviewed head.' }
