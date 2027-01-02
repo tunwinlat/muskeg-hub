@@ -14,6 +14,12 @@ The receiver checks current authority and invokes an atomic one-use claim before
 the synthetic dispatcher. A claim with unknown outcome and a lost or throwing
 dispatch are uncertain; neither is permission to retry.
 
+The wrapper-to-receiver test uses the actual host grant wrapper with a
+synthetic transport and a replay fence shared by both peers. It observes a
+dispatch, simulates loss of the reply, then observes a receiver refusal on a
+replacement peer. This test covers JSON compatibility and peer replacement
+within one process. Restart and disk durability require separate evidence.
+
 The existing SQLite journal is not yet this receiver's claim authority. Its
 `issue` function creates its own random operation ID, selects the next catalog
 entry, and stores an activation nonce (or null) as its expected predecessor.

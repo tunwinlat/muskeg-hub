@@ -21,7 +21,7 @@ export interface ReceiverAuthority {
 }
 const keys = ['protocol', 'request', 'operation', 'host', 'workspace', 'attachment', 'provider', 'intent', 'catalogRevision', 'expectedGeneration'] as const
 const fields = ['operation', 'host', 'workspace', 'attachment', 'provider', 'catalogRevision', 'expectedGeneration'] as const
-const decoder = new TextDecoder('utf-8', { fatal: true })
+const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 const maxBytes = 4096
 
 function parse(bytes: Uint8Array): Envelope | undefined {
@@ -63,8 +63,11 @@ export function receiveInstallerEnvelope(bytes: Uint8Array, peer: object, signal
       if (claimed instanceof Promise) void claimed.catch(() => {})
       return claimed === false ? 'refused' : 'uncertain'
     }
-    try { if (signal.aborted || !authority.current(binding, peer)) return 'refused' }
-    catch { return 'uncertain' }
+    try {
+      if (signal.aborted) return 'refused'
+      const current = authority.current(binding, peer)
+      if (!current || signal.aborted) return 'refused'
+    } catch { return 'uncertain' }
     try {
       const outcome: unknown = dispatch(binding)
       if (outcome !== undefined) {
