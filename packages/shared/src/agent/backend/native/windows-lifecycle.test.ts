@@ -5,7 +5,7 @@ import { PassThrough } from 'node:stream'
 import { antigravity } from './antigravity.ts'
 import { muse } from './muse.ts'
 import { childProtocolConnection } from './transport.ts'
-import { guardedNativeApproval, runWindowsNative, type WindowsNativeLaunchCapability } from './windows-lifecycle.ts'
+import { guardedNativeApproval, runWindowsNative, type WindowsNativeLaunchCapability, type WindowsNativeOwnedProcess } from './windows-lifecycle.ts'
 import type { NativeWorkspaceAuthority } from './types.ts'
 
 const authority = (workspaceId: string): NativeWorkspaceAuthority => ({
@@ -99,6 +99,36 @@ test('unexpected launch rejection retains the workspace fence', async () => {
   expect(await runWindowsNative(cap, 'muse', 'status', owner, new AbortController().signal, async () => 1).catch(() => null)).toBeNull()
   expect(await runWindowsNative(cap, 'muse', 'status', owner, new AbortController().signal, async () => 1).catch(() => null)).toBeNull()
   expect(launched).toBe(1)
+})
+
+test('cancelled launch retires a late process without admitting its protocol or clearing quarantine', async () => {
+  const owner = authority('cancelled-launch')
+  const controller = new AbortController()
+  const grant = { provider: 'muse' as const, kind: 'status' as const, workspaceId: owner.workspaceId,
+    attachmentId: owner.attachmentId, profileId: 'profile', operationId: 'operation', hostSessionId: 'host',
+    requestedCwd: owner.workspaceRoot, policyGeneration: owner.policyGeneration, cwd: 'scope' }
+  const started = Promise.withResolvers<AbortSignal>()
+  const reply = Promise.withResolvers<WindowsNativeOwnedProcess>()
+  const retired = Promise.withResolvers<void>()
+  let ranProtocol = false
+  let revoked = false
+  const capability: WindowsNativeLaunchCapability = {
+    permits: () => true, authorize: () => grant,
+    async launch(_binding, _authority, signal) { started.resolve(signal); return reply.promise },
+  }
+  const pending = runWindowsNative(capability, 'muse', 'status', owner, controller.signal,
+    async () => { ranProtocol = true })
+  const launchSignal = await started.promise
+  controller.abort()
+  await expect(pending).rejects.toThrow('launch outcome quarantined')
+  expect(launchSignal.aborted).toBe(true)
+  reply.resolve({ binding: grant, protocol: null as never, revoke() { revoked = true },
+    async retire() { retired.resolve(); return { ...grant, kindOfRetirement: 'Drained' } } })
+  await retired.promise
+  expect(revoked).toBe(true)
+  expect(ranProtocol).toBe(false)
+  await expect(runWindowsNative(capability, 'muse', 'status', owner, new AbortController().signal,
+    async () => {})).rejects.toThrow('scope unavailable')
 })
 
 test('authority loss forces immediate revoke without login cancellation grace', async () => {

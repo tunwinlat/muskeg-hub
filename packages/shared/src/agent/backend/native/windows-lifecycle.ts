@@ -17,13 +17,14 @@ export interface WindowsNativeOwnedProcess {
 // TypeScript types do not authenticate it. The issuer must establish scoped
 // workspace/profile/credential access and enforce all protected paths,
 // including the supplied live private folders, before issuing a grant.
-// A rejected launch must leave no process or scope requiring retirement.
+// The broker owns unresolved launches, including when the caller stops waiting.
 export interface WindowsNativeLaunchCapability {
   permits(provider: NativeProvider, kind: WindowsNativeKind): boolean
   // Expected binding is issued by the independently verified host session.
   // Authorization must not launch a process; launch is admission-fenced below.
   authorize(provider: NativeProvider, kind: WindowsNativeKind, authority: NativeWorkspaceAuthority,
     privateFolders: readonly string[], requestedCwd: string): WindowsNativeBinding | undefined
+  /** The signal cancels the launch phase. After handoff the owner controls retirement. */
   launch(grant: WindowsNativeBinding, authority: NativeWorkspaceAuthority, signal: AbortSignal): Promise<WindowsNativeOwnedProcess>
 }
 const fields = ['provider', 'kind', 'workspaceId', 'attachmentId', 'profileId', 'operationId', 'hostSessionId', 'requestedCwd', 'policyGeneration', 'cwd'] as const
@@ -68,11 +69,40 @@ export async function runWindowsNative<T>(capability: WindowsNativeLaunchCapabil
   if (!release) { held.delete(key); throw new Error('Native runtime update in progress') }
   let process: WindowsNativeOwnedProcess
   const launchAbort = new AbortController()
+  const launchSignal = AbortSignal.any([signal, attachmentSignal, launchAbort.signal])
+  const launchDeadline = setTimeout(() => launchAbort.abort(), 12_000)
   const launchWatch = setInterval(() => { try { if (!authorityCurrent()) launchAbort.abort() } catch { launchAbort.abort() } }, 100)
   launchWatch.unref?.()
-  try { process = await capability.launch(grant, authority, AbortSignal.any([signal, attachmentSignal, launchAbort.signal])) }
-  catch { throw new Error('Native launch outcome quarantined') }
-  finally { clearInterval(launchWatch) }
+  const interrupted = Promise.withResolvers<never>()
+  const cancelLaunch = () => interrupted.reject(new Error('Native launch interrupted'))
+  launchSignal.addEventListener('abort', cancelLaunch, { once: true })
+  if (launchSignal.aborted) cancelLaunch()
+  let launchIssued = false
+  const launch = Promise.resolve().then(() => {
+    launchSignal.throwIfAborted()
+    if (!current()) throw new Error('Native authority expired')
+    launchIssued = true
+    return capability.launch(grant, authority, launchSignal)
+  })
+  try {
+    process = await Promise.race([launch, interrupted.promise])
+  } catch {
+    if (!launchIssued) {
+      release()
+      held.delete(key)
+      throw new Error('Native launch refused')
+    }
+    // A response can arrive after cancellation. Retire it without taking any
+    // protocol authority. The uncertain reservation stays fenced.
+    void launch.then(async late => {
+      try { late.revoke() } finally { await late.retire() }
+    }).catch(() => {})
+    throw new Error('Native launch outcome quarantined')
+  } finally {
+    launchSignal.removeEventListener('abort', cancelLaunch)
+    clearTimeout(launchDeadline)
+    clearInterval(launchWatch)
+  }
   let rpc: NativeTransport | undefined
   let bound = false
   let revoked = false, revokedOk = false
@@ -101,8 +131,9 @@ export async function runWindowsNative<T>(capability: WindowsNativeLaunchCapabil
   let drained = false
   try {
     const binding = Object.freeze({ ...process.binding })
-    if (!same(binding, grant) || !current()) throw new Error('Native binding refused')
+    if (!same(binding, grant)) throw new Error('Native binding refused')
     bound = true
+    if (!current()) throw new Error('Native authority expired')
     rpc = new NativeTransport(process.protocol, binding.cwd)
     result = await Promise.race([action(rpc), aborted, rpc.closed.then(reason => { throw reason })])
     if (!current()) throw new Error('Native authority expired')
