@@ -5,13 +5,25 @@ import { join } from 'node:path';
 import type { AgentEvent } from '@craft-agent/core/types';
 import { resolveCodexRuntime } from './runtime-resolver.ts';
 import { NATIVE_CODEX_SESSION_DISABLED_FEATURES } from './session-runtime.ts';
-import { DIRECT_CODEX_ID_PREFIX, runWindowsDirectCodex } from './windows-direct-turn.ts';
+import { confirmDirectPrivateThread, DIRECT_CODEX_ID_PREFIX, runWindowsDirectCodex } from './windows-direct-turn.ts';
 import { tryAcquireWindowsDirectCodexLease } from './windows-direct-lease.ts';
 
 const codex = resolveCodexRuntime({});
 const textMessage = (text: string) => ({
   type: 'message', id: 'msg_fixture', role: 'assistant', status: 'completed',
   content: [{ type: 'output_text', text, annotations: [] }],
+});
+
+test('private thread requires the pinned isolation acknowledgement and human reviewer', () => {
+  const thread = { id: 'eec07e57-f42f-4e3a-97fa-1042fc8aa205' };
+  expect(confirmDirectPrivateThread({ thread, isolatedDynamicTools: true, approvalsReviewer: 'user' })).toBe(thread.id);
+  for (const response of [
+    { thread, approvalsReviewer: 'user' },
+    { thread, isolatedDynamicTools: false, approvalsReviewer: 'user' },
+    { thread, isolatedDynamicTools: true },
+    { thread, isolatedDynamicTools: true, approvalsReviewer: 'auto_review' },
+    { thread: { id: 'invalid' }, isolatedDynamicTools: true, approvalsReviewer: 'user' },
+  ]) expect(() => confirmDirectPrivateThread(response)).toThrow('did not confirm');
 });
 
 test.skipIf(!codex)('pinned Codex starts and restores its exact direct thread over stdio', async () => {
@@ -21,6 +33,8 @@ test.skipIf(!codex)('pinned Codex starts and restores its exact direct thread ov
   const profileDir = join(root, 'profile');
   mkdirSync(profileDir);
   const inputs: string[] = [];
+  const toolLists: unknown[] = [];
+  const launches: string[][] = [];
   const holdReached = Promise.withResolvers<void>();
   const releaseHold = Promise.withResolvers<void>();
   const approvalItems: unknown[] = [];
@@ -32,6 +46,7 @@ test.skipIf(!codex)('pinned Codex starts and restores its exact direct thread ov
       const body = await request.json() as { input: unknown; tools?: Array<{ name?: string }> };
       expect(body.tools?.some(tool => tool.name?.startsWith('muskeg'))).toBe(false);
       inputs.push(JSON.stringify(body.input));
+      toolLists.push(body.tools ?? []);
       const latest = inputs.at(-1)!;
       if (latest.includes('Hold the local fixture turn.')) {
         holdReached.resolve();
@@ -58,6 +73,7 @@ test.skipIf(!codex)('pinned Codex starts and restores its exact direct thread ov
     },
   });
   const configPath = join(profileDir, 'config.toml');
+  writeFileSync(join(cwd, 'AGENTS.md'), 'PRIVATE_FIXTURE_PROJECT_INSTRUCTIONS_SENTINEL');
   const profileConfig = `model_provider = "fixture"
 approval_policy = "on-request"
 sandbox_mode = "workspace-write"
@@ -69,34 +85,69 @@ wire_api = "responses"
   writeFileSync(configPath, profileConfig);
   const executable = realpathSync(codex!.executable);
   const authority = new AbortController();
+  let current = true;
   const stop = new AbortController();
   const events: AgentEvent[] = [];
   let savedId: string | null = null;
-  const run = (text: string, sessionId = 'fixture') => runWindowsDirectCodex({
-    host: { ...codex!, executable, profileDir, disabledFeatures: NATIVE_CODEX_SESSION_DISABLED_FEATURES },
+  const run = (text: string, sessionId = 'fixture', privateFirstStart?: () => Promise<boolean>) => runWindowsDirectCodex({
+    host: { ...codex!, executable, profileDir, disabledFeatures: NATIVE_CODEX_SESSION_DISABLED_FEATURES,
+      ...(privateFirstStart && { enabledFeatures: ['hooks', 'memories', 'external_agent_memory_import'] }) },
     runtime: {
       executable, cwd, runtimeIdentity: 'pinned-fixture',
       operation: 'turn',
       env: process.platform === 'win32'
         ? { SystemRoot: process.env.SystemRoot, USERPROFILE: root, TMP: root, TEMP: root, PATH: process.env.SystemRoot && join(process.env.SystemRoot, 'System32') }
         : { HOME: root, PATH: '/usr/bin:/bin', TMPDIR: root },
-      signal: authority.signal, isCurrent: () => !authority.signal.aborted,
+      signal: authority.signal, isCurrent: () => current && !authority.signal.aborted,
       // This fixture owns the real app-server directly. The Windows production contract supplies its job launcher.
-      command: args => ({ executable, args: [...args] }),
+      command: args => { launches.push([...args]); return { executable, args: [...args] }; },
       dispose: async () => {},
     },
-    workspaceId: 'workspace', sessionId, savedId, text, model: 'gpt-5.4', stop: stop.signal,
-    isCurrent: () => !authority.signal.aborted,
+    workspaceId: 'workspace', sessionId, savedId, text, model: 'gpt-5.4', stop: stop.signal, privateFirstStart,
+    isCurrent: () => current && !authority.signal.aborted,
     onThread: id => { savedId = id; },
     onEvent: event => events.push(event),
     approve: async request => { approvalItems.push(request); return false; },
   });
   try {
+    await run('Prior public history sentinel.', 'prior-public');
+    savedId = null;
+    inputs.length = 0;
+    toolLists.length = 0;
+    let claims = 0;
+    const claim = async () => { claims++; return claims === 1; };
+    await expect(run('Refused claim.', 'private-refused', async () => false)).rejects.toThrow('first start');
+    expect(inputs).toHaveLength(0);
+    await expect(run('Revoked claim.', 'private-revoked', async () => { current = false; return true; })).rejects.toThrow('no longer authorized');
+    current = true;
+    expect(inputs).toHaveLength(0);
+    await run('Private first turn sentinel.', 'private-fixture', claim);
+    expect(claims).toBe(1);
+    expect(savedId).toMatch(/^codex-windows-ephemeral:/);
+    expect(inputs).toHaveLength(1);
+    expect(inputs[0]).not.toContain('Prior public history sentinel.');
+    expect(inputs[0]).not.toContain('PRIVATE_FIXTURE_PROJECT_INSTRUCTIONS_SENTINEL');
+    expect(toolLists[0]).toEqual([]);
+    const privateArgs = launches.at(-1)!;
+    for (const feature of ['hooks', 'memories', 'external_agent_memory_import']) {
+      expect(privateArgs.some((arg, i) => arg === '--disable' && privateArgs[i + 1] === feature)).toBe(true);
+      expect(privateArgs.some((arg, i) => arg === '--enable' && privateArgs[i + 1] === feature)).toBe(false);
+    }
+    await expect(run('Private resume must fail.', 'private-fixture', claim)).rejects.toThrow('cannot resume');
+    expect(claims).toBe(1);
+    expect(inputs).toHaveLength(1);
+    savedId = null;
+    await expect(run('Private replay must fail.', 'private-fixture', claim)).rejects.toThrow('first start');
+    expect(claims).toBe(2);
+    expect(inputs).toHaveLength(1);
+    inputs.length = 0;
+    toolLists.length = 0;
     await run('First public fixture turn.');
     expect(savedId).toMatch(new RegExp('^' + DIRECT_CODEX_ID_PREFIX));
     await run('Second public fixture turn.');
     expect(inputs).toHaveLength(2);
     expect(inputs[0]).toContain('First public fixture turn.');
+    expect(inputs[0]).not.toContain('Private first turn sentinel.');
     expect(inputs[1]).toContain('First public fixture turn.');
     expect(inputs[1]).toContain('Second public fixture turn.');
     expect(events.some(event => event.type === 'text_complete' && event.text.includes('Direct fixture complete.'))).toBe(true);

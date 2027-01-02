@@ -1433,7 +1433,10 @@ export class NativeCodexAgent extends BaseAgent {
     const grant = options?.windowsDirect;
     const session = this.config.session;
     const host = getNativeCodexHost();
-    if (process.platform !== 'win32' || !options?.windowsDirectSelected || !grant || grant.privacy !== 'public' || !session || grant.sessionId !== session.id ||
+    const privateFirstStart = grant?.privacy === 'standard-private' ? grant.claimEphemeralFirstStart : undefined;
+    if (process.platform !== 'win32' || !options?.windowsDirectSelected || !grant ||
+        (grant.privacy !== 'public' && (grant.privacy !== 'standard-private' || typeof privateFirstStart !== 'function' || this.directSavedSessionId !== null)) ||
+        !session || grant.sessionId !== session.id ||
         grant.workspaceId !== this.config.workspace.id || !host || this.destroyed || this.disposed ||
         this.config.isHeadless || resolveSessionRole(session.id) !== 'user' ||
         this.permissionManager.getPermissionMode() !== 'allow-all' || this.active || this.directTurn ||
@@ -1460,9 +1463,11 @@ export class NativeCodexAgent extends BaseAgent {
     stop.signal.addEventListener('abort', cancelPrompts, { once: true });
     const approvalIdentity = grant.approvalIdentity;
     const grantSignal = grant.signal;
+    const grantPrivacy = grant.privacy;
     const grantCurrent = () => {
       try { return !grantSignal.aborted && grant.signal === grantSignal &&
-        grant.approvalIdentity === approvalIdentity && grant.isCurrent(); } catch { return false; }
+        grant.approvalIdentity === approvalIdentity && grant.privacy === grantPrivacy &&
+        (!privateFirstStart || grant.claimEphemeralFirstStart === privateFirstStart) && grant.isCurrent(); } catch { return false; }
     };
     const current = () => {
       try { return this.directTurn === direct && !stop.signal.aborted && grantCurrent() &&
@@ -1483,6 +1488,7 @@ export class NativeCodexAgent extends BaseAgent {
         if (stop.signal.aborted || !current()) return;
         const completedUsage = await runWindowsDirectCodex({
           host, runtime, workspaceId: grant.workspaceId, sessionId: session.id, savedId: this.directSavedSessionId,
+          ...(privateFirstStart && { privateFirstStart: () => privateFirstStart.call(grant) }),
           text: message, model: this.modelSlug(), stop: stop.signal, isCurrent: current,
           onThread: id => {
             if (!current() || !runtime?.isCurrent()) return;

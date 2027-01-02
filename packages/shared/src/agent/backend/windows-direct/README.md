@@ -35,6 +35,17 @@ ownership and provider command routing. Standard Private requires separate
 server permission and an attested ephemeral provider session. The isolated
 runtime remains a separate path.
 
+Standard Private Codex remains unavailable in the runtime capability report
+pending Windows and managed-hook qualification. Its experimental first-start
+seam claims a server-owned one-use admission, requests a fresh ephemeral
+isolated-tools thread, refuses approvals and resume, and disables hooks and
+memory features. The pinned server acknowledges tool isolation, not storage
+or upstream retention. Provider and same-user retention are still possible.
+Standard Private Antigravity remains unavailable: `session/new` with an empty
+editor MCP list does not establish that configured MCP servers, hooks, or
+automatic vendor context are absent. A process-per-session option alone does
+not establish those controls.
+
 The [Windows job contract](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)
 describes membership and close behavior. The hosted fixture uses a disposable
 standard user and tests the same native launcher with real pipes and a
