@@ -25,6 +25,7 @@ import { createNativeSetupHandler } from './native-agent-setup'
 import { bindLocalNativeWorkspace } from '../../domain/native-workspace-authority'
 import { prepareWindowsDirectRuntime, windowsDirectProviderReport,
   type PreparedWindowsDirectRuntime, type WindowsDirectRuntimeGrant } from '@craft-agent/shared/agent/windows-direct'
+import { readWindowsDirectApproval, isWindowsDirectTrustCurrent } from '@craft-agent/shared/agent/windows-direct-trust'
 import { getNativeCodexHost, listNativeCodexModels } from '@craft-agent/shared/agent/codex'
 import {
   cancelNativeCodexSignIn, getCachedNativeCodexAccountStatus, getNativeCodexAccountStatus, signInNativeCodex, signOutNativeCodex,
@@ -148,13 +149,26 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
     const authority = windowsNativeScope(ctx)
     if (!authority) return { state: 'unsupported' }
     const attachedOwner = JSON.stringify([ctx.clientId, authority.workspaceId, authority.attachmentId, authority.registrationEpoch])
+    let approved: ReturnType<typeof readWindowsDirectApproval>
+    let approvalIdentity: string | undefined
     return selectWindowsSetupLane<NativeStatus>(execution, authority.isCurrent,
-      async () => (await windowsDirectProviderReport(provider)).availability === 'limited',
-      lane => {
+      async () => {
+        const report = await windowsDirectProviderReport(provider)
+        approved = readWindowsDirectApproval(provider)
+        approvalIdentity = report.availability === 'limited' ? report.providerIdentity : undefined
+        return !!approved && !!approvalIdentity && approvalIdentity === `${provider}:${approved.approvalId}` &&
+          isWindowsDirectTrustCurrent(provider, approved)
+      },
+      async lane => {
         const windowsDirect: WindowsDirectRuntimeGrant | undefined = lane === 'direct'
-          ? Object.freeze({ ...authority, provider, operation: action === 'status' ? 'status' : 'login', privacy: 'public' })
+          ? Object.freeze({ ...authority, provider, operation: action === 'status' ? 'status' : 'login', privacy: 'public',
+            approvalIdentity, isCurrent: () => authority.isCurrent() && !!approved &&
+              approvalIdentity === `${provider}:${approved.approvalId}` && isWindowsDirectTrustCurrent(provider, approved) })
           : undefined
-        return nativeSetup(provider, action, attachedOwner, options, Object.freeze({ ...authority, windowsDirect }))
+        const selectedAuthority = windowsDirect
+          ? Object.freeze({ ...authority, isCurrent: windowsDirect.isCurrent, windowsDirect }) : authority
+        const status = await nativeSetup(provider, action, attachedOwner, options, selectedAuthority)
+        return selectedAuthority.isCurrent() ? status : { state: 'unsupported' }
       }, { state: 'unsupported' })
   }
   const authorizedNativeSetupWorkspace = (ctx: RequestContext, workspaceId: string) => {
@@ -1155,8 +1169,14 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
     if (owner) windowsCodexLogin = owner
     try {
       if (authority) {
+        const report = await windowsDirectProviderReport('codex')
+        const approved = readWindowsDirectApproval('codex')
+        const approvalIdentity = report.availability === 'limited' ? report.providerIdentity : undefined
+        if (!authority.isCurrent() || !approved || !approvalIdentity || approvalIdentity !== `codex:${approved.approvalId}` ||
+            !isWindowsDirectTrustCurrent('codex', approved)) throw new Error('Windows Codex approval is unavailable.')
         windowsDirect = await prepareWindowsDirectRuntime(Object.freeze({
-          ...authority, provider: 'codex', operation: 'account', privacy: 'public',
+          ...authority, provider: 'codex', operation: 'account', privacy: 'public', approvalIdentity,
+          isCurrent: () => authority.isCurrent() && isWindowsDirectTrustCurrent('codex', approved),
         }), 'codex', 'account', undefined, owner!.cancel.signal)
       }
       const status = windowsDirect ? await getNativeCodexAccountStatus({ windowsDirect }) : await getNativeCodexAccountStatus()

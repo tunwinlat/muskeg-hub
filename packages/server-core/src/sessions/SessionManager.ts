@@ -7,7 +7,7 @@ import { legacyDeferredDisplayBodies, legacyPendingMigrationCandidate } from './
 import { nativeWorkingDirectory } from './native-working-directory'
 import { PrivateCodexAdmission } from './private-codex-admission'
 import { CodexContinuationOffers, readContinuationSnapshot } from './codex-continuation'
-import { captureDirectTurnGrant } from './windows-direct-grant'
+import { captureDirectTurnGrant, WINDOWS_DIRECT_SERVER_ADMISSION_READY } from './windows-direct-grant'
 import { windowsDirectProviderReport } from '@craft-agent/shared/agent/windows-direct'
 import { readWindowsDirectApproval, isWindowsDirectTrustCurrent } from '@craft-agent/shared/agent/windows-direct-trust'
 import { getManagedConnectionEpoch, managedConnectionAuthorityFingerprint } from '@craft-agent/shared/config/storage'
@@ -1208,8 +1208,6 @@ export function buildActivationRetryMessage(original: string, steers: readonly s
 /** Longest chain of automation-created sessions that may trigger further automations (loop guard). */
 export const MAX_AUTOMATION_CHAIN_DEPTH = 3
 
-/** Keep direct admission closed until transport, turn and revocation fences are integrated. */
-const WINDOWS_DIRECT_SERVER_ADMISSION_READY = false
 
 /** The session part of an agent's config, identical for all backends. Exported for tests. */
 export function buildAgentSessionConfig(managed: ManagedSession) {
@@ -1416,6 +1414,7 @@ const HANDOFF_SUMMARY_WAIT_MS = 30_000
 interface PendingDelta {
   delta: string
   turnId?: string
+  isCurrent?: () => boolean
 }
 
 /** A place in a session's admission order (see `SessionManager.sendMessage`). */
@@ -1664,7 +1663,10 @@ export class SessionManager implements ISessionManager {
   private readonly coordinationInstanceNonce = randomUUID()
   /** Internal admission pin carried by the managed session, never by its serialized header. */
   private readonly nativeSessionRegistrations = new WeakMap<ManagedSession, { workspaceId: string; rootPath: string; epoch: string }>()
-  private readonly nativeTurnOwners = new WeakMap<ManagedSession, { authority: LocalNativeWorkspaceAuthority; generation: number }>()
+  private readonly nativeTurnOwners = new WeakMap<ManagedSession, { authority: LocalNativeWorkspaceAuthority; generation: number;
+    grant?: import('@craft-agent/shared/agent/windows-direct').WindowsDirectRuntimeGrant }>()
+  private readonly pendingDirectAdmissions = new WeakMap<ManagedSession, { context: SendMessageAuthority;
+    authority: LocalNativeWorkspaceAuthority; cancel: AbortController }>()
   private readonly privateCodexAdmission = new PrivateCodexAdmission(CONFIG_DIR)
   private readonly codexContinuationOffers = new CodexContinuationOffers()
   private readonly privateCodexFirstStarts = new WeakMap<ManagedSession, () => PrivateCodexFirstStart | undefined>()
@@ -5715,9 +5717,12 @@ export class SessionManager implements ISessionManager {
   canControlNativeTurn(sessionId: string, authority: LocalNativeWorkspaceAuthority | undefined): boolean {
     if (process.platform !== 'win32') return true
     const managed = this.sessions.get(sessionId)
-    if (!managed || !boundNativeProvider(managed)) return true
+    if (!managed || (!boundNativeProvider(managed) && !managed.windowsDirectRoute)) return true
     if (!this.matchesNativeRegistration(managed, authority)) return false
+    const pending = this.pendingDirectAdmissions.get(managed)
+    if (pending && (pending.cancel.signal.aborted || pending.authority.attachmentId !== authority.attachmentId || pending.authority.signal !== authority.signal)) return false
     const active = this.nativeTurnOwners.get(managed)
+    if (managed.windowsDirectRoute && active?.grant && !active.grant.isCurrent()) return false
     return !active || !managed.isProcessing || active.generation !== managed.processingGeneration ||
       (active.authority.attachmentId === authority.attachmentId && active.authority.signal === authority.signal)
   }
@@ -5734,7 +5739,7 @@ export class SessionManager implements ISessionManager {
     const { attachmentId } = owner.authority
     const signal = AbortSignal.any([owner.authority.signal, policy.signal])
     const deniedAtAdmission = JSON.stringify([...privateFolders].sort())
-    return captureNativeWorkspaceAuthority({ workspaceId, attachmentId, signal },
+    const scope = captureNativeWorkspaceAuthority({ workspaceId, attachmentId, signal },
       () => this.sessions.get(managed.id) === managed && managed.isProcessing && this.nativeTurnOwners.get(managed) === owner &&
         managed.processingGeneration === owner.generation && managed.agent === agent &&
         managed.workspace.id === workspaceId && resolve(managed.workspace.rootPath) === rootPath &&
@@ -5744,6 +5749,11 @@ export class SessionManager implements ISessionManager {
         const current = this.readNativeSessionRegistration(managed.workspace)
         return current?.epoch === epoch && current.rootPath === rootPath ? current : undefined
       }, policy.generation)
+    if (!scope) return
+    if (!managed.windowsDirectRoute) return scope
+    if (!owner.grant?.isCurrent()) return
+    return Object.freeze({ ...scope, windowsDirect: owner.grant,
+      isCurrent: () => scope.isCurrent() && owner.grant?.isCurrent() === true })
   }
 
   private async getOrCreateAgent(managed: ManagedSession, privatePolicyCheck?: () => void): Promise<AgentInstance> {
@@ -5868,6 +5878,7 @@ export class SessionManager implements ISessionManager {
       const sessionConfig = buildAgentSessionConfig(managed)
 
       const onSdkSessionIdUpdate = (sdkSessionId: string) => {
+        if (managed.windowsDirectRoute && !this.nativeTurnOwners.get(managed)?.grant?.isCurrent()) return
         managed.sdkSessionId = sdkSessionId
         // Retire branch-only fork metadata now that child session is established
         if (managed.branchFromSdkSessionId) {
@@ -5885,6 +5896,7 @@ export class SessionManager implements ISessionManager {
       }
 
       const onSdkSessionIdCleared = () => {
+        if (managed.windowsDirectRoute && !this.nativeTurnOwners.get(managed)?.grant?.isCurrent()) return
         managed.sdkSessionId = undefined
         // The new SDK session starts without the old one's history, team context included: send it again
         managed.teamContextFingerprint = undefined
@@ -6007,7 +6019,7 @@ export class SessionManager implements ISessionManager {
         // Claude-specific
         isHeadless: !AGENT_FLAGS.defaultModesEnabled,
         skipConfigWatcher: true, // Server owns workspace-level ConfigWatcher — don't duplicate in agents
-        automationSystem: managed.privacyMode === undefined ? this.automationSystems.get(managed.workspace.rootPath) : undefined,
+        automationSystem: managed.privacyMode === undefined && !managed.windowsDirectRoute ? this.automationSystems.get(managed.workspace.rootPath) : undefined,
         systemPromptPreset: managed.systemPromptPreset,
         agentProfile: managed.codingMode ? 'coding' : undefined,
         debugMode: _platform?.isDebugMode ? { enabled: true, logFilePath: _platform.getLogFilePath?.() } : undefined,
@@ -8843,8 +8855,13 @@ export class SessionManager implements ISessionManager {
     if (this.replacingOrchestrators.has(sessionId)) {
       throw new Error('This orchestrator is being replaced by a new chat. Try again in a moment.')
     }
-    await this.sendInSlot(this.reserveAdmission(sessionId), endAdmission =>
-      this.sendAdmittedMessage(endAdmission, sessionId, message, attachments, storedAttachments, options, existingMessageId, _isAuthRetry, onAck, rpcContext))
+    try {
+      await this.sendInSlot(this.reserveAdmission(sessionId), endAdmission =>
+        this.sendAdmittedMessage(endAdmission, sessionId, message, attachments, storedAttachments, options, existingMessageId, _isAuthRetry, onAck, rpcContext))
+    } finally {
+      const managed = this.sessions.get(sessionId)
+      if (managed && this.pendingDirectAdmissions.get(managed)?.context === rpcContext) this.pendingDirectAdmissions.delete(managed)
+    }
   }
 
   /**
@@ -9013,7 +9030,7 @@ export class SessionManager implements ISessionManager {
     if (!managed) {
       throw new Error(`Session ${sessionId} not found`)
     }
-    if (managed.windowsDirectRoute !== undefined) throw new Error('Windows direct turn admission is unavailable')
+    if (managed.windowsDirectRoute !== undefined && !WINDOWS_DIRECT_SERVER_ADMISSION_READY) throw new Error('Windows direct turn admission is unavailable')
     let privatePolicyCheck: (() => void) | undefined
     if (managed.privacyMode !== undefined) {
       if (managed.privacyMode !== 'standard' || managed.isPrivate !== true || !rpcContext?.authorizePrivatePolicy ||
@@ -9042,10 +9059,53 @@ export class SessionManager implements ISessionManager {
         privatePolicyCheck()
       }
     }
-    const windowsNative = process.platform === 'win32' && !!boundNativeProvider(managed)
+    const windowsNative = process.platform === 'win32' && (!!boundNativeProvider(managed) || !!managed.windowsDirectRoute)
     const nativeAuthority = rpcContext?.nativeWorkspaceAuthority
     if (windowsNative && !this.matchesNativeRegistration(managed, nativeAuthority)) {
       throw new Error('This Windows native session requires a live desktop workspace.')
+    }
+    const directRoute = managed.windowsDirectRoute
+    let directPreflight: { check: () => void; signal: AbortSignal; approvalIdentity: string;
+      connectionEpoch: string; connectionFingerprint: string; policyGeneration: string } | undefined
+    if (directRoute) {
+      if (!windowsNative || !nativeAuthority || !rpcContext || managed.isPrivate || managed.privacyMode !== undefined ||
+          managed.isProcessing || managed.pendingQueueReplays || managed.messageQueue.length || existingMessageId || _isAuthRetry ||
+          options?.hidden || options?.teamReport || options?.skillSlugs?.length || options?.delivery || reportMessageIds ||
+          attachments?.length || storedAttachments?.length || managed.team || managed.delegation || managed.taskSlug ||
+          managed.projectId || managed.parentSessionId || managed.enabledSourceSlugs?.length || managed.permissionMode !== 'allow-all' ||
+          managed.llmConnection !== directRoute.connectionSlug || managed.model !== directRoute.model ||
+          /^\s*\/compact\b/i.test(message)) throw new Error('Windows direct turn admission is unavailable')
+      const pending = { context: rpcContext, authority: nativeAuthority, cancel: new AbortController() }
+      this.pendingDirectAdmissions.set(managed, pending)
+      const policy = getWindowsNativeScopePolicy()
+      const connection = getLlmConnection(directRoute.connectionSlug)
+      if (!policy || !connection || connection.providerType !== directRoute.provider) throw new Error('Windows direct turn admission is unavailable')
+      const connectionEpoch = getManagedConnectionEpoch(connection.slug)
+      const connectionFingerprint = managedConnectionAuthorityFingerprint(connection)
+      const report = await windowsDirectProviderReport(directRoute.provider)
+      const approval = readWindowsDirectApproval(directRoute.provider)
+      const approvalIdentity = report.availability === 'limited' ? report.providerIdentity : undefined
+      if (!approval || !approvalIdentity || approvalIdentity !== `${directRoute.provider}:${approval.approvalId}`) {
+        throw new Error('Windows direct provider approval is unavailable')
+      }
+      const signal = AbortSignal.any([nativeAuthority.signal, policy.signal, pending.cancel.signal])
+      const check = () => {
+        const current = getLlmConnection(directRoute.connectionSlug)
+        if (signal.aborted || this.pendingDirectAdmissions.get(managed) !== pending || this.sessions.get(sessionId) !== managed ||
+            !this.matchesNativeRegistration(managed, nativeAuthority) || managed.windowsDirectRoute !== directRoute ||
+            managed.llmConnection !== directRoute.connectionSlug || managed.model !== directRoute.model ||
+            managed.permissionMode !== 'allow-all' || managed.isPrivate || managed.privacyMode !== undefined ||
+            managed.team || managed.delegation || managed.taskSlug || managed.projectId || managed.parentSessionId ||
+            managed.enabledSourceSlugs?.length || !current || current.providerType !== directRoute.provider ||
+            getManagedConnectionEpoch(current.slug) !== connectionEpoch ||
+            managedConnectionAuthorityFingerprint(current) !== connectionFingerprint ||
+            getWindowsNativeScopePolicy()?.generation !== policy.generation ||
+            !isWindowsDirectTrustCurrent(directRoute.provider, approval)) {
+          throw new Error('Windows direct turn authority expired')
+        }
+      }
+      directPreflight = { check, signal, approvalIdentity, connectionEpoch, connectionFingerprint, policyGeneration: policy.generation }
+      check()
     }
     rpcContext?.authorizeAdmission?.()
     if (rpcContext?.codexContinuation && (managed.isProcessing || managed.pendingQueueReplays || managed.messageQueue.length ||
@@ -9109,7 +9169,8 @@ export class SessionManager implements ISessionManager {
     await this.ensureMessagesLoaded(managed)
     privatePolicyCheck?.()
     rpcContext?.authorizeAdmission?.()
-    if (windowsNative && (existingMessageId || _isAuthRetry || hasConversationStarted(managed))) {
+    directPreflight?.check()
+    if (windowsNative && (existingMessageId || _isAuthRetry || (hasConversationStarted(managed) && (!directRoute || !managed.agent)))) {
       throw new Error('Windows native conversation recovery is unavailable. Start a new session.')
     }
 
@@ -9321,6 +9382,7 @@ export class SessionManager implements ISessionManager {
       try {
         this.persistSession(managed)
         await this.flushSession(managed.id)
+        directPreflight?.check()
 
         if (pending) {
           const { continuationId, registrationId } = pending
@@ -9400,6 +9462,7 @@ export class SessionManager implements ISessionManager {
         this.persistSession(managed)
         // Flush immediately so disk is authoritative before notifying renderer
         await this.flushSession(managed.id)
+        directPreflight?.check()
         this.sendEvent({
           type: 'title_generated',
           sessionId,
@@ -9408,7 +9471,7 @@ export class SessionManager implements ISessionManager {
 
         // Generate AI title asynchronously using agent's SDK
         // (waits briefly for agent creation if needed)
-        if (!rpcContext?.codexContinuation) void this.generateTitleUnlessSmallTalk(managed, message)
+        if (!rpcContext?.codexContinuation && !directRoute) void this.generateTitleUnlessSmallTalk(managed, message)
       }
     }
 
@@ -9421,13 +9484,14 @@ export class SessionManager implements ISessionManager {
       try {
         const labelTree = listLabels(managed.workspace.rootPath)
         this.applyAutoLabelMatches(managed, evaluateAutoLabels(message, labelTree, managed.labels ?? []), labelTree)
-        if (!rpcContext?.codexContinuation && !privatePolicyCheck) void this.applySemanticAutoLabels(managed, message, labelTree)
+        if (!rpcContext?.codexContinuation && !privatePolicyCheck && !directRoute) void this.applySemanticAutoLabels(managed, message, labelTree)
       } catch (e) {
         sessionLog.warn(`Auto-label evaluation failed for session ${sessionId}:`, e)
       }
     }
 
     // A team report is not the user answering anything: its turn is not "from the user" (TaskRunner ignores such turns for a step waiting on the user)
+    directPreflight?.check()
     if (!activationResend && !_isAuthRetry) managed.turnFromUser = !options?.hidden && !teamReport
     managed.lastMessageAt = Date.now()
     this.setProcessing(managed, true)
@@ -9483,7 +9547,7 @@ export class SessionManager implements ISessionManager {
     if (options?.skillSlugs?.length && !boundNativeProvider(managed)) this.preEnableSkillSources(managed, options.skillSlugs)
 
     // Decision-model checks for this turn run while the agent is set up below.
-    const preTurnDecisions = teamReport || privatePolicyCheck ? undefined : this.startPreTurnDecisions(managed, message, options, { activationResend, authRetry: _isAuthRetry, attachments })
+    const preTurnDecisions = teamReport || privatePolicyCheck || directRoute ? undefined : this.startPreTurnDecisions(managed, message, options, { activationResend, authRetry: _isAuthRetry, attachments })
 
     // Start perf span for entire sendMessage flow
     const sendSpan = perf.span('session.sendMessage', { sessionId })
@@ -9623,7 +9687,8 @@ export class SessionManager implements ISessionManager {
           return
         }
       }
-      const chatOptions: ChatOptions = {
+      const chatOptions: ChatOptions & { windowsDirectSelected?: boolean } = {
+        ...(directRoute && { windowsDirectSelected: true }),
         ...(privatePolicyCheck && { privatePiAuthorize: privatePolicyCheck }),
         ...(thinkingOverride ? { thinkingOverride } : {}),
         ...(sessionContext ? { sessionContext } : {}),
@@ -9648,6 +9713,31 @@ export class SessionManager implements ISessionManager {
       sendSpan.mark('chat.starting')
       privatePolicyCheck?.()
       rpcContext?.authorizeDispatch?.()
+      if (directRoute && directPreflight && nativeAuthority) {
+        directPreflight.check()
+        const owner = this.nativeTurnOwners.get(managed)
+        const registration = this.nativeSessionRegistrations.get(managed)
+        if (!owner || !registration || managed.agent !== agent || owner.generation !== myGeneration) {
+          throw new Error('Windows direct turn authority expired')
+        }
+        const grant = captureDirectTurnGrant(() => {
+          try {
+            directPreflight!.check()
+            if (!managed.isProcessing || managed.processingGeneration !== myGeneration ||
+                this.nativeTurnOwners.get(managed) !== owner || managed.agent !== agent ||
+                (managed.stopEpoch ?? 0) !== turnStopEpoch) return
+            return { provider: directRoute.provider, workspaceId: managed.workspace.id,
+              workspaceRoot: registration.rootPath, attachmentId: nativeAuthority.attachmentId, sessionId,
+              connectionSlug: directRoute.connectionSlug, model: directRoute.model,
+              registrationEpoch: registration.epoch, connectionEpoch: directPreflight!.connectionEpoch,
+              connectionFingerprint: directPreflight!.connectionFingerprint, approvalIdentity: directPreflight!.approvalIdentity,
+              policyGeneration: directPreflight!.policyGeneration, turnGeneration: myGeneration, signal: directPreflight!.signal }
+          } catch { return }
+        })
+        owner.grant = grant
+        if (!grant.isCurrent()) throw new Error('Windows direct turn authority expired')
+        if (directRoute.provider === 'codex') chatOptions.windowsDirect = grant
+      }
       if (rpcContext?.codexContinuation && (!managed.privateCodexBirthId || messageBackendContext.provider !== 'codex' ||
           hadPriorConversation || activationResend || agent.getPermissionMode() !== 'safe')) {
         throw new Error('The approved Codex continuation has lost its first-turn authority.')
@@ -9661,6 +9751,10 @@ export class SessionManager implements ISessionManager {
       sessionLog.info('Got chat iterator, starting iteration...')
 
       for await (const event of chatIterator) {
+        if (directRoute && !this.nativeTurnOwners.get(managed)?.grant?.isCurrent()) {
+          agent.forceAbort(AbortReason.UserStop)
+          throw new Error('Windows direct turn authority expired')
+        }
         // Handoff may start a new turn before the old SDK iterator settles.
         // Pending steers were transferred synchronously at the handoff boundary;
         // trailing old events must not complete or mutate the replacement turn.
@@ -9682,6 +9776,10 @@ export class SessionManager implements ISessionManager {
 
         // Process the event first
         await this.processEvent(managed, event)
+        if (directRoute && !this.nativeTurnOwners.get(managed)?.grant?.isCurrent()) {
+          agent.forceAbort(AbortReason.UserStop)
+          throw new Error('Windows direct turn authority expired')
+        }
 
         // Fallback: Capture SDK session ID if the onSdkSessionIdUpdate callback didn't fire.
         // Primary capture happens in getOrCreateAgent() via onSdkSessionIdUpdate callback,
@@ -9876,6 +9974,7 @@ export class SessionManager implements ISessionManager {
 
   async cancelProcessing(sessionId: string, silent = false, origin: 'user' | 'cascade' = 'user'): Promise<void> {
     const managed = this.sessions.get(sessionId)
+    if (managed) this.pendingDirectAdmissions.get(managed)?.cancel.abort()
     // Agent Teams: a Stop (not a silent redirect, not our own cascade) stops the work this session
     // delegated, and reports to it wait for the user's next message instead of waking it (#23).
     // An idle lead waiting on its members is stopped too.
@@ -10467,7 +10566,7 @@ export class SessionManager implements ISessionManager {
         if (reason === 'complete' && didReceiveNewFinalMessage && currentFinalMessageId
             && !managed.hidden && managed.systemPromptPreset !== 'mini' && !managed.taskRunId && !managed.taskSlug) {
           void this.applyTurnOutcome(managed, currentFinalMessageId)
-          if (!managed.triggeredBy) void this.refreshTitleIfDrifted(managed)
+          if (!managed.triggeredBy && !managed.windowsDirectRoute) void this.refreshTitleIfDrifted(managed)
         }
         void this.maybeQueueOrchestratorCompact(managed, reason)
       }
@@ -10513,7 +10612,7 @@ export class SessionManager implements ISessionManager {
           return
         }
         // No attachment proof survives cold replay; leave the card in place for foreground retry.
-        if (managed.privacyMode !== undefined) {
+        if (managed.privacyMode !== undefined || managed.windowsDirectRoute !== undefined) {
           releaseReplay()
           return
         }
@@ -14051,7 +14150,8 @@ export class SessionManager implements ISessionManager {
         managed.streamingText += event.text
         managed.streamingTurnId = event.turnId
         // Queue delta for batched sending (performance: reduces IPC from 50+/sec to ~20/sec)
-        this.queueDelta(sessionId, workspaceId, event.text, event.turnId)
+        this.queueDelta(sessionId, workspaceId, event.text, event.turnId,
+          managed.windowsDirectRoute ? this.nativeTurnOwners.get(managed)?.grant?.isCurrent ?? (() => false) : undefined)
         break
 
       case 'text_discard':
@@ -15064,7 +15164,7 @@ export class SessionManager implements ISessionManager {
    * Queue a text delta for batched sending (performance optimization)
    * Instead of sending 50+ IPC events per second, batches deltas and flushes every 50ms
    */
-  private queueDelta(sessionId: string, workspaceId: string, delta: string, turnId?: string): void {
+  private queueDelta(sessionId: string, workspaceId: string, delta: string, turnId?: string, isCurrent?: () => boolean): void {
     const existing = this.pendingDeltas.get(sessionId)
     if (existing) {
       // Append to existing batch
@@ -15073,7 +15173,7 @@ export class SessionManager implements ISessionManager {
       if (turnId) existing.turnId = turnId
     } else {
       // Start new batch
-      this.pendingDeltas.set(sessionId, { delta, turnId })
+      this.pendingDeltas.set(sessionId, { delta, turnId, isCurrent })
     }
 
     // Schedule flush if not already scheduled
@@ -15108,6 +15208,10 @@ export class SessionManager implements ISessionManager {
 
     // Send batched delta if any
     const pending = this.pendingDeltas.get(sessionId)
+    if (pending?.isCurrent && !pending.isCurrent()) {
+      this.pendingDeltas.delete(sessionId)
+      return
+    }
     if (pending && pending.delta) {
       this.sendEvent({
         type: 'text_delta',

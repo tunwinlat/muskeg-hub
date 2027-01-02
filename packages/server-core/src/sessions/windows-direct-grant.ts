@@ -1,5 +1,8 @@
 import type { WindowsDirectProvider, WindowsDirectRuntimeGrant } from '@craft-agent/shared/agent/windows-direct'
 
+/** Closed until public create, transport, dispatch and runtime fences are verified together. */
+export const WINDOWS_DIRECT_SERVER_ADMISSION_READY = false
+
 /** Server-owned state only. Revisions must advance on managed change-and-revert. */
 export type DirectTurnSnapshot = Readonly<{
   provider: WindowsDirectProvider

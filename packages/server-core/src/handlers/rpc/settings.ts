@@ -13,6 +13,11 @@ import { isValidWorkingDirectory } from '../../utils/path-validation'
 import { assertCanSeeSession, canSeeSession, privateLockedError, privateUnlocks as defaultPrivateUnlocks, sessionsLoaded } from '../../sessions/private-access'
 import { attachmentConsent, qualifiedManagedPi, revokeAttachmentConsent, revokeWorkspaceConsent, PRIVATE_POLICY_VERSION, STANDARD_PRIVATE_ADMISSION_READY } from '../../sessions/private-policy/managed-pi'
 import { workspaceHasPrivatePolicyEvidence } from '../../sessions/private-policy/workspace-floor'
+import { bindLocalNativeWorkspace } from '../../domain/native-workspace-authority'
+import { WINDOWS_DIRECT_SERVER_ADMISSION_READY } from '../../sessions/windows-direct-grant'
+import { windowsDirectProviderReport, type WindowsDirectProvider } from '@craft-agent/shared/agent/windows-direct'
+import { readWindowsDirectApproval, isWindowsDirectTrustCurrent } from '@craft-agent/shared/agent/windows-direct-trust'
+import { getManagedConnectionEpoch, managedConnectionAuthorityFingerprint } from '@craft-agent/shared/config/storage'
 
 export const HANDLED_CHANNELS = [
   RPC_CHANNELS.workspace.SETTINGS_GET,
@@ -218,12 +223,41 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
           acknowledgementToken: attachmentConsent.offer(ctx.workspaceAttachment!, binding),
         } : {}) }
     }))
+    const directScope = process.platform === 'win32' ? bindLocalNativeWorkspace(ctx, (request, id) =>
+      request.webContentsId !== null && deps.ownsLocalNativeSetupConnection?.(request.webContentsId, request.clientId, id) === true) : undefined
+    const windowsDirect = directScope && directScope.workspaceId === current.workspace.id
+      ? (await Promise.all(getLlmConnections().filter(connection =>
+          connection.providerType === 'codex' || connection.providerType === 'muse' || connection.providerType === 'antigravity')
+        .map(async connection => {
+          const provider = connection.providerType as WindowsDirectProvider
+          const epoch = getManagedConnectionEpoch(connection.slug)
+          const fingerprint = managedConnectionAuthorityFingerprint(connection)
+          const report = await windowsDirectProviderReport(provider)
+          const approval = readWindowsDirectApproval(provider)
+          const latest = getLlmConnections().find(item => item.slug === connection.slug)
+          const limited = directScope.isCurrent() && !!latest && getManagedConnectionEpoch(connection.slug) === epoch &&
+            managedConnectionAuthorityFingerprint(latest) === fingerprint && report.availability === 'limited' &&
+            !!approval && report.providerIdentity === `${provider}:${approval.approvalId}` && isWindowsDirectTrustCurrent(provider, approval)
+          const models = [...new Set([...(connection.models ?? []).map(m => typeof m === 'string' ? m : m.id), connection.defaultModel]
+            .filter((model): model is string => typeof model === 'string' && !!model && model !== 'fast' && model !== 'default'))]
+          return models.map(model => ({ connectionSlug: connection.slug, provider, model,
+            availability: limited ? 'limited' as const : 'unsupported' as const,
+            providerHistory: true as const, outsideWorkspace: true as const,
+            canCreatePublic: limited && WINDOWS_DIRECT_SERVER_ADMISSION_READY, canCreateStandard: false, _approval: approval,
+            ...(!limited ? { reason: 'provider_unavailable' } : !WINDOWS_DIRECT_SERVER_ADMISSION_READY ? { reason: 'admission_unavailable' } : {}) }))
+        }))).flat().slice(0, 128).map(({ _approval, ...row }) => {
+          if (!_approval || !isWindowsDirectTrustCurrent(row.provider, _approval)) {
+            return { ...row, availability: 'unsupported' as const, canCreatePublic: false, reason: 'provider_unavailable' }
+          }
+          return row
+        }) : []
+    if (directScope && !directScope.isCurrent()) throw new Error('Workspace attachment required')
     if (ctx.workspaceAttachment.signal.aborted || ctx.workspaceId !== current.workspace.id) throw new Error('Workspace attachment required')
     if (!privateUnlocks.isUnlocked(ctx.clientId, current.workspace.id)) {
       for (const provider of providers) { delete provider.acknowledgementToken; provider.acknowledged = false }
     }
     return { defaultPrivateMode: value ?? 'standard', admissionAvailable: STANDARD_PRIVATE_ADMISSION_READY, consentScope: 'attachment',
-      policyVersion: PRIVATE_POLICY_VERSION, strictAvailable: false, providers }
+      policyVersion: PRIVATE_POLICY_VERSION, strictAvailable: false, providers, windowsDirect }
   })
 
   server.handle(RPC_CHANNELS.privacy.ACKNOWLEDGE_PROVIDER, async (ctx, workspaceId: string, slug: unknown, policyVersion: unknown, token: unknown) => {
