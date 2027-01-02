@@ -224,6 +224,18 @@ synthetic facts and does not qualify Windows UAC behavior. The installed factory
 remains closed pending trusted bootstrap, signer policy, one-use grants and
 real Windows qualification.
 
+`installer-rendezvous.h` adds an unrouted private named-pipe component. A
+trusted bootstrap supplies a random, unguessable nonce and both already-admitted
+live process handles. The host creates a first-instance local-only pipe with an
+explicit host-account ACL and waits with a deadline or abort event. The client
+uses identification-only SQOS; each side verifies its own role before the handle
+is returned or accepted. The bootstrap must coordinate both checks before any
+application data and supply its own one-use grant. A failed accept requires the
+caller to close and retire the server handle; it must never reconnect that
+instance. Same-account processes can still cause denial of service by racing the
+pipe, but cannot pass the expected-process checks. The component neither launches
+nor elevates a process and does not establish signer or consent authority.
+
 The owner must select the protected signing and update chain for both binaries,
 approve signer rotation and revocation, and define whether the supported UAC
 flow is same-account administrator consent or also allows another administrator
