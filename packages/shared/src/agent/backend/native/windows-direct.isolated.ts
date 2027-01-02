@@ -60,7 +60,7 @@ const trace = (provider: NativeProvider) => {
 }
 const authority = (
   provider: NativeProvider, operation: WindowsDirectRuntimeGrant['operation'],
-  options: Partial<WindowsDirectRuntimeGrant> = {},
+  options: Partial<WindowsDirectRuntimeGrant> & { claimStandardFirstStart?: () => Promise<boolean> } = {},
 ): NativeWorkspaceAuthority => {
   const signal = options.signal ?? new AbortController().signal
   const base = { workspaceId: 'fixture-workspace', workspaceRoot: root, attachmentId: 'fixture-attachment',
@@ -247,27 +247,50 @@ test('a failing internal login admission callback refuses before launching', asy
   expect(launches).toBe(before)
 })
 
+test('Standard revocation prevents a pending approval from writing to either child', async () => {
+  for (const provider of ['muse', 'antigravity'] as const) {
+    writeFileSync(join(root, provider + '-signed-in'), '')
+    const signal = new AbortController()
+    const owner = authority(provider, 'turn', { sessionId: 'revoke-write-' + provider, privacy: 'standard-private',
+      signal: signal.signal, claimStandardFirstStart: async () => true })
+    const entered = Promise.withResolvers<void>()
+    const decision = Promise.withResolvers<boolean>()
+    const prior = trace(provider)
+    const pending = nativeTurn(provider, turn(owner, { approve: () => { entered.resolve(); return decision.promise } }))
+      .then(() => 'completed', () => 'revoked')
+    try {
+      await Promise.race([entered.promise, pending.then(() => { throw new Error('No approval request') })])
+      signal.abort()
+      decision.resolve(true)
+      expect(await pending).toBe('revoked')
+      expect(trace(provider).slice(prior.length)).not.toContain('approval-allow')
+    } finally { signal.abort(); decision.resolve(false); await pending }
+  }
+}, 10_000)
+
 test('Standard Private requires an acknowledged ephemeral Muse path and a one-shot host claim', async () => {
   const claim = (sessionId: string) => {
     let used = false
     return authority('muse', 'turn', { sessionId, privacy: 'standard-private',
-      claimEphemeralFirstStart: async () => {
+      claimStandardFirstStart: async () => {
         if (used) return false
         used = true
         return true
       } })
   }
   const missing = authority('muse', 'turn', { sessionId: 'old-private', privacy: 'standard-private' })
-  const agy = authority('antigravity', 'turn', { privacy: 'standard-private', claimEphemeralFirstStart: async () => true })
   const before = launches
   await expect(nativeTurn('muse', turn(missing))).rejects.toThrow()
-  await expect(nativeTurn('antigravity', turn(agy))).rejects.toThrow()
   expect(launches).toBe(before)
 
   const owner = claim('fresh-standard-private')
+  const initialTrace = trace('muse')
   let marker: string | undefined
   await nativeTurn('muse', turn(owner, { onSession: reference => { marker = reference } }))
   expect(marker).toMatch(/^windows-ephemeral:/)
+  expect(trace('muse').slice(initialTrace.length)).toContain('session/start')
+  expect(trace('muse').slice(initialTrace.length)).toContain('turn/start')
+  expect(trace('muse').slice(initialTrace.length)).not.toContain('session/resume')
   const after = launches
   await expect(nativeTurn('muse', turn(owner, { sessionId: marker }))).rejects.toThrow()
   await expect(nativeTurn('muse', turn(owner))).rejects.toThrow()
@@ -288,12 +311,33 @@ test('Standard Private requires an acknowledged ephemeral Muse path and a one-sh
   expect(trace('muse').slice(beforeNonEphemeral.length)).not.toContain('session/start')
 }, 10_000)
 
-test('Standard Private Antigravity is refused before launch or first-start claim', async () => {
+test('Standard Antigravity starts fresh with one claimed grant and never binds its vendor ID', async () => {
   let claims = 0
   const owner = authority('antigravity', 'turn', { sessionId: 'fresh-private', privacy: 'standard-private',
-    claimEphemeralFirstStart: async () => { claims++; return true } })
-  const before = launches
+    claimStandardFirstStart: async () => ++claims === 1 })
+  let saved: string | undefined
+  const prior = trace('antigravity')
+  await nativeTurn('antigravity', turn(owner, { onSession: id => { saved = id } }))
+  const observed = trace('antigravity').slice(prior.length)
+  expect(observed).toContain('session/new')
+  expect(observed).toContain('session/prompt')
+  expect(observed).toContain('ordinary-profile')
+  expect(observed).not.toContain('session/resume')
+  expect(saved).toBeUndefined()
+  const after = launches
   await expect(nativeTurn('antigravity', turn(owner))).rejects.toThrow()
-  expect(claims).toBe(0)
-  expect(launches).toBe(before)
+  await expect(nativeTurn('antigravity', turn(owner, { sessionId: 'windows-direct:foreign' }))).rejects.toThrow()
+  expect(launches).toBe(after)
+  expect(claims).toBe(2)
+})
+
+test('Standard grant revoked during claim cannot launch either vendor', async () => {
+  for (const provider of ['muse', 'antigravity'] as const) {
+    const signal = new AbortController()
+    const owner = authority(provider, 'turn', { sessionId: 'revoked-' + provider, privacy: 'standard-private',
+      signal: signal.signal, claimStandardFirstStart: async () => { signal.abort(); return true } })
+    const before = launches
+    await expect(nativeTurn(provider, turn(owner))).rejects.toThrow()
+    expect(launches).toBe(before)
+  }
 })

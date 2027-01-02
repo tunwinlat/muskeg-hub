@@ -22,6 +22,7 @@ const pending = new Map<string, unknown>()
 let session = ''
 let turn = ''
 log('spawn')
+if (provider === 'antigravity' && !process.env.XDG_DATA_HOME) log('ordinary-profile')
 const lines = createInterface({ input: process.stdin })
 lines.on('close', () => {
   log('eof')
