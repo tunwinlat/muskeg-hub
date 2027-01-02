@@ -4,6 +4,7 @@
 #include <windows.h>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace muskeg::windows {
 
@@ -23,6 +24,9 @@ class PreparedScope {
   const std::wstring& launchId() const;
   PSID packageSid() const;
   PSID userSid() const;
+  // Fixed private file beneath this pinned scope. This is an unrouted,
+  // bounded read; the caller must validate the complete snapshot format.
+  bool readPrivateStatusSnapshot(std::vector<unsigned char>& bytes) const;
 
   // Call once launch is abandoned or the job and its processes have drained.
   // Reports profile cleanup failure. The scope directories remain quarantined.

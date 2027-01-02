@@ -57,6 +57,13 @@ verification capability. The test filesystem store is synthetic: it does not
 provide Windows authentication, protected-directory pinning or broker locking.
 The real store must hold its cross-process lock for the registry lifetime and
 atomically flush the authenticated snapshot before acknowledging a commit.
+The unrouted `PreparedScope::readPrivateStatusSnapshot` is a narrower candidate:
+it reads only a fixed file inside a live pinned scope while that scope's lease
+is held, checking file identity, owner, a protected user/SYSTEM-only DACL and a
+1 MiB bound. It returns raw bytes which require complete schema validation. The
+existing same-user trust boundary still applies; these checks are not a signed
+store or proof of provenance. This per-scope reader is not a shared registry,
+provides no write/atomic replacement, and does not provide restart access.
 
 `StartBoundStatusOperation` creates the candidate native worker and its control
 handler together, checking the grant against the admitted vendor, workspace ID
