@@ -116,25 +116,55 @@ without a committed retirement supplies no recovery authority.
 The journal targets process interruption on local NTFS. Power-loss behavior,
 backups restoring older contents, and unrestricted same-user writers are
 outside the qualified boundary. The checksum detects damaged records and does
-not authenticate a different host. Production still requires a signed,
-authenticated bootstrap and an installed standard-user host. The transport
-must bind grants to that host and the active attachment and policy, perform
-bounded control reads, and cancel and join forwarding before native revoke on
-host loss. A hosted fixture compiles the broker and exercises the same journal
-and Win32 job checks with an inert process and a disposable directory.
+not authenticate a different host. The installed route requires a signed, authenticated bootstrap and an installed
+standard-user host. The host binds the grant to the authenticated process,
+active attachment, policy revision, stable scope and fresh launch identity.
+The native broker is the sole journal writer. The TypeScript connector accepts
+retirement only on the authenticated control channel for its exact grant.
+It does not open a second journal or attempt a second settlement.
 
-The retirement control pipe uses a separate status namespace with a private
-first-instance local ACL, identification-only SQOS and same-logon verification
-against each endpoint's held process handle. The broker accepts only an
-overlapped status server pipe made by that rendezvous, then pins the verified
-host before opening the installed journal. The authenticated transport moves
-the broker and its pipe-forwarding owner into the control worker. Host death,
-cancellation, disconnect, or a failed control frame stop and join forwarding
-before native revocation. Cancelling a pending control read requests kernel
-cancellation and starts owner cleanup while the worker still retains the
-OVERLAPPED storage. The installed bootstrap still must authenticate both
-images, deliver the held handles and one-use grant, and supply the forwarding
-owner before invoking the control worker. The packaged route stays closed.
+The control and data endpoints use distinct local pipe names tied to the same
+fresh nonce. Both use a first-instance account ACL, identification-only SQOS,
+and reciprocal verification against the retained host and broker process
+handles. The broker requires the control role at open and the matching data
+role, nonce and live peer before reserving a scope. The host must open and
+verify both endpoints before forwarding any application data.
+
+`ServeStatusOperation` launches the admitted fixed status command and owns its
+forwarding. The child inherits exactly the launcher-selected stdin, stdout and
+stderr ends. Host endpoints, worker events and the parent provider ends are
+non-inheritable. Two workers relay raw protocol bytes in opposite directions,
+with one 4 KiB buffer each. A third drains stderr into a 4 KiB discard buffer.
+The data pipe carries no control or raw diagnostics. An individual EOF ends
+its worker without settling the journal. The host requests retirement over
+the separate bounded control exchange.
+
+Retirement and disconnect latch forwarding stop, cancel blocked synchronous
+provider I/O on the owning threads, and cancel host pipe I/O by its individual
+overlapped operation. The wait includes worker exit and kernel completion
+before closing the data endpoint. Native revoke then closes the provider
+ends, drains the owned job, and deletes the staged profile. Only a matching
+control request and successful durable settlement can produce `Drained`.
+The control caller can time out while the worker retains the journal lock
+and handles through cleanup. EOF, host loss and uncertain cleanup preserve
+the hold.
+
+Hosted Windows tests exercise binary forwarding, diagnostic separation, blocked
+writes in both directions, normal control retirement and actual host process
+exit. The test child is inert and inherits only explicitly listed handles.
+Installed qualification still needs all of the following.
+
+- The authenticated launcher and desktop transport must pin the signed host and
+  broker images, deliver held process handles, the matched nonce and the
+  one-use status grant, and map the duplex data and framed control channels to
+  the exact verified connection.
+- A separately provisioned local NTFS anchor, journal and immutable, catalog-
+  admitted vendor image are required. The normal desktop and broker must run
+  as the same standard-user logon on supported Windows 11 builds.
+- The installed test must exercise actual provider startup in the isolated
+  scope, status interoperability, host and attachment loss, process and
+  profile cleanup, and durable retirement and restart. Login, model, and
+  turn operations require their own grants and containment proof.
 
 ### Registry recovery
 

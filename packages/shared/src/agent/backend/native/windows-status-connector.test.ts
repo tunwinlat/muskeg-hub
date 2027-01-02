@@ -21,7 +21,7 @@ function controlFrame(kind: 'Drained' | 'Quarantined') {
 
 async function fixture() {
   let snapshot: DurableStatusSnapshot = { version: 1, unresolved: [], used: [] }
-  let receipt: TrustedDrainReceipt = { kind: 'Drained', scope, launchId: operation }
+  const receipt: TrustedDrainReceipt = { kind: 'Drained', scope, launchId: operation }
   const token = Object.freeze({})
   const registry = new DurableStatusRegistry({
     read: async () => snapshot,
@@ -30,6 +30,7 @@ async function fixture() {
   })
   await registry.open()
   const actions: string[] = []
+  let commitRefused = false
   const response = controlFrame('Drained')
   const partial = response.indexOf(0xc3) + 1
   const connection: VerifiedWindowsStatusConnection = {
@@ -39,25 +40,29 @@ async function fixture() {
     writeControl: async bytes => {
       expect(actions).toEqual(['forwarding stopped'])
       const frame = new TextDecoder().decode(bytes)
-      expect(frame).toBe(new TextDecoder().decode(response).replace('"Drained"', '"revoke"'))
+      expect(frame).toBe(new TextDecoder().decode(response).replace(''Drained'', ''revoke''))
       actions.push('control sent')
     },
     async *readControl() {
+      if (commitRefused || !await registry.settle(token, { scope, launchId: operation })) {
+        yield controlFrame('Quarantined')
+        return
+      }
+      actions.push('native settlement')
       yield response.subarray(0, partial)
       yield response.subarray(partial)
     },
-    drainEvidence: () => { actions.push('evidence consumed'); return token },
     close: () => { actions.push('closed') },
   }
+  async function nativeLaunch(): Promise<VerifiedWindowsStatusConnection> {
+    if (!await registry.reserve(scope, operation)) throw new Error('registry refused launch')
+    expect(snapshot.unresolved).toContainEqual({ scope, launchId: operation })
+    return connection
+  }
   return {
-    registry, connection, actions, snapshot: () => snapshot,
-    useReceipt(next: TrustedDrainReceipt) { receipt = next },
-    async launch() {
-      return launchVerifiedWindowsStatus(registry, grant, new AbortController().signal, async () => {
-        expect(snapshot.unresolved).toContainEqual({ scope, launchId: operation })
-        return connection
-      })
-    },
+    connection, actions, nativeLaunch, snapshot: () => snapshot,
+    refuseCommit() { commitRefused = true },
+    launch: () => launchVerifiedWindowsStatus(grant, new AbortController().signal, nativeLaunch),
   }
 }
 
@@ -70,7 +75,7 @@ test('status launch commits its hold and retires through separate control and ve
   const pending = owner.retire()
   expect(owner.retire()).toBe(pending)
   expect((await pending).kindOfRetirement).toBe('Drained')
-  expect(f.actions).toEqual(['forwarding stopped', 'control sent', 'evidence consumed', 'closed'])
+  expect(f.actions).toEqual(['forwarding stopped', 'control sent', 'native settlement', 'closed'])
   expect(f.snapshot().unresolved).toEqual([])
   await expect(f.launch()).rejects.toThrow('registry refused launch')
 })
@@ -91,23 +96,32 @@ for (const badReply of ['invalid UTF-8', 'oversize', 'truncated', 'quarantined']
   })
 }
 
-test('a Drained frame cannot release a different operation through its evidence token', async () => {
+test('a Drained frame for a different operation cannot release the scope', async () => {
   const f = await fixture()
-  const other = { ...scope, workspaceId: 'other' }
-  const launchId = '2'.repeat(32)
-  expect(await f.registry.reserve(other, launchId)).toBe(true)
-  f.useReceipt({ kind: 'Drained', scope: other, launchId })
+  f.connection.readControl = async function* () {
+    const different = new TextDecoder().decode(controlFrame('Drained')).replace(operation, '2'.repeat(32))
+    yield new TextEncoder().encode(different)
+  }
   expect((await (await f.launch()).retire()).kindOfRetirement).toBe('Quarantined')
-  expect(f.snapshot().unresolved).toEqual([{ scope: other, launchId }, { scope, launchId: operation }])
+  expect(f.snapshot().unresolved).toEqual([{ scope, launchId: operation }])
+})
+
+test('failure to commit native retirement leaves the scope held', async () => {
+  const f = await fixture()
+  const owner = await f.launch()
+  f.refuseCommit()
+  expect((await owner.retire()).kindOfRetirement).toBe('Quarantined')
+  expect(f.actions).toEqual(['forwarding stopped', 'control sent', 'closed'])
+  expect(f.snapshot().unresolved).toContainEqual({ scope, launchId: operation })
 })
 
 test('unexpected scope is disconnected and login never reaches the status worker', async () => {
   const f = await fixture()
   const launch = async () => { throw new Error('Unexpected launch') }
-  await expect(launchVerifiedWindowsStatus(f.registry, { ...grant, binding: { ...grant.binding, kind: 'login' } },
+  await expect(launchVerifiedWindowsStatus({ ...grant, binding: { ...grant.binding, kind: 'login' } },
     new AbortController().signal, launch)).rejects.toThrow('empty status scope')
   const swapped = { ...f.connection, grant: { ...grant, stagedProfilePath: 'C:\\other-profile' } }
-  await expect(launchVerifiedWindowsStatus(f.registry, grant, new AbortController().signal, async () => swapped))
+  await expect(launchVerifiedWindowsStatus(grant, new AbortController().signal, async () => { await f.nativeLaunch(); return swapped }))
     .rejects.toThrow('different binding')
   expect(f.actions).toEqual(['closed'])
   expect(f.snapshot().unresolved).toContainEqual({ scope, launchId: operation })
@@ -119,12 +133,8 @@ test('the native lifecycle consumes the installed-host status capability without
     attachmentId: grant.binding.attachmentId, policyGeneration: grant.binding.policyGeneration,
     signal: new AbortController().signal, isCurrent: () => true }
   const capability = createVerifiedWindowsStatusCapability({
-    registry: f.registry,
     authorizeStatus: () => grant,
-    launchStatus: async () => {
-      expect(f.snapshot().unresolved).toContainEqual({ scope, launchId: operation })
-      return f.connection
-    },
+    launchStatus: f.nativeLaunch,
   })
   for (const kind of ['login', 'turn'] as const) {
     expect(capability.permits('muse', kind)).toBe(false)

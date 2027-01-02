@@ -1,5 +1,4 @@
 import { MAX_STATUS_CONTROL_FRAME_BYTES, StatusControlExchange } from './status-control.ts'
-import type { DurableStatusRegistry, DurableStatusRecord } from './status-registry.ts'
 import type { NativeProtocolConnection } from './transport.ts'
 import type { NativeProvider, NativeWorkspaceAuthority } from './types.ts'
 import { sameWindowsNativeBinding, type WindowsNativeBinding, type WindowsNativeLaunchCapability, type WindowsNativeOwnedProcess } from './windows-lifecycle.ts'
@@ -18,17 +17,15 @@ export interface VerifiedWindowsStatusConnection {
   stopForwarding(): void
   writeControl(bytes: Uint8Array, signal: AbortSignal): Promise<void>
   readControl(signal: AbortSignal): AsyncIterable<Uint8Array>
-  /** Opaque evidence that the registry store can verify and consume through the native host. */
-  drainEvidence(): unknown
   /** Disconnect must revoke the worker even if the control exchange failed. */
   close(): void
 }
 
 /** Supplied by an authenticated installed-host bootstrap after opening its durable registry. */
 export interface VerifiedWindowsStatusBroker {
-  readonly registry: DurableStatusRegistry
   /** Derive the expected binding for an empty scope. No process starts during authorization. */
   authorizeStatus(provider: NativeProvider, authority: NativeWorkspaceAuthority): WindowsStatusGrant | undefined
+  /** The native broker commits the reservation before starting any provider. */
   launchStatus(grant: WindowsStatusGrant, signal: AbortSignal): Promise<VerifiedWindowsStatusConnection>
 }
 
@@ -60,7 +57,7 @@ export function createVerifiedWindowsStatusCapability(broker: VerifiedWindowsSta
           binding.requestedCwd !== authority.workspaceRoot) throw new Error('Windows status authority expired')
       const grant = binding[ticket]?.()
       if (!grant || !sameWindowsNativeBinding(grant.binding, binding)) throw new Error('Windows status grant refused')
-      return launchVerifiedWindowsStatus(broker.registry, grant, signal, (value, launchSignal) => broker.launchStatus(value, launchSignal))
+      return launchVerifiedWindowsStatus(grant, signal, (value, launchSignal) => broker.launchStatus(value, launchSignal))
     },
   }
 }
@@ -85,11 +82,12 @@ async function readRetirementFrame(chunks: AsyncIterable<Uint8Array>, signal: Ab
 }
 
 /** Connect the status-only native transport to the existing Windows owner contract.
- * The authenticated registry and the verified native launch are prerequisites.
+ * The verified native broker owns the journal lock, reservation and retirement.
+ * Its separate authenticated control stream returns Drained only after durable settlement.
  * No application code may create them from renderer input, PID, or provider output.
  */
 export async function launchVerifiedWindowsStatus(
-  registry: DurableStatusRegistry, grantInput: WindowsStatusGrant, signal: AbortSignal,
+  grantInput: WindowsStatusGrant, signal: AbortSignal,
   launch: (grant: WindowsStatusGrant, signal: AbortSignal) => Promise<VerifiedWindowsStatusConnection>,
 ): Promise<WindowsNativeOwnedProcess> {
   const binding = Object.freeze({ ...grantInput.binding })
@@ -102,12 +100,6 @@ export async function launchVerifiedWindowsStatus(
     provider: binding.provider, workspace: binding.cwd, profile: grant.stagedProfilePath,
     attachment: binding.attachmentId, operation: binding.operationId,
   }, binding.hostSessionId)
-  const record: DurableStatusRecord = {
-    scope: { provider: binding.provider, workspaceId: binding.workspaceId, profileId: binding.profileId },
-    launchId: binding.operationId,
-  }
-  signal.throwIfAborted()
-  if (!await registry.reserve(record.scope, record.launchId)) throw new Error('Windows status registry refused launch')
   signal.throwIfAborted()
   const connection = await launch(grant, signal)
   let closed = false
@@ -154,7 +146,7 @@ export async function launchVerifiedWindowsStatus(
             await connection.writeControl(new TextEncoder().encode(control.revokeFrame()), deadline.signal)
             deadline.signal.throwIfAborted()
             const receipt = control.acceptRetirement(await readRetirementFrame(connection.readControl(deadline.signal), deadline.signal))
-            return receipt.kind === 'Drained' && await registry.settle(connection.drainEvidence(), record, deadline.signal)
+            return receipt.kind === 'Drained'
           }
           if (await Promise.race([exchange(), interruption.promise])) kindOfRetirement = 'Drained'
         }

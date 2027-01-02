@@ -4,18 +4,11 @@
 #include "installer-framing.h"
 #include "installer-rendezvous.h"
 #include "status-journal.h"
+#include "status-forwarding.h"
 
 namespace muskeg::windows {
-class StatusForwarding {
- public:
-  virtual ~StatusForwarding() = default;
-  // Stop accepting vendor data, cancel blocked I/O and join every borrower.
-  virtual void stopAndJoin() noexcept = 0;
-};
-
 // The trusted native transport owns one serialized worker and this object.
-// It authenticates the host and grant before calling here, and cancels and
-// joins all forwarding before retirement, disconnect, or destruction.
+// It authenticates the host and one-use grant before calling here.
 class RegisteredStatusBroker {
  public:
   // Consumes the exclusively owned overlapped status server pipe on every
@@ -28,31 +21,31 @@ class RegisteredStatusBroker {
 
   const std::vector<RecoveredStatusScope>& recovered() const { return registry_->recovered(); }
   bool hostAlive() const;
-  // No path or executable is taken from protocol data. The live transport
-  // owns admission of this grant and the protected installed vendor image.
-  bool start(HostStatusGrant grant, std::wstring profileId,
-             std::unique_ptr<AdmittedImage> image, LaunchStatus& status);
-  HANDLE input() const { return operation_ ? operation_->input() : nullptr; }
-  HANDLE output() const { return operation_ ? operation_->output() : nullptr; }
-  HANDLE error() const { return operation_ ? operation_->error() : nullptr; }
-  void disconnect();
-
  private:
-  RegisteredStatusBroker(std::unique_ptr<StatusJournal> registry, HANDLE pipe, HANDLE host, std::string peerInstance);
+  RegisteredStatusBroker(std::unique_ptr<StatusJournal> registry, HANDLE pipe, HANDLE host,
+      std::string peerInstance, std::wstring pipeNonce);
+  bool start(HostStatusGrant grant, std::wstring profileId,
+      std::unique_ptr<AdmittedImage> image, std::unique_ptr<StatusServerPipe> dataPipe, LaunchStatus& status);
+  void stopForwarding();
+  void disconnect();
   std::string retire(std::string_view frame);
   std::unique_ptr<StatusJournal> registry_;
   HANDLE control_;
   HANDLE host_;
   const std::string peerInstance_;
+  const std::wstring pipeNonce_;
   StatusScopeIdentity identity_{};
   std::unique_ptr<BoundStatusOperation> operation_;
+  std::unique_ptr<StatusForwarding> forwarding_;
   bool disconnected_ = false;
-  friend InstallerFrameStatus ServeStatusRetirement(std::unique_ptr<RegisteredStatusBroker>,
-      std::unique_ptr<StatusForwarding>, DWORD, HANDLE);
+  friend InstallerFrameStatus ServeStatusOperation(std::unique_ptr<RegisteredStatusBroker>,
+      HostStatusGrant, std::wstring, std::unique_ptr<AdmittedImage>, std::unique_ptr<StatusServerPipe>, LaunchStatus&, DWORD, HANDLE);
 };
 
-// Consumes the broker (and its lock) and all pipe forwarders. The bounded
-// control worker owns both until forwarding and any cancelled I/O finish.
-InstallerFrameStatus ServeStatusRetirement(std::unique_ptr<RegisteredStatusBroker> broker,
-    std::unique_ptr<StatusForwarding> forwarding, DWORD timeoutMs, HANDLE abort);
+// Run on an owned broker worker. Consumes the matched data pipe, authenticated
+// grant and admitted image. Holds the journal lock until forwarding, native
+// retirement and any outstanding control I/O have finished.
+InstallerFrameStatus ServeStatusOperation(std::unique_ptr<RegisteredStatusBroker> broker,
+    HostStatusGrant grant, std::wstring profileId, std::unique_ptr<AdmittedImage> image,
+    std::unique_ptr<StatusServerPipe> dataPipe, LaunchStatus& launchStatus, DWORD timeoutMs, HANDLE abort);
 }  // namespace muskeg::windows

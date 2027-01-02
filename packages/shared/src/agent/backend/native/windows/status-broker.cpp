@@ -11,8 +11,9 @@ constexpr size_t kStatusControlLimit = 4096;
 }
 
 RegisteredStatusBroker::RegisteredStatusBroker(
-    std::unique_ptr<StatusJournal> registry, HANDLE pipe, HANDLE host, std::string peerInstance)
-    : registry_(std::move(registry)), control_(pipe), host_(host), peerInstance_(std::move(peerInstance)) {}
+    std::unique_ptr<StatusJournal> registry, HANDLE pipe, HANDLE host, std::string peerInstance, std::wstring pipeNonce)
+    : registry_(std::move(registry)), control_(pipe), host_(host), peerInstance_(std::move(peerInstance)),
+      pipeNonce_(std::move(pipeNonce)) {}
 
 RegisteredStatusBroker::~RegisteredStatusBroker() {
   disconnect();
@@ -22,7 +23,7 @@ RegisteredStatusBroker::~RegisteredStatusBroker() {
 
 std::unique_ptr<RegisteredStatusBroker> RegisteredStatusBroker::Open(
     std::unique_ptr<StatusServerPipe> control, HANDLE admittedHost, std::string peerInstance) {
-  if (!control || !admittedHost || !statusControlText(peerInstance)) return {};
+  if (!control || control->kind_ != RendezvousKind::StatusControl || !admittedHost || !statusControlText(peerInstance)) return {};
   const auto statusPipe = control->value_;
   if (statusPipe == INVALID_HANDLE_VALUE ||
       !SetHandleInformation(statusPipe, HANDLE_FLAG_INHERIT, 0)) return {};
@@ -36,7 +37,7 @@ std::unique_ptr<RegisteredStatusBroker> RegisteredStatusBroker::Open(
   auto registry = StatusJournal::Open(OpenInstalledStatusRegistryAnchor());
   if (!registry || WaitForSingleObject(host, 0) != WAIT_TIMEOUT) return {};
   auto broker = std::unique_ptr<RegisteredStatusBroker>(
-      new RegisteredStatusBroker(std::move(registry), statusPipe, host, std::move(peerInstance)));
+      new RegisteredStatusBroker(std::move(registry), statusPipe, host, std::move(peerInstance), control->nonce_));
   control->release();
   held.release();
   return broker;
@@ -47,11 +48,13 @@ bool RegisteredStatusBroker::hostAlive() const {
 }
 
 bool RegisteredStatusBroker::start(HostStatusGrant grant, std::wstring profileId,
-                                  std::unique_ptr<AdmittedImage> image, LaunchStatus& status) {
+                                  std::unique_ptr<AdmittedImage> image, std::unique_ptr<StatusServerPipe> data,
+                                  LaunchStatus& status) {
   status = LaunchStatus::InvalidInput;
   if (operation_ || !hostAlive() || grant.peerInstance != peerInstance_ ||
       !statusControlText(grant.attachment) || !image || image->vendor() != grant.provider ||
-      !image->hasProtectedRuntimeDirectory()) return false;
+      !image->hasProtectedRuntimeDirectory() || !data || data->kind_ != RendezvousKind::StatusData ||
+      data->nonce_ != pipeNonce_ || !VerifyInstallerPipeClient(data->value_, host_)) return false;
   identity_ = {grant.provider, grant.workspaceId, std::move(profileId), grant.launchId};
   if (!registry_->reserve(identity_) || !hostAlive()) return false;
   auto scope = AdmitPreparedScope(grant.workspaceId, grant.launchId);
@@ -61,7 +64,12 @@ bool RegisteredStatusBroker::start(HostStatusGrant grant, std::wstring profileId
     return false;
   }
   operation_ = StartBoundStatusOperation(grant, std::move(image), std::move(scope), status);
-  if (operation_ && !hostAlive()) {
+  if (!operation_) return false;
+  if (hostAlive()) {
+    forwarding_ = StatusForwarding::Start(std::move(data), host_,
+        operation_->input(), operation_->output(), operation_->error());
+  }
+  if (!forwarding_ || !hostAlive()) {
     disconnect();
     status = LaunchStatus::FailedCleanupIncomplete;
   }
@@ -71,6 +79,7 @@ bool RegisteredStatusBroker::start(HostStatusGrant grant, std::wstring profileId
 std::string RegisteredStatusBroker::retire(std::string_view frame) {
   if (!operation_) return {};
   if (!hostAlive()) { disconnect(); return {}; }
+  stopForwarding();
   auto operation = std::move(operation_);
   auto reply = operation->handle(frame);
   // EOF, malformed input, failed cleanup and a failed commit cannot publish
@@ -80,40 +89,34 @@ std::string RegisteredStatusBroker::retire(std::string_view frame) {
   return reply;
 }
 
+void RegisteredStatusBroker::stopForwarding() {
+  // Destruction cancels and joins every pipe borrower before native revoke.
+  forwarding_.reset();
+}
+
 void RegisteredStatusBroker::disconnect() {
   disconnected_ = true;
+  stopForwarding();
   operation_.reset();  // Revokes and drains; an interrupted exchange retains its journal hold.
 }
 
-InstallerFrameStatus ServeStatusRetirement(std::unique_ptr<RegisteredStatusBroker> broker,
-    std::unique_ptr<StatusForwarding> forwarding, DWORD timeoutMs, HANDLE abort) {
-  struct Owner {
-    std::unique_ptr<RegisteredStatusBroker> broker;
-    std::unique_ptr<StatusForwarding> forwarding;
-    ~Owner() { stop(); }
-    void stop() noexcept {
-      if (!forwarding) return;
-      forwarding->stopAndJoin();
-      forwarding.reset();
-    }
-  };
-  Owner supplied{std::move(broker), std::move(forwarding)};
-  if (!supplied.broker || !supplied.forwarding || !supplied.broker->control_) return InstallerFrameStatus::Refused;
-  auto owner = std::make_shared<Owner>();
-  owner->broker = std::move(supplied.broker);
-  owner->forwarding = std::move(supplied.forwarding);
+InstallerFrameStatus ServeStatusOperation(std::unique_ptr<RegisteredStatusBroker> broker,
+    HostStatusGrant grant, std::wstring profileId, std::unique_ptr<AdmittedImage> image,
+    std::unique_ptr<StatusServerPipe> dataPipe, LaunchStatus& launchStatus, DWORD timeoutMs, HANDLE abort) {
+  launchStatus = LaunchStatus::InvalidInput;
+  if (!broker || !timeoutMs || timeoutMs > 30000) return InstallerFrameStatus::Refused;
+  if (abort && WaitForSingleObject(abort, 0) != WAIT_TIMEOUT) return InstallerFrameStatus::Cancelled;
+  auto owner = std::shared_ptr<RegisteredStatusBroker>(std::move(broker));
+  if (!owner->start(std::move(grant), std::move(profileId), std::move(image), std::move(dataPipe), launchStatus))
+    return InstallerFrameStatus::Refused;
   LocalFrameResponder responder{kStatusControlLimit,
       [owner](const std::vector<uint8_t>& input) {
-        owner->stop();
         const std::string frame(input.begin(), input.end());
-        const auto response = owner->broker->retire(frame);
+        const auto response = owner->retire(frame);
         return std::vector<uint8_t>(response.begin(), response.end());
       },
-      [owner]() {
-        owner->stop();
-        owner->broker->disconnect();
-      }};
-  const auto pipe = std::exchange(owner->broker->control_, nullptr);
-  return RespondLocalFrame(pipe, owner->broker->host_, abort, timeoutMs, std::move(responder));
+      [owner]() { owner->disconnect(); }};
+  const auto pipe = std::exchange(owner->control_, nullptr);
+  return RespondLocalFrame(pipe, owner->host_, abort, timeoutMs, std::move(responder));
 }
 }  // namespace muskeg::windows

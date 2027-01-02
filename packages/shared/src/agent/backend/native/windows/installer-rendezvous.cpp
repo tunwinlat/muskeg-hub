@@ -18,7 +18,7 @@ struct Handle {
   HANDLE release() { HANDLE result = value; value = nullptr; return result; }
 };
 
-bool nameFor(const wchar_t* nonce, std::wstring& name, bool status = false) {
+bool nameFor(const wchar_t* nonce, std::wstring& name, RendezvousKind kind = RendezvousKind::Installer) {
   if (!nonce) return false;
   size_t length = 0;
   while (length < 65 && nonce[length]) {
@@ -26,7 +26,12 @@ bool nameFor(const wchar_t* nonce, std::wstring& name, bool status = false) {
     if (!((c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'f'))) return false;
   }
   if (length < 32 || length > 64) return false;
-  name = status ? L"\\\\.\\pipe\\muskeg-status-" : L"\\\\.\\pipe\\muskeg-installer-";
+  switch (kind) {
+    case RendezvousKind::Installer: name = L"\\\\.\\pipe\\muskeg-installer-"; break;
+    case RendezvousKind::StatusControl: name = L"\\\\.\\pipe\\muskeg-status-"; break;
+    case RendezvousKind::StatusData: name = L"\\\\.\\pipe\\muskeg-status-data-"; break;
+    default: return false;
+  }
   name.append(nonce, length);
   return true;
 }
@@ -155,23 +160,24 @@ bool CreateInstallerRendezvous(const wchar_t* nonce, HANDLE expectedHost, Instal
   return true;
 }
 
-bool InstallerRendezvous::createOverlapped(const wchar_t* nonce, HANDLE expectedHost, bool status) {
+bool InstallerRendezvous::createOverlapped(const wchar_t* nonce, HANDLE expectedHost, RendezvousKind kind) {
   if (used_) return false;
   used_ = true;
   overlapped_ = true;
-  status_ = status;
+  kind_ = kind;
   std::wstring name;
   Handle pipe;
-  if (!nameFor(nonce, name, status) || !liveLocal(expectedHost) || !noImpersonation() ||
+  if (!nameFor(nonce, name, kind) || !liveLocal(expectedHost) || !noImpersonation() ||
       !createAccountPipe(name, expectedHost, pipe, true) || !liveLocal(expectedHost)) return false;
+  if (kind != RendezvousKind::Installer) statusNonce_ = nonce;
   pipe_ = pipe.release();
   return true;
 }
 
-HANDLE InstallerRendezvous::acceptOverlapped(HANDLE host, HANDLE peer, DWORD timeoutMs, HANDLE abortEvent, bool status) {
+HANDLE InstallerRendezvous::acceptOverlapped(HANDLE host, HANDLE peer, DWORD timeoutMs, HANDLE abortEvent, RendezvousKind kind) {
   used_ = true;
   Handle pipe{pipe_}; pipe_ = INVALID_HANDLE_VALUE;
-  if (!overlapped_ || status_ != status || pipe.value == INVALID_HANDLE_VALUE || !validTimeout(timeoutMs) ||
+  if (!overlapped_ || kind_ != kind || pipe.value == INVALID_HANDLE_VALUE || !validTimeout(timeoutMs) ||
       !liveLocal(host) || !noImpersonation() || !waitSlice(peer, abortEvent, 0)) return INVALID_HANDLE_VALUE;
   const ULONGLONG deadline = GetTickCount64() + timeoutMs;
   try {
@@ -179,7 +185,7 @@ HANDLE InstallerRendezvous::acceptOverlapped(HANDLE host, HANDLE peer, DWORD tim
     if (!state->admitted || !duplicateProcess(host, state->host) || !duplicateProcess(peer, state->peer) ||
         !(state->cancel.value = CreateEventW(nullptr, TRUE, FALSE, nullptr))) return INVALID_HANDLE_VALUE;
     state->pipe.value = pipe.release(); state->deadline = deadline;
-    state->status = status;
+    state->status = kind != RendezvousKind::Installer;
     if (!remaining(deadline) || !waitSlice(state->peer.value, abortEvent, 0)) return INVALID_HANDLE_VALUE;
     auto argument = std::unique_ptr<std::shared_ptr<ConnectState>>(new (std::nothrow) std::shared_ptr<ConnectState>(state));
     if (!argument) return INVALID_HANDLE_VALUE;
@@ -222,9 +228,9 @@ HANDLE AcceptInstallerRendezvous(InstallerRendezvous& pending, HANDLE expectedHo
 }
 
 static HANDLE openInstallerRendezvous(const wchar_t* nonce, HANDLE expectedInstaller, HANDLE expectedHost,
-                               DWORD timeoutMs, HANDLE abortEvent, bool overlapped, bool status = false) {
+                               DWORD timeoutMs, HANDLE abortEvent, bool overlapped, RendezvousKind kind = RendezvousKind::Installer) {
   std::wstring name;
-  if (!nameFor(nonce, name, status) || !validTimeout(timeoutMs) || !liveLocal(expectedInstaller) ||
+  if (!nameFor(nonce, name, kind) || !validTimeout(timeoutMs) || !liveLocal(expectedInstaller) ||
       !noImpersonation() || !waitSlice(expectedHost, abortEvent, 0)) return INVALID_HANDLE_VALUE;
   const ULONGLONG deadline = GetTickCount64() + timeoutMs;
   for (;;) {
@@ -232,7 +238,7 @@ static HANDLE openInstallerRendezvous(const wchar_t* nonce, HANDLE expectedInsta
                             SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION | (overlapped ? FILE_FLAG_OVERLAPPED : 0), nullptr)};
     if (pipe.value != INVALID_HANDLE_VALUE) {
       if (!waitSlice(expectedHost, abortEvent, 0) || !liveLocal(expectedInstaller) ||
-          !(status ? VerifyInstallerPipeServer(pipe.value, expectedHost) :
+          !(kind != RendezvousKind::Installer ? VerifyInstallerPipeServer(pipe.value, expectedHost) :
               verifyServer(pipe.value, expectedInstaller, expectedHost)) || GetTickCount64() >= deadline ||
           !waitSlice(expectedHost, abortEvent, 0) || !liveLocal(expectedInstaller)) return INVALID_HANDLE_VALUE;
       return pipe.release();
@@ -252,24 +258,26 @@ HANDLE OpenOverlappedInstallerRendezvous(const wchar_t* nonce, HANDLE installer,
   return openInstallerRendezvous(nonce, installer, host, timeoutMs, abortEvent, true);
 }
 bool CreateOverlappedInstallerRendezvous(const wchar_t* nonce, HANDLE host, InstallerRendezvous& pending) {
-  return pending.createOverlapped(nonce, host, false);
+  return pending.createOverlapped(nonce, host, RendezvousKind::Installer);
 }
 HANDLE AcceptOverlappedInstallerRendezvous(InstallerRendezvous& pending, HANDLE host, HANDLE installer,
                                           DWORD timeoutMs, HANDLE abortEvent) {
-  return pending.acceptOverlapped(host, installer, timeoutMs, abortEvent, false);
+  return pending.acceptOverlapped(host, installer, timeoutMs, abortEvent, RendezvousKind::Installer);
 }
-bool CreateStatusRendezvous(const wchar_t* nonce, HANDLE broker, InstallerRendezvous& pending) {
-  return pending.createOverlapped(nonce, broker, true);
+bool CreateStatusRendezvous(const wchar_t* nonce, HANDLE broker, InstallerRendezvous& pending, RendezvousKind kind) {
+  return kind != RendezvousKind::Installer && pending.createOverlapped(nonce, broker, kind);
 }
 std::unique_ptr<StatusServerPipe> AcceptStatusRendezvous(
-    InstallerRendezvous& pending, HANDLE broker, HANDLE host, DWORD timeoutMs, HANDLE abortEvent) {
-  Handle pipe{pending.acceptOverlapped(broker, host, timeoutMs, abortEvent, true)};
+    InstallerRendezvous& pending, HANDLE broker, HANDLE host, DWORD timeoutMs, HANDLE abortEvent, RendezvousKind kind) {
+  if (kind == RendezvousKind::Installer) return {};
+  Handle pipe{pending.acceptOverlapped(broker, host, timeoutMs, abortEvent, kind)};
   if (pipe.value == INVALID_HANDLE_VALUE) return {};
-  auto result = std::unique_ptr<StatusServerPipe>(new (std::nothrow) StatusServerPipe(pipe.value));
+  auto result = std::unique_ptr<StatusServerPipe>(new (std::nothrow) StatusServerPipe(pipe.value, kind, std::move(pending.statusNonce_)));
   if (result) pipe.release();
   return result;
 }
-HANDLE OpenStatusRendezvous(const wchar_t* nonce, HANDLE host, HANDLE broker, DWORD timeoutMs, HANDLE abortEvent) {
-  return openInstallerRendezvous(nonce, host, broker, timeoutMs, abortEvent, true, true);
+HANDLE OpenStatusRendezvous(const wchar_t* nonce, HANDLE host, HANDLE broker, DWORD timeoutMs, HANDLE abortEvent, RendezvousKind kind) {
+  if (kind == RendezvousKind::Installer) return INVALID_HANDLE_VALUE;
+  return openInstallerRendezvous(nonce, host, broker, timeoutMs, abortEvent, true, kind);
 }
 }  // namespace muskeg::windows
