@@ -34,6 +34,8 @@ if (!process.env.DIRECT_PROVIDERS_CHILD) {
     const { NativeAgent } = await import('../../../shared/src/agent/backend/native-agent')
     const { SessionManager, setSessionPlatform } = await import('./SessionManager')
     const { registerSessionsHandlers } = await import('../handlers/rpc/sessions')
+    const { WsRpcServer } = await import('../transport/server')
+    const { WsRpcClient } = await import('../transport/client')
     config.saveConfig({ workspaces: [], activeWorkspaceId: null, activeSessionId: null })
     const workspace = config.addWorkspace({ name: 'Fixture', rootPath: join(process.env.HOME!, 'workspace') })
     for (const provider of ['codex', 'antigravity'] as const) {
@@ -83,9 +85,23 @@ if (!process.env.DIRECT_PROVIDERS_CHILD) {
     }
     const handlers = new Map<string, any>()
     const server = { handle: (name: string, fn: unknown) => handlers.set(name, fn) }
-    registerSessionsHandlers(server as never, { sessionManager: manager, platform,
+    const deps = { sessionManager: manager, platform,
       ownsLocalNativeSetupConnection: (window: number, client: string, id: string) =>
-        window === 12 && client === 'desktop' && id === workspace.id } as never)
+        window === 12 && client === 'desktop' && id === workspace.id }
+    registerSessionsHandlers(server as never, deps as never)
+    const token = 'synthetic-test-token-with-sufficient-entropy'
+    const socketServer = new WsRpcServer({ host: '127.0.0.1', port: 0, requireAuth: true,
+      validateToken: async value => value === token, serverId: 'fixture' })
+    const remoteOwners: Array<{ clientId: string; workspaceId: string | null; webContentsId: number | null }> = []
+    const registerSocket = socketServer.handle.bind(socketServer)
+    socketServer.handle = (channel, handler) => registerSocket(channel, async (context, ...args) => {
+      if (channel === RPC_CHANNELS.sessions.SEND_MESSAGE) remoteOwners.push({ clientId: context.clientId,
+        workspaceId: context.workspaceId, webContentsId: context.webContentsId })
+      return handler(context, ...args)
+    })
+    registerSessionsHandlers(socketServer, deps as never)
+    await socketServer.listen()
+    const clients: InstanceType<typeof WsRpcClient>[] = []
     const originalPlatform = process.platform
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
     const attachment = new AbortController()
@@ -109,9 +125,29 @@ if (!process.env.DIRECT_PROVIDERS_CHILD) {
         for (let i = 0; i < 300 && !observed.some(item => item.sessionId === session.id); i++) await Bun.sleep(10)
         expect(observed.filter(item => item.sessionId === session.id)).toEqual([{ provider, sessionId: session.id,
           prompt: `prompt-${provider}`, model, identity: `${provider}:fixture` }])
+        // Matching positive control above uses the same session/route; this socket
+        // has a distinct authenticated remote attachment, not desktop ownership.
+        const remote = new WsRpcClient(`ws://127.0.0.1:${socketServer.port}`, {
+          token, workspaceId: workspace.id, autoReconnect: false, requestTimeout: 4000,
+        })
+        clients.push(remote); remote.connect()
+        const deadline = Date.now() + 3000
+        while (!remote.isConnected) {
+          if (Date.now() > deadline) throw new Error('remote socket connection timed out')
+          await Bun.sleep(10)
+        }
+        const beforeRemote = observed.length
+        await expect(remote.invoke(RPC_CHANNELS.sessions.SEND_MESSAGE, session.id, 'remote prompt'))
+          .rejects.toThrow('live desktop workspace')
+        expect(remoteOwners.at(-1)).toMatchObject({ workspaceId: workspace.id, webContentsId: null })
+        expect(remoteOwners.at(-1)?.clientId).not.toBe('desktop')
+        expect(observed.length).toBe(beforeRemote)
+        remote.destroy()
       }
     } finally {
       attachment.abort()
+      for (const client of clients) client.destroy()
+      await socketServer.close()
       Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true })
       manager.cleanup(); mock.restore()
     }
