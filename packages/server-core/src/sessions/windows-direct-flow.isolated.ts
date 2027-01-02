@@ -49,8 +49,9 @@ if (!process.env.DIRECT_FLOW_CHILD) {
     expect(config.addLlmConnection({ slug: 'fixture-muse', name: 'Fixture', providerType: 'muse', authType: 'none',
       models: ['fixture-model'], defaultModel: 'fixture-model', createdAt: 1 })).toBe(true)
     for (const provider of ['codex', 'antigravity'] as const) {
+      const model = provider === 'codex' ? 'codex/fixture-model' : 'fixture-model'
       expect(config.addLlmConnection({ slug: `fixture-${provider}`, name: provider, providerType: provider, authType: 'none',
-        models: ['fixture-model'], defaultModel: 'fixture-model', createdAt: 1 })).toBe(true)
+        models: [model], defaultModel: model, createdAt: 1 })).toBe(true)
     }
     const platform = { logger: { info() {}, warn() {}, error() {}, debug() {} }, appRootPath: process.env.HOME!,
       resourcesPath: process.env.HOME!, isPackaged: false }
@@ -139,11 +140,12 @@ if (!process.env.DIRECT_FLOW_CHILD) {
         'fixture-muse', 'fixture-model', 'muse')).toEqual(museConsent.museConsentBinding(ctx as never, scope,
           workspace.id, workspace.rootPath, 'fixture-muse', 'fixture-model'))
       for (const provider of ['codex', 'antigravity'] as const) {
-        const row = before.windowsDirect.find((item: any) => item.provider === provider)
+        const model = provider === 'codex' ? 'codex/fixture-model' : 'fixture-model'
+        const row = before.windowsDirect.find((item: any) => item.provider === provider && item.model === model)
         expect(row.canCreateStandard).toBe(false)
         expect(row.acknowledgementToken).toBeTruthy()
         await expect(create(ctx, workspace.id, { ...options, windowsDirect: { provider },
-          llmConnection: `fixture-${provider}`, isPrivate: true, privacyMode: 'standard' })).rejects.toThrow()
+          llmConnection: `fixture-${provider}`, model, isPrivate: true, privacyMode: 'standard' })).rejects.toThrow()
       }
       const offer = before.windowsDirect.find((row: any) => row.provider === 'muse' && row.model === 'fixture-model')
       expect(offer.acknowledgementToken).toBeTruthy()
