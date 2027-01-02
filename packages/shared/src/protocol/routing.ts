@@ -218,6 +218,11 @@ export const LOCAL_ONLY_CHANNELS = new Set<string>([
 // ---------------------------------------------------------------------------
 
 export const REMOTE_ELIGIBLE_CHANNELS = new Set<string>([
+  // Privacy policy and consent belong to the currently attached workspace host.
+  RPC_CHANNELS.privacy.GET_WORKSPACE_POLICY,
+  RPC_CHANNELS.privacy.SET_DEFAULT_PRIVATE_MODE,
+  RPC_CHANNELS.privacy.ACKNOWLEDGE_PROVIDER,
+
   // server — server-level operations (no workspace context needed)
   RPC_CHANNELS.server.GET_WORKSPACES,
   RPC_CHANNELS.server.CREATE_WORKSPACE,

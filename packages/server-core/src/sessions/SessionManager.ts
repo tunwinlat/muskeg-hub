@@ -16,7 +16,7 @@ import type { EventSink, RpcServer } from '@craft-agent/server-core/transport'
 import type { PrivateSessionRef } from './private-access'
 import { isPrivateSession, CodedError } from '@craft-agent/shared/protocol'
 import { STANDARD_PRIVATE_ADMISSION_READY } from './private-policy/managed-pi'
-import { markPrivatePolicyUsed, markSourceDerived, hasSourceDerived } from './private-policy/workspace-floor'
+import { markPrivatePolicyUsed } from './private-policy/workspace-floor'
 import { CLIENT_BROWSER_INVOKE } from '@craft-agent/server-core/transport'
 import type { ISessionManager, IBrowserPaneManager, ExecutePromptAutomationInput, AdmittedMessage, MessageAdmission, SendMessageAuthority } from '@craft-agent/server-core/handlers'
 import { RemoteBrowserPaneManager } from './RemoteBrowserPaneManager'
@@ -4717,8 +4717,7 @@ export class SessionManager implements ISessionManager {
     if (STANDARD_PRIVATE_ADMISSION_READY) {
       for (const sourceId of sources) {
         const source = this.sessions.get(sourceId)
-        if (!source || source.workspace.id !== workspace.id || source.privacyMode !== undefined) throw new Error('Private policy continuation is unavailable')
-        markSourceDerived(getSessionStoragePath(workspace.rootPath, source.id))
+        if (!source || source.privacyMode !== undefined || (source.workspace.id !== workspace.id && source.isPrivate)) throw new Error('Private policy continuation is unavailable')
       }
     }
     const nativeRegistration = this.readNativeSessionRegistration(workspace)
@@ -4832,7 +4831,9 @@ export class SessionManager implements ISessionManager {
     }
     if (options?.privacyMode !== undefined && options.isPrivate !== true) throw new Error('Private mode requires a Private session')
     if (!STANDARD_PRIVATE_ADMISSION_READY && options?.privacyMode !== undefined) throw new Error('Private policy creation is unavailable')
-    const requestedPrivateMode = STANDARD_PRIVATE_ADMISSION_READY && options?.isPrivate === true
+    const grandfatheredBranch = !!branchSource && branchSource.workspace.id === workspace.id && branchSource.isPrivate === true &&
+      branchSource.privacyMode === undefined && !options?.parentSessionId && options?.privacyMode === undefined && !!internal?.authorizeBranchSource
+    const requestedPrivateMode = STANDARD_PRIVATE_ADMISSION_READY && options?.isPrivate === true && !grandfatheredBranch
       ? options.privacyMode ?? wsConfig?.defaultPrivateMode ?? 'standard' : undefined
     if (requestedPrivateMode !== undefined && requestedPrivateMode !== 'standard') throw new Error('Strict Private is unavailable')
     if (requestedPrivateMode) {
@@ -5345,6 +5346,7 @@ export class SessionManager implements ISessionManager {
 
       if (validatedBranch) {
         if (this.sessions.get(validatedBranch.sourceSessionId) !== branchSource || branchSource?.workspace.id !== workspace.id || this.pendingBranchFiles.has(getSessionStoragePath(workspaceRootPath, validatedBranch.sourceSessionId))) throw new Error('Invalid branch source')
+        if (grandfatheredBranch && (!branchSource?.isPrivate || branchSource.privacyMode !== undefined)) throw new Error('Private policy continuation is unavailable')
         if (branchSource?.isPrivate && !internal?.authorizeBranchSource) throw new Error('Private branch source requires authorization')
         internal?.authorizeBranchSource?.(validatedBranch.sourceSessionId)
       }
@@ -11465,7 +11467,10 @@ export class SessionManager implements ISessionManager {
   }
 
   /** Move a session and its descendants together within their workspace. */
-  async setSessionPrivate(sessionId: string, isPrivate: boolean, authorizeRelease?: (id: string) => void): Promise<void> {
+  async setSessionPrivate(sessionId: string, isPrivate: boolean, authorizeRelease?: (id: string) => void, admissionHeld = false): Promise<void> {
+    if (STANDARD_PRIVATE_ADMISSION_READY && !admissionHeld) {
+      return this.sendInSlot(this.reserveAdmission(sessionId), () => this.setSessionPrivate(sessionId, isPrivate, authorizeRelease, true))
+    }
     const root = this.sessions.get(sessionId)
     if (!root) throw new Error(`Session ${sessionId} not found`)
     if (root.windowsDirectRoute) throw new Error('Windows direct sessions cannot be moved to Private')
@@ -11492,6 +11497,9 @@ export class SessionManager implements ISessionManager {
     const changed = [...family].filter(session =>
       !!session.isPrivate !== isPrivate || this.pendingPrivateWrites.has(session),
     )
+    if (STANDARD_PRIVATE_ADMISSION_READY && isPrivate && changed.some(session => !session.isPrivate)) {
+      throw new Error('Private policy authorization is required')
+    }
     if (isPrivate && changed.some(session => {
       if (boundNativeProvider(session)) return true
       const provider = resolveBackendContext({
@@ -11594,10 +11602,7 @@ export class SessionManager implements ISessionManager {
         if (this.sessions.get(sessionId) !== root || !workspaceConfig?.privateSessions ||
             (!explicitMode && workspaceConfig.defaultPrivateMode === 'strict') || !resolved.connection || resolved.provider !== 'pi' ||
             root.team || root.delegation || root.taskSlug || root.projectId || root.parentSessionId || root.hidden ||
-            root.enabledSourceSlugs?.length || root.isProcessing || root.pendingQueueReplays || root.messageQueue.length ||
-            hasSourceDerived(getSessionStoragePath(root.workspace.rootPath, root.id)) ||
-            [...this.sessions.values()].some(other => other.workspace.id === root.workspace.id &&
-              (other.parentSessionId === root.id || (other.branchFromSessionPath && basename(other.branchFromSessionPath) === root.id)))) {
+            root.enabledSourceSlugs?.length || root.isProcessing || root.pendingQueueReplays || root.messageQueue.length) {
           throw new Error('Private policy transition is unavailable')
         }
         authorize(root.workspace.id, resolved.connection.slug, resolved.resolvedModel)
@@ -13740,7 +13745,16 @@ export class SessionManager implements ISessionManager {
 
     const created = this.sessions.get(session.id)
     if (created) {
-      const pending: Promise<void> = this.attachHandoffSummary(managed, created).finally(() => {
+      const summarize = () => this.attachHandoffSummary(managed, created)
+      // The background summary reads and transmits the source after creation returns. Keep it
+      // ordered with a policy move as well as the initial publication.
+      const work = STANDARD_PRIVATE_ADMISSION_READY
+        ? this.sendInSlot(this.reserveAdmission(managed.id), async () => {
+          if (this.sessions.get(managed.id) !== managed || managed.privacyMode !== undefined) return
+          await summarize()
+        })
+        : summarize()
+      const pending: Promise<void> = work.finally(() => {
         if (created.pendingHandoffSummary === pending) created.pendingHandoffSummary = undefined
       })
       created.pendingHandoffSummary = pending

@@ -566,8 +566,7 @@ export interface ElectronAPI {
     provider: import('@craft-agent/shared/agent/native').NativeProvider,
     action: import('@craft-agent/shared/agent/native').NativeAccountAction | import('@craft-agent/shared/agent/native').NativeManagementAction,
     attachment: string,
-    loginId?: string,
-    authorizationCode?: string,
+    ...args: string[]
   ): Promise<import('@craft-agent/shared/agent/native').NativeStatus>
   logoutCodex(): Promise<{ success: boolean; error?: string }>
   onCodexDeviceCode(callback: (data: { userCode: string; verificationUri: string }) => void): () => void
