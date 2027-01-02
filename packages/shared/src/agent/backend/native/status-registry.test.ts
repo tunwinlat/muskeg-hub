@@ -50,6 +50,51 @@ test('malformed persisted state prevents opening', async () => {
   expect(await registry.reserve(scope, a).catch(() => false)).toBe(false)
 })
 
+test('queued reservation snapshots caller scope before it can be mutated', async () => {
+  const store = new FixtureStore()
+  const commit = store.commit.bind(store)
+  let release!: () => void, entered!: () => void
+  const blocked = new Promise<void>(resolve => { release = resolve })
+  const started = new Promise<void>(resolve => { entered = resolve })
+  let first = true
+  store.commit = async snapshot => {
+    if (first) { first = false; entered(); await blocked }
+    await commit(snapshot)
+  }
+  const registry = new DurableStatusRegistry(store)
+  await registry.open()
+  const pending = registry.reserve(scope, a)
+  await started
+  const mutable = { ...scope, profileId: 'original' }
+  const queued = registry.reserve(mutable, b)
+  mutable.profileId = 'changed'
+  release()
+  expect(await pending).toBe(true)
+  expect(await queued).toBe(true)
+  const reopened = new DurableStatusRegistry(store)
+  const records = (await reopened.open()).unresolved
+  expect(records.find(record => record.launchId === b)?.scope.profileId).toBe('original')
+})
+
+test('settlement commits the verified receipt snapshot even if its object changes', async () => {
+  const store = new FixtureStore(), registry = new DurableStatusRegistry(store)
+  await registry.open()
+  expect(await registry.reserve(scope, a)).toBe(true)
+  const commit = store.commit.bind(store)
+  let release!: () => void, entered!: () => void
+  const blocked = new Promise<void>(resolve => { release = resolve })
+  const started = new Promise<void>(resolve => { entered = resolve })
+  store.commit = async snapshot => { entered(); await blocked; await commit(snapshot) }
+  const receipt = { kind: 'Drained' as const, scope: { ...scope }, launchId: a }
+  const pending = registry.settle(receipt)
+  await started
+  receipt.scope.profileId = 'changed'
+  receipt.launchId = b
+  release()
+  expect(await pending).toBe(true)
+  expect((await new DurableStatusRegistry(store).open()).unresolved).toEqual([])
+})
+
 test('lost acknowledgement after publication cannot open a duplicate scope', async () => {
   const store = new FixtureStore(), first = new DurableStatusRegistry(store)
   await first.open()

@@ -63,10 +63,15 @@ export class DurableStatusRegistry {
     })
   }
   reserve(scopeInput: StatusScope, launchId: string): Promise<boolean> {
+    let scope: StatusScope
+    try {
+      scope = copyScope(scopeInput)
+      if (!validLaunch(launchId)) throw new Error('Invalid launch')
+    } catch (error) {
+      return this.run(async () => { throw error })
+    }
     return this.run(async () => {
       if (!this.state) throw new Error('Registry not opened')
-      const scope = copyScope(scopeInput)
-      if (!validLaunch(launchId)) throw new Error('Invalid launch')
       if (this.state.used.includes(launchId) || this.state.unresolved.some(item => key(item.scope) === key(scope)) ||
           this.state.used.length >= 1024 || this.state.unresolved.length >= 256) return false
       const next = validate({ version: 1, unresolved: [...this.state.unresolved, { scope, launchId }], used: [...this.state.used, launchId] })
@@ -80,9 +85,9 @@ export class DurableStatusRegistry {
       if (!this.state) throw new Error('Registry not opened')
       const receipt = await this.store.consumeVerifiedDrain(token)
       if (!receipt) return false
-      const scope = copyScope(receipt?.scope)
-      if (receipt?.kind !== 'Drained' || !validLaunch(receipt.launchId)) return false
-      const found = this.state.unresolved.find(item => item.launchId === receipt.launchId && key(item.scope) === key(scope))
+      const scope = copyScope(receipt.scope), kind = receipt.kind, launchId = receipt.launchId
+      if (kind !== 'Drained' || !validLaunch(launchId)) return false
+      const found = this.state.unresolved.find(item => item.launchId === launchId && key(item.scope) === key(scope))
       if (!found) return false
       const next = validate({ version: 1, unresolved: this.state.unresolved.filter(item => item !== found), used: this.state.used })
       await this.store.commit(next)
