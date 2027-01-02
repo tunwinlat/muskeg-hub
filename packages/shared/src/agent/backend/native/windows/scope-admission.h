@@ -14,6 +14,22 @@ namespace muskeg::windows {
 // receipts, owners or leases are Unknown; an occupied name is never reusable.
 enum class ReservationStatus { Active, Quarantined, Unknown };
 
+// Internal candidate; owns a fixed known-folder anchor and its exclusive lock.
+// No renderer-provided path and no implicit initialization of registry data.
+class StatusRegistryAnchor {
+ public:
+  ~StatusRegistryAnchor();
+  StatusRegistryAnchor(const StatusRegistryAnchor&) = delete;
+  StatusRegistryAnchor& operator=(const StatusRegistryAnchor&) = delete;
+  bool readSnapshot(std::vector<unsigned char>& bytes) const;
+ private:
+  struct State;
+  explicit StatusRegistryAnchor(std::unique_ptr<State> state);
+  std::unique_ptr<State> state_;
+  friend std::unique_ptr<StatusRegistryAnchor> OpenStatusRegistryAnchor();
+};
+std::unique_ptr<StatusRegistryAnchor> OpenStatusRegistryAnchor();
+
 class PreparedScope {
  public:
   ~PreparedScope();
