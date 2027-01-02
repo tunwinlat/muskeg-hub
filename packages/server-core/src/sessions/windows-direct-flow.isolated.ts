@@ -48,6 +48,10 @@ if (!process.env.DIRECT_FLOW_CHILD) {
     const workspace = config.addWorkspace({ name: 'Fixture', rootPath: join(process.env.HOME!, 'workspace') })
     expect(config.addLlmConnection({ slug: 'fixture-muse', name: 'Fixture', providerType: 'muse', authType: 'none',
       models: ['fixture-model'], defaultModel: 'fixture-model', createdAt: 1 })).toBe(true)
+    for (const provider of ['codex', 'antigravity'] as const) {
+      expect(config.addLlmConnection({ slug: `fixture-${provider}`, name: provider, providerType: provider, authType: 'none',
+        models: ['fixture-model'], defaultModel: 'fixture-model', createdAt: 1 })).toBe(true)
+    }
     const platform = { logger: { info() {}, warn() {}, error() {}, debug() {} }, appRootPath: process.env.HOME!,
       resourcesPath: process.env.HOME!, isPackaged: false }
     setSessionPlatform(platform as never)
@@ -127,6 +131,22 @@ if (!process.env.DIRECT_FLOW_CHILD) {
       expect((await handlers.get(RPC_CHANNELS.workspace.PRIVATE_UNLOCK)(ctx, workspace.id, '123456')).ok).toBe(true)
       const getPolicy = handlers.get(RPC_CHANNELS.privacy.GET_WORKSPACE_POLICY)
       const before = await getPolicy(ctx, workspace.id)
+      const { bindLocalNativeWorkspace } = await import('../domain/native-workspace-authority')
+      const scope = bindLocalNativeWorkspace(ctx as never, () => true)
+      expect(museConsent.museConsentBinding(ctx as never, scope, workspace.id, workspace.rootPath,
+        'fixture-muse', 'fixture-model')).toBeDefined()
+      expect(museConsent.directConsentBinding(ctx as never, scope, workspace.id, workspace.rootPath,
+        'fixture-muse', 'fixture-model', 'muse')).toEqual(museConsent.museConsentBinding(ctx as never, scope,
+          workspace.id, workspace.rootPath, 'fixture-muse', 'fixture-model'))
+      for (const provider of ['codex', 'antigravity'] as const) {
+        const row = before.windowsDirect.find((item: any) => item.provider === provider)
+        expect(row.canCreateStandard).toBe(false)
+        expect(row.acknowledgementToken).toBeUndefined()
+        expect(await museConsent.qualifiedDirectConsent(ctx as never, scope, workspace.id, workspace.rootPath,
+          `fixture-${provider}`, 'fixture-model', provider)).toBeUndefined()
+        await expect(create(ctx, workspace.id, { ...options, windowsDirect: { provider },
+          llmConnection: `fixture-${provider}`, isPrivate: true, privacyMode: 'standard' })).rejects.toThrow()
+      }
       const offer = before.windowsDirect.find((row: any) => row.provider === 'muse' && row.model === 'fixture-model')
       expect(offer.acknowledgementToken).toBeTruthy()
       const acknowledge = handlers.get(RPC_CHANNELS.privacy.ACKNOWLEDGE_PROVIDER)
