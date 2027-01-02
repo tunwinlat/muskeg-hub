@@ -21,6 +21,7 @@ import { projectMoveDestination, projectMoveSelection, projectRestoreStates } fr
 import { getRecoveryWorkspaceRoot, isSessionStorageAbsent } from '../../sessions/recovery-absence'
 import { attachmentConsent, hasManagedPiConsent, managedPiBinding, managedPiHostReadiness } from '../../sessions/private-policy/managed-pi'
 import { museConsentBinding, WINDOWS_STANDARD_MUSE_ADMISSION_READY } from '../../sessions/private-policy/muse-consent'
+import { captureNativeAccount } from '../../domain/native-account-revision'
 import {
   assertCanSeeSession,
   assertPathReadable,
@@ -381,6 +382,8 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
 
   // Create a new session
   server.handle(RPC_CHANNELS.sessions.CREATE, async (ctx, workspaceId: string, options?: import('@craft-agent/shared/protocol').CreateSessionOptions) => {
+    const directAccountSnapshot = captureNativeAccount(options?.windowsDirect?.provider)
+    if (directAccountSnapshot?.busy) throw new Error('Windows direct provider account is busy')
     const end = perf.start('rpc.createSession', { workspaceId })
     if (options?.branchFromSessionId !== undefined || options?.branchFromMessageId !== undefined) {
       if (typeof options.branchFromSessionId !== 'string' || typeof options.branchFromMessageId !== 'string' || !options.branchFromMessageId) throw new Error('Invalid branch request')
@@ -423,6 +426,7 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
         deps.ownsLocalNativeSetupConnection?.(request.webContentsId, request.clientId, id) === true)
       : undefined
     const session = await sessionManager.createSession(workspaceId, options, { emitCreatedEvent: false, wireRequest: true, authorizeBranchSource,
+      ...(directAccountSnapshot && { directAccountSnapshot }),
       authorizePrivatePolicy: privatePolicyAuthority(ctx), ...(nativeWorkspaceAuthority && { nativeWorkspaceAuthority,
         authorizeMusePolicy: musePolicyAuthority(ctx, nativeWorkspaceAuthority) }) })
     // The caller adds the session from this return value (App.tsx handleCreateSession), so it skips

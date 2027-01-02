@@ -25,6 +25,9 @@ if (!process.env.DIRECT_FLOW_CHILD) {
       },
     }))
     const trust = await import('@craft-agent/shared/agent/windows-direct-trust')
+    const native = await import('@craft-agent/shared/agent/native')
+    let vendorBusy = false
+    spyOn(native, 'isWindowsNativeLoginBusy').mockImplementation(() => vendorBusy)
     let trusted = true
     mock.module('@craft-agent/shared/agent/windows-direct-trust', () => ({ ...trust,
       readWindowsDirectApproval: () => ({ approvalId: 'fixture', executable: 'fixture', digest: 'fixture' }),
@@ -93,12 +96,27 @@ if (!process.env.DIRECT_FLOW_CHILD) {
         permissionMode: 'allow-all', enabledSourceSlugs: [] }
       await expect(create({ ...ctx, authenticatedByCookie: true }, workspace.id, options)).rejects.toThrow()
       await expect(create(ctx, workspace.id, { ...options, model: 'other' })).rejects.toThrow()
+      vendorBusy = true
+      await expect(create(ctx, workspace.id, options)).rejects.toThrow('account is busy')
+      vendorBusy = false
+      const createEntered = Promise.withResolvers<void>()
+      const releaseCreate = Promise.withResolvers<void>()
+      manager.waitForSessionsLoaded = async () => { createEntered.resolve(); await releaseCreate.promise }
+      const pendingCreate = create(ctx, workspace.id, options)
+      await createEntered.promise
+      beginNativeAccountMutation('muse')
+      releaseCreate.resolve()
+      await expect(pendingCreate).rejects.toThrow()
+      manager.waitForSessionsLoaded = async () => {}
       const session = await create(ctx, workspace.id, options)
       expect(loadSession(workspace.rootPath, session.id)?.windowsDirectRoute).toEqual({ provider: 'muse',
         connectionSlug: 'fixture-muse', model: 'fixture-model' })
       await expect(manager.updateSessionModel(session.id, workspace.id, 'other')).rejects.toThrow('immutable')
       const send = handlers.get(RPC_CHANNELS.sessions.SEND_MESSAGE)
       await expect(send({ ...ctx, authenticatedByCookie: true }, session.id, 'hello')).rejects.toThrow()
+      vendorBusy = true
+      await expect(send(ctx, session.id, 'busy')).rejects.toThrow('account is busy')
+      vendorBusy = false
       const accepted = await send(ctx, session.id, 'hello')
       expect(accepted.accepted).toBe(true)
       for (let i = 0; i < 200 && !dispatches; i++) await Bun.sleep(10)
@@ -117,7 +135,12 @@ if (!process.env.DIRECT_FLOW_CHILD) {
         workspace.id, 'fixture-muse', before.policyVersion, offer.acknowledgementToken)).rejects.toThrow()
       await expect(acknowledge(ctx, workspace.id, 'fixture-muse', before.policyVersion, offer.acknowledgementToken)).rejects.toThrow()
       const newOffer = (await getPolicy(ctx, workspace.id)).windowsDirect.find((row: any) => row.provider === 'muse')
-      await acknowledge(ctx, workspace.id, 'fixture-muse', before.policyVersion, newOffer.acknowledgementToken)
+      vendorBusy = true
+      await expect(acknowledge(ctx, workspace.id, 'fixture-muse', before.policyVersion, newOffer.acknowledgementToken)).rejects.toThrow()
+      expect((await getPolicy(ctx, workspace.id)).windowsDirect.find((row: any) => row.provider === 'muse').canCreatePublic).toBe(false)
+      vendorBusy = false
+      const availableOffer = (await getPolicy(ctx, workspace.id)).windowsDirect.find((row: any) => row.provider === 'muse')
+      await acknowledge(ctx, workspace.id, 'fixture-muse', before.policyVersion, availableOffer.acknowledgementToken)
       beginNativeAccountMutation('muse')
       const accountChanged = (await getPolicy(ctx, workspace.id)).windowsDirect.find((row: any) => row.provider === 'muse')
       expect(accountChanged.acknowledged).toBe(false)
