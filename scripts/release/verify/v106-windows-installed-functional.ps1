@@ -296,11 +296,10 @@ try {
         throw 'Staging parent cannot reach owned listeners.'
     }
     $ruleName = "MuskegFunctional-$case"
-    $ranges = @('0.0.0.0-126.255.255.255','128.0.0.0-255.255.255.255','::/0')
     $descriptor = "D:(A;;CC;;;$sid)"
     $firewall = @{
         Name=$ruleName; DisplayName=$ruleName; Direction='Outbound'; Action='Block'; Enabled='True'
-        Profile='Any'; LocalUser=$descriptor; RemoteAddress=$ranges; PolicyStore='PersistentStore'
+        Profile='Any'; LocalUser=$descriptor; RemoteAddress='Any'; PolicyStore='PersistentStore'
     }
     $result.diagnostic = 'create-scoped-outbound-rule'
     $null = New-NetFirewallRule @firewall
@@ -313,7 +312,10 @@ try {
     if ($security.LocalUser -cne $descriptor) { throw 'Unexpected effective outbound rule user scope.' }
     $result.diagnostic = 'verify-effective-rule-addresses'
     $addresses = Get-NetFirewallAddressFilter -AssociatedNetFirewallRule $rule
-    if (Compare-Object $ranges @($addresses.RemoteAddress)) { throw 'Unexpected effective outbound rule address scope.' }
+    $remoteAddresses = @($addresses.RemoteAddress)
+    if ($remoteAddresses.Count -ne 1 -or $remoteAddresses[0] -cne 'Any') {
+        throw 'Expected exactly Any in the effective outbound rule address scope.'
+    }
     $result.diagnostic = 'parent-control-with-rule'
     if (-not (Test-Canary $ip.ToString() $lanPort)) { throw 'Cannot reach control listener with scoped rule active.' }
     $result.diagnostic = $null
@@ -369,6 +371,10 @@ try {
         $result.failureCode = [int]$_.Exception.HResult
         if ($_.Exception -is [Microsoft.Management.Infrastructure.CimException]) {
             $result.cimStatus = [int]$_.Exception.NativeErrorCode
+        }
+        if ($result.diagnostic -ceq 'create-scoped-outbound-rule' -and
+            $_.FullyQualifiedErrorId -cmatch '\AWindows System Error ([0-9]{1,10}),New-NetFirewallRule\z') {
+            $result.windowsErrorCode = [long]$Matches[1]
         }
     }
     Write-Warning ('Hosted functional smoke stopped at ' + $result.phase + '.')
