@@ -20,6 +20,23 @@ const object = (value: unknown): RecordValue | undefined => value && typeof valu
   ? value as RecordValue : undefined;
 const pathIdentity = (path: string) => process.platform === 'win32' ? windowsDosPath(path).toLowerCase() : path;
 
+/** Check the pinned native reply before sending any user text. Provider history may still be durable. */
+function confirmFreshStandardThread(reply: unknown, expected: { cwd: string; model: string; provider: string }): string {
+  const result = object(reply);
+  const thread = object(result?.thread);
+  if (typeof thread?.id !== 'string' || !UUID.test(thread.id) || thread.sessionId !== thread.id || thread.preview !== '' ||
+      thread.parentThreadId !== null || thread.forkedFromId !== null || thread.attachedToThreadId !== null ||
+      !Array.isArray(thread.turns) || thread.turns.length !== 0 ||
+      typeof thread.cwd !== 'string' || pathIdentity(thread.cwd) !== pathIdentity(expected.cwd) ||
+      typeof result?.cwd !== 'string' || pathIdentity(result.cwd) !== pathIdentity(expected.cwd) ||
+      thread.model !== expected.model || result.model !== expected.model ||
+      thread.modelProvider !== expected.provider || result.modelProvider !== expected.provider ||
+      result.approvalsReviewer !== 'user') {
+    throw new Error('Codex did not confirm a fresh thread, route and approval reviewer.');
+  }
+  return thread.id;
+}
+
 async function commitNewFile(path: string, content: string) {
   // An interrupted first-start or binding file is never replaced by another launch.
   const file = await open(path, 'wx', 0o600);
@@ -254,12 +271,14 @@ async function runOwnedWindowsDirectCodex(options: DirectTurnOptions, retainUnti
     requireLive();
 
     if (options.privateFirstStart) {
-      const result = object(await client.request('thread/start', { ...settings, ephemeral: false }, 60_000));
-      const returned = object(result?.thread)?.id;
-      if (typeof returned !== 'string' || !UUID.test(returned) || result?.approvalsReviewer !== 'user') {
-        throw new Error('Codex did not confirm a fresh thread and approval reviewer.');
+      const model = options.model ?? effectiveConfig.model;
+      // Codex's native provider defaults to OpenAI when no provider is configured.
+      const provider = effectiveConfig.model_provider ?? 'openai';
+      if (typeof model !== 'string' || !model || typeof provider !== 'string' || !provider) {
+        throw new Error('Codex did not confirm the selected model and provider.');
       }
-      threadId = returned;
+      const result = object(await client.request('thread/start', { ...settings, model, ephemeral: false }, 60_000));
+      threadId = confirmFreshStandardThread(result, { cwd: runtime.cwd, model, provider });
       requireLive();
     } else if (options.savedId !== null) {
       const expected = options.savedId.startsWith(DIRECT_CODEX_ID_PREFIX) && options.savedId.slice(DIRECT_CODEX_ID_PREFIX.length);

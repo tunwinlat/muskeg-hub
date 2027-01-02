@@ -1433,8 +1433,7 @@ export class NativeCodexAgent extends BaseAgent {
     const grant = options?.windowsDirect;
     const session = this.config.session;
     const host = getNativeCodexHost();
-    const standardGrant = grant as (typeof grant & { claimStandardFirstStart?: () => Promise<boolean> });
-    const privateFirstStart = grant?.privacy === 'standard-private' ? standardGrant?.claimStandardFirstStart : undefined;
+    const privateFirstStart = grant?.privacy === 'standard-private' ? grant.claimStandardFirstStart : undefined;
     if (process.platform !== 'win32' || !options?.windowsDirectSelected || !grant ||
         (grant.privacy !== 'public' && (grant.privacy !== 'standard-private' ||
           typeof privateFirstStart !== 'function' || this.directSavedSessionId !== null)) ||
@@ -1469,7 +1468,7 @@ export class NativeCodexAgent extends BaseAgent {
     const grantCurrent = () => {
       try { return !grantSignal.aborted && grant.signal === grantSignal &&
         grant.approvalIdentity === approvalIdentity && grant.privacy === grantPrivacy &&
-        (!privateFirstStart || standardGrant?.claimStandardFirstStart === privateFirstStart) && grant.isCurrent(); } catch { return false; }
+        (!privateFirstStart || grant.claimStandardFirstStart === privateFirstStart) && grant.isCurrent(); } catch { return false; }
     };
     const current = () => {
       try { return this.directTurn === direct && !stop.signal.aborted && grantCurrent() &&

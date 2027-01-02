@@ -22,7 +22,10 @@ test.skipIf(!codex)('Standard claims before launch and enforces native approval 
   const executable = realpathSync(codex!.executable);
   const fixture = join(import.meta.dir, 'fixtures', 'windows-direct-private-fake.cjs');
   try {
-    for (const scenario of ['missing-claim', 'revoked-claim', 'bad-reviewer', 'revoke-after-start', 'valid-callback', 'retrospective']) {
+    for (const scenario of ['missing-claim', 'revoked-claim', 'bad-reviewer', 'revoke-after-start',
+      'parent', 'missing-parent', 'fork', 'attached', 'old-turns', 'old-preview', 'foreign-session', 'missing-turns', 'wrong-cwd', 'wrong-result-cwd',
+      'wrong-model', 'wrong-thread-model', 'wrong-provider', 'wrong-thread-provider',
+      'valid-callback', 'retrospective', 'default-provider', 'config-model', 'missing-model']) {
       const trace = join(root, scenario + '.trace');
       const stop = new AbortController();
       let active = true, claims = 0, launches = 0, published = 0, approvals = 0;
@@ -33,12 +36,13 @@ test.skipIf(!codex)('Standard claims before launch and enforces native approval 
           env: { PATH: process.env.PATH, HOME: root, TMPDIR: root, MUSKEG_FAKE_TRACE: trace, MUSKEG_FAKE_CASE: scenario },
           signal: stop.signal, isCurrent: current,
           command: () => { launches++; return { executable: process.execPath, args: [fixture] }; }, dispose: async () => {} },
-        workspaceId: 'workspace', sessionId: scenario, savedId: null, text: 'current text only', model: 'gpt-5.4',
+        workspaceId: 'workspace', sessionId: scenario, savedId: null, text: 'current text only',
+        model: ['config-model', 'missing-model'].includes(scenario) ? undefined : 'gpt-5.4',
         stop: stop.signal, isCurrent: current,
         privateFirstStart: async () => { claims++; if (scenario === 'revoked-claim') active = false; return scenario !== 'missing-claim'; },
         onThread: () => { published++; }, onEvent: () => {}, approve: async () => { approvals++; return true; },
       });
-      if (scenario === 'valid-callback' || scenario === 'retrospective') await expect(operation).resolves.toBeUndefined();
+      if (['valid-callback', 'retrospective', 'default-provider', 'config-model'].includes(scenario)) await expect(operation).resolves.toBeUndefined();
       else await expect(operation).rejects.toThrow();
       expect(claims).toBe(1);
       expect(published).toBe(0);
@@ -47,10 +51,16 @@ test.skipIf(!codex)('Standard claims before launch and enforces native approval 
         continue;
       }
       const frames = readFileSync(trace, 'utf8');
+      if (scenario === 'missing-model') {
+        expect(frames).not.toContain('thread/start\n');
+        expect(frames).not.toContain('turn/start\n');
+        continue;
+      }
       expect(frames).toContain('thread/start\n');
+      expect(frames).toContain('model:"gpt-5.4"');
       expect(frames).not.toContain('thread/resume\n');
       expect(frames).not.toContain('thread/fork\n');
-      if (scenario === 'bad-reviewer' || scenario === 'revoke-after-start') expect(frames).not.toContain('turn/start\n');
+      if (!['valid-callback', 'retrospective', 'default-provider', 'config-model'].includes(scenario)) expect(frames).not.toContain('turn/start\n');
       if (scenario === 'valid-callback') {
         expect(approvals).toBe(1);
         expect(frames).toContain('approval:{"decision":"accept"}');
