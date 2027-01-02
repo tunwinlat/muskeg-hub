@@ -14,6 +14,8 @@ let disposed = 0
 let signouts = 0
 let capturedGrant: any
 let onSignout: () => void = () => {}
+let onStatus: (options: any) => Promise<any> = async () => ({ available: true, signedIn: false })
+let onSignin: (options: any) => Promise<void> = async () => {}
 mock.module('@craft-agent/shared/agent/windows-direct', () => ({
   windowsDirectProviderReport: async () => { reportHook(); return { availability: 'limited', providerIdentity: `codex:${approvalId}` } },
   prepareWindowsDirectRuntime: async (grant: any) => {
@@ -24,15 +26,19 @@ mock.module('@craft-agent/shared/agent/windows-direct', () => ({
 mock.module('../../services/native-codex-account', () => ({
   signOutNativeCodex: async (options: any) => {
     expect(options.windowsDirect?.operation).toBe('account')
+    expect(options.accountOperation).toBeTruthy()
     signouts++
     onSignout()
   },
   cancelNativeCodexSignIn: async () => {}, getCachedNativeCodexAccountStatus: async () => ({}),
-  getNativeCodexAccountStatus: async () => ({}), signInNativeCodex: async () => {},
+  getNativeCodexAccountStatus: async (options: any) => onStatus(options),
+  signInNativeCodex: async (_onCode: unknown, options: any) => onSignin(options),
 }))
 const config = await import('@craft-agent/shared/config')
 const storage = await import('@craft-agent/shared/config/storage')
 const trust = await import('@craft-agent/shared/agent/windows-direct-trust')
+const codex = await import('@craft-agent/shared/agent/codex')
+const { nativeAccountRevision } = await import('../../domain/native-account-revision')
 const { RPC_CHANNELS } = await import('@craft-agent/shared/protocol')
 const { registerLlmConnectionsHandlers } = await import('./llm-connections')
 afterAll(() => { mock.restore(); Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true }) })
@@ -57,17 +63,58 @@ test('Windows Codex logout requires and rechecks the attached approved account r
     expect(await logout(context)).toEqual({ success: true })
     expect(capturedGrant).toMatchObject({ provider: 'codex', operation: 'account', approvalIdentity: `codex:${approvalId}` })
     expect(signouts).toBe(1)
-    expect(disposed).toBe(1)
+    expect(disposed).toBe(2)
     reportHook = () => controller.abort()
     expect(await logout(context)).toMatchObject({ success: false })
     expect(signouts).toBe(1)
-    expect(disposed).toBe(1)
+    expect(disposed).toBe(2)
     const lateController = new AbortController()
     const late = { ...context, workspaceAttachment: { id: 'attachment', signal: lateController.signal } }
     reportHook = () => {}
     onSignout = () => lateController.abort()
     expect(await logout(late)).toMatchObject({ success: false })
     expect(signouts).toBe(2)
-    expect(disposed).toBe(2)
+    expect(disposed).toBe(4)
+
+    const fresh = new AbortController()
+    const loginContext = { ...context, workspaceAttachment: { id: 'new-attachment', signal: fresh.signal } }
+    const statusEntered = Promise.withResolvers<void>()
+    const releaseStatus = Promise.withResolvers<void>()
+    let operation: any
+    const revision = nativeAccountRevision('codex')
+    onStatus = async options => {
+      operation = options.accountOperation
+      expect(operation).toBeTruthy()
+      expect(nativeAccountRevision('codex')).toBe(revision)
+      expect(codex.tryBeginWindowsDirectCodexAccountOperation()).toBeUndefined()
+      statusEntered.resolve()
+      await releaseStatus.promise
+      return { available: true, signedIn: false }
+    }
+    onSignin = async options => {
+      expect(options.accountOperation).toBe(operation)
+      expect(nativeAccountRevision('codex')).not.toBe(revision)
+      expect(codex.tryBeginWindowsDirectCodexAccountOperation()).toBeUndefined()
+    }
+    const host = spyOn(codex, 'getNativeCodexHost').mockReturnValue({} as any)
+    const models = spyOn(codex, 'listNativeCodexModels').mockImplementation(async (_host, _runtime, token) => {
+      expect(token).toBe(operation)
+      expect(codex.tryBeginWindowsDirectCodexAccountOperation()).toBeUndefined()
+      return []
+    })
+    const stored = spyOn(config, 'loadStoredConfig').mockReturnValue({ workspaces: [] } as any)
+    const save = spyOn(config, 'saveConfig').mockImplementation(() => {})
+    try {
+      onSignout = () => {}
+      const pending = handlers.get(RPC_CHANNELS.codex.START_OAUTH)!(loginContext)
+      await statusEntered.promise
+      expect((await handlers.get(RPC_CHANNELS.codex.LOGOUT)!(loginContext) as any).success).toBe(false)
+      expect(nativeAccountRevision('codex')).toBe(revision)
+      releaseStatus.resolve()
+      expect(await pending).toMatchObject({ success: true })
+      const available = codex.tryBeginWindowsDirectCodexAccountOperation()
+      expect(available).toBeTruthy()
+      codex.endWindowsDirectCodexAccountOperation(available!)
+    } finally { host.mockRestore(); models.mockRestore(); stored.mockRestore(); save.mockRestore() }
   } finally { registration.mockRestore(); workspace.mockRestore(); read.mockRestore(); identity.mockRestore(); current.mockRestore() }
 })

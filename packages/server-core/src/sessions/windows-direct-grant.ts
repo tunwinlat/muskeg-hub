@@ -1,9 +1,9 @@
 import type { WindowsDirectProvider, WindowsDirectRuntimeGrant } from '@craft-agent/shared/agent/windows-direct'
 
-/** Codex remains separately closed until account operations share its whole-operation lease. */
+/** Individual routes still require a live local attachment and exact provider approval. */
 export const WINDOWS_DIRECT_SERVER_ADMISSION_READY = true
 export function isWindowsDirectPublicReady(provider: unknown): boolean {
-  return WINDOWS_DIRECT_SERVER_ADMISSION_READY && (provider === 'muse' || provider === 'antigravity')
+  return WINDOWS_DIRECT_SERVER_ADMISSION_READY && (provider === 'codex' || provider === 'muse' || provider === 'antigravity')
 }
 
 /** Server-owned state only. Revisions must advance on managed change-and-revert. */

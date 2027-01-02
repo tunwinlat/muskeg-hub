@@ -27,6 +27,7 @@ test('Windows model discovery refuses a busy lease or forged operation before sp
   try {
     const runtime = { operation: 'account' } as never;
     await expect(listNativeCodexModels({} as never, runtime)).rejects.toThrow('active');
+    await expect(listNativeCodexModels({} as never)).rejects.toThrow('active');
     await expect(listNativeCodexModels({} as never, runtime, {} as never)).rejects.toThrow('Invalid');
   } finally {
     release();

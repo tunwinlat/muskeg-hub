@@ -4,7 +4,7 @@ import { captureDirectTurnGrant, isWindowsDirectPublicReady, type DirectTurnSnap
 it('enables only the independently qualified public providers', () => {
   expect(isWindowsDirectPublicReady('muse')).toBe(true)
   expect(isWindowsDirectPublicReady('antigravity')).toBe(true)
-  expect(isWindowsDirectPublicReady('codex')).toBe(false)
+  expect(isWindowsDirectPublicReady('codex')).toBe(true)
   expect(isWindowsDirectPublicReady('unknown')).toBe(false)
 })
 
