@@ -1,4 +1,4 @@
-import { expect, it, mock } from 'bun:test'
+import { expect, it, mock, spyOn } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -122,6 +122,12 @@ if (!process.env.DIRECT_FLOW_CHILD) {
       const accountChanged = (await getPolicy(ctx, workspace.id)).windowsDirect.find((row: any) => row.provider === 'muse')
       expect(accountChanged.acknowledged).toBe(false)
       await acknowledge(ctx, workspace.id, 'fixture-muse', before.policyVersion, accountChanged.acknowledgementToken)
+      const { PrivateMuseAdmission } = await import('./private-muse-admission')
+      const uncertainLedger = spyOn(PrivateMuseAdmission.prototype, 'workspaceEvidence').mockResolvedValue('unknown')
+      try {
+        expect((await getPolicy(ctx, workspace.id)).windowsDirect.find((row: any) => row.provider === 'muse').canCreateStandard).toBe(false)
+        await expect(create(ctx, workspace.id, { ...options, isPrivate: true, privacyMode: 'standard' })).rejects.toThrow('enrollment is unavailable')
+      } finally { uncertainLedger.mockRestore() }
       const nativeScope = config.getWindowsNativeScopePolicy()!
       const privateSession = await create(ctx, workspace.id, { ...options, isPrivate: true, privacyMode: 'standard' })
       expect(nativeScope.signal.aborted).toBe(true)

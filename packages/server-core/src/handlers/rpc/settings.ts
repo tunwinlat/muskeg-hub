@@ -18,7 +18,7 @@ import { PrivateMuseAdmission } from '../../sessions/private-muse-admission'
 import { CONFIG_DIR } from '@craft-agent/shared/config/paths'
 import { bindLocalNativeWorkspace } from '../../domain/native-workspace-authority'
 import { nativeAccountRevision } from '../../domain/native-account-revision'
-import { WINDOWS_DIRECT_SERVER_ADMISSION_READY } from '../../sessions/windows-direct-grant'
+import { isWindowsDirectPublicReady } from '../../sessions/windows-direct-grant'
 import { windowsDirectProviderReport, type WindowsDirectProvider } from '@craft-agent/shared/agent/windows-direct'
 import { readWindowsDirectApproval, isWindowsDirectTrustCurrent } from '@craft-agent/shared/agent/windows-direct-trust'
 import { getManagedConnectionEpoch, managedConnectionAuthorityFingerprint, readWorkspaceRecoveryRegistrations } from '@craft-agent/shared/config/storage'
@@ -231,6 +231,8 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
     }))
     const directScope = process.platform === 'win32' ? bindLocalNativeWorkspace(ctx, (request, id) =>
       request.webContentsId !== null && deps.ownsLocalNativeSetupConnection?.(request.webContentsId, request.clientId, id) === true) : undefined
+    const museStorageEvidence = directScope && WINDOWS_STANDARD_MUSE_ADMISSION_READY
+      ? await new PrivateMuseAdmission(CONFIG_DIR).workspaceEvidence(current.workspace.id) : 'unknown'
     const windowsDirect = directScope && directScope.workspaceId === current.workspace.id
       ? (await Promise.all(getLlmConnections().filter(connection =>
           connection.providerType === 'codex' || connection.providerType === 'muse' || connection.providerType === 'antigravity')
@@ -257,13 +259,13 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
             return { connectionSlug: connection.slug, provider, model,
               availability: limited ? 'limited' as const : 'unsupported' as const,
               providerHistory: true as const, outsideWorkspace: true as const,
-              canCreatePublic: limited && WINDOWS_DIRECT_SERVER_ADMISSION_READY,
-              canCreateStandard: !!binding && acknowledged && !!current.config.privateSessions && WINDOWS_STANDARD_MUSE_ADMISSION_READY,
+              canCreatePublic: limited && isWindowsDirectPublicReady(provider),
+              canCreateStandard: !!binding && acknowledged && !!current.config.privateSessions && WINDOWS_STANDARD_MUSE_ADMISSION_READY && museStorageEvidence !== 'unknown',
               _approval: approval, _binding: binding,
               _epoch: epoch, _accountRevision: accountRevision, _fingerprint: fingerprint,
               ...(binding && { acknowledged }), ...(binding && !acknowledged && privateUnlocks.isUnlocked(ctx.clientId, current.workspace.id)
                 ? { acknowledgementToken: attachmentConsent.offer(ctx.workspaceAttachment!, binding) } : {}),
-              ...(!limited ? { reason: 'provider_unavailable' } : !WINDOWS_DIRECT_SERVER_ADMISSION_READY ? { reason: 'admission_unavailable' } : {}) }
+              ...(!limited ? { reason: 'provider_unavailable' } : !isWindowsDirectPublicReady(provider) ? { reason: 'admission_unavailable' } : {}) }
           }))
         }))).flat().slice(0, 128).map(({ _approval, _binding, _epoch, _accountRevision, _fingerprint, ...row }) => {
           const latest = getLlmConnection(row.connectionSlug)

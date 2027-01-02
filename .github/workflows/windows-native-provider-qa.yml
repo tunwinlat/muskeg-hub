@@ -22,6 +22,8 @@ on:
       - 'packages/server-core/src/handlers/rpc/sessions.ts'
       - 'packages/server-core/src/handlers/rpc/windows-direct-entry.isolated.ts'
       - 'packages/server-core/src/handlers/rpc/windows-direct-remote-socket.isolated.ts'
+      - 'packages/server-core/src/handlers/rpc/windows-codex-logout.isolated.ts'
+      - 'packages/server-core/src/services/native-codex-account*.ts'
       - 'packages/server-core/src/domain/native-workspace-authority.ts'
       - 'packages/server-core/src/transport/**'
       - 'packages/server-core/src/sessions/SessionManager.ts'
@@ -136,6 +138,8 @@ jobs:
             ./packages/server-core/src/handlers/rpc/native-setup-integration.isolated.ts
             ./packages/server-core/src/handlers/rpc/windows-direct-entry.isolated.ts
             ./packages/server-core/src/handlers/rpc/windows-direct-remote-socket.isolated.ts
+            ./packages/server-core/src/handlers/rpc/windows-codex-logout.isolated.ts
+            ./packages/server-core/src/services/native-codex-account-lease.isolated.ts
             ./packages/server-core/src/sessions/windows-direct-flow.isolated.ts
             ./packages/server-core/src/sessions/windows-direct-providers-flow.isolated.ts
             ./packages/server-core/src/sessions/private-muse-admission.test.ts
@@ -151,4 +155,8 @@ jobs:
               result=1
             fi
           done
+          if ! DIRECT_REMOTE_LIVE=1 bun test --no-env-file ./packages/server-core/src/handlers/rpc/windows-direct-remote-socket.isolated.ts; then
+            echo "::error::Live direct admission must refuse remote sockets"
+            result=1
+          fi
           exit "$result"

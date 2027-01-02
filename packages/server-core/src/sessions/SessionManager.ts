@@ -8,9 +8,9 @@ import { nativeWorkingDirectory } from './native-working-directory'
 import { PrivateCodexAdmission } from './private-codex-admission'
 import { PrivateMuseAdmission } from './private-muse-admission'
 import { CodexContinuationOffers, readContinuationSnapshot } from './codex-continuation'
-import { captureDirectTurnGrant, WINDOWS_DIRECT_SERVER_ADMISSION_READY } from './windows-direct-grant'
+import { captureDirectTurnGrant, isWindowsDirectPublicReady } from './windows-direct-grant'
 import { windowsDirectProviderReport } from '@craft-agent/shared/agent/windows-direct'
-import { readWindowsDirectApproval, isWindowsDirectApprovalIdentityCurrent, isWindowsDirectTrustCurrent } from '@craft-agent/shared/agent/windows-direct-trust'
+import { readWindowsDirectApproval, isWindowsDirectApprovalIdentityCurrent, isWindowsDirectTrustCurrent, windowsDosPath } from '@craft-agent/shared/agent/windows-direct-trust'
 import { getManagedConnectionEpoch, managedConnectionAuthorityFingerprint } from '@craft-agent/shared/config/storage'
 import { captureNativeWorkspaceAuthority, type LocalNativeWorkspaceAuthority } from '../domain/native-workspace-authority'
 import { nativeAccountRevision } from '../domain/native-account-revision'
@@ -4710,7 +4710,10 @@ export class SessionManager implements ISessionManager {
     },
   ): Promise<Session> {
     if (options?.windowsDirect !== undefined && !(options.isPrivate
-      ? WINDOWS_STANDARD_MUSE_ADMISSION_READY : WINDOWS_DIRECT_SERVER_ADMISSION_READY)) {
+      ? WINDOWS_STANDARD_MUSE_ADMISSION_READY && options.windowsDirect.provider === 'muse' : isWindowsDirectPublicReady(options.windowsDirect.provider))) {
+      throw new Error('Windows direct session creation is unavailable')
+    }
+    if (options?.windowsDirect !== undefined && !internal?.nativeWorkspaceAuthority?.isCurrent()) {
       throw new Error('Windows direct session creation is unavailable')
     }
     if (options?.windowsDirect && options.isPrivate && !internal?.musePublicationHeld) {
@@ -5192,6 +5195,9 @@ export class SessionManager implements ISessionManager {
       privateMuseBirthId,
       ...(museStandard && directRoute && directApprovalIdentity && nativeRegistration && privateMuseBirthId && {
         beforeFirstPublish: async (sessionId: string) => {
+          assertDirectCreation!()
+          internal!.authorizeMusePolicy!(workspace.id, directRoute!.connectionSlug, directRoute!.model)
+          if (await this.privateMuseAdmission.workspaceEvidence(workspace.id) === 'unknown') throw new Error('Private Muse enrollment is unavailable')
           assertDirectCreation!()
           internal!.authorizeMusePolicy!(workspace.id, directRoute!.connectionSlug, directRoute!.model)
           const identity = { workspaceId: workspace.id, registration: nativeRegistration.epoch, sessionId, birthId: privateMuseBirthId,
@@ -9148,7 +9154,7 @@ export class SessionManager implements ISessionManager {
     }
     const museStandard = managed.isPrivate === true && managed.privacyMode === 'standard' && managed.windowsDirectRoute?.provider === 'muse'
     if (managed.windowsDirectRoute !== undefined && !(museStandard
-      ? WINDOWS_STANDARD_MUSE_ADMISSION_READY : WINDOWS_DIRECT_SERVER_ADMISSION_READY)) throw new Error('Windows direct turn admission is unavailable')
+      ? WINDOWS_STANDARD_MUSE_ADMISSION_READY : isWindowsDirectPublicReady(managed.windowsDirectRoute.provider))) throw new Error('Windows direct turn admission is unavailable')
     let privatePolicyCheck: (() => void) | undefined
     if (managed.privacyMode !== undefined) {
       if (!museStandard && !managedPiHostReadiness().ready) throw new Error('Private policy admission is unavailable')
@@ -9214,7 +9220,7 @@ export class SessionManager implements ISessionManager {
       const connectionEpoch = getManagedConnectionEpoch(connection.slug)
       const accountRevision = nativeAccountRevision(directRoute.provider)
       const connectionFingerprint = managedConnectionAuthorityFingerprint(connection)
-      const cwd = nativeWorkingDirectory(managed.workingDirectory ?? managed.workspace.rootPath, [managed.workspace.rootPath])
+      const cwd = windowsDosPath(nativeWorkingDirectory(managed.workingDirectory ?? managed.workspace.rootPath, [managed.workspace.rootPath]))
       const cwdStat = statSync(cwd, { bigint: true })
       if (cwdStat.ino === 0n) throw new Error('Windows direct working directory identity is unavailable')
       const cwdIdentity = `${cwdStat.dev}:${cwdStat.ino}`
@@ -9230,7 +9236,7 @@ export class SessionManager implements ISessionManager {
         const effective = resolveBackendContext({ sessionConnectionSlug: managed.llmConnection,
           workspaceDefaultConnectionSlug: loadWorkspaceConfig(managed.workspace.rootPath)?.defaults?.defaultLlmConnection,
           managedModel: managed.model })
-        const currentCwd = nativeWorkingDirectory(managed.workingDirectory ?? managed.workspace.rootPath, [managed.workspace.rootPath])
+        const currentCwd = windowsDosPath(nativeWorkingDirectory(managed.workingDirectory ?? managed.workspace.rootPath, [managed.workspace.rootPath]))
         const currentCwdStat = statSync(currentCwd, { bigint: true })
         if (signal.aborted || this.pendingDirectAdmissions.get(managed) !== pending || this.sessions.get(sessionId) !== managed ||
             !this.matchesNativeRegistration(managed, nativeAuthority) || managed.windowsDirectRoute !== directRoute ||
