@@ -1,5 +1,33 @@
 # Windows synthetic broker contract
 
+## Reserved empty-scope status operation
+
+`StartStatusOperation` accepts an already admitted image and prepared scope.
+It selects the fixed command from the image's admitted vendor, and uses the
+single-process policy. It does not provide parent authentication or IPC, and
+does not enable product use. The trusted broker must supply a fresh scope that
+has not been handed to any other process; the wrapper does not recheck that
+its directories remain empty. The broker must serialize all access, stop and
+join its pipe forwarding operations before `revoke`, and never duplicate or
+retain the borrowed handles. On cancellation or parent disconnect it revokes
+before scheduling `drain` on its own worker. The bounded drain result is
+`Drained` only when the launcher's single-process attestation, job and process
+drain, and profile deletion succeed. Any failure is `Quarantined`; stream EOF
+or a vendor response is not drain evidence. The scope directories remain
+quarantined even after profile deletion. No caller may derive runtime release
+authority from the protocol stream.
+
+The candidate's Antigravity status adapter initializes ACP version 1 and asks
+`session/new` with the scoped cwd and no MCP servers; error -32000 is treated
+as signed out. Muse initializes MSP experimental capabilities, sends
+`initialized`, and calls `account/read`; `loggedOut` with
+`credentialRequired: true` is signed out. These describe the existing adapter
+and synthetic fixture, not confirmation of the pinned Windows vendors. Their
+network, credential-store and child-process requirements remain unqualified.
+The caller must supply no user credentials and must not expose a login or turn.
+Actual use still requires an independently trusted signed broker, authenticated
+host handles and operation grant, vendor fingerprint and Windows qualification.
+
 This describes a test-only helper; it does not enable Windows provider setup or turns.
 The helper is a standalone executable built from broker.cpp and linked against userenv
 and advapi32. The installed test invokes its absolute packaged path with no arguments.

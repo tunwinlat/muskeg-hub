@@ -43,6 +43,9 @@ class LaunchedProcess {
   HANDLE error() const;
   // Borrowed admitted scope path, valid for this launched object's lifetime.
   const std::wstring& protocolCwd() const;
+  // The owner must stop all pipe users before revocation. Borrowed handles
+  // become invalid immediately and must never be duplicated or retained.
+  bool revokeProtocol();
 
  private:
   struct State;
@@ -58,4 +61,35 @@ class LaunchedProcess {
 std::unique_ptr<LaunchedProcess> LaunchPrepared(
     std::unique_ptr<AdmittedImage> image, std::unique_ptr<PreparedScope> scope,
     LaunchStatus& status, ProcessPolicy policy = ProcessPolicy::UnrestrictedTree);
+
+enum class StatusRetirement { Active, Revoked, Drained, Quarantined };
+
+// Reserved trusted broker interface: one admitted image and empty admitted
+// scope, one status operation, no caller-supplied command or path. The broker
+// serializes access and stops forwarding before revocation. This class does
+// not authenticate a parent, expose IPC, or establish installation trust.
+class StatusOperation {
+ public:
+  ~StatusOperation();
+  StatusOperation(const StatusOperation&) = delete;
+  StatusOperation& operator=(const StatusOperation&) = delete;
+  HANDLE input() const;
+  HANDLE output() const;
+  HANDLE error() const;
+  const std::wstring& protocolCwd() const;
+  StatusRetirement state() const { return state_; }
+  // Revoke first, then invoke drain on a broker-owned worker. Both calls must
+  // be serialized; neither a vendor response nor pipe EOF proves drain.
+  void revoke();
+  StatusRetirement drain();
+ private:
+  explicit StatusOperation(std::unique_ptr<LaunchedProcess> process);
+  std::unique_ptr<LaunchedProcess> process_;
+  StatusRetirement state_ = StatusRetirement::Active;
+  friend std::unique_ptr<StatusOperation> StartStatusOperation(
+      std::unique_ptr<AdmittedImage>, std::unique_ptr<PreparedScope>, LaunchStatus&);
+};
+
+std::unique_ptr<StatusOperation> StartStatusOperation(
+    std::unique_ptr<AdmittedImage> image, std::unique_ptr<PreparedScope> scope, LaunchStatus& status);
 }  // namespace muskeg::windows

@@ -114,6 +114,17 @@ HANDLE LaunchedProcess::input() const { return state_ ? state_->parentInput.valu
 HANDLE LaunchedProcess::output() const { return state_ ? state_->parentOutput.value : nullptr; }
 HANDLE LaunchedProcess::error() const { return state_ ? state_->parentError.value : nullptr; }
 const std::wstring& LaunchedProcess::protocolCwd() const { return state_->scope->workspace(); }
+bool LaunchedProcess::revokeProtocol() {
+  if (!state_) return false;
+  bool ok = true;
+  for (auto* pipe : {&state_->parentInput, &state_->parentOutput, &state_->parentError}) {
+    if (pipe->value && pipe->value != INVALID_HANDLE_VALUE) {
+      if (!CloseHandle(pipe->value)) ok = false;
+      pipe->value = nullptr;
+    }
+  }
+  return ok;
+}
 bool LaunchedProcess::cancelAndDrain(DWORD timeoutMs) {
   if (!state_) return false;
   if (state_->profileDeleted) return true;
@@ -270,5 +281,28 @@ std::unique_ptr<LaunchedProcess> LaunchPrepared(std::unique_ptr<AdmittedImage> i
   if (ResumeThread(s.thread.value) != 1) return fail();
   status = LaunchStatus::Started;
   return result;
+}
+
+StatusOperation::StatusOperation(std::unique_ptr<LaunchedProcess> process) : process_(std::move(process)) {}
+StatusOperation::~StatusOperation() { revoke(); drain(); }
+HANDLE StatusOperation::input() const { return state_ == StatusRetirement::Active ? process_->input() : nullptr; }
+HANDLE StatusOperation::output() const { return state_ == StatusRetirement::Active ? process_->output() : nullptr; }
+HANDLE StatusOperation::error() const { return state_ == StatusRetirement::Active ? process_->error() : nullptr; }
+const std::wstring& StatusOperation::protocolCwd() const { return process_->protocolCwd(); }
+void StatusOperation::revoke() {
+  if (state_ != StatusRetirement::Active) return;
+  state_ = process_->revokeProtocol() ? StatusRetirement::Revoked : StatusRetirement::Quarantined;
+}
+StatusRetirement StatusOperation::drain() {
+  if (state_ == StatusRetirement::Active) revoke();
+  if (state_ == StatusRetirement::Revoked)
+    state_ = process_->cancelAndDrain(10000) ? StatusRetirement::Drained : StatusRetirement::Quarantined;
+  return state_;
+}
+std::unique_ptr<StatusOperation> StartStatusOperation(std::unique_ptr<AdmittedImage> image,
+    std::unique_ptr<PreparedScope> scope, LaunchStatus& status) {
+  auto process = LaunchPrepared(std::move(image), std::move(scope), status, ProcessPolicy::SingleProcess);
+  if (!process) return nullptr;
+  return std::unique_ptr<StatusOperation>(new StatusOperation(std::move(process)));
 }
 }  // namespace muskeg::windows
