@@ -10,14 +10,8 @@ import type { ConsentBinding } from './attachment-consent'
 import { PRIVATE_POLICY_VERSION, privateConsentGeneration } from './managed-pi'
 import { nativeAccountBusy, nativeAccountRevision } from '../../domain/native-account-revision'
 import type { WindowsDirectProvider } from '@craft-agent/shared/agent/windows-direct'
-
-/** Separate from managed Pi; each request still verifies its host, receipt and durable ledger. */
-export const WINDOWS_STANDARD_MUSE_ADMISSION_READY = true
-
-/** New providers also need manager admission, egress guards, and a reviewed runtime contract. */
-export function standardDirectAdmissionReady(provider: WindowsDirectProvider): boolean {
-  return provider === 'muse' && WINDOWS_STANDARD_MUSE_ADMISSION_READY
-}
+import { standardDirectAdmissionReady } from './standard-direct-readiness'
+export { standardDirectAdmissionReady, WINDOWS_STANDARD_MUSE_ADMISSION_READY } from './standard-direct-readiness'
 
 export function directConsentBinding(ctx: RequestContext, scope: LocalNativeWorkspaceAuthority | undefined,
   workspaceId: string, workspaceRoot: string, slug: string, model: string,
