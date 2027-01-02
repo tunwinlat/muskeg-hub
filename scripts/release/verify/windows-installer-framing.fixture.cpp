@@ -37,6 +37,17 @@ int run(const std::wstring& mode) {
   if (!ConnectNamedPipe(server.value, &connection) && GetLastError() != ERROR_PIPE_CONNECTED) return 5;
   Handle cancel{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
   if (!cancel.value) return 6;
+  if (mode == L"pre-cancel") {
+    SetEvent(cancel.value);
+    HANDLE owned = client.value; client.value = nullptr;
+    const auto result = muskeg::windows::ExchangeInstallerFrames(owned, GetCurrentProcess(), cancel.value, 3000,
+        muskeg::windows::InstallerFrameOrder::SendThenReceive, std::vector<uint8_t>{7});
+    uint8_t byte = 0; DWORD available = 0;
+    const BOOL peeked = PeekNamedPipe(server.value, &byte, 1, nullptr, &available, nullptr);
+    const DWORD error = peeked ? ERROR_SUCCESS : GetLastError();
+    return result.status == muskeg::windows::InstallerFrameStatus::Cancelled &&
+        ((peeked && available == 0) || (!peeked && error == ERROR_BROKEN_PIPE)) ? 0 : 13;
+  }
   std::thread remote([&] {
     uint8_t input[5]{};
     for (auto& byte : input) if (!io(server.value, &byte, 1, false)) return;
@@ -63,6 +74,6 @@ int run(const std::wstring& mode) {
 int wmain(int argc, wchar_t** argv) {
   if (argc != 2) return 10;
   const std::wstring mode = argv[1];
-  if (mode != L"roundtrip" && mode != L"oversize" && mode != L"disconnect" && mode != L"cancel" && mode != L"timeout") return 11;
+  if (mode != L"roundtrip" && mode != L"oversize" && mode != L"disconnect" && mode != L"cancel" && mode != L"timeout" && mode != L"pre-cancel") return 11;
   return run(mode);
 }

@@ -105,14 +105,23 @@ InstallerFrameResult ExchangeInstallerFrames(HANDLE pipe, HANDLE expectedPeer, H
   if (!pipe || pipe == INVALID_HANDLE_VALUE || timeoutMs == 0 || timeoutMs > 30000 ||
       send.size() > kInstallerFrameMax || (order != InstallerFrameOrder::SendThenReceive &&
       order != InstallerFrameOrder::ReceiveThenSend)) return result;
+  const ULONGLONG deadline = GetTickCount64() + timeoutMs;
   try {
     auto state = std::make_shared<Exchange>();
     if (!state->admitted) return result;
     state->pipe.value = consumed.value; consumed.value = nullptr;
     if (!duplicate(expectedPeer, state->peer) || !(state->cancel.value = CreateEventW(nullptr, TRUE, FALSE, nullptr))) return result;
-    state->deadline = GetTickCount64() + timeoutMs;
+    state->deadline = deadline;
     state->order = order;
     state->send = send;
+    const DWORD peerState = WaitForSingleObject(state->peer.value, 0);
+    const DWORD abortState = abortEvent ? WaitForSingleObject(abortEvent, 0) : WAIT_TIMEOUT;
+    if (peerState != WAIT_TIMEOUT || abortState != WAIT_TIMEOUT || !remaining(state->deadline)) {
+      result.status = peerState == WAIT_OBJECT_0 ? InstallerFrameStatus::PeerGone :
+          abortState == WAIT_OBJECT_0 ? InstallerFrameStatus::Cancelled :
+          !remaining(state->deadline) ? InstallerFrameStatus::Deadline : InstallerFrameStatus::Refused;
+      return result;
+    }
     auto argument = std::unique_ptr<std::shared_ptr<Exchange>>(new (std::nothrow) std::shared_ptr<Exchange>(state));
     if (!argument) return result;
     Handle thread{CreateThread(nullptr, 0, runExchange, argument.get(), 0, nullptr)};
