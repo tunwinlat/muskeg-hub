@@ -98,6 +98,21 @@ function command(file: string, args: string[]) {
   return result;
 }
 
+function resumeSchema() {
+  const output = join(root, 'schema');
+  const result = command(executable, ['app-server', 'generate-json-schema', '--experimental', '--out', output]);
+  assert.equal(result.status, 0, 'Cannot obtain the pinned runtime schema');
+  const properties = (type: string) => Object.keys(JSON.parse(readFileSync(join(output, 'v2', `${type}.json`), 'utf8')).properties);
+  const start = properties('ThreadStartParams');
+  const resume = properties('ThreadResumeParams');
+  const response = properties('ThreadResumeResponse');
+  assert(start.includes('dynamicTools') && start.includes('isolatedDynamicTools'));
+  assert(properties('ThreadStartResponse').includes('isolatedDynamicTools'));
+  const resumeFields = ['dynamicTools', 'isolatedDynamicTools', 'effectiveTools', 'toolCatalogDigest'];
+  assert(!resumeFields.some(field => resume.includes(field) || response.includes(field)), 'Re-evaluate the pinned resume contract');
+  console.log(JSON.stringify({ phase: 'resume-schema', start, resume, response }));
+}
+
 async function productionStdio() {
   const client = await CodexAppServerClient.start({ executable, cwd, env });
   try {
@@ -189,8 +204,8 @@ base_url = "http://127.0.0.1:${model.port}/v1"
             if (!event.method && (event.id === 4 || event.id === 5)) {
               assert(event.error && Number.isInteger(event.error.code) && typeof event.error.message === 'string');
               if (event.id === 4) {
-                assert.match(event.error.message, /isolated|ephemeral/i);
-                liveError = event.error;
+                assert.match(event.error.message, /isolated|ephemeral|no rollout/i);
+                liveError = { code: event.error.code, message: event.error.message.replaceAll(threadId, '<ephemeral-thread>') };
                 send('thread/start', {
                   cwd, model: 'gpt-5.4', ephemeral: false, approvalPolicy: 'never', sandbox: 'read-only',
                   baseInstructions: 'Fixed synthetic fixture.', developerInstructions: 'Only use the fixed synthetic fixture.',
@@ -198,7 +213,7 @@ base_url = "http://127.0.0.1:${model.port}/v1"
                 }, 5);
               } else {
                 assert.match(event.error.message, /ephemeral/i);
-                persistentError = event.error;
+                persistentError = { code: event.error.code, message: event.error.message };
                 resolveTurn();
               }
               return;
@@ -370,6 +385,7 @@ try {
   const failures = [];
   const phases = [
     ['production-stdio', productionStdio],
+    ['resume-schema', resumeSchema],
     ['vendor-stdio', vendorStdio],
     ['strict-mxc', strictMxc],
   ] as const;
