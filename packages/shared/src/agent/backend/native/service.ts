@@ -198,8 +198,9 @@ async function remoteAntigravityLogin(login: Login): Promise<NativeStatus> {
 }
 
 async function readAccount(provider: NativeProvider, owner: string, remoteLogin: boolean, authority?: NativeWorkspaceAuthority): Promise<NativeStatus> {
+  const windows = process.platform === 'win32'
   const cached = verified.get(provider)
-  if (process.platform !== 'win32' && owner === 'connection-list' && cached && cached.until > Date.now()) return cached.status
+  if (!windows && owner === 'connection-list' && cached && cached.until > Date.now()) return cached.status
   if (logins.has(provider) || draining.get(provider)?.size ||
     [...(active.get(provider) ?? [])].some(op => op.signal.aborted)) return { state: 'error' }
   const controller = new AbortController()
@@ -207,6 +208,9 @@ async function readAccount(provider: NativeProvider, owner: string, remoteLogin:
   try {
     const status = await run(provider, controller, 'confined', rpc => nativeProviderStatus(provider, rpc), undefined, false, authority)
     if (controller.signal.aborted) return { state: 'cancelled' }
+    // Windows profiles are broker-scoped. An observation for this scope cannot
+    // revoke a turn in another workspace or populate a provider-wide cache.
+    if (windows) return status
     if (status.state === 'connected') {
       verified.set(provider, { until: Date.now() + 30_000, status: { state: 'connected', models: status.models } })
     } else {
@@ -219,7 +223,7 @@ async function readAccount(provider: NativeProvider, owner: string, remoteLogin:
     return remoteLogin && (status.state === 'signed-out' || status.state === 'expired')
       ? { ...status, remoteLogin: 'authorization-code', terminalLogin: undefined } : status
   }
-  catch (error) { verified.delete(provider); return failure(error) }
+  catch (error) { if (!windows) verified.delete(provider); return failure(error) }
   finally { clearTimeout(limit) }
 }
 
@@ -283,13 +287,14 @@ async function runLogin(provider: NativeProvider, login: Login, mode: NonNullabl
 export async function nativeSetup(provider: NativeProvider, action: NativeAccountAction,
   owner: string, options?: NativeSetupOptions, authority?: NativeWorkspaceAuthority): Promise<NativeStatus> {
   if (!Object.hasOwn(adapters, provider) || !owner) return { state: 'error' }
-  if (process.platform === 'win32') {
+  const windows = process.platform === 'win32'
+  if (windows) {
     const cap = windowsNativeCapability()
     if (!authority || authority.signal.aborted || !authority.isCurrent() || !cap ||
         !cap.permits(provider, action === 'status' ? 'status' : 'login')) return { state: 'unsupported' }
   } else if (!supportsIsolation()) return { state: 'unsupported' }
   const mode = options?.loginMode
-  const remoteLogin = provider === 'antigravity' && mode === 'remote-antigravity' && supportsRemoteAntigravityLogin()
+  const remoteLogin = !windows && provider === 'antigravity' && mode === 'remote-antigravity' && supportsRemoteAntigravityLogin()
   if (action === 'status') return readAccount(provider, owner, remoteLogin, authority)
 
   const login = logins.get(provider)
@@ -299,8 +304,8 @@ export async function nativeSetup(provider: NativeProvider, action: NativeAccoun
     if (login || active.get(provider)?.size || draining.get(provider)?.size) return { state: 'error' }
     verified.delete(provider)
     const current: Login = {
-      id: randomUUID(), owner, controller: new AbortController(), drains: [], authority: process.platform === 'win32' ? authority : undefined,
-      authorityIdentity: process.platform === 'win32' && authority ? Object.freeze({ workspaceId: authority.workspaceId,
+      id: randomUUID(), owner, controller: new AbortController(), drains: [], authority: windows ? authority : undefined,
+      authorityIdentity: windows && authority ? Object.freeze({ workspaceId: authority.workspaceId,
         workspaceRoot: authority.workspaceRoot, attachmentId: authority.attachmentId, policyGeneration: authority.policyGeneration, signal: authority.signal }) : undefined,
       status: { state: 'pending', remoteLogin: remoteLogin ? 'authorization-code' : undefined },
     }
@@ -312,7 +317,7 @@ export async function nativeSetup(provider: NativeProvider, action: NativeAccoun
   }
 
   const loginId = options?.loginId
-  if (!login || login.id !== loginId || login.owner !== owner || (process.platform === 'win32' &&
+  if (!login || login.id !== loginId || login.owner !== owner || (windows &&
       (!authority || !login.authority || !login.authorityIdentity || login.authorityIdentity.signal.aborted || !login.authority.isCurrent() ||
        login.authorityIdentity.workspaceId !== authority.workspaceId || login.authorityIdentity.workspaceRoot !== authority.workspaceRoot ||
        login.authorityIdentity.attachmentId !== authority.attachmentId || login.authorityIdentity.policyGeneration !== authority.policyGeneration ||
@@ -321,7 +326,7 @@ export async function nativeSetup(provider: NativeProvider, action: NativeAccoun
        login.authority.signal !== login.authorityIdentity.signal))) {
     if (action === 'poll' && loginId) {
       const result = loginResults.get(provider)?.get(loginId)
-      if (result?.owner === owner && result.until > Date.now() && (process.platform !== 'win32' ||
+      if (result?.owner === owner && result.until > Date.now() && (!windows ||
           (!!authority && result.workspaceId === authority.workspaceId && result.attachmentId === authority.attachmentId &&
             result.policyGeneration === authority.policyGeneration))) return result.status
     }

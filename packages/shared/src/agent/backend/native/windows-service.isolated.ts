@@ -21,7 +21,8 @@ test('host capability drives Windows status, login and turn through service', as
       const held = binding.kind === 'turn' ? holdTurn : undefined
       const mode = binding.kind === 'turn' ? (held ? 'held-turn' : acp ? 'acp-turn' : 'synthetic-turn')
         : binding.kind === 'login' ? (acp ? 'acp-login' : 'device-success')
-        : signedIn[binding.provider] ? (acp ? 'acp-connected' : 'connected') : (acp ? 'acp-status' : 'signed-out')
+        : binding.workspaceId === 'workspace' && signedIn[binding.provider]
+          ? (acp ? 'acp-connected' : 'connected') : (acp ? 'acp-status' : 'signed-out')
       const child = spawn(process.execPath, [join(import.meta.dir, 'fixtures', 'synthetic-status.mjs'), acp ? 'acp' : 'msp', mode], { env: {}, stdio: 'pipe' })
       if (held) child.stderr.on('data', bytes => {
         held.transcript += bytes.toString()
@@ -93,6 +94,9 @@ test('host capability drives Windows status, login and turn through service', as
         .then(() => 'complete', () => 'refused')
       try {
         await Promise.race([ready.promise, pending.then(() => { throw new Error('The turn ended before Stop') })])
+        const other = { ...authority, workspaceId: 'other-workspace', attachmentId: 'other-attachment' }
+        expect((await nativeSetup(provider, 'status', 'other-owner', undefined, other)).state).toBe('signed-out')
+        expect(held.transcript).not.toContain('turn-cancelled')
         stop.abort()
         expect(await pending).toBe('refused')
         expect(held.transcript).toContain('turn-cancelled')
