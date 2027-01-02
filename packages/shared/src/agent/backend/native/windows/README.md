@@ -315,6 +315,76 @@ rejects a different live process as either expected endpoint. This fixture
 incurs no elevation and the separate Settings fixture exercises the
 operation protocol. Neither fixture implements the UAC rendezvous.
 
+The separate, currently unrouted split-token verifier is a candidate for a
+same-account UAC rendezvous. It binds both trusted live process handles to the
+pipe roles and requires primary, non-AppContainer tokens with matching user and
+session, limited host and elevated full helper roles, and reciprocal linked-token
+logon observations. Unknown or inaccessible metadata is refused. These checks
+are peer identity evidence, not proof of consent, image trust or authorization;
+they do not cover another administrator account. The pure policy fixture uses
+synthetic facts and does not qualify Windows UAC behavior. The installed factory
+remains closed pending trusted bootstrap, signer policy, one-use grants and
+real Windows qualification.
+
+`installer-rendezvous.h` adds an unrouted private named-pipe component. A
+trusted bootstrap supplies a random, unguessable nonce and both already-admitted
+live process handles. The host creates a first-instance local-only pipe with an
+explicit account-wide ACL limited to the individual data and metadata rights
+needed by the client; it
+does not identify a particular process. The host waits with a deadline or abort
+event. The client
+uses identification-only SQOS; each side verifies its own role before the handle
+is returned or accepted. The bootstrap must coordinate both checks before any
+application data and supply its own one-use grant. Accept consumes the server
+instance exactly once and closes it on failure. Returned handles use blocking
+I/O; no grant or handshake is routed. Future integration must first provide
+bounded, cancellable I/O. Same-account processes can still cause denial of service by racing the
+pipe, but cannot pass the expected-process checks. The component neither launches
+nor elevates a process and does not establish signer or consent authority.
+
+`installer-framing.h` supplies an unrouted, single-exchange framing primitive
+for a future bootstrap-provided, exclusively owned overlapped pipe. It sends and
+receives four-byte big-endian lengths with a 65536-byte maximum. A worker owns
+the pipe and outstanding operation storage until completion. Cancellation,
+peer exit or deadline releases the caller; a worker whose kernel request does
+not drain remains quarantined and counts toward a process-wide limit of 16.
+Exhaustion refuses new exchanges. The separate overlapped rendezvous supplies compatible handles; the existing
+synchronous variant remains available. A trusted bootstrap must establish that
+both peer verifications have finished before calling framing; the framing primitive does not establish peer trust or grant
+an operation. The joined same-logon fixture uses a fixture-only peer verifier and inherited
+events for the bilateral barrier; it does not qualify split-token or UAC behavior.
+
+The unrouted `WindowsInstallerOperationGrants` candidate is an in-memory,
+single-process operation owner, not a consent or activation receipt. Trusted
+bootstrap alone resolves the canonical workspace ID, attachment generation,
+operation ID, provider, action, catalog revision and expected activation
+generation and supplies the opaque peer capability retaining the authenticated
+process handle. Before dispatch it revalidates that complete snapshot and peer,
+checks cancellation and a monotonic deadline, then consumes the grant before the
+trusted synchronous dispatch callback. A repeated operation ID is refused for
+the lifetime of the owner, including after cancellation or an uncertain outcome.
+
+Bootstrap must revoke stale attachments, peers and catalog/generation bindings
+and signal cancellation on channel loss. A dispatched operation whose result is
+lost remains uncertain; it must never be retried based on this memory alone.
+The owner retains at most 128 records and fails closed on exhaustion. It does not
+survive a restart: durable deduplication, status and reconciliation remain
+required before any product routing. It does not accept a path, command, URL,
+digest or machine policy, and it does not establish image trust or OS consent.
+
+`GrantInstallerPeer` is an unrouted main-process wrapper for the existing
+installer client interface. Trusted bootstrap supplies an authenticated native
+channel, canonical host-state resolver and an atomic reservation authority. The
+reservation authority must persist unresolved starts across channel replacement
+and restart and release them only after trusted durable reconciliation; no such
+authority is supplied here. The wrapper sends an internal activation envelope
+with the resolved catalog revision and expected activation generation only after
+consuming a grant. It forwards ordinary status and cancellation requests, bounds
+reply size and wait time, and refuses another start on its channel after a
+possible dispatch. The client factory remains closed. Native envelope parsing,
+identity binding, protected activation and durable commit/recovery remain
+separate and are not validated by this wrapper or synthetic fixtures.
+
 The owner must select the protected signing and update chain for both binaries,
 approve signer rotation and revocation, and define whether the supported UAC
 flow is same-account administrator consent or also allows another administrator
