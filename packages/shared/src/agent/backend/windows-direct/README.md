@@ -31,23 +31,21 @@ Direct mode uses each provider's native approvals and safeguards. The parent
 copies an allowlist of host environment values. Provider credentials belong to
 the vendor's normal auth path. A same-user CLI can still open files outside its
 workspace, including unencrypted session files. This path supplies process
-ownership and provider command routing. Standard Private requires separate
-server permission and an attested ephemeral provider session. The isolated
-runtime remains a separate path.
+ownership and provider command routing. The isolated runtime remains a separate
+path.
 
-Standard Private Codex is refused by both the serving guard and runtime capability
-report pending Windows, managed-hook and approved inference-route qualification. Its experimental first-start
-seam claims a server-owned one-use admission, requests a fresh ephemeral
-isolated-tools thread, refuses approvals and resume, and disables hooks and
-memory features. Before any prompt it requires the pinned response's fresh,
-ephemeral, pathless, unparented thread, selected model and effective provider,
-user reviewer, empty instruction sources and read-only, network-disabled policy.
-Matching the returned provider to effective config does not bind that config or
-account to the consent receipt. Provider and same-user retention are still possible.
-Standard Private Antigravity remains unavailable: `session/new` with an empty
-editor MCP list does not establish that configured MCP servers, hooks, or
-automatic vendor context are absent. A process-per-session option alone does
-not establish those controls.
+Codex, Antigravity, and Muse are eligible for direct Standard Private on the
+embedded Windows desktop with explicit local Execute selection, PIN unlock,
+provider-specific consent, and an exact live grant. The server requires a
+durable one-use claim before starting a fresh provider thread or session for
+the first turn. Muskeg Hub sends no Hub history or imported context, saves no
+reusable provider session ID, and never automatically downgrades the turn.
+
+The PIN controls visibility in Muskeg Hub. The provider runs under the local
+OS user with its native profile and permissions. It may use existing provider
+history and configured extensions such as hooks and MCP servers, and may
+retain the conversation locally or with the provider. Muse currently keeps
+its no-session-log settings as an implementation detail.
 
 The [Windows job contract](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)
 describes membership and close behavior. The hosted fixture uses a disposable
