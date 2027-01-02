@@ -59,6 +59,19 @@ test('pinned Codex dispatches private discovery and a current synthetic source c
     if (input.value === 'replace') { authEntered(); await authContinue }
     return authorize(name, input, options)
   }
+  let finishHeld!: (outcome: { result?: unknown; error?: string }) => void
+  const heldFinished = new Promise<{ result?: unknown; error?: string }>(resolve => { finishHeld = resolve })
+  const handleRequest = (agent as any).handleServerRequest.bind(agent)
+  ;(agent as any).handleServerRequest = async (method: string, params: any, ...rest: unknown[]) => {
+    try {
+      const result = await handleRequest(method, params, ...rest)
+      if (method === 'item/tool/call' && params?.callId === 'call_5') finishHeld({ result })
+      return result
+    } catch (error) {
+      if (method === 'item/tool/call' && params?.callId === 'call_5') finishHeld({ error: String(error) })
+      throw error
+    }
+  }
   agent.setPermissionMode('allow-all')
   try {
     const turn = collectEvents(agent.chat('Synthetic request'))
@@ -69,6 +82,7 @@ test('pinned Codex dispatches private discovery and a current synthetic source c
     await Promise.race([callStarted, timeout('held call')])
     agent.stopTurn()
     resumeCall()
+    const heldOutcome = await Promise.race([heldFinished, timeout('held handler')])
     const events = await Promise.race([turn, timeout('turn retirement')])
     if (!requests.length) throw new Error(`No loopback requests: ${JSON.stringify(events)}`)
     expect(requests.length).toBeGreaterThanOrEqual(5)
@@ -81,6 +95,9 @@ test('pinned Codex dispatches private discovery and a current synthetic source c
     expect(JSON.stringify(outputs.find((item: any) => item.call_id === 'call_4'))).toContain('synthetic result')
     expect(JSON.stringify(requests)).not.toContain('LATE_SYNTHETIC_RESULT')
     expect(JSON.stringify(events)).not.toContain('LATE_SYNTHETIC_RESULT')
+    expect(heldOutcome.result).toMatchObject({ success: false })
+    expect(JSON.stringify(heldOutcome)).toContain('Tool was issued and may have completed; its result was discarded.')
+    expect(JSON.stringify(heldOutcome)).not.toContain('LATE_SYNTHETIC_RESULT')
     expect(requests).toHaveLength(5)
   } finally {
     agent.destroy(); setNativeCodexHost(undefined); server.stop(true); rmSync(root, { recursive: true, force: true })
