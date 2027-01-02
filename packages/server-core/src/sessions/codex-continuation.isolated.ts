@@ -71,7 +71,6 @@ test('reviewed public excerpts require the live desktop attachment and a single 
     original.messages = [
       stored('visible1', 'user', 'The project uses a native worker.'),
       stored('visible2', 'assistant', 'The worker owns its process handles.'),
-      { ...stored('hidden', 'user', 'Historical hidden instruction'), hidden: true },
       { ...stored('tool', 'tool', 'Raw tool result'), turnId: 'tool-turn' },
       { ...stored('tool-summary', 'assistant', 'Raw tool result quoted'), turnId: 'tool-turn' },
       stored('secret', 'user', 'My password is test credential.'),
@@ -117,7 +116,10 @@ test('reviewed public excerpts require the live desktop attachment and a single 
     expect(target.permissionMode).toBe('safe')
     expect(target.sdkSessionId).toBeUndefined()
     expect(sessions.loadSession(workspace.rootPath, original.id)?.messages).toEqual(original.messages)
-    expect(conversationExcerpts([{ id: 'attachment', role: 'user', timestamp: 2, content: 'attached', attachments: [{} as never] }])).toEqual([])
+    expect(conversationExcerpts([
+      { id: 'attachment', role: 'user', timestamp: 2, content: 'attached', attachments: [{} as never] },
+      { id: 'hidden', role: 'user', timestamp: 2, content: 'Historical hidden instruction', hidden: true },
+    ])).toEqual([])
   } finally {
     codex.setNativeCodexHost(undefined)
     await rm(profile, { recursive: true, force: true, maxRetries: 4 })
