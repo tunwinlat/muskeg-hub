@@ -7,6 +7,8 @@ import { Button } from '@/components/ui/button'
 import type { DetailsPageMeta } from '@/lib/navigation-registry'
 import { ProviderRow } from './PrivacyProviderRow'
 import { usePrivacyPolicy } from './usePrivacyPolicy'
+import { useTransportConnectionState } from '@/hooks/useTransportConnectionState'
+import { isWebUI, isWindows } from '@/lib/platform'
 
 export const meta: DetailsPageMeta = { navigator: 'settings', slug: 'privacy' }
 
@@ -18,7 +20,9 @@ export default function PrivacySettingsPage() {
   const enabledWorkspaces = useAtomValue(privateEnabledWorkspacesAtom)
   const setPinPrompt = useSetAtom(privatePinPromptAtom)
   const unlocked = !!activeWorkspaceId && unlockedWorkspaces.has(activeWorkspaceId)
-  const { policy, loading, busy, error, setDefault, acknowledge } = usePrivacyPolicy(activeWorkspaceId, unlocked)
+  const { policy, loading, busy, error, setDefault, acknowledge, acknowledgeDirect } = usePrivacyPolicy(activeWorkspaceId, unlocked)
+  const transport = useTransportConnectionState()
+  const directMuse = !isWebUI && isWindows && transport?.mode === 'local' ? policy?.windowsDirect?.filter(row => row.provider === 'muse' && row.availability === 'limited' && row.acknowledged !== undefined) ?? [] : []
   return (
     <SettingsPage title={t('settings.privacy.title')} description={t('settings.privacy.description')}>
       <SettingsSection title={t('settings.privacy.policyTitle')}>
@@ -40,6 +44,13 @@ export default function PrivacySettingsPage() {
           {policy.providers.length === 0 && <SettingsRow label={t('settings.privacy.noProviders')} />}
           {policy.providers.map(provider => <ProviderRow key={provider.connectionSlug} provider={provider} busy={busy} locked={!unlocked} admissionAvailable={policy.admissionAvailable} acknowledge={() => void acknowledge(provider.connectionSlug)} />)}
         </SettingsCard>
+      </SettingsSection>}
+      {directMuse.length > 0 && <SettingsSection title={t('windowsDirectChat.privateTitle')}>
+        <SettingsCard>{!unlocked && <SettingsRow label={t(activeWorkspaceId && enabledWorkspaces.has(activeWorkspaceId) ? 'settings.privacy.unlockForConsent' : 'settings.privacy.enableForConsent')} action={activeWorkspaceId && enabledWorkspaces.has(activeWorkspaceId) ? <Button variant="secondary" onClick={() => setPinPrompt({ workspaceId: activeWorkspaceId })}>{t('settings.privacy.unlockPrivate')}</Button> : undefined} />}{directMuse.map(row => <div key={`${row.connectionSlug}:${row.model}`} className="space-y-2 px-4 py-3">
+          <p className="font-medium break-words">{row.provider} · {row.connectionSlug} · {row.model}</p>
+          <p className="text-label text-secondary">{t('windowsDirectChat.warning')} {t('settings.privacy.consentDescription')} {t('settings.privacy.modelScope')} {t('settings.privacy.consentExpiry')}</p>
+          {row.acknowledged ? <p className="text-label">{t('settings.privacy.acknowledged')}</p> : <button type="button" className="rounded border px-3 py-2 disabled:opacity-50" disabled={!unlocked || busy || !policy?.policyVersion || !row.acknowledgementToken} onClick={() => void acknowledgeDirect(row.connectionSlug, row.model)}>{t('settings.privacy.acknowledge')}</button>}
+        </div>)}</SettingsCard>
       </SettingsSection>}
       <SettingsSection title={t('settings.privacy.storageTitle')}>
         <SettingsCard>

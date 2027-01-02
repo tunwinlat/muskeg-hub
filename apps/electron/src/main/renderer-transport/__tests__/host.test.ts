@@ -38,6 +38,35 @@ function setup(flows: (deps: Parameters<NonNullable<HostOptions['createOAuth']>>
 const tick = (ms = 0) => new Promise(r => setTimeout(r, ms))
 const abortion = (signal: AbortSignal) => new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))
 
+it('allows direct creation only through a current embedded attachment', async () => {
+  const handle = fakeHandle()
+  const calls: unknown[][] = []
+  handle.localInstallerWorkspace = attachment => attachment === 'local' ? 'workspace' : undefined
+  handle.client.invokeInNativeSetupAttachment = async (...args) => { calls.push(args); return { id: 'session' } }
+  const host = new RendererTransportHost({ webContents: new FakeWebContents(1), handle, openExternal: async () => {}, vcredist: () => ({ missing: false }), log: silentLog() })
+  const options = { windowsDirect: { provider: 'muse' }, llmConnection: 'connection', model: 'model', permissionMode: 'allow-all', enabledSourceSlugs: [] }
+  try {
+    expect((await host.invoke(RPC_CHANNELS.sessions.CREATE, ['local', 'workspace', options])).ok).toBe(true)
+    expect(calls).toEqual([['local', RPC_CHANNELS.sessions.CREATE, 'workspace', options]])
+    expect((await host.invoke(RPC_CHANNELS.sessions.CREATE, ['remote', 'workspace', options])).ok).toBe(false)
+    expect((await host.invoke(RPC_CHANNELS.sessions.CREATE, ['local', 'workspace', { ...options, enabledSourceSlugs: ['source'] }])).ok).toBe(false)
+    expect((await host.invoke(RPC_CHANNELS.sessions.CREATE, ['local', 'workspace', { ...options, isPrivate: true, privacyMode: 'strict' }])).ok).toBe(false)
+    expect((await host.invoke(RPC_CHANNELS.sessions.CREATE, ['local', 'workspace', { ...options, windowsDirect: { provider: 'codex' }, isPrivate: true, privacyMode: 'standard' }])).ok).toBe(false)
+    expect((await host.invoke(RPC_CHANNELS.sessions.SEND_MESSAGE, ['local', 'session', 'hello', undefined, undefined, {}])).ok).toBe(true)
+    expect((await host.invoke(RPC_CHANNELS.sessions.CANCEL, ['local', 'session', false])).ok).toBe(true)
+    expect((await host.invoke(RPC_CHANNELS.sessions.RESPOND_TO_PERMISSION, ['local', 'session', 'request', true, false, undefined])).ok).toBe(true)
+    expect((await host.invoke(RPC_CHANNELS.sessions.SEND_MESSAGE, ['remote', 'session', 'hello', undefined, undefined, {}])).ok).toBe(false)
+    expect(calls.slice(1)).toEqual([
+      ['local', RPC_CHANNELS.sessions.SEND_MESSAGE, 'session', 'hello', undefined, undefined, {}],
+      ['local', RPC_CHANNELS.sessions.CANCEL, 'session', false],
+      ['local', RPC_CHANNELS.sessions.RESPOND_TO_PERMISSION, 'session', 'request', true, false, undefined],
+    ])
+    const standard = { ...options, isPrivate: true, privacyMode: 'standard' }
+    expect((await host.invoke(RPC_CHANNELS.sessions.CREATE, ['local', 'workspace', standard])).ok).toBe(true)
+    expect(calls.at(-1)).toEqual(['local', RPC_CHANNELS.sessions.CREATE, 'workspace', standard])
+  } finally { await host.dispose() }
+})
+
 it('removes remote URL secrets and peer-supplied error text from renderer state and logs', async () => {
   const client = new FakeClient()
   client.state = connectedState({ mode: 'remote', url: 'wss://user:synthetic-secret@example.test/?token=synthetic-secret', lastError: { kind: 'network', message: 'synthetic-secret' }, lastClose: { code: 1006, reason: 'synthetic-secret' } })

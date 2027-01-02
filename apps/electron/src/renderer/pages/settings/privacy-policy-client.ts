@@ -17,6 +17,10 @@ export function parsePrivacyPolicy(value: unknown): WorkspacePrivacyPolicy | und
           typeof row.canCreatePublic !== 'boolean' || typeof row.canCreateStandard !== 'boolean' ||
           (row.availability !== 'limited' && (row.canCreatePublic || row.canCreateStandard)) ||
           (row.provider !== 'muse' && row.canCreateStandard) ||
+          (row.acknowledged !== undefined && typeof row.acknowledged !== 'boolean') ||
+          (row.acknowledgementToken !== undefined && (typeof row.acknowledgementToken !== 'string' || !row.acknowledgementToken)) ||
+          ((row.acknowledged !== undefined || row.acknowledgementToken !== undefined) && (row.provider !== 'muse' || row.availability !== 'limited')) ||
+          (row.canCreateStandard && row.acknowledged !== true) ||
           (row.reason !== undefined && typeof row.reason !== 'string')) return
       const identity = JSON.stringify([row.connectionSlug, row.provider, row.model])
       if (identities.has(identity)) return
@@ -26,7 +30,7 @@ export function parsePrivacyPolicy(value: unknown): WorkspacePrivacyPolicy | und
   })()
   if (p.admissionAvailable === false && p.consentScope === 'attachment' && !('providers' in p) &&
       (p.defaultPrivateMode === 'standard' || p.defaultPrivateMode === 'strict')) {
-    return { admissionAvailable: false, policyVersion: '', defaultPrivateMode: p.defaultPrivateMode, strictAvailable: false, providers: [], ...(windowsDirect ? { windowsDirect } : {}) }
+    return { admissionAvailable: false, policyVersion: typeof p.policyVersion === 'string' ? p.policyVersion : '', defaultPrivateMode: p.defaultPrivateMode, strictAvailable: false, providers: [], ...(windowsDirect ? { windowsDirect } : {}) }
   }
   if ((p.admissionAvailable !== true && p.admissionAvailable !== false) || p.consentScope !== 'attachment') return
   if (typeof p.policyVersion !== 'string' || !p.policyVersion ||

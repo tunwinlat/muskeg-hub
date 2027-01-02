@@ -15,6 +15,8 @@ export interface WindowsDirectCapability {
   outsideWorkspace: true
   canCreatePublic: boolean
   canCreateStandard: boolean
+  acknowledged?: boolean
+  acknowledgementToken?: string
   reason?: string
 }
 export interface PrivacyProvider {

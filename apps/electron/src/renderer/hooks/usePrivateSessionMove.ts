@@ -7,6 +7,8 @@ import type { PrivateMode } from '../../shared/privacy-policy'
 import { mayChoosePrivateMode, modeChoiceStillValid, retryPrivateMove } from '@/lib/private-policy-actions'
 import { nativeSetupAttachment } from '@/components/settings/native-setup-target'
 import { parsePrivacyPolicy } from '@/pages/settings/privacy-policy-client'
+import { isDirectSession } from '@/lib/direct-session-transport'
+import { sessionMetaMapAtom } from '@/atoms/sessions'
 import {
   isPrivateLockedError,
   isPrivateUnlockedFor,
@@ -20,6 +22,7 @@ export interface PrivateMoveItem {
   id: string
   workspaceId?: string
   isPrivate?: boolean
+  windowsDirectRoute?: unknown
 }
 
 /**
@@ -31,6 +34,7 @@ export function canMovePrivateSession(
   enabled: ReadonlySet<string>,
   unlocked: ReadonlySet<string>,
 ): boolean {
+  if (isDirectSession(item)) return false
   if (item.isPrivate === true) return isPrivateUnlockedFor(unlocked, item.workspaceId)
   return !!item.workspaceId && enabled.has(item.workspaceId)
 }
@@ -48,6 +52,7 @@ export async function runPrivateMove(
   privacyMode?: PrivateMode,
   attachment?: string,
 ): Promise<PrivateMoveOutcome> {
+  if (isDirectSession(item)) return 'failed'
   const next = item.isPrivate !== true
   try {
     const command = { type: 'setPrivate' as const, isPrivate: next, ...(next && privacyMode ? { privacyMode } : {}) }
@@ -71,14 +76,16 @@ export function usePrivateSessionMove(item: PrivateMoveItem) {
   const enabled = useAtomValue(privateEnabledWorkspacesAtom)
   const store = useStore()
   const policy = useAtomValue(privacyPolicySnapshotAtom)
+  const meta = useAtomValue(sessionMetaMapAtom).get(item.id)
   const unlocked = useAtomValue(privateUnlockedWorkspacesAtom)
   const setUnlocked = useSetAtom(privateUnlockedWorkspacesAtom)
   const setPinPrompt = useSetAtom(privatePinPromptAtom)
   const isPrivate = item.isPrivate === true
-  const canMove = canMovePrivateSession(item, enabled, unlocked)
+  const canMove = !isDirectSession(meta) && canMovePrivateSession(item, enabled, unlocked)
   const { id, workspaceId } = item
 
   const move = useCallback(async (mode?: PrivateMode, expectedAttachment?: string, expectedManaged?: boolean): Promise<void> => {
+    if (isDirectSession(item) || isDirectSession(store.get(sessionMetaMapAtom).get(id))) return
     const currentPolicy = store.get(privacyPolicySnapshotAtom)
     const managed = !isPrivate && (!!expectedManaged || !!mode || !!(currentPolicy && currentPolicy.workspaceId === workspaceId && currentPolicy.policy.admissionAvailable))
     let witness = expectedAttachment
@@ -103,7 +110,7 @@ export function usePrivateSessionMove(item: PrivateMoveItem) {
     // then try the move again
     setUnlocked(prev => withoutWorkspaces(prev, [workspaceId]))
     setPinPrompt({ workspaceId, onUnlocked: retryPrivateMove(move, mode, witness, managed) })
-  }, [id, workspaceId, isPrivate, store, setUnlocked, setPinPrompt])
+  }, [id, workspaceId, isPrivate, item, store, setUnlocked, setPinPrompt])
 
   return { canMove, isPrivate, move, modesAvailable: !!(!isPrivate && policy && policy.workspaceId === workspaceId && policy.policy.admissionAvailable), strictAvailable: !!(policy && policy.workspaceId === workspaceId && policy.policy.strictAvailable) }
 }
