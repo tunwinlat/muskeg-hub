@@ -33,14 +33,18 @@ jobs:
           $fixture = Join-Path $env:GITHUB_WORKSPACE 'scripts/release/verify'
           $work = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'vendor fixture')
           $foundation = git rev-parse 'HEAD:packages/shared/src/agent/backend/native/windows/launcher-core.cpp'
+          $rendezvous = git rev-parse 'HEAD:packages/shared/src/agent/backend/native/windows/installer-rendezvous.cpp'
           $peer = git rev-parse 'HEAD:packages/shared/src/agent/backend/native/windows/installer-peer.cpp'
-          Write-Host "Source $source launcher-core.cpp $foundation installer-peer.cpp $peer"
-          Write-Host 'Vendor foundation 38c829ecb210f43a2e0ba9b9fe91b1ab2d424770, peer foundation 4d40b9b1c8f9b26df3e40393d683e7f834cd2c90'
+          Write-Host "Source $source launcher-core.cpp $foundation installer-peer.cpp $peer installer-rendezvous.cpp $rendezvous"
+          Write-Host 'Vendor foundation 38c829ecb210f43a2e0ba9b9fe91b1ab2d424770, peer foundation 4d40b9b1c8f9b26df3e40393d683e7f834cd2c90, installer rendezvous c03c0fb886ac6bf69d20a21def82c561a1e0b00e'
           Push-Location $work.FullName
           try {
             $vcvars = Join-Path $vs 'VC/Auxiliary/Build/vcvars64.bat'
-            cmd.exe /d /c ('call "{0}" && cl.exe /nologo /std:c++17 /EHsc /W4 /WX /MT /c /I"{1}" "{1}/image-admission.cpp" "{1}/launcher-core.cpp" "{1}/installer-peer.cpp" "{1}/tests/vendor-command.test.cpp" "{2}/windows-installer-peer-policy.fixture.cpp" "{2}/windows-local-installer-endpoints.fixture.cpp" && link.exe /nologo vendor-command.test.obj /out:vendor-command.exe && link.exe /nologo windows-installer-peer-policy.fixture.obj /out:split-policy.exe && link.exe /nologo installer-peer.obj windows-local-installer-endpoints.fixture.obj advapi32.lib ole32.lib /out:endpoints.exe' -f $vcvars, $native, $fixture)
+            cmd.exe /d /c ('call "{0}" && cl.exe /nologo /std:c++17 /EHsc /W4 /WX /MT /c /I"{1}" "{1}/image-admission.cpp" "{1}/launcher-core.cpp" "{1}/installer-peer.cpp" "{1}/installer-rendezvous.cpp" "{1}/tests/vendor-command.test.cpp" "{2}/windows-installer-peer-policy.fixture.cpp" "{2}/windows-local-installer-endpoints.fixture.cpp" && link.exe /nologo vendor-command.test.obj /out:vendor-command.exe && link.exe /nologo windows-installer-peer-policy.fixture.obj /out:split-policy.exe && link.exe /nologo installer-peer.obj windows-local-installer-endpoints.fixture.obj advapi32.lib ole32.lib /out:endpoints.exe' -f $vcvars, $native, $fixture)
             if ($LASTEXITCODE) { throw 'Native compile or fixture link failed.' }
+            # Only the test EXE links same-logon replacements for the split verifier.
+            cmd.exe /d /c ('call "{0}" && cl.exe /nologo /std:c++17 /EHsc /W4 /WX /MT /c /I"{1}" /DVerifyElevatedInstallerClient=FixtureUnusedElevatedClient /DVerifyFilteredHostServer=FixtureUnusedFilteredHost "{1}/installer-peer.cpp" /Fo:installer-peer-fixture.obj && cl.exe /nologo /std:c++17 /EHsc /W4 /WX /MT /c /I"{1}" "{2}/windows-installer-rendezvous.fixture.cpp" && link.exe /nologo installer-peer-fixture.obj installer-rendezvous.obj windows-installer-rendezvous.fixture.obj advapi32.lib ole32.lib /out:rendezvous.exe' -f $vcvars, $native, $fixture)
+            if ($LASTEXITCODE) { throw 'Rendezvous fixture compile or link failed.' }
             & ./vendor-command.exe
             if ($LASTEXITCODE) { throw 'Vendor command mapping failed.' }
             Write-Host 'Vendor mapping fixture passed for Muse, Antigravity and an invalid vendor.'
@@ -52,7 +56,13 @@ jobs:
               if ($LASTEXITCODE) { throw "Ordinary same-logon endpoint fixture failed ($mode, exit $LASTEXITCODE)." }
               Write-Host "Ordinary same-logon endpoint fixture passed ($mode)."
             }
-            Get-FileHash -Algorithm SHA256 image-admission.obj, launcher-core.obj, installer-peer.obj, vendor-command.exe, split-policy.exe, endpoints.exe |
+            foreach ($mode in 'mutual', 'wrong-host', 'wrong-client', 'bounds') {
+              if ($mode -eq 'bounds') { & ./rendezvous.exe $mode }
+              else { & ./rendezvous.exe $mode $PID }
+              if ($LASTEXITCODE) { throw "Installer rendezvous fixture failed ($mode, exit $LASTEXITCODE)." }
+              Write-Host "Installer rendezvous same-logon fixture passed ($mode)."
+            }
+            Get-FileHash -Algorithm SHA256 installer-rendezvous.obj, rendezvous.exe, image-admission.obj, launcher-core.obj, installer-peer.obj, vendor-command.exe, split-policy.exe, endpoints.exe |
               Select-Object Hash, @{Name='File';Expression={Split-Path $_.Path -Leaf}} |
               ConvertTo-Json -Compress
           } finally {
