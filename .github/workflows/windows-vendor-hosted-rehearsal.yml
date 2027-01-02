@@ -15,6 +15,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: '1.3.10'
       - name: Compile reviewed x64 native sources and exercise peer fixtures
         shell: pwsh
         run: |
@@ -31,16 +34,17 @@ jobs:
           $work = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'vendor fixture')
           $foundation = git rev-parse 'HEAD:packages/shared/src/agent/backend/native/windows/launcher-core.cpp'
           $framing = git rev-parse 'HEAD:packages/shared/src/agent/backend/native/windows/installer-framing.cpp'
+          $scope = git rev-parse 'HEAD:packages/shared/src/agent/backend/native/windows/scope-admission.cpp'
           $nativeControl = git rev-parse 'HEAD:packages/shared/src/agent/backend/native/windows/status-control.h'
           $codec = git rev-parse 'HEAD:packages/shared/src/agent/backend/native/status-control.ts'
           $rendezvous = git rev-parse 'HEAD:packages/shared/src/agent/backend/native/windows/installer-rendezvous.cpp'
           $peer = git rev-parse 'HEAD:packages/shared/src/agent/backend/native/windows/installer-peer.cpp'
-          Write-Host "Source $source launcher-core.cpp $foundation installer-peer.cpp $peer installer-rendezvous.cpp $rendezvous installer-framing.cpp $framing status-control.ts $codec status-control.h $nativeControl"
-          Write-Host 'Vendor status f56f52bd7a1e06e593bd9d0b838454711df0d5a3, peer foundation 4d40b9b1c8f9b26df3e40393d683e7f834cd2c90, joined installer framing 69db2a9b1e32b43784813254914f2fd405c9d1ed, joined fixture c4fac82dc84572998989d60bd2670f520e55d37a, vendor native control 63cb4e7f09af38fae428af9985c56a06ee28f474'
+          Write-Host "Source $source launcher-core.cpp $foundation scope-admission.cpp $scope installer-peer.cpp $peer installer-rendezvous.cpp $rendezvous installer-framing.cpp $framing status-control.ts $codec status-control.h $nativeControl"
+          Write-Host 'Vendor status f56f52bd7a1e06e593bd9d0b838454711df0d5a3, peer foundation 4d40b9b1c8f9b26df3e40393d683e7f834cd2c90, joined installer framing 69db2a9b1e32b43784813254914f2fd405c9d1ed, joined fixture c4fac82dc84572998989d60bd2670f520e55d37a, bound vendor factory ca1e58c5c94cfe78a92646a626f6791e10452138'
           Push-Location $work.FullName
           try {
             $vcvars = Join-Path $vs 'VC/Auxiliary/Build/vcvars64.bat'
-            cmd.exe /d /c ('call "{0}" && cl.exe /nologo /std:c++17 /EHsc /W4 /WX /MT /c /I"{1}" "{1}/image-admission.cpp" "{1}/launcher-core.cpp" "{1}/installer-peer.cpp" "{1}/installer-rendezvous.cpp" "{1}/installer-framing.cpp" "{2}/windows-installer-framing.fixture.cpp" "{1}/tests/vendor-command.test.cpp" "{1}/tests/status-control-fixture.cpp" "{2}/windows-installer-peer-policy.fixture.cpp" "{2}/windows-local-installer-endpoints.fixture.cpp" && link.exe /nologo vendor-command.test.obj /out:vendor-command.exe && link.exe /nologo windows-installer-peer-policy.fixture.obj /out:split-policy.exe && link.exe /nologo installer-peer.obj windows-local-installer-endpoints.fixture.obj advapi32.lib ole32.lib /out:endpoints.exe && link.exe /nologo installer-framing.obj windows-installer-framing.fixture.obj ole32.lib /out:framing.exe && link.exe /nologo status-control-fixture.obj /out:status-control.exe' -f $vcvars, $native, $fixture)
+            cmd.exe /d /c ('call "{0}" && cl.exe /nologo /std:c++17 /EHsc /W4 /WX /MT /c /I"{1}" "{1}/image-admission.cpp" "{1}/launcher-core.cpp" "{1}/scope-admission.cpp" "{1}/scope-token-policy.cpp" "{1}/installer-peer.cpp" "{1}/installer-rendezvous.cpp" "{1}/installer-framing.cpp" "{2}/windows-installer-framing.fixture.cpp" "{1}/tests/vendor-command.test.cpp" "{1}/tests/status-control-fixture.cpp" "{2}/windows-installer-peer-policy.fixture.cpp" "{2}/windows-local-installer-endpoints.fixture.cpp" && link.exe /nologo vendor-command.test.obj /out:vendor-command.exe && link.exe /nologo windows-installer-peer-policy.fixture.obj /out:split-policy.exe && link.exe /nologo installer-peer.obj windows-local-installer-endpoints.fixture.obj advapi32.lib ole32.lib /out:endpoints.exe && link.exe /nologo installer-framing.obj windows-installer-framing.fixture.obj ole32.lib /out:framing.exe && link.exe /nologo status-control-fixture.obj /out:status-control.exe' -f $vcvars, $native, $fixture)
             if ($LASTEXITCODE) { throw 'Native compile or fixture link failed.' }
             # Only the test EXEs link same-logon replacements for the split verifier.
             cmd.exe /d /c ('call "{0}" && cl.exe /nologo /std:c++17 /EHsc /W4 /WX /MT /c /I"{1}" /DVerifyElevatedInstallerClient=FixtureUnusedElevatedClient /DVerifyFilteredHostServer=FixtureUnusedFilteredHost "{1}/installer-peer.cpp" /Fo:installer-peer-fixture.obj && cl.exe /nologo /std:c++17 /EHsc /W4 /WX /MT /c /I"{1}" "{2}/windows-installer-rendezvous.fixture.cpp" "{2}/windows-installer-joined.fixture.cpp" && link.exe /nologo installer-peer-fixture.obj installer-rendezvous.obj windows-installer-rendezvous.fixture.obj advapi32.lib ole32.lib /out:rendezvous.exe && link.exe /nologo installer-peer-fixture.obj installer-rendezvous.obj installer-framing.obj windows-installer-joined.fixture.obj advapi32.lib ole32.lib /out:joined.exe' -f $vcvars, $native, $fixture)
@@ -64,7 +68,9 @@ jobs:
             }
             & ./status-control.exe
             if ($LASTEXITCODE) { throw 'Native status control fixture failed.' }
-            Write-Host 'Native status control fixture passed with a synthetic owner.'
+            Write-Host 'Native status control frame fixture passed.'
+            & bun --no-env-file (Join-Path $env:GITHUB_WORKSPACE 'scripts/ci/windows-status-control-interop.ts') (Join-Path $work.FullName 'status-control.exe')
+            if ($LASTEXITCODE) { throw 'Cross-language status control fixture failed.' }
             $failed = [Collections.Generic.List[string]]::new()
             function Invoke-RehearsalFixture($binary, $mode, $arguments, $timeoutMs) {
               $process = Start-Process -FilePath (Join-Path $work.FullName $binary) -ArgumentList $arguments -PassThru
@@ -88,7 +94,7 @@ jobs:
             foreach ($mode in 'roundtrip', 'oversize', 'disconnect', 'cancel', 'timeout', 'pre-cancel') {
               Invoke-RehearsalFixture 'framing.exe' $mode @($mode) 10000
             }
-            Get-FileHash -Algorithm SHA256 joined.exe, installer-framing.obj, framing.exe, status-control.exe, installer-rendezvous.obj, rendezvous.exe, image-admission.obj, launcher-core.obj, installer-peer.obj, vendor-command.exe, split-policy.exe, endpoints.exe |
+            Get-FileHash -Algorithm SHA256 joined.exe, installer-framing.obj, framing.exe, status-control.exe, installer-rendezvous.obj, rendezvous.exe, image-admission.obj, launcher-core.obj, scope-admission.obj, scope-token-policy.obj, installer-peer.obj, vendor-command.exe, split-policy.exe, endpoints.exe |
               Select-Object Hash, @{Name='File';Expression={Split-Path $_.Path -Leaf}} |
               ConvertTo-Json -Compress
             if ($failed.Count) { throw ($failed -join ", ") }
@@ -108,5 +114,7 @@ jobs:
             ${{ runner.temp }}/vendor fixture/installer-rendezvous.obj
             ${{ runner.temp }}/vendor fixture/installer-framing.obj
             ${{ runner.temp }}/vendor fixture/launcher-core.obj
+            ${{ runner.temp }}/vendor fixture/scope-admission.obj
+            ${{ runner.temp }}/vendor fixture/scope-token-policy.obj
           if-no-files-found: error
           retention-days: 7
