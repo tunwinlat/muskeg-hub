@@ -28,6 +28,7 @@ on:
       - 'packages/server-core/src/sessions/private-codex-*.ts'
       - 'packages/server-core/src/sessions/private-muse-admission*.ts'
       - 'packages/server-core/src/sessions/windows-direct-flow.isolated.ts'
+      - 'packages/server-core/src/sessions/windows-direct-providers-flow.isolated.ts'
       - 'packages/server-core/src/sessions/native-private.test.ts'
       - 'apps/electron/src/main/renderer-transport/host.ts'
 
@@ -136,6 +137,7 @@ jobs:
             ./packages/server-core/src/handlers/rpc/windows-direct-entry.isolated.ts
             ./packages/server-core/src/handlers/rpc/windows-direct-remote-socket.isolated.ts
             ./packages/server-core/src/sessions/windows-direct-flow.isolated.ts
+            ./packages/server-core/src/sessions/windows-direct-providers-flow.isolated.ts
             ./packages/server-core/src/sessions/private-muse-admission.test.ts
             ./packages/server-core/src/handlers/rpc/muse-pin-floor.isolated.ts
           )
