@@ -1,17 +1,17 @@
-import type { NativeAdapter, NativeRpc, NativeStatus } from './types'
+import type { NativeAdapter, NativeRpc, NativeStatus, NativeTurn } from './types'
 import { randomBytes } from 'node:crypto'
 
 // MSP v1, experimental account surface (vendor /next documentation):
 // https://meta-models.github.io/muse-code-sdk/next/guides/msp-wire/framing-and-caps/
 // https://meta-models.github.io/muse-code-sdk/next/generated/msp/methods/account-loginstart/
 // This integration has not been verified against an installed Muse binary.
-async function initialize(rpc: NativeRpc): Promise<boolean> {
-  const result = await rpc.request<{ experimentalApi?: boolean }>('initialize', {
+async function initialize(rpc: NativeRpc) {
+  const result = await rpc.request<{ experimentalApi?: boolean; sessionDurability?: string; museHome?: string }>('initialize', {
     clientInfo: { name: 'muskeg_hub', version: '1.0' },
     capabilities: { experimentalApi: true, userInputDialogs: false },
   })
   rpc.notify('initialized', {})
-  return result?.experimentalApi === true
+  return result
 }
 
 function unsupported(error: unknown): boolean {
@@ -42,10 +42,10 @@ function commandId(): string {
   return `${s.slice(0, 8)}-${s.slice(8, 12)}-${s.slice(12, 16)}-${s.slice(16, 20)}-${s.slice(20)}`
 }
 
-export const muse: NativeAdapter = {
+const nativeMuse = {
   async status(rpc) {
     try {
-      if (!await initialize(rpc)) return { state: 'outdated' }
+      if ((await initialize(rpc))?.experimentalApi !== true) return { state: 'outdated' }
       return await readStatus(rpc)
     } catch (error) {
       if (unsupported(error)) return { state: 'outdated' }
@@ -72,7 +72,7 @@ export const muse: NativeAdapter = {
     })
     void rpc.closed?.then(() => resolveCompletion('cancelled'))
     try {
-      if (!await step(initialize(rpc))) return { state: 'outdated' }
+      if ((await step(initialize(rpc)))?.experimentalApi !== true) return { state: 'outdated' }
       const current = await step(readStatus(rpc))
       if (current.state !== 'signed-out') return current
       pending = true
@@ -101,7 +101,7 @@ export const muse: NativeAdapter = {
     }
   },
 
-  async turn(rpc, turn) {
+  async turn(rpc, turn, privateMuseHome?: string) {
     if (turn.permissionMode !== 'allow-all') throw new Error('Muse requires Execute mode')
     turn.signal.throwIfAborted()
     if (!turn.cwd || !turn.model || !turn.prompt) throw new Error('Invalid Muse turn')
@@ -212,13 +212,17 @@ export const muse: NativeAdapter = {
     }
     turn.signal.addEventListener('abort', abort, { once: true })
     try {
-      await step(initialize(rpc))
+      const capabilities = await step(initialize(rpc))
+      if (privateMuseHome && (capabilities?.experimentalApi !== true || capabilities.sessionDurability !== 'ephemeral' ||
+        capabilities.museHome !== privateMuseHome || turn.sessionId)) {
+        throw new Error('Muse did not acknowledge the private ephemeral host')
+      }
       turn.signal.throwIfAborted()
       const result: any = turn.sessionId
         ? await step(rpc.request('session/resume', { commandId: commandId(), sessionId: turn.sessionId, modelId: turn.model, excludeItems: true, approvalRules: [] }))
         : await step(rpc.request('session/start', { commandId: commandId(), workspaceRoot: turn.cwd, modelId: turn.model, approvalMode: 'denyUnmatched', approvalRules: [] }))
       const session = result?.session
-      if (!session || typeof session.sessionId !== 'string' || session.modelId !== turn.model || session.workspaceRoot !== turn.cwd || (turn.sessionId && session.sessionId !== turn.sessionId) || session.activeTurnId !== null || (turn.sessionId && (!Array.isArray(result.pendingRequests) || result.pendingRequests.length))) throw new Error('Muse session did not match requested workspace, model, or idle state')
+      if (!session || typeof session.sessionId !== 'string' || session.modelId !== turn.model || session.workspaceRoot !== turn.cwd || (turn.sessionId && session.sessionId !== turn.sessionId) || session.activeTurnId !== null || (privateMuseHome && session.path !== '') || (turn.sessionId && (!Array.isArray(result.pendingRequests) || result.pendingRequests.length))) throw new Error('Muse session did not match requested workspace, model, or idle state')
       sessionId = session.sessionId
       turn.onSession(sessionId)
       turn.signal.throwIfAborted()
@@ -241,4 +245,10 @@ export const muse: NativeAdapter = {
       turn.signal.removeEventListener('abort', abort)
     }
   },
+} satisfies NativeAdapter
+
+export const muse: NativeAdapter = nativeMuse
+
+export function museEphemeralTurn(rpc: NativeRpc, turn: NativeTurn, privateMuseHome: string) {
+  return nativeMuse.turn(rpc, turn, privateMuseHome)
 }

@@ -1,0 +1,192 @@
+import { afterAll, expect, mock, test } from 'bun:test'
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import type { WindowsDirectRuntimeGrant } from '../windows-direct/runtime.ts'
+import type { NativeProvider, NativeTurn, NativeWorkspaceAuthority } from './types.ts'
+
+const platform = process.platform
+const root = realpathSync(mkdtempSync(join(tmpdir(), 'windows-direct-vendor-qa-')))
+writeFileSync(join(root, 'fixture.txt'), 'synthetic workspace file')
+const script = fileURLToPath(new URL('./fixtures/windows-direct-runtime.ts', import.meta.url))
+let launches = 0
+Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+mock.module('../windows-direct/runtime.ts', () => ({
+  async prepareWindowsDirectRuntime(grant: WindowsDirectRuntimeGrant, provider: WindowsDirectRuntimeGrant['provider'],
+    operation: WindowsDirectRuntimeGrant['operation'], cwd: string, signal: AbortSignal) {
+    expect(grant.provider).toBe(provider)
+    expect(grant.operation).toBe(operation)
+    signal.throwIfAborted()
+    if (!grant.isCurrent()) throw new Error('Fixture authority expired')
+    const accountCwd = operation !== 'turn' ? mkdtempSync(join(root, 'account-')) : undefined
+    return {
+      cwd: accountCwd ?? cwd ?? root,
+      runtimeIdentity: 'fixture-executable',
+      temporaryRoot: grant.privacy === 'standard-private' ? root : undefined,
+      env: {},
+      dispose: async () => { if (accountCwd) rmdirSync(accountCwd) },
+      isCurrent: () => !signal.aborted && grant.isCurrent(),
+      command: (args: string[]) => {
+        launches++
+        return { executable: process.execPath, args: ['--no-env-file', script, provider, root, ...args] }
+      },
+    }
+  },
+}))
+const { nativeSetup, nativeTurn } = await import('./service.ts')
+
+afterAll(() => {
+  Object.defineProperty(process, 'platform', { value: platform, configurable: true })
+  rmSync(root, { recursive: true })
+})
+
+const trace = (provider: NativeProvider) => {
+  const path = join(root, provider + '.trace')
+  return existsSync(path) ? readFileSync(path, 'utf8') : ''
+}
+const authority = (
+  provider: NativeProvider, operation: WindowsDirectRuntimeGrant['operation'],
+  options: Partial<WindowsDirectRuntimeGrant> = {},
+): NativeWorkspaceAuthority => {
+  const signal = options.signal ?? new AbortController().signal
+  const base = { workspaceId: 'fixture-workspace', workspaceRoot: root, attachmentId: 'fixture-attachment',
+    policyGeneration: 'fixture-revision', signal, isCurrent: () => !signal.aborted }
+  return { ...base, windowsDirect: Object.freeze({ ...base, provider, operation, privacy: 'public',
+    sessionId: operation === 'turn' ? provider + '-public-session' : undefined, ...options }) }
+}
+const wait = async <T>(observe: () => T | undefined): Promise<T> => {
+  for (let i = 0; i < 225; i++) {
+    const value = observe()
+    if (value !== undefined) return value
+    await new Promise(resolve => setTimeout(resolve, 20))
+  }
+  throw new Error('Fixture condition timed out')
+}
+const turn = (owner: NativeWorkspaceAuthority, overrides: Partial<NativeTurn> = {}): NativeTurn => ({
+  authority: owner, cwd: root, signal: new AbortController().signal, permissionMode: 'allow-all', onSession: () => {},
+  onEvent: () => {}, approve: async () => false, prompt: 'fixture prompt', model: 'fixture-model', ...overrides,
+})
+
+test('direct vendor setup, scoped live resume, one-use approval and cancellation use real protocol children', async () => {
+  for (const provider of ['antigravity', 'muse'] as const) {
+    const account = authority(provider, 'status')
+    const login = authority(provider, 'login')
+    const owner = authority(provider, 'turn')
+    const start = launches
+    expect(await nativeSetup(provider, 'status', 'renderer-without-grant')).toEqual({ state: 'unsupported' })
+    expect(await nativeSetup(provider, 'status', 'wrong-operation', undefined, login)).toEqual({ state: 'unsupported' })
+    expect(launches).toBe(start)
+    expect((await nativeSetup(provider, 'status', 'desktop', undefined, account)).state).toBe('signed-out')
+    const entered = await nativeSetup(provider, 'login', 'desktop',
+      { loginMode: provider === 'muse' ? 'device' : 'interactive' }, login)
+    expect(entered).toMatchObject({ state: 'pending' })
+    expect(entered.loginId).toBeDefined()
+    const result = { status: entered, polling: false }
+    await wait(() => {
+      if (result.status.state !== 'pending') return true
+      if (!result.polling) {
+        result.polling = true
+        void nativeSetup(provider, 'poll', 'desktop', { loginId: entered.loginId }, login)
+          .then(status => { result.status = status })
+          .finally(() => { result.polling = false })
+      }
+    })
+    expect(result.status).toMatchObject({ state: 'connected', models: [{ id: 'fixture-model' }] })
+
+    const replies: string[] = []
+    let saved: string | undefined
+    await nativeTurn(provider, turn(owner, {
+      approve: async (_tool, input) => input.path === 'fixture.txt',
+      onSession: reference => { saved = reference },
+      onEvent: event => { if (event.type === 'text_complete') replies.push(event.text) },
+    }))
+    expect(saved).toMatch(/^windows-direct:/)
+    expect(replies).toEqual(['fixture reply'])
+    expect(trace(provider)).toContain('approval-allow')
+    expect(trace(provider)).toContain('eof')
+
+    const cross = authority(provider, 'turn', { sessionId: 'other-session' })
+    const before = launches
+    await expect(nativeTurn(provider, turn(cross, { sessionId: saved }))).rejects.toThrow()
+    await expect(nativeTurn(provider, turn(owner, { sessionId: 'unverified-cold-id' }))).rejects.toThrow()
+    await expect(nativeTurn(provider, turn(owner, { sessionId: 'windows-direct:unknown' }))).rejects.toThrow()
+    expect(launches).toBe(before)
+    await nativeTurn(provider, turn(owner, { sessionId: saved }))
+    expect(trace(provider)).toContain('session/resume')
+    expect(trace(provider)).toContain('approval-deny')
+    let protectedPrompts = 0
+    await nativeTurn(provider, turn(owner, { sessionId: saved, privateFolders: [root],
+      approve: async () => { protectedPrompts++; return true } }))
+    expect(protectedPrompts).toBe(0)
+
+    const stop = new AbortController()
+    const priorTrace = trace(provider)
+    const inFlight = nativeTurn(provider, turn(owner, { sessionId: saved, signal: stop.signal, prompt: 'hold' }))
+      .then(() => 'completed', () => 'cancelled')
+    try {
+      await wait(() => trace(provider).slice(priorTrace.length)
+        .includes(provider === 'muse' ? 'turn/start' : 'session/prompt') ? true : undefined)
+      stop.abort()
+      expect(await inFlight).toBe('cancelled')
+      expect(trace(provider).slice(priorTrace.length)).toContain('turn-interrupted')
+    } finally { stop.abort(); await inFlight }
+
+    const detached = new AbortController()
+    const scoped = authority(provider, 'turn', { signal: detached.signal })
+    const approval = Promise.withResolvers<boolean>()
+    const called = Promise.withResolvers<void>()
+    const beforeDetach = trace(provider)
+    const revocable = nativeTurn(provider, turn(scoped, {
+      sessionId: saved, approve: () => { called.resolve(); return approval.promise },
+    })).then(() => 'completed', () => 'revoked')
+    try {
+      await Promise.race([called.promise, revocable.then(() => { throw new Error('No fixture approval arrived') })])
+      detached.abort()
+      approval.resolve(true)
+      expect(await revocable).toBe('revoked')
+      expect(trace(provider).slice(beforeDetach.length)).not.toContain('approval-allow')
+    } finally { detached.abort(); approval.resolve(false); await revocable }
+  }
+}, 20_000)
+
+test('Standard Private requires an acknowledged ephemeral Muse path and a one-shot host claim', async () => {
+  const claim = (sessionId: string) => {
+    let used = false
+    return authority('muse', 'turn', { sessionId, privacy: 'standard-private',
+      claimEphemeralFirstStart: async () => {
+        if (used) return false
+        used = true
+        return true
+      } })
+  }
+  const missing = authority('muse', 'turn', { sessionId: 'old-private', privacy: 'standard-private' })
+  const agy = authority('antigravity', 'turn', { privacy: 'standard-private', claimEphemeralFirstStart: async () => true })
+  const before = launches
+  await expect(nativeTurn('muse', turn(missing))).rejects.toThrow()
+  await expect(nativeTurn('antigravity', turn(agy))).rejects.toThrow()
+  expect(launches).toBe(before)
+
+  const owner = claim('fresh-standard-private')
+  let marker: string | undefined
+  await nativeTurn('muse', turn(owner, { onSession: reference => { marker = reference } }))
+  expect(marker).toMatch(/^windows-ephemeral:/)
+  const after = launches
+  await expect(nativeTurn('muse', turn(owner, { sessionId: marker }))).rejects.toThrow()
+  await expect(nativeTurn('muse', turn(owner))).rejects.toThrow()
+  expect(launches).toBe(after)
+
+  const prior = trace('muse')
+  writeFileSync(join(root, 'unexpected-journal'), '')
+  await expect(nativeTurn('muse', turn(claim('unexpected-journal')))).rejects.toThrow()
+  expect(trace('muse').slice(prior.length)).toContain('session/start')
+  expect(trace('muse').slice(prior.length)).not.toContain('turn/start')
+  const beforeUnscoped = trace('muse')
+  writeFileSync(join(root, 'ignore-private-data-root'), '')
+  await expect(nativeTurn('muse', turn(claim('unscoped-private')))).rejects.toThrow()
+  expect(trace('muse').slice(beforeUnscoped.length)).not.toContain('session/start')
+  const beforeNonEphemeral = trace('muse')
+  writeFileSync(join(root, 'ignore-no-session-log'), '')
+  await expect(nativeTurn('muse', turn(claim('unsupported-ephemeral')))).rejects.toThrow()
+  expect(trace('muse').slice(beforeNonEphemeral.length)).not.toContain('session/start')
+}, 10_000)

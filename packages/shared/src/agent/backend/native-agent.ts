@@ -7,6 +7,7 @@ import { EventQueue } from './event-queue.ts';
 import type { AbortReason, BackendConfig } from './types.ts';
 import { nativeTurn } from './native/service.ts';
 import type { NativeProvider } from './native/types.ts';
+import { WindowsVendorResumeUnavailable } from './native/windows-direct.ts';
 
 /** Host-managed provider. IDs are namespaced because the session header is shared by backends. */
 export class NativeAgent extends BaseAgent {
@@ -70,8 +71,9 @@ export class NativeAgent extends BaseAgent {
         onEvent: event => { if (!controller.signal.aborted) queue.enqueue(event); },
       });
     };
-    void launch().catch(() => {
-      if (!controller.signal.aborted) queue.enqueue({ type: 'error', message: 'Native agent failed. Check host setup and sign-in.' });
+    void launch().catch(error => {
+      if (!controller.signal.aborted) queue.enqueue({ type: 'error', message:
+        error instanceof WindowsVendorResumeUnavailable ? error.message : 'Native agent failed. Check host setup and sign-in.' });
     }).finally(() => {
       queue.enqueue({ type: 'complete' });
       queue.complete();
