@@ -1,0 +1,62 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { connectCandidate, jsonEndpoint, linuxWitness, matchingRendererTargets, socketUrl } from './v106-installed-acceptance-cdp.mjs'
+
+test('CDP socket URLs require exact numeric loopback, port and target kind', () => {
+  assert.equal(socketUrl('ws://127.0.0.1:9222/devtools/page/ABC-1', 9222, 'page'), 'ws://127.0.0.1:9222/devtools/page/ABC-1')
+  for (const url of ['ws://localhost:9222/devtools/page/ABC', 'ws://127.0.0.1:9223/devtools/page/ABC', 'ws://127.0.0.1:9222/devtools/browser/ABC', 'ws://127.0.0.1:9222/devtools/page/ABC?x=1', 'ws://user@127.0.0.1:9222/devtools/page/ABC']) assert.throws(() => socketUrl(url, 9222, 'page'))
+})
+
+test('discovery rejects redirects and bounded oversized bodies', async () => {
+  const server = createServer((req, res) => {
+    if (req.url === '/redirect') res.writeHead(302, { location: '/ok' }).end()
+    else if (req.url === '/large') res.end('x'.repeat(1024 * 1024 + 1))
+    else res.end('{"ok":true}')
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const port = server.address().port
+    assert.deepEqual(await jsonEndpoint(port, '/ok'), { ok: true })
+    await assert.rejects(jsonEndpoint(port, '/redirect'))
+    await assert.rejects(jsonEndpoint(port, '/large'))
+  } finally { await new Promise(resolve => server.close(resolve)) }
+})
+
+test('missing process identity and malformed packaged URL fail closed', async () => {
+  await assert.rejects(linuxWitness({ port: 9222, appPid: 0, appExe: '/missing' }))
+  for (const rendererUrl of ['http://127.0.0.1/index.html', 'file:///app/renderer/index.html?other', 'file:///app/other/index.html']) {
+    await assert.rejects(connectCandidate({ port: 9222, appPid: 1, appExe: '/missing', rendererUrl }))
+  }
+})
+
+
+test('Linux listener witness binds the actual session leader and executable', { skip: process.platform !== 'linux' }, async () => {
+  const child = spawn('setsid', [process.execPath, '-e', "require('node:http').createServer((q,s)=>s.end('{}')).listen(0,'127.0.0.1',function(){console.log(this.address().port)})"], { stdio: ['ignore', 'pipe', 'pipe'] })
+  try {
+    const [chunk] = await once(child.stdout, 'data')
+    const port = Number(String(chunk).trim())
+    assert.ok(port >= 1024)
+    assert.match(await linuxWitness({ port, appPid: child.pid, appExe: process.execPath }), /^\d+:/)
+    await assert.rejects(linuxWitness({ port, appPid: process.pid, appExe: process.execPath }))
+    await assert.rejects(linuxWitness({ port, appPid: child.pid, appExe: '/bin/sh' }))
+  } finally {
+    child.kill('SIGTERM')
+    if (child.exitCode === null && child.signalCode === null) await once(child, 'exit')
+  }
+})
+
+
+test('renderer matching pins exact packaged file identity while allowing query', () => {
+  const url = 'file:///opt/app/renderer/index.html'
+  const targets = [
+    { type: 'page', url: `${url}?workspaceId=one` },
+    { type: 'page', url: 'file://other/opt/app/renderer/index.html' },
+    { type: 'page', url: `${url}#fragment` },
+    { type: 'page', url: 'file:///other/renderer/index.html' },
+    { type: 'worker', url },
+  ]
+  assert.deepEqual(matchingRendererTargets(targets, url), [targets[0]])
+})
