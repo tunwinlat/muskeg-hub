@@ -1,4 +1,4 @@
-# A same-repo PR from the named rehearsal branch can run the baseline before this file
+# Same-repo PRs from the named rehearsal branches can run the baseline before this file
 # reaches the default branch. Manual dispatch needs this workflow on the default branch.
 name: v1.0.6 installed acceptance rehearsal
 
@@ -47,7 +47,8 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event.pull_request.head.repo.full_name == github.repository &&
-       github.head_ref == 'test/v106-installed-provider-acceptance')
+       (github.head_ref == 'test/v106-installed-provider-acceptance' ||
+        github.head_ref == 'test/v106-installed-candidate'))
     strategy:
       fail-fast: false
       matrix:
@@ -69,7 +70,7 @@ jobs:
       WINDOWS_SHA: ${{ inputs.windows_sha256 || '35b1a6da39f63aa363ee2b4fff928e5f5cc37a70b53bad96c399bb758f59c132' }}
       LINUX_SHA: ${{ inputs.linux_sha256 || '7a17cf4ffe21e92751f7565b84d3df082f8cd1bfb622cc9dc6c6097355c6ed7b' }}
       PACKAGE_NAME: ${{ matrix.package }}
-      ACCEPTANCE_MODE: ${{ inputs.acceptance_mode || 'baseline' }}
+      ACCEPTANCE_MODE: ${{ (github.event_name == 'workflow_dispatch' && inputs.acceptance_mode) || 'baseline' }}
       EXPECTED_HARNESS_SHA: ${{ inputs.harness_sha }}
     steps:
       - name: Checkout verification scripts
@@ -85,15 +86,18 @@ jobs:
           package-manager-cache: false
 
       - name: Test the acceptance harness and synthetic fixture
+        if: env.ACCEPTANCE_MODE != 'candidate' && github.head_ref != 'test/v106-installed-candidate'
         shell: bash
         run: |
           node --test scripts/release/verify/v106-installed-acceptance.test.mjs \
             scripts/release/verify/v106-installed-acceptance-fixtures/fixture.test.mjs
 
       - name: Test candidate debugger, probes, fixture and receipt scope
-        if: env.ACCEPTANCE_MODE == 'candidate'
+        if: env.ACCEPTANCE_MODE == 'candidate' || github.head_ref == 'test/v106-installed-candidate'
         shell: bash
-        run: node --test scripts/release/verify/v106-installed-acceptance*.test.mjs
+        run: |
+          node --test scripts/release/verify/v106-installed-acceptance*.test.mjs \
+            scripts/release/verify/v106-installed-acceptance-fixtures/fixture.test.mjs
 
       - name: Verify Release dry-run and artifact identity
         shell: bash
