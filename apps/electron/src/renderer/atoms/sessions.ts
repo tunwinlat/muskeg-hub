@@ -78,6 +78,7 @@ export interface SessionMeta {
   model?: string
   /** LLM connection slug for this session */
   llmConnection?: string
+  windowsDirectRoute?: { provider: 'codex' | 'muse' | 'antigravity'; connectionSlug: string; model: string }
   /** Token usage stats (from JSONL header, available without loading messages) */
   tokenUsage?: {
     inputTokens: number

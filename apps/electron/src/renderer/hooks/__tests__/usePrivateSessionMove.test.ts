@@ -12,6 +12,11 @@ const unlocked = new Set(['ws-1'])
 const none = new Set<string>()
 
 describe('canMovePrivateSession (#13)', () => {
+  it('does not offer moves for direct routes in either privacy state', () => {
+    const route = { provider: 'muse' }
+    expect(canMovePrivateSession({ id: 's', workspaceId: 'ws-1', windowsDirectRoute: route }, enabled, unlocked)).toBe(false)
+    expect(canMovePrivateSession({ id: 's', workspaceId: 'ws-1', isPrivate: true, windowsDirectRoute: route }, enabled, unlocked)).toBe(false)
+  })
   it('does not offer "Move out of Private" while Private is locked', () => {
     expect(canMovePrivateSession({ id: 's', workspaceId: 'ws-1', isPrivate: true }, enabled, none)).toBe(false)
   })

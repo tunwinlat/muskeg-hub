@@ -45,6 +45,7 @@ import { canRetireAbsentSession, chooseRecoveryWitness, createStaleReconnectReco
 import { formatSessionLoadFailure, shouldTreatSessionLoadFailureAsTransportFallback } from './lib/session-load'
 import { createKeyedBatcher } from './lib/project-move'
 import { dismissFailedStatus } from './lib/failed-status'
+import { directSessionAttachment, isDirectSession } from './lib/direct-session-transport'
 import { extractWorkspaceSlugFromPath } from '@craft-agent/shared/utils/workspace-slug'
 import { DEFAULT_THINKING_LEVEL } from '@craft-agent/shared/agent/thinking-levels'
 import { initRendererPerf } from './lib/perf'
@@ -1511,7 +1512,8 @@ export default function App() {
   }, [])
 
   const handleCreateSession = useCallback(async (workspaceId: string, options?: import('../shared/types').CreateSessionOptions, privacyAttachment?: string): Promise<Session> => {
-    if (privacyAttachment && options?.isPrivate !== true) throw new Error('Private creation attachment requires a Private session')
+    const direct = !!(options as (typeof options & { windowsDirect?: unknown }))?.windowsDirect
+    if ((privacyAttachment && options?.isPrivate !== true && !direct) || (direct && !privacyAttachment)) throw new Error('Session creation requires the matching attachment')
     const session = privacyAttachment
       ? await window.electronAPI.createSessionPrivateMode(privacyAttachment, workspaceId, options!)
       : await window.electronAPI.createSession(workspaceId, options)
@@ -1628,11 +1630,16 @@ export default function App() {
   }, [updateSessionById])
 
   const handleSendMessage = useCallback(async (sessionId: string, message: string, attachments?: FileAttachment[], skillSlugs?: string[], externalBadges?: ContentBadge[], delivery?: 'queue' | 'steer') => {
+    const meta = store.get(sessionMetaMapAtom).get(sessionId)
+    const direct = isDirectSession(meta)
     try {
+      if (!meta) throw new Error('Session metadata is unavailable')
       // Capture pre-send processing state so we can flag mid-stream sends
       // for the queued badge (#616 follow-up — covers Pi steer path which
       // returns status 'accepted', not 'queued').
       const sendingMidStream = store.get(sessionAtomFamily(sessionId))?.isProcessing === true
+      if (direct && (!meta || sendingMidStream)) throw new Error('Direct chats require a foreground turn')
+      const directAttachment = direct && meta ? await directSessionAttachment(meta.workspaceId) : undefined
 
       // Step 1: Store attachments and get persistent metadata
       let storedAttachments: StoredAttachment[] | undefined
@@ -1757,12 +1764,14 @@ export default function App() {
       }))
 
       // Step 6: Send to Claude with processed attachments + stored attachments for persistence
-      await window.electronAPI.sendMessage(sessionId, message, processedAttachments, storedAttachments, {
+      const sendOptions = {
         skillSlugs,
         badges: badges.length > 0 ? badges : undefined,
         optimisticMessageId: userMessage.id,
         ...(delivery && { delivery }),
-      })
+      }
+      if (directAttachment) await window.electronAPI.sendMessageDirect(directAttachment, sessionId, message, processedAttachments, storedAttachments, sendOptions)
+      else await window.electronAPI.sendMessage(sessionId, message, processedAttachments, storedAttachments, sendOptions)
     } catch (error) {
       console.error('Failed to send message:', error)
       // Private and locked for this connection (e.g. the unlock expired): lock it here too, so
@@ -1776,7 +1785,7 @@ export default function App() {
           {
             id: errorMessageId,
             role: 'error' as const,
-            content: `Failed to send message: ${error instanceof Error ? error.message : 'Unknown error'}`,
+            content: direct ? t('windowsDirectChat.sendUncertain') : `Failed to send message: ${error instanceof Error ? error.message : 'Unknown error'}`,
             timestamp: Date.now()
           }
         ],
@@ -1784,13 +1793,17 @@ export default function App() {
         lastErrorMessageId: errorMessageId,
       }))
     }
-  }, [sessionOptions, updateSessionById, skills, sources, windowWorkspaceId, store])
+  }, [sessionOptions, updateSessionById, skills, sources, windowWorkspaceId, store, t])
 
   /**
    * Unified handler for all session option changes.
    * Handles persistence and backend sync for each option type.
    */
   const handleSessionOptionsChange = useCallback((sessionId: string, updates: SessionOptionUpdates) => {
+    if (isDirectSession(store.get(sessionMetaMapAtom).get(sessionId)) && ((updates.permissionMode !== undefined && updates.permissionMode !== 'allow-all') || updates.codingMode !== undefined)) {
+      toast.error(t('windowsDirectChat.immutable'))
+      return
+    }
     setSessionOptions(prev => {
       const next = new Map(prev)
       const current = next.get(sessionId) ?? defaultSessionOptions
@@ -1822,7 +1835,7 @@ export default function App() {
         })
       })
     }
-  }, [sessionOptions, t])
+  }, [sessionOptions, t, store])
 
   // Handle input draft changes per session with debounced persistence
   const draftSaveTimeoutRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
@@ -1968,12 +1981,17 @@ export default function App() {
     alwaysAllow: boolean,
     options?: import('../shared/types').PermissionResponseOptions,
   ) => {
-    await window.electronAPI.respondToPermission(sessionId, requestId, allowed, alwaysAllow, options)
+    const meta = store.get(sessionMetaMapAtom).get(sessionId)
+    if (!meta) throw new Error('Session metadata is unavailable')
+    if (isDirectSession(meta)) {
+      const attachment = await directSessionAttachment(meta.workspaceId)
+      await window.electronAPI.respondToPermissionDirect(attachment, sessionId, requestId, allowed, alwaysAllow, options)
+    } else await window.electronAPI.respondToPermission(sessionId, requestId, allowed, alwaysAllow, options)
     // Drop the prompt either way: when the response wasn't delivered it was already answered
     // elsewhere or the agent is gone, and a stale prompt would leave the UI stuck.
     notePendingPermissionsChange({ requestId })
     setPendingPermissions(prev => withoutPermissionRequest(prev, sessionId, requestId))
-  }, [notePendingPermissionsChange])
+  }, [notePendingPermissionsChange, store])
 
   const handleRespondToCredential = useCallback(async (sessionId: string, requestId: string, response: CredentialResponse) => {
     const success = await window.electronAPI.respondToCredential(sessionId, requestId, response)

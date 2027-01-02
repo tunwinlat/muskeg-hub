@@ -24,6 +24,9 @@ export const CHANNEL_MAP = {
   acknowledgePrivateProvider: invoke(PRIVACY_CHANNELS.acknowledge),
   sessionCommandPrivateMode: invoke(RPC_CHANNELS.sessions.COMMAND),
   createSessionPrivateMode: invoke(RPC_CHANNELS.sessions.CREATE),
+  sendMessageDirect: invoke(RPC_CHANNELS.sessions.SEND_MESSAGE),
+  cancelProcessingDirect: invoke(RPC_CHANNELS.sessions.CANCEL),
+  respondToPermissionDirect: invoke(RPC_CHANNELS.sessions.RESPOND_TO_PERMISSION),
   // Session management
   getSessions: invoke(RPC_CHANNELS.sessions.GET),
   listSdkRecovery: invoke(RPC_CHANNELS.sessions.LIST_SDK_RECOVERY),
