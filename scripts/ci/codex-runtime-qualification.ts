@@ -219,9 +219,11 @@ base_url = "http://127.0.0.1:${model.port}/v1"
         child.on('error', () => reject(new Error('Vendor stdio launch failed')));
         void closed.then(() => reject(new Error('Vendor stdio exited before turn completion')));
         lines.on('line', line => {
+          let check = 'parse';
           try {
             const event = JSON.parse(line);
             if (!event.method && (event.id === 4 || event.id === 5)) {
+              check = event.id === 4 ? 'live-resume-refusal' : 'persistent-start-refusal';
               assert(event.error && Number.isInteger(event.error.code) && typeof event.error.message === 'string');
               if (event.id === 4) {
                 assert.match(event.error.message, /isolated|ephemeral|no rollout/i);
@@ -239,8 +241,10 @@ base_url = "http://127.0.0.1:${model.port}/v1"
               }
               return;
             }
+            check = 'rpc-error';
             if (event.error) throw new Error('Unexpected vendor RPC failure');
             if (event.method && event.id != null) {
+              check = 'dynamic-callback';
               const request = event.params;
               assert(event.method === 'item/tool/call' && request.threadId === threadId && request.turnId === turnId);
               callbacks++;
@@ -253,8 +257,10 @@ base_url = "http://127.0.0.1:${model.port}/v1"
                 id: event.id,
                 result: { success: true, contentItems: [{ type: 'inputText', text: expected.output }] },
               }) + '\n');
+              // Requests and replies have independent ID spaces.
+              return;
             }
-            if (event.id === 1) {
+            if (!event.method && event.id === 1) {
               send('initialized');
               send('thread/start', {
                 cwd, model: 'gpt-5.4', ephemeral: true, approvalPolicy: 'never', sandbox: 'read-only',
@@ -262,25 +268,37 @@ base_url = "http://127.0.0.1:${model.port}/v1"
                 dynamicTools, isolatedDynamicTools: true, environments: [],
               }, 2);
             }
-            if (event.id === 2) {
+            if (!event.method && event.id === 2) {
+              check = 'isolated-start-acknowledgment';
               assert.equal(event.result.isolatedDynamicTools, true, 'Vendor did not acknowledge isolated dynamic tools');
               threadId = event.result.thread.id;
               send('turn/start', {
                 threadId, input: [{ type: 'text', text: 'HOSTED_PROMPT', text_elements: [] }],
               }, 3);
             }
-            if (event.method === 'turn/started') turnId = event.params.turn.id;
-            if (event.method === 'item/completed' && event.params.item.type === 'agentMessage') {
+            if (event.method === 'turn/started' && event.params.threadId === threadId && !turnId) {
+              turnId = event.params.turn.id;
+            }
+            if (!event.method && event.id === 3) {
+              check = 'turn-start-response';
+              const started = event.result.turn.id;
+              assert(typeof started === 'string' && (!turnId || turnId === started));
+              turnId = started;
+            }
+            if (event.method === 'item/completed' && event.params.threadId === threadId &&
+                event.params.turnId === turnId && event.params.item.type === 'agentMessage') {
               reply = event.params.item.text === 'HOSTED_REPLY';
             }
-            if (event.method === 'turn/completed') {
+            if (event.method === 'turn/completed' && event.params.threadId === threadId &&
+                event.params.turn.id === turnId) {
+              check = 'turn-completion';
               assert.equal(event.params.turn.status, 'completed');
               assert(reply && modelRequests === 3 && callbacks === 2, 'Missing exact loopback model response');
               phase = 'live-resume';
               send('thread/resume', { threadId, dynamicTools, isolatedDynamicTools: true }, 4);
             }
           } catch {
-            reject(new Error('Vendor stdio protocol or model assertion failed'));
+            reject(new Error(`Vendor stdio failed: ${JSON.stringify({ check, phase, reply, callbacks, modelRequests, unexpectedRequests })}`));
           }
         });
         send('initialize', {
