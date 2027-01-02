@@ -434,6 +434,8 @@ The server enforces the PIN:
 - Unlock is held in memory only, so a server restart locks Private again.
 - Locked clients get redacted metadata.
 
+**Standard Private on Windows.** For Native Codex, Muse Code or Antigravity, unlock Private in **Settings → Privacy** and review the warning for your connection and model. Choose a specific Codex model instead of Auto. Use **New Standard Private direct chat** to send a fresh prompt. Muskeg Hub does not carry over earlier chats. The provider can still use its profile, history, hooks and plugins, and may keep a copy of your prompt.
+
 **Choosing a Private mode.** Open **Settings → Privacy** to choose a default for new Private chats. In Standard, unlock Private and review the provider’s access before acknowledging the warning. Strict requires a provider that meets the stronger isolation requirements. If none qualifies, new Strict chats stay unavailable. Saving a preference does not change existing chats.
 
 **What the PIN protects.** The PIN controls who can open Private in Muskeg Hub. Session files remain on disk unencrypted. A provider running under your account may be able to read files outside the workspace, including other sessions. The provider may also keep its own history or logs. Moving a chat to Private does not remove copies the provider already holds.
