@@ -29,6 +29,7 @@ export function childProtocolConnection(child: ChildProcessWithoutNullStreams): 
 
 /** One stdio connection per operation. Never log provider output, including stderr. */
 export class NativeTransport implements NativeRpc {
+  private readonly child: NativeProtocolConnection
   private sequence = 0
   private pending = new Map<number, Pending>()
   private notification?: Parameters<NativeRpc['onNotification']>[0]
@@ -40,7 +41,9 @@ export class NativeTransport implements NativeRpc {
   private finish!: (reason: Error) => void
   readonly closed = new Promise<Error>(resolve => { this.finish = resolve })
 
-  constructor(private child: NativeProtocolConnection, readonly cwd: string) {
+  constructor(connection: NativeProtocolConnection | ChildProcessWithoutNullStreams, readonly cwd: string) {
+    const child = 'closed' in connection ? connection : childProtocolConnection(connection)
+    this.child = child
     const close = () => this.close()
     void child.closed.then(close, close)
     child.stdin.on('error', close)
