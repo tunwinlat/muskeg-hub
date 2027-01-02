@@ -26,6 +26,27 @@ const result = {
 };
 
 describe('Pi manual compaction RPC', () => {
+  it.each([
+    ['/compact', undefined],
+    ['  /CoMpAcT  \n', undefined],
+    [' \t/COMPACT\n  keep this\n and this  ', 'keep this\n and this'],
+  ])('recognizes the command and preserves instructions: %s', async (input, instructions) => {
+    const agent = makeAgent();
+    const received: unknown[] = [];
+    agent.requestCompact = async (value: unknown) => { received.push(value); return result; };
+    await collect(agent.chatImpl(input));
+    expect(received).toEqual([instructions]);
+  });
+
+  it('does not compact a longer command name', async () => {
+    const agent = makeAgent();
+    let compacted = false;
+    agent.requestCompact = async () => { compacted = true; return result; };
+    agent.send = () => { throw new Error('ordinary prompt'); };
+    await collect(agent.chatImpl('/compactly'));
+    expect(compacted).toBe(false);
+  });
+
   it('waits for real completion then emits fresh occupancy, one manual success, complete', async () => {
     const agent = makeAgent();
     let finish!: () => void;

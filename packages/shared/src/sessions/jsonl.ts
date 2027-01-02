@@ -472,23 +472,39 @@ function extractLastErrorMessageId(messages: StoredMessage[]): string | undefine
   return undefined;
 }
 
-/**
- * Extract preview from first user message.
- * Sanitizes by stripping special blocks and normalizing whitespace.
- * Returns first 150 chars.
- */
+// Search each remaining suffix at most once when a closing delimiter is absent.
+function stripDelimited(text: string, open: string, close: string, requireContent = false): string {
+  const parts: string[] = [];
+  let position = 0;
+  while (position < text.length) {
+    const start = text.indexOf(open, position);
+    if (start === -1) break;
+    const end = text.indexOf(close, start + open.length);
+    if (end === -1) break;
+    if (requireContent && end === start + open.length) {
+      parts.push(text.slice(position, end + close.length));
+    } else {
+      parts.push(text.slice(position, start));
+    }
+    position = end + close.length;
+  }
+  parts.push(text.slice(position));
+  return parts.join('');
+}
+
+/** Extract a normalized plain-text preview from the first user message, up to 150 characters. */
 function extractPreview(messages: StoredMessage[]): string | undefined {
   const firstUserMessage = messages.find(m => m.type === 'user');
   if (!firstUserMessage?.content) return undefined;
 
   // Sanitize: strip special blocks, tags, and bracket mentions, normalize whitespace
-  const sanitized = firstUserMessage.content
-    .replace(/<edit_request>[\s\S]*?<\/edit_request>/g, '') // Strip entire edit_request blocks
-    .replace(/<[^>]+>/g, '')     // Strip remaining XML/HTML tags
+  const withoutEdits = stripDelimited(firstUserMessage.content, '<edit_request>', '</edit_request>');
+  const withoutTags = stripDelimited(withoutEdits, '<', '>', true).replace(/[<>]/g, '');
+  const withoutNamedMentions = withoutTags
     .replace(/\[skill:(?:[\w-]+:)?[\w-]+\]/g, '')   // Strip [skill:...] mentions
-    .replace(/\[source:[\w-]+\]/g, '')              // Strip [source:...] mentions
-    .replace(/\[file:[^\]]+\]/g, '')                // Strip [file:...] mentions
-    .replace(/\[folder:[^\]]+\]/g, '')              // Strip [folder:...] mentions
+    .replace(/\[source:[\w-]+\]/g, '');             // Strip [source:...] mentions
+  const withoutFileMentions = stripDelimited(stripDelimited(withoutNamedMentions, '[file:', ']', true), '[folder:', ']', true);
+  const sanitized = withoutFileMentions
     .replace(/\s+/g, ' ')        // Collapse whitespace (including newlines)
     .trim();
 
