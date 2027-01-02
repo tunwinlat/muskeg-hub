@@ -1,8 +1,26 @@
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
+import type { Readable, Writable } from 'node:stream'
 import type { NativeRpc } from './types.ts'
 
 const LIMIT = 10 * 1024 * 1024
 type Pending = { resolve(value: unknown): void; reject(error: Error): void }
+
+/** Owned protocol pipes; closure ends authority to accept provider replies. */
+export interface NativeProtocolConnection {
+  stdin: Writable
+  stdout: Readable
+  stderr: Readable
+  closed: Promise<unknown>
+}
+
+/** Linux child exit ends protocol authority; resource release still waits for close. */
+export function childProtocolConnection(child: ChildProcessWithoutNullStreams): NativeProtocolConnection {
+  const closed = new Promise<void>(resolve => {
+    child.once('error', () => resolve())
+    child.once('exit', () => resolve())
+  })
+  return { stdin: child.stdin, stdout: child.stdout, stderr: child.stderr, closed }
+}
 
 /** One stdio connection per operation. Never log provider output, including stderr. */
 export class NativeTransport implements NativeRpc {
@@ -17,10 +35,9 @@ export class NativeTransport implements NativeRpc {
   private finish!: (reason: Error) => void
   readonly closed = new Promise<Error>(resolve => { this.finish = resolve })
 
-  constructor(private child: ChildProcessWithoutNullStreams, readonly cwd: string) {
+  constructor(private child: NativeProtocolConnection, readonly cwd: string) {
     const close = () => this.close()
-    child.once('error', close)
-    child.once('exit', close)
+    void child.closed.then(close, close)
     child.stdin.on('error', close)
     child.stderr.on('error', close).resume()
     child.stdout.on('error', close).once('end', close)

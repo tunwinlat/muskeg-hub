@@ -7,7 +7,7 @@ import { findExternalRuntime, MissingRuntime, probeManagedNative, remoteAntigrav
 import { startNative as startProductionTurn, supportsIsolation as supportsProductionIsolation } from './process.ts'
 import { managedRuntimeStatus, manageNativeRuntime } from './managed-runtime.ts'
 import { nativeRuntimeAdmission } from './managed-runtime-lock.ts'
-import { NativeTransport } from './transport.ts'
+import { childProtocolConnection, NativeTransport } from './transport.ts'
 import type { NativeAdapter, NativeAccountAction, NativeManagementAction, NativeProvider, NativeRpc, NativeSetupOptions, NativeStatus, NativeTurn } from './types.ts'
 export type * from './types.ts'
 
@@ -64,7 +64,7 @@ async function run<T>(provider: NativeProvider, controller: AbortController, tar
     resolve()
   }))
   login?.drains.push(closed)
-  const rpc = new NativeTransport(host.child, host.cwd)
+  const rpc = new NativeTransport(childProtocolConnection(host.child), host.cwd)
   const ops = active.get(provider) ?? new Set<AbortController>()
   active.set(provider, ops)
   ops.add(controller)
@@ -129,7 +129,7 @@ export function nativeSetupRuntime(
       deadline.throwIfAborted()
       const child = startManagedProbe(provider, executable)
       const closed = new Promise<void>(resolve => child.once('close', () => resolve()))
-      const rpc = new NativeTransport(child, '/tmp')
+      const rpc = new NativeTransport(childProtocolConnection(child), '/tmp')
       const cancel = () => { rpc.close(); retire(child) }
       deadline.addEventListener('abort', cancel, { once: true })
       try {
