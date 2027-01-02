@@ -16,7 +16,10 @@ let childCount = 0
 let launches = 0
 let waiting = 0
 let directAvailable = true
-const approvalIdentity = 'muse:synthetic-approval'
+let approvalCurrent = true
+const approvalId = '10000000-0000-4000-8000-000000000001'
+const approvalIdentity = `muse:${approvalId}`
+const syntheticApproval = Object.freeze({ executable: 'C:\\fixture\\muse.exe', digest: 'a'.repeat(64), approvalId })
 const children = new Set<ReturnType<typeof spawn>>()
 const startChild = () => {
   const child = spawn(process.execPath, [fixture, 'msp', 'delayed-login'], { cwd: root, env: {}, stdio: 'pipe' })
@@ -86,7 +89,11 @@ test('registered setup RPC binds live synthetic login controls to attachment and
     { id: 'workspace', rootPath: root, epoch: 'registration' },
   ])
   const approved = spyOn(trust, 'isWindowsDirectApprovalIdentityCurrent')
-    .mockImplementation((provider, identity) => provider === 'muse' && identity === approvalIdentity)
+    .mockImplementation((provider, identity) => approvalCurrent && provider === 'muse' && identity === approvalIdentity)
+  const readApproval = spyOn(trust, 'readWindowsDirectApproval')
+    .mockImplementation(provider => provider === 'muse' ? syntheticApproval : undefined)
+  const currentApproval = spyOn(trust, 'isWindowsDirectTrustCurrent')
+    .mockImplementation((provider, approval) => approvalCurrent && provider === 'muse' && approval === syntheticApproval)
   const workspace = spyOn(config, 'getWorkspaceByNameOrId').mockImplementation(id => ({ id, rootPath: root } as Workspace))
   try {
     registerLlmConnectionsHandlers(server, { sessionManager: {}, platform: {},
@@ -108,6 +115,10 @@ test('registered setup RPC binds live synthetic login controls to attachment and
     directAvailable = true
     expect(await invoke(context, 'muse', 'status', 'direct')).toMatchObject({ state: 'signed-out' })
     expect(launches).toBe(1)
+    approvalCurrent = false
+    expect(await invoke(context, 'muse', 'status', 'direct')).toMatchObject({ state: 'unsupported' })
+    expect(launches).toBe(1)
+    approvalCurrent = true
 
     // The isolated lane has a deterministic held login, so the service itself enforces owner identity.
     const login = await invoke(context, 'muse', 'login', 'isolated') as { state: string, loginId: string }
@@ -140,5 +151,8 @@ test('registered setup RPC binds live synthetic login controls to attachment and
       status = await invoke(context, 'muse', 'status', 'direct') as { state: string }
     } while (status.state !== 'signed-out' && Date.now() < deadline)
     expect(status.state).toBe('signed-out')
-  } finally { controller.abort(); approved.mockRestore(); registration.mockRestore(); workspace.mockRestore() }
+  } finally {
+    controller.abort(); approved.mockRestore(); readApproval.mockRestore(); currentApproval.mockRestore()
+    registration.mockRestore(); workspace.mockRestore()
+  }
 }, 15000)
