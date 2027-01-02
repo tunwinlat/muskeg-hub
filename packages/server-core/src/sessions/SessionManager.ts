@@ -5,6 +5,7 @@ import { assertUnconfiguredDelegationRecovery } from './delegation-recovery-prof
 import type { DispatchEntry } from './delegation-recovery-dispatch'
 import { legacyDeferredDisplayBodies, legacyPendingMigrationCandidate } from './delegation-recovery-legacy'
 import { nativeWorkingDirectory } from './native-working-directory'
+import { PrivateCodexAdmission } from './private-codex-admission'
 import { captureNativeWorkspaceAuthority, type LocalNativeWorkspaceAuthority } from '../domain/native-workspace-authority'
 import type { EventSink, RpcServer } from '@craft-agent/server-core/transport'
 import type { PrivateSessionRef } from './private-access'
@@ -37,6 +38,7 @@ import {
   type BackendHostRuntimeContext,
   type PostInitResult,
 } from '@craft-agent/shared/agent/backend'
+import type { PrivateCodexFirstStart } from '@craft-agent/shared/agent/backend'
 import { getLlmConnection, getLlmConnections, getDefaultLlmConnection, getDefaultThinkingLevel, canSwitchClaudeAccount, resetManagedAnthropicAuthEnvVars, resolveMidStreamBehavior, getPersistedUiLanguage, resolveTitleLanguageName, NATIVE_CODEX_MODEL_ID, getPiRuntimeModels } from '@craft-agent/shared/config'
 import type { MidStreamBehavior } from '@craft-agent/shared/config'
 import { PrivilegedExecutionBroker } from '@craft-agent/server-core/services'
@@ -117,7 +119,7 @@ import { buildMcpSourceToolCallbacks } from '../sources/mcp-source-tool-callback
 import { ConfigWatcher, type ConfigWatcherCallbacks } from '@craft-agent/shared/config'
 import { toolMetadataStore, getLastApiError } from '@craft-agent/shared/interceptor'
 import { isParentTaskTool } from '@craft-agent/shared/utils/toolNames'
-import { getNativeCodexHost, readNativeCodexUsage } from '@craft-agent/shared/agent/codex'
+import { getNativeCodexHost, privateToolTransport, readNativeCodexUsage } from '@craft-agent/shared/agent/codex'
 import {
   CODEX_USAGE_TTL_MS, expireProviderUsage, mergeProviderUsage, sameProviderUsage, type ProviderUsage,
 } from '@craft-agent/shared/agent/provider-usage'
@@ -785,6 +787,7 @@ interface RunningBackgroundTask {
 }
 
 export interface ManagedSession {
+  privateCodexBirthId?: string
   id: string
   workspace: Workspace
   agent: AgentInstance | null  // Lazy-loaded - null until first message
@@ -1013,8 +1016,6 @@ export interface ManagedSession {
   // Auth retry tracking (for mid-session token expiry)
   // Store last sent message/attachments to enable retry after token refresh
   lastSentMessage?: string
-  /** Captured before persistence of the current turn's new user message. */
-  hasPriorConversationForTurn?: boolean
   // IDs of the user bubbles the last send stands for (several for a merged replay); the auth retry
   // removes exactly these for ordinary messages before resending. Report retries preserve their cards.
   lastSentMessageIds?: string[]
@@ -1349,7 +1350,7 @@ function sameBoundPr(
  * Uses pickSessionFields() for persistent fields so new fields propagate automatically.
  */
 function managedToSession(m: ManagedSession, overrides?: Partial<Session>): Session {
-  const { recoveredFrom: _recoveredFrom, nativeProvider: _nativeProvider, ...visibleFields } = pickSessionFields(m)
+  const { recoveredFrom: _recoveredFrom, nativeProvider: _nativeProvider, privateCodexBirthId: _privateCodexBirthId, ...visibleFields } = pickSessionFields(m)
   return {
     ...visibleFields,
     isRecovered: !!m.recoveredFrom,
@@ -1648,6 +1649,8 @@ export class SessionManager implements ISessionManager {
   /** Internal admission pin carried by the managed session, never by its serialized header. */
   private readonly nativeSessionRegistrations = new WeakMap<ManagedSession, { workspaceId: string; rootPath: string; epoch: string }>()
   private readonly nativeTurnOwners = new WeakMap<ManagedSession, { authority: LocalNativeWorkspaceAuthority; generation: number }>()
+  private readonly privateCodexAdmission = new PrivateCodexAdmission(CONFIG_DIR)
+  private readonly privateCodexFirstStarts = new WeakMap<ManagedSession, () => PrivateCodexFirstStart | undefined>()
 
   /** Only a separately qualified direct transport may enable provider dispatch. */
   protected coordinationTransport(): CoordinationFetch | undefined {
@@ -2790,6 +2793,7 @@ export class SessionManager implements ISessionManager {
     const was = managed.isProcessing
     managed.isProcessing = processing
     if (!processing) this.nativeTurnOwners.delete(managed)
+    if (!processing) this.privateCodexFirstStarts.delete(managed)
     if (!was && processing) {
       sessionRuntimeHooks.onSessionStarted()
     } else if (was && !processing) {
@@ -4671,6 +4675,7 @@ export class SessionManager implements ISessionManager {
       throw new Error(`Workspace ${workspaceId} not found`)
     }
     const nativeRegistration = this.readNativeSessionRegistration(workspace)
+    const privateCodexRegistration = privateToolTransport() ? this.readLocalWorkspaceRegistration(workspace)?.epoch : undefined
 
     let branchSource: ManagedSession | undefined
     if (options?.branchFromSessionId !== undefined || options?.branchFromMessageId !== undefined) {
@@ -5155,6 +5160,18 @@ export class SessionManager implements ISessionManager {
       })
       if (nativeRegistration) this.nativeSessionRegistrations.set(managed, nativeRegistration)
       if (options?.unattended) managed.unattended = true
+      if (!isBranch && resolvedContext.provider === 'codex' && privateCodexRegistration &&
+          this.readLocalWorkspaceRegistration(workspace)?.epoch === privateCodexRegistration) {
+        const birthId = randomUUID()
+        if (await this.privateCodexAdmission.enroll({
+          workspaceId: workspace.id, registration: privateCodexRegistration, sessionId: managed.id, birthId,
+        })) {
+          await sessionPersistenceQueue.patchHeader(workspaceRootPath, managed.id, () => ({ privateCodexBirthId: birthId }))
+          if (readSessionHeader(getSessionFilePath(workspaceRootPath, managed.id))?.privateCodexBirthId === birthId) {
+            managed.privateCodexBirthId = birthId
+          }
+        }
+      }
 
       // Eagerly load messages for branched sessions so the renderer gets the full
       // conversation immediately (needed for scroll-to-bottom on panel open)
@@ -5531,8 +5548,39 @@ export class SessionManager implements ISessionManager {
    * 3. global defaultLlmConnection
    * 4. fallback: no connection configured
    */
+  private async claimPrivateCodexStart(
+    managed: ManagedSession, agent: AgentInstance, generation: number, stopEpoch: number, eligible: boolean,
+  ): Promise<void> {
+    const birthId = managed.privateCodexBirthId
+    const registration = this.readLocalWorkspaceRegistration(managed.workspace)?.epoch
+    if (!birthId || !registration) throw new Error('Private Codex admission is unavailable.')
+    const workspaceId = managed.workspace.id
+    const current = () => this.sessions.get(managed.id) === managed && managed.workspace.id === workspaceId &&
+      managed.privateCodexBirthId === birthId && managed.agent === agent && managed.isProcessing &&
+      managed.processingGeneration === generation && (managed.stopEpoch ?? 0) === stopEpoch &&
+      !this.isDeletedOrDeleting(managed) && this.readLocalWorkspaceRegistration(managed.workspace)?.epoch === registration
+    if (!current()) throw new Error('Private Codex turn authority has expired.')
+    const result = await this.privateCodexAdmission.claim({ workspaceId, registration, sessionId: managed.id, birthId })
+    if (!current()) throw new Error('Private Codex turn authority has expired.')
+    if (result === 'unknown') throw new Error('Private Codex admission is unavailable.')
+    if (result !== 'claimed' || !eligible || !privateToolTransport()) return
+    let taken = false
+    const permit: PrivateCodexFirstStart = {
+      isCurrent: current,
+      take: () => {
+        if (taken || !current()) return false
+        taken = true
+        return true
+      },
+    }
+    this.privateCodexFirstStarts.set(managed, () => !taken && current() ? permit : undefined)
+  }
+
   private readNativeSessionRegistration(workspace: Workspace) {
-    if (process.platform !== 'win32') return
+    if (process.platform === 'win32') return this.readLocalWorkspaceRegistration(workspace)
+  }
+
+  private readLocalWorkspaceRegistration(workspace: Workspace) {
     try {
       const workspaceRoot = resolve(workspace.rootPath)
       const registration = readWorkspaceRecoveryRegistrations().find(entry => entry.id === workspace.id &&
@@ -5811,7 +5859,7 @@ export class SessionManager implements ISessionManager {
         session: sessionConfig,
         getPrivateToolFolders: () => this.getPrivateToolFolders(managed.id),
         ...(provider === 'codex' && {
-          hasPriorCodexConversation: () => managed.hasPriorConversationForTurn !== false,
+          getPrivateCodexFirstStart: () => this.privateCodexFirstStarts.get(managed)?.(),
         }),
         ...(nativeHost && process.platform === 'win32' && {
           getNativeTurnAuthority: (_signal: AbortSignal, privateFolders: readonly string[]) =>
@@ -9236,7 +9284,6 @@ export class SessionManager implements ISessionManager {
     // (SDK subprocess caches token at startup, so if it expires mid-session,
     // we need to recreate the agent and retry the message)
     managed.lastSentMessage = message
-    managed.hasPriorConversationForTurn = hadPriorConversation
     managed.lastSentAttachments = attachments
     managed.lastSentStoredAttachments = storedAttachments
     managed.lastSentOptions = options
@@ -9425,6 +9472,11 @@ export class SessionManager implements ISessionManager {
       }
       sendSpan.mark('chat.starting')
       rpcContext?.authorizeDispatch?.()
+      if (managed.privateCodexBirthId !== undefined) {
+        await this.claimPrivateCodexStart(managed, agent, myGeneration, turnStopEpoch,
+          !hadPriorConversation && !activationResend && messageBackendContext.provider === 'codex')
+        rpcContext?.authorizeDispatch?.()
+      }
       const chatIterator = agent.chat(message, modelInputAttachments.attachments, Object.keys(chatOptions).length > 0 ? chatOptions : undefined)
       sessionLog.info('Got chat iterator, starting iteration...')
 

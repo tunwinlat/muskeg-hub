@@ -6,6 +6,8 @@ on:
       - '.github/workflows/windows-native-provider-qa.yml'
       - 'packages/shared/src/agent/backend/native/**'
       - 'packages/shared/src/agent/backend/native-agent.ts'
+      - 'packages/shared/src/agent/native-codex-agent.ts'
+      - 'packages/shared/src/sessions/**'
       - 'packages/shared/src/config/storage.ts'
       - 'packages/shared/src/config/windows-native-scope.ts'
       - 'packages/shared/src/tasks/storage.ts'
@@ -15,6 +17,7 @@ on:
       - 'packages/server-core/src/domain/native-workspace-authority.ts'
       - 'packages/server-core/src/transport/**'
       - 'packages/server-core/src/sessions/SessionManager.ts'
+      - 'packages/server-core/src/sessions/private-codex-*.ts'
       - 'packages/server-core/src/sessions/native-private.test.ts'
       - 'apps/electron/src/main/renderer-transport/host.ts'
 
@@ -38,6 +41,10 @@ jobs:
         run: bun test --no-env-file packages/shared/src/agent/backend/native/windows-lifecycle.test.ts
       - name: Exercise the native service lifecycle in an isolated process
         run: bun test --no-env-file ./packages/shared/src/agent/backend/native/windows-service.isolated.ts
+      - name: Exercise the status connector and protected first-start ledger
+        run: bun test --no-env-file ./packages/shared/src/agent/backend/native/windows-status-connector.test.ts ./packages/server-core/src/sessions/private-codex-admission.test.ts
+      - name: Verify first-start admission after reload and retry
+        run: bun test --no-env-file ./packages/server-core/src/sessions/private-codex-session-admission.isolated.ts
       - name: Verify the embedded Windows account route
         run: bun test --no-env-file packages/server-core/src/handlers/rpc/native-agent-windows.test.ts
       - name: Verify the managed session registration pin

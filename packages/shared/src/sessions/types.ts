@@ -29,7 +29,7 @@ import type { StoredAttachment, MessageRole, ToolStatus, AuthRequestType, AuthSt
  */
 export const SESSION_PERSISTENT_FIELDS = [
   // Identity
-  'id', 'workspaceRootPath', 'sdkSessionId', 'sdkCwd', 'recoveredFrom',
+  'id', 'workspaceRootPath', 'sdkSessionId', 'sdkCwd', 'recoveredFrom', 'privateCodexBirthId',
   // Timestamps
   'createdAt', 'lastUsedAt', 'lastMessageAt',
   // Display
@@ -137,6 +137,8 @@ export type { StoredMessage } from '@craft-agent/core/types';
  */
 export interface SessionConfig {
   id: string;
+  /** Host-only enrollment reference. It is never admission proof on its own. */
+  privateCodexBirthId?: string;
   /** Provenance only; never used to resume the original SDK session. */
   recoveredFrom?: { sessionId: string; sdkSessionId: string; sdkCwd: string; recoveryNonce?: string };
   /** SDK session ID (captured after first message) */
@@ -315,6 +317,7 @@ export interface StoredSession extends SessionConfig {
  */
 export interface SessionHeader {
   id: string;
+  privateCodexBirthId?: string;
   /** Provenance only; never used to resume the original SDK session. */
   recoveredFrom?: { sessionId: string; sdkSessionId: string; sdkCwd: string; recoveryNonce?: string };
   /** SDK session ID (captured after first message) */
@@ -468,6 +471,7 @@ export interface SessionHeader {
  */
 export interface SessionMetadata {
   id: string;
+  privateCodexBirthId?: string;
   workspaceRootPath: string;
   name?: string;
   createdAt: number;

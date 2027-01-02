@@ -106,13 +106,17 @@ export class DurableStatusRegistry {
       return true
     })
   }
-  settle(token: unknown): Promise<boolean> {
+  settle(token: unknown, expected?: DurableStatusRecord, signal?: AbortSignal): Promise<boolean> {
+    const launch = expected && { scope: copyScope(expected.scope), launchId: expected.launchId }
     return this.run(async () => {
       if (!this.state) throw new Error('Registry not opened')
+      signal?.throwIfAborted()
       const receipt = await this.store.consumeVerifiedDrain(token)
+      signal?.throwIfAborted()
       if (!receipt) return false
       const scope = copyScope(receipt.scope), kind = receipt.kind, launchId = receipt.launchId
       if (kind !== 'Drained' || !validLaunch(launchId)) return false
+      if (launch && (launch.launchId !== launchId || key(launch.scope) !== key(scope))) return false
       const found = this.state.unresolved.find(item => item.launchId === launchId && key(item.scope) === key(scope))
       if (!found) return false
       const next = validate({ version: 1, unresolved: this.state.unresolved.filter(item => item !== found), used: this.state.used })

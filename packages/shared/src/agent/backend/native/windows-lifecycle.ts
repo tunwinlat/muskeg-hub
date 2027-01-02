@@ -28,7 +28,9 @@ export interface WindowsNativeLaunchCapability {
   launch(grant: WindowsNativeBinding, authority: NativeWorkspaceAuthority, signal: AbortSignal): Promise<WindowsNativeOwnedProcess>
 }
 const fields = ['provider', 'kind', 'workspaceId', 'attachmentId', 'profileId', 'operationId', 'hostSessionId', 'requestedCwd', 'policyGeneration', 'cwd'] as const
-const same = (a: WindowsNativeBinding, b: WindowsNativeBinding) => fields.every(field => a[field] === b[field])
+export function sameWindowsNativeBinding(a: WindowsNativeBinding, b: WindowsNativeBinding): boolean {
+  return fields.every(field => a[field] === b[field])
+}
 const valid = (value: unknown) => typeof value === 'string' && value.length > 0 && value.length <= 2048 && !/[\x00-\x1f\x7f]/.test(value)
 // Conservative in-process re-entry fence. The trusted broker must additionally
 // enforce durable stable-profile fencing across restart before launch.
@@ -131,7 +133,7 @@ export async function runWindowsNative<T>(capability: WindowsNativeLaunchCapabil
   let drained = false
   try {
     const binding = Object.freeze({ ...process.binding })
-    if (!same(binding, grant)) throw new Error('Native binding refused')
+    if (!sameWindowsNativeBinding(binding, grant)) throw new Error('Native binding refused')
     bound = true
     if (!current()) throw new Error('Native authority expired')
     rpc = new NativeTransport(process.protocol, binding.cwd)
@@ -145,7 +147,7 @@ export async function runWindowsNative<T>(capability: WindowsNativeLaunchCapabil
       const proof = await Promise.race([process.retire(), new Promise<never>((_, reject) => {
         timeout = setTimeout(() => reject(new Error('Native retirement timed out')), 12_000)
       })])
-      if (bound && revokedOk && proof.kindOfRetirement === 'Drained' && same(grant, proof)) { release(); held.delete(key); drained = true }
+      if (bound && revokedOk && proof.kindOfRetirement === 'Drained' && sameWindowsNativeBinding(grant, proof)) { release(); held.delete(key); drained = true }
     } catch { /* retain admission on uncertain retirement */ }
     finally { clearInterval(checkAuthority); clearTimeout(graceTimer); clearTimeout(timeout); signal.removeEventListener('abort', cancel); attachmentSignal.removeEventListener('abort', authorityLost) }
     if (!drained) throw new Error('Native operation quarantined')

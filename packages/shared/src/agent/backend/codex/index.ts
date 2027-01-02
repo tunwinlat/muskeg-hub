@@ -1,4 +1,5 @@
 export { CodexAppServerClient, CodexRpcError, nativeCodexExecutionAvailability } from './app-server-client.ts';
+export { privateToolTransport } from './private-tool-binding.ts';
 export { startCodexDeviceLogin, type CodexDeviceLogin, type CodexLoginOutcome } from './device-login.ts';
 export {
   getNativeCodexHost, isNativeCodexRuntimeConfigured, NATIVE_CODEX_SESSION_DISABLED_FEATURES, NATIVE_CODEX_SESSION_ENABLED_FEATURES,

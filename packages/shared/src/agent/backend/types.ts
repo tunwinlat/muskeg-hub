@@ -152,9 +152,15 @@ export interface BackendHostRuntimeContext {
  * Provider-agnostic backend configuration used by the session layer.
  * Provider-specific runtime details are resolved by backend drivers internally.
  */
+export interface PrivateCodexFirstStart {
+  /** The host still owns the exact admitted turn. */
+  isCurrent(): boolean;
+  /** Take the live dispatch permit from a host-committed first-start claim. */
+  take(): boolean;
+}
+
 export interface CoreBackendConfig {
-  /** Host-owned history check; false proves a fresh Codex conversation for private qualification. */
-  hasPriorCodexConversation?: () => boolean;
+  getPrivateCodexFirstStart?: () => PrivateCodexFirstStart | undefined;
   /** Server-owned session binding for a native Windows turn. */
   getNativeTurnAuthority?: (signal: AbortSignal, privateFolders: readonly string[]) => NativeWorkspaceAuthority | undefined;
   /** Live, server-owned file deny list for this session. Independent of any window's PIN unlock. */

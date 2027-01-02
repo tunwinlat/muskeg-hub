@@ -6,38 +6,33 @@ import { tmpdir } from 'node:os';
 // The production binding is a constant false. Only this isolated fixture replaces it.
 mock.module('../backend/codex/private-tool-binding.ts', () => ({ privateToolTransport: () => true }));
 const { NativeCodexAgent, setNativeCodexHost } = await import('../native-codex-agent.ts');
-const { createMockBackendConfig, createMockSession, createMockWorkspace, collectEvents } = await import('./test-utils.ts');
+const { createMockBackendConfig, createMockSession, createMockWorkspace, collectEvents, mockPrivateCodexStart } = await import('./test-utils.ts');
 const { PRIVATE_TOOLS, boundedPrivateJson } = await import('../backend/codex/private-tool-contract.ts');
 
 test('private session admission refuses saved or forked state before starting a client', async () => {
   const workspace = createMockWorkspace({ rootPath: '/fixture/workspace' });
   for (const saved of ['codex:01a263b5-a144-7103-af44-1830a1c1b3e8', 'codex:malformed', 'other-provider-id']) {
     const session = createMockSession({ id: 'fixture', workspaceRootPath: workspace.rootPath, sdkSessionId: saved });
-    const agent = new NativeCodexAgent(createMockBackendConfig({ provider: 'codex', hasPriorCodexConversation: () => false, workspace, session, isHeadless: true }));
+    const agent = new NativeCodexAgent(createMockBackendConfig({ provider: 'codex', getPrivateCodexFirstStart: mockPrivateCodexStart(), workspace, session, isHeadless: true }));
     let starts = 0;
     (agent as any).ensureClient = async () => { starts++; throw new Error('fixture start'); };
     try {
       await expect((agent as any).runTurn({}, 'hello')).rejects.toThrow('cannot resume or fork');
       expect(starts).toBe(0);
       agent.setSessionId(null);
-      await expect((agent as any).runTurn({}, 'hello')).rejects.toThrow('fixture start');
-      expect(starts).toBe(1);
-      (agent as any).threadId = '01a263b5-a144-7103-af44-1830a1c1b3e8';
-      (agent as any).qualifiedPrivateThread = (agent as any).threadId;
-      (agent as any).loadedThreadId = null;
-      await expect((agent as any).runTurn({}, 'retry')).rejects.toThrow('no longer live');
-      expect(starts).toBe(1);
+      await expect((agent as any).runTurn({}, 'hello')).rejects.toThrow('cannot resume or fork');
+      expect(starts).toBe(0);
     } finally { agent.destroy(); }
   }
   const session = createMockSession({ id: 'fixture', workspaceRootPath: workspace.rootPath, branchFromMessageId: 'branch' });
-  const agent = new NativeCodexAgent(createMockBackendConfig({ provider: 'codex', hasPriorCodexConversation: () => false, workspace, session, isHeadless: true }));
+  const agent = new NativeCodexAgent(createMockBackendConfig({ provider: 'codex', getPrivateCodexFirstStart: mockPrivateCodexStart(), workspace, session, isHeadless: true }));
   try { await expect(agent.ensureBranchReady()).rejects.toThrow('cannot resume or fork'); }
   finally { agent.destroy(); }
 });
 
 test('private qualification binding does not admit a Windows host', () => {
   const original = Object.getOwnPropertyDescriptor(process, 'platform')!;
-  const agent = new NativeCodexAgent(createMockBackendConfig({ provider: 'codex', hasPriorCodexConversation: () => false, isHeadless: true }));
+  const agent = new NativeCodexAgent(createMockBackendConfig({ provider: 'codex', getPrivateCodexFirstStart: mockPrivateCodexStart(), isHeadless: true }));
   try {
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
     expect(() => (agent as any).assertPrivateSessionEligible()).toThrow("ChatGPT Codex isn't available on Windows yet.");
@@ -47,14 +42,14 @@ test('private qualification binding does not admit a Windows host', () => {
   }
 });
 
-test('private first thread needs a trusted fresh-history proof; live continuation does not', async () => {
-  for (const check of [undefined, () => true, () => { throw new Error('unavailable'); }, () => undefined]) {
-    const agent = new NativeCodexAgent(createMockBackendConfig({ provider: 'codex', isHeadless: true, hasPriorCodexConversation: check as (() => boolean) | undefined }));
+test('private first thread needs a durable claim which live continuation does not need', async () => {
+  for (const check of [undefined, mockPrivateCodexStart(() => false), () => { throw new Error('unavailable'); }, () => undefined]) {
+    const agent = new NativeCodexAgent(createMockBackendConfig({ provider: 'codex', isHeadless: true, getPrivateCodexFirstStart: check }));
     let starts = 0;
     (agent as any).ensureClient = async () => { starts++; throw new Error('unexpected start'); };
     try {
-      expect(() => (agent as any).assertPrivateSessionEligible()).toThrow('trusted proof');
-      await expect((agent as any).runTurn({}, 'hello')).rejects.toThrow('trusted proof');
+      expect(() => (agent as any).assertPrivateSessionEligible()).toThrow('durable first-start claim');
+      await expect((agent as any).runTurn({}, 'hello')).rejects.toThrow('durable first-start claim');
       expect(starts).toBe(0);
       (agent as any).threadId = '01a263b5-a144-7103-af44-1830a1c1b3e8';
       (agent as any).loadedThreadId = (agent as any).threadId;
@@ -67,16 +62,16 @@ test('private first thread needs a trusted fresh-history proof; live continuatio
   }
 });
 
-test('private freshness is checked again after thread setup and before dispatch', async () => {
-  let prior = false;
+test('private dispatch rechecks its permit after building thread settings', async () => {
+  let current = true;
   let starts = 0;
-  const agent = new NativeCodexAgent(createMockBackendConfig({ provider: 'codex', isHeadless: true, hasPriorCodexConversation: () => prior }));
+  const agent = new NativeCodexAgent(createMockBackendConfig({ provider: 'codex', isHeadless: true, getPrivateCodexFirstStart: mockPrivateCodexStart(() => current) }));
   (agent as any).runCwd = () => '/fixture';
   (agent as any).permissionProfiles = () => ({});
-  (agent as any).buildDeveloperInstructions = () => { prior = true; return 'synthetic'; };
+  (agent as any).buildDeveloperInstructions = () => { current = false; return 'synthetic'; };
   const client = { request: async () => { starts++; return {}; } };
   try {
-    await expect((agent as any).ensureThread(client)).rejects.toThrow('trusted proof');
+    await expect((agent as any).ensureThread(client)).rejects.toThrow('durable first-start claim');
     expect(starts).toBe(0);
   } finally { agent.destroy(); }
 });
@@ -164,7 +159,7 @@ test.each(['normal', 'missing isolation'] as const)('qualification: private stdi
   };
   const workspace = createMockWorkspace({ rootPath: workspacePath });
   const persisted: string[] = [];
-  const agent = new NativeCodexAgent(createMockBackendConfig({ provider: 'codex', hasPriorCodexConversation: () => false, model: 'codex/fixture', workspace, session: createMockSession({ id: sessionId, workspaceRootPath: workspacePath, workingDirectory: project }), mcpPool: pool as never, onSdkSessionIdUpdate: (id: string) => persisted.push(id) }));
+  const agent = new NativeCodexAgent(createMockBackendConfig({ provider: 'codex', getPrivateCodexFirstStart: mockPrivateCodexStart(), model: 'codex/fixture', workspace, session: createMockSession({ id: sessionId, workspaceRootPath: workspacePath, workingDirectory: project }), mcpPool: pool as never, onSdkSessionIdUpdate: (id: string) => persisted.push(id) }));
   (agent as any).buildDeveloperInstructions = () => 'Synthetic qualification.';
   (agent as any).sourceManager.getActiveSlugs = () => new Set(['fixture', 'old']);
   (agent as any).sourceManager.getAllSources = () => [{ config: { slug: 'fixture' } }];
@@ -189,6 +184,11 @@ test.each(['normal', 'missing isolation'] as const)('qualification: private stdi
     if (scenario === 'missing isolation') {
       expect(wire.some(m => m.method === 'turn/start')).toBe(false);
       expect(calls).toHaveLength(0);
+      agent.clearHistory();
+      await collectEvents(agent.chat('retry'));
+      const afterRetry = readFileSync(join(profile, 'wire'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+      expect(afterRetry.filter(m => m.method === 'thread/start')).toHaveLength(1);
+      expect(afterRetry.some(m => m.method === 'turn/start')).toBe(false);
       return;
     }
     expect(wire.find(m => m.id === 'list').result.contentItems[0].text).toContain('mcp__fixture__read');

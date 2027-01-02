@@ -12,7 +12,7 @@ test('pinned app-server discovers and dispatches the private tools', async () =>
   const { resolveCodexRuntime } = await import('./runtime-resolver.ts');
   const { NATIVE_CODEX_SESSION_DISABLED_FEATURES } = await import('./session-runtime.ts');
   const { NativeCodexAgent, setNativeCodexHost } = await import('../../native-codex-agent.ts');
-  const { createMockBackendConfig, createMockSession, createMockWorkspace, collectEvents } = await import('../../__tests__/test-utils.ts');
+  const { createMockBackendConfig, createMockSession, createMockWorkspace, collectEvents, mockPrivateCodexStart } = await import('../../__tests__/test-utils.ts');
   const runtime = resolveCodexRuntime({});
   expect(runtime?.version).toBe('0.180.0');
   const root = mkdtempSync(join(tmpdir(), 'private-pinned-'));
@@ -56,7 +56,7 @@ test('pinned app-server discovers and dispatches the private tools', async () =>
     callTool: async (_name: string, args: unknown) => { calls.push(args); return { content: 'synthetic result', isError: false }; },
   };
   const workspace = createMockWorkspace({ rootPath: workspacePath });
-  const agent = new NativeCodexAgent(createMockBackendConfig({ provider: 'codex', hasPriorCodexConversation: () => false, model: 'codex/gpt-5.4', workspace, session: createMockSession({ id: 'fixture', workspaceRootPath: workspacePath, workingDirectory: project }), mcpPool: pool as never }));
+  const agent = new NativeCodexAgent(createMockBackendConfig({ provider: 'codex', getPrivateCodexFirstStart: mockPrivateCodexStart(), model: 'codex/gpt-5.4', workspace, session: createMockSession({ id: 'fixture', workspaceRootPath: workspacePath, workingDirectory: project }), mcpPool: pool as never }));
   (agent as any).buildDeveloperInstructions = () => 'Synthetic test.';
   (agent as any).sourceManager.getActiveSlugs = () => new Set(['fixture']);
   (agent as any).sourceManager.getAllSources = () => [{ config: { slug: 'fixture' } }];

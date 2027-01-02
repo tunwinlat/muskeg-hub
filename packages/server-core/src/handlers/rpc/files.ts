@@ -9,7 +9,7 @@ import { RPC_CHANNELS, isPrivateSession, type FileAttachment, type ImagePreviewR
 import type { StoredAttachment } from '@craft-agent/core/types'
 import { readFileAttachment, validateImageForClaudeAPI, IMAGE_LIMITS, MAX_FILE_SIZE } from '@craft-agent/shared/utils'
 import { getSessionAttachmentsPath, validateSessionId } from '@craft-agent/shared/sessions'
-import { CONFIG_DIR, DELEGATION_RECOVERY_DIRECTORY, DELEGATION_RECOVERY_FENCE, resolveConfigDir } from '@craft-agent/shared/config/paths'
+import { CONFIG_DIR, DELEGATION_RECOVERY_DIRECTORY, DELEGATION_RECOVERY_FENCE, PRIVATE_CODEX_ADMISSION_DIRECTORY, resolveConfigDir } from '@craft-agent/shared/config/paths'
 import { resolveThroughExistingAncestor } from '@craft-agent/shared/agent/core/protected-paths'
 import { getWorkspaceByNameOrId } from '@craft-agent/shared/config'
 import { resizeImageForAPI, inspectImageBuffer, isHeicMime, isHeicBuffer, decodeHeicToJpeg, thumbnailCache, buildImagePreview, clampImagePreviewSize, assertImagePixelsWithinLimit, assertDimensionsWithinLimit, readImageBytesWithinLimit, readBoundedFile, isImageTooLargeError, isImagePreviewUnsupportedError } from '@craft-agent/server-core/services'
@@ -37,7 +37,7 @@ import {
 // Compare the reserved roots even before they exist, including their on-disk aliases.
 function recoveryEnumerationGuard(): (path: string) => boolean {
   const roots = [...new Set([CONFIG_DIR, resolveConfigDir(), resolveConfigDir({})])]
-    .flatMap(profile => [DELEGATION_RECOVERY_DIRECTORY, DELEGATION_RECOVERY_FENCE].flatMap(entry => {
+    .flatMap(profile => [DELEGATION_RECOVERY_DIRECTORY, DELEGATION_RECOVERY_FENCE, PRIVATE_CODEX_ADMISSION_DIRECTORY].flatMap(entry => {
       const root = resolve(profile, entry)
       return [foldPath(root), foldPath(resolveThroughExistingAncestor(root))]
     }))

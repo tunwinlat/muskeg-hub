@@ -102,6 +102,20 @@ native operation's terminal state. The caller must authenticate and pin the
 peer, stop pipe forwarders, and schedule the call on an owned worker. This handler supplies no
 transport, peer authentication, persistent reservation, or production route.
 
+The host-side `createVerifiedWindowsStatusCapability` adapter connects an
+authenticated status worker to the existing Windows lifecycle. Its launch
+ticket is one-use. It commits the exact durable
+reservation before launch, checks the returned binding, stops forwarding, and
+reads one bounded, strict UTF-8 retirement frame on a separate control
+channel. The registry releases only the expected scope and launch after its
+native verifier consumes matching drain evidence. Disconnect or uncertain
+retirement leaves the reservation held. This adapter accepts only empty-scope
+status. The packaged factory still requires the owner-approved helper and
+dependency pins, authenticated inherited channels, a protected durable registry
+with cross-process recovery, and native evidence from the exact Windows 11
+worker. Login and turns also require a separately qualified credential profile,
+workspace staging and revocation that ends access to the staged files.
+
 This describes a test-only helper; it does not enable Windows provider setup or turns.
 The helper is a standalone executable built from broker.cpp and linked against userenv
 and advapi32. The installed test invokes its absolute packaged path with no arguments.

@@ -1,6 +1,6 @@
 import type { StatusBinding, StatusRetirement } from './owned-status.ts'
 
-const MAX_FRAME = 4096
+export const MAX_STATUS_CONTROL_FRAME_BYTES = 4096
 const keys = ['attachment', 'operation', 'profile', 'provider', 'workspace'] as const
 
 export function sameStatusBinding(a: StatusBinding, b: StatusBinding): boolean {
@@ -33,7 +33,7 @@ export class StatusControlExchange {
   revokeFrame(): string {
     if (this.sent || this.used) throw new Error('Status control already used')
     const frame = JSON.stringify({ version: 1, kind: 'revoke', peer: this.peer, ...this.binding }) + '\n'
-    if (Buffer.byteLength(frame) > MAX_FRAME) throw new Error('Status control frame too large')
+    if (Buffer.byteLength(frame) > MAX_STATUS_CONTROL_FRAME_BYTES) throw new Error('Status control frame too large')
     this.sent = true
     return frame
   }
@@ -44,7 +44,7 @@ export class StatusControlExchange {
     if (this.used) throw new Error('Status control unavailable')
     this.used = true
     if (!this.sent) throw new Error('Status control unavailable')
-    if (Buffer.byteLength(frame) > MAX_FRAME || !frame.endsWith('\n') || frame.indexOf('\n') !== frame.length - 1)
+    if (Buffer.byteLength(frame) > MAX_STATUS_CONTROL_FRAME_BYTES || !frame.endsWith('\n') || frame.indexOf('\n') !== frame.length - 1)
       throw new Error('Invalid status control frame')
     let parsed: unknown
     try { parsed = JSON.parse(frame) } catch { throw new Error('Invalid status control frame') }

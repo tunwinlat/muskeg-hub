@@ -48,7 +48,7 @@ export type {
 } from './types.ts';
 
 // Enums need to be exported as values, not just types
-export { AbortReason } from './types.ts';
+export { AbortReason, type PrivateCodexFirstStart } from './types.ts';
 
 // Factory
 export {

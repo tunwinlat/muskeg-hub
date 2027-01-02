@@ -36,7 +36,7 @@ import {
   type ToolResult as SessionToolResult,
 } from '@craft-agent/session-tools-core';
 import { createToolProgressReporter } from './tool-call-options.ts';
-import { BROWSER_UPLOAD_STAGING_DIRECTORY, CONFIG_DIR, DELEGATION_RECOVERY_DIRECTORY, resolveConfigDir } from '../config/paths.ts';
+import { BROWSER_UPLOAD_STAGING_DIRECTORY, CONFIG_DIR, DELEGATION_RECOVERY_DIRECTORY, PRIVATE_CODEX_ADMISSION_DIRECTORY, resolveConfigDir } from '../config/paths.ts';
 import type { Workspace } from '../config/storage.ts';
 import { getRtkEnabled, getRtkExcludeCommands } from '../config/storage.ts';
 import { formatPreferencesForPrompt, getCoAuthorPreference } from '../config/preferences.ts';
@@ -48,6 +48,7 @@ import { saveBinaryResponse } from '../utils/binary-detection.ts';
 import type { FileAttachment } from '../utils/files.ts';
 import { extractWorkspaceSlug } from '../utils/workspace.ts';
 import { EventQueue } from './backend/event-queue.ts';
+import type { PrivateCodexFirstStart } from './backend/types.ts';
 import type { CodexAppServerClient } from './backend/codex/app-server-client.ts';
 import { privateToolTransport } from './backend/codex/private-tool-binding.ts';
 import { PRIVATE_TOOLS, PRIVATE_LIST_TOOL, PRIVATE_CALL_TOOL, boundedPrivateJson } from './backend/codex/private-tool-contract.ts';
@@ -332,7 +333,7 @@ export function codexPermissionProfiles(roots: CodexPolicyRoots): Record<string,
   const protectedPaths = roots.protectedPaths ?? [];
   const caseInsensitive = process.platform === 'darwin' || process.platform === 'win32';
   const fold = (value: string) => caseInsensitive ? value.toLowerCase() : value;
-  const stagingEntries = protectedPaths.filter(path => [BROWSER_UPLOAD_STAGING_DIRECTORY, DELEGATION_RECOVERY_DIRECTORY].includes(fold(basename(path))));
+  const stagingEntries = protectedPaths.filter(path => [BROWSER_UPLOAD_STAGING_DIRECTORY, DELEGATION_RECOVERY_DIRECTORY, PRIVATE_CODEX_ADMISSION_DIRECTORY].includes(fold(basename(path))));
   // Use the real profile parent even when staging doesn't exist. The upload writer never accepts
   // a symlink at the staging leaf. Give bubblewrap one spelling of the directory to mount.
   const staging = [...new Set(stagingEntries.map(path =>
@@ -761,6 +762,7 @@ export class NativeCodexAgent extends BaseAgent {
   private qualifiedPrivateThread: string | null = null;
   /** Preserve even malformed saved IDs: qualification must never silently replace old history. */
   private privateSavedSessionId: string | null;
+  private privateStartIssued = false;
   private readonly privateValidators = new Map<string, ValidateFunction>();
   private idleTimer?: ReturnType<typeof setTimeout>;
   /** Codex model slug → supported efforts; '' → the account default model. */
@@ -794,7 +796,7 @@ export class NativeCodexAgent extends BaseAgent {
   override setSessionId(sessionId: string | null): void {
     this.forceAbort(AbortReason.UserStop);
     this.threadEpoch++;
-    this.privateSavedSessionId = sessionId || null;
+    if (sessionId) this.privateSavedSessionId = sessionId;
     this.threadId = this.parseSdkId(sessionId);
     this.loadedThreadId = null;
     this.qualifiedPrivateThread = null;
@@ -1251,7 +1253,7 @@ export class NativeCodexAgent extends BaseAgent {
   // ============================================================
 
   /** Private qualification can only start a genuinely new session or use its still-live thread. */
-  private assertPrivateSessionEligible(): void {
+  private assertPrivateSessionEligible(): PrivateCodexFirstStart | undefined {
     if (!privateToolTransport()) return;
     // The production transport remains the authority on host availability. Qualification's
     // build-time catalog binding is never evidence of Windows isolation.
@@ -1263,9 +1265,11 @@ export class NativeCodexAgent extends BaseAgent {
       throw new Error('The private Codex thread is no longer live and cannot be resumed without verified tool registration.');
     }
     if (!this.threadId) {
-      let fresh = false;
-      try { fresh = this.config.hasPriorCodexConversation?.() === false; } catch { /* unavailable proof */ }
-      if (!fresh) throw new Error('Private Codex requires trusted proof that this conversation has no prior history.');
+      try {
+        const permit = !this.privateStartIssued && this.config.getPrivateCodexFirstStart?.();
+        if (permit && permit.isCurrent() === true) return permit;
+      } catch { /* An unavailable host proof is not permission to start. */ }
+      throw new Error('Private Codex requires a durable first-start claim for this conversation.');
     }
   }
 
@@ -1277,9 +1281,16 @@ export class NativeCodexAgent extends BaseAgent {
     // then nothing here may record or persist a thread.
     const epoch = this.threadEpoch;
     const active = this.active;
+    let issuedStart: PrivateCodexFirstStart | undefined;
     const current = () => {
       if (this.threadEpoch !== epoch) throw new Error('The Codex conversation was reset while its thread loaded.');
-      this.assertPrivateSessionEligible();
+      if (issuedStart) {
+        if (!issuedStart.isCurrent() || !active || this.active !== active || active.stopped || this.client !== client || client.isClosed) {
+          throw new Error('Private Codex first-start authority has expired.');
+        }
+      } else {
+        return this.assertPrivateSessionEligible();
+      }
     };
     const privateMode = privateToolTransport();
     if (privateMode && (this.threadId || this.config.session?.branchFromSdkSessionId)) {
@@ -1349,7 +1360,14 @@ export class NativeCodexAgent extends BaseAgent {
     }
 
     const startSettings = await common(false);
-    current();
+    const permit = current();
+    if (privateMode) {
+      if (!active || this.active !== active || active.stopped || this.client !== client || client.isClosed || permit?.take() !== true) {
+        throw new Error('Private Codex first-start authority has expired.');
+      }
+      issuedStart = permit;
+      this.privateStartIssued = true;
+    }
     const result = object(await client.request('thread/start', {
       ...startSettings,
       ...(this.modelSlug() && { model: this.modelSlug() }),
