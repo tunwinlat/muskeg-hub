@@ -107,7 +107,7 @@ async function waitForClose(closed: Promise<void>, ms: number) {
 export async function runWindowsDirectVendor<T>(
   provider: NativeProvider, operation: DirectKind, authority: NativeWorkspaceAuthority,
   controller: AbortController, action: (rpc: NativeRpc, turn?: NativeTurn, privateMuseHome?: string) => Promise<T>,
-  turn?: NativeTurn,
+  turn?: NativeTurn, onOwnedChild?: (closed: Promise<void>) => void,
 ): Promise<T> {
   const grant = windowsDirectVendorGrant(authority, provider, operation)
   const { signal } = controller
@@ -152,6 +152,7 @@ export async function runWindowsDirectVendor<T>(
       void dispose().catch(() => {}).finally(() => { release(); resolve() })
     }))
     deferredRelease = true
+    onOwnedChild?.(closed)
     const rpc = new NativeTransport(childProtocolConnection(child), cwd,
       () => !signal.aborted && current() && prepared.isCurrent(), () => revoke())
     const interruption = Promise.withResolvers<never>()
