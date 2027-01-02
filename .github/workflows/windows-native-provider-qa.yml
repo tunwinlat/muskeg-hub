@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - '.github/workflows/windows-native-provider-qa.yml'
+      - 'bun.lock'
+      - 'packages/shared/package.json'
       - 'scripts/ci/codex-runtime-qualification.ts'
       - 'scripts/ci/windows-direct-launcher-qa.ps1'
       - 'packages/shared/src/agent/backend/native/**'
@@ -91,8 +93,28 @@ jobs:
         run: bun install --frozen-lockfile --ignore-scripts
       - name: Exercise synthetic provider children and operation ownership
         run: bun test --no-env-file packages/shared/src/agent/backend/native/windows-lifecycle.test.ts
+      - name: Qualify pinned Codex direct turns against synthetic loopback
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun --no-env-file -e '
+            import assert from "node:assert/strict";
+            import { resolveCodexRuntime } from "./packages/shared/src/agent/backend/codex/runtime-resolver.ts";
+            assert.equal(process.platform, "win32");
+            assert.equal(process.arch, "x64");
+            const runtime = resolveCodexRuntime({});
+            assert(runtime, "Locked Windows Codex platform package is required");
+            assert.equal(runtime.version, "0.180.0");
+            const version = Bun.spawnSync([runtime.executable, "--version"], { timeout: 10000 });
+            assert.equal(version.exitCode, 0);
+            assert.equal(version.stdout.toString().trim(), "codex-cli 0.180.0");
+            const hash = new Bun.CryptoHasher("sha256").update(await Bun.file(runtime.executable).arrayBuffer()).digest("hex");
+            console.log(JSON.stringify({ version: runtime.version, executableSha256: hash }));
+          '
+          bun test --no-env-file ./packages/shared/src/agent/backend/codex/windows-direct-turn.test.ts
       - name: Verify desktop executable trust and raw prompt admission
-        run: bun test --no-env-file packages/shared/src/agent/backend/windows-direct/runtime.test.ts packages/shared/src/agent/backend/__tests__/native-agent.test.ts packages/shared/src/agent/backend/codex/app-server-client.test.ts packages/shared/src/agent/backend/codex/windows-direct-turn.test.ts
+        run: bun test --no-env-file packages/shared/src/agent/backend/windows-direct/runtime.test.ts packages/shared/src/agent/backend/__tests__/native-agent.test.ts packages/shared/src/agent/backend/codex/app-server-client.test.ts
       - name: Exercise direct vendor login, approval, resume and retirement over stdio
         if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
         run: bun test --no-env-file ./packages/shared/src/agent/backend/native/windows-direct.isolated.ts
