@@ -253,18 +253,10 @@ function strictMxc() {
   writeFileSync(join(cwd, 'allowed.txt'), allowed);
   const denyPath = join(cwd, 'denied.txt');
   writeFileSync(denyPath, denied);
-  const powershell = join(systemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  const args = (name: 'allowed.txt' | 'denied.txt') => [
-    '-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
-    `try { [Console]::Write([IO.File]::ReadAllText([IO.Path]::Combine((Get-Location).Path, '${name}'))) }
-catch {
-  $failure = $_.Exception.GetBaseException()
-  if ($failure -is [UnauthorizedAccessException]) { [Console]::Write('QUALIFICATION_ACCESS_DENIED'); exit 17 }
-  exit 18
-}`,
-  ];
+  const cmd = join(systemRoot!, 'System32', 'cmd.exe');
+  const args = (name: 'allowed.txt' | 'denied.txt') => ['/d', '/c', 'type', name];
   for (const [name, marker] of [['allowed.txt', allowed], ['denied.txt', denied]] as const) {
-    const control = command(powershell, args(name));
+    const control = command(cmd, args(name));
     assert(control.status === 0 && control.stdout.trim() === marker, 'Unsandboxed fixture control failed');
   }
   writeFileSync(config, `default_permissions = "fixture"
@@ -278,7 +270,7 @@ enabled = false
 `);
   const sandbox = (name: 'allowed.txt' | 'denied.txt') => command(executable, [
     '-c', 'windows.sandbox="mxc"', 'sandbox',
-    '--permission-profile', 'fixture', '--include-managed-config', '--', powershell, ...args(name),
+    '--permission-profile', 'fixture', '--include-managed-config', '--', cmd, ...args(name),
   ]);
   const positive = sandbox('allowed.txt');
   if (positive.status !== 0) {
@@ -295,7 +287,7 @@ enabled = false
   }
   assert.equal(positive.stdout.trim(), allowed, 'Strict MXC allowed-read output did not match');
   const negative = sandbox('denied.txt');
-  assert(negative.status === 17 && negative.stdout.trim() === 'QUALIFICATION_ACCESS_DENIED',
+  assert(negative.status === 1 && !negative.stdout.trim() && /access is denied/i.test(negative.stderr),
     'Strict MXC did not demonstrate a child-process access denial');
   console.log(JSON.stringify({ phase: 'strict-mxc', result: 'passed', hostReads: 2, sandboxAllowed: true, sandboxDenied: true }));
 }
@@ -308,12 +300,17 @@ try {
   const version = command(executable, ['--version']);
   assert(version.status === 0 && version.stdout.trim() === `codex-cli ${versionPin}`, 'Unexpected runtime version');
   const failures = [];
-  for (const phase of [productionStdio, vendorStdio, strictMxc]) {
+  const phases = [
+    ['production-stdio', productionStdio],
+    ['vendor-stdio', vendorStdio],
+    ['strict-mxc', strictMxc],
+  ] as const;
+  for (const [phase, run] of phases) {
     try {
-      await phase();
+      await run();
     } catch (error) {
-      console.error(JSON.stringify({ phase: phase.name, result: 'failed', reason: error instanceof Error ? error.message : 'Fixture failed' }));
-      failures.push(phase.name);
+      console.error(JSON.stringify({ phase, result: 'failed', reason: error instanceof Error ? error.message : 'Fixture failed' }));
+      failures.push(phase);
     }
   }
   assert.equal(failures.length, 0, `Failed phases: ${failures.join(', ')}`);
