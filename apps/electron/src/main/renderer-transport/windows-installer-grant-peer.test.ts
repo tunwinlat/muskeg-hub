@@ -46,7 +46,7 @@ function fixture() {
       current.binding.expectedGeneration === snapshot.binding.expectedGeneration
   })
   const peer = new GrantInstallerPeer(channel, authority)
-  return { peer, sent, operations, fail: () => { throwStart = true }, disable: () => { allow = false }, hang: () => { hang = true }, register }
+  return { peer, channel, sent, operations, fail: () => { throwStart = true }, disable: () => { allow = false }, hang: () => { hang = true }, register }
 }
 
 test('normal WindowsLocalInstallerClient uses host pins and preserves status polling', async () => {
@@ -111,4 +111,24 @@ test('a changed catalog after dispatch makes response uncertain', async () => {
   f.operations.set('op1', { ...snapshot, binding: { ...snapshot.binding, catalogRevision: 'new' } })
   await expect(pending).rejects.toThrow('uncertain')
   expect(f.sent).toHaveLength(1)
+})
+
+test('synchronous abort and rejected channel promise remain observed and fenced', async () => {
+  const f = fixture(), controller = new AbortController()
+  const unhandled: unknown[] = []
+  const capture = (reason: unknown) => { unhandled.push(reason) }
+  process.on('unhandledRejection', capture)
+  try {
+    f.channel.exchange = () => {
+      controller.abort()
+      return Promise.reject(new Error('simultaneous loss'))
+    }
+    await expect(f.peer.exchange(request, controller.signal)).rejects.toThrow('uncertain')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(unhandled).toHaveLength(0)
+    f.register('op2')
+    await expect(f.peer.exchange({ ...request, operation: 'op2' }, new AbortController().signal)).rejects.toThrow()
+  } finally {
+    process.off('unhandledRejection', capture)
+  }
 })

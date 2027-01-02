@@ -147,7 +147,10 @@ export class GrantInstallerPeer implements LocalInstallerPeer {
         attachment: request.attachment, provider: request.provider, intent: request.intent,
         catalogRevision: binding.catalogRevision, expectedGeneration: binding.expectedGeneration })
       const phase = this.#grants.dispatch(grantId, this.#channel, () => {
-        dispatched = this.#channel.exchange(envelope, signal)
+        dispatched = Promise.resolve(this.#channel.exchange(envelope, signal))
+        // The channel can abort synchronously and return a rejected promise.
+        // Observe it even if grant dispatch reports uncertainty before awaiting.
+        void dispatched.catch(() => {})
       })
       if (phase === 'dispatched' || phase === 'uncertain') this.#active.add(binding.provider)
       if (phase !== 'dispatched' || !dispatched) throw new Error('Installer dispatch uncertain')
