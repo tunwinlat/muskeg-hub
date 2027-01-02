@@ -227,12 +227,16 @@ real Windows qualification.
 `installer-rendezvous.h` adds an unrouted private named-pipe component. A
 trusted bootstrap supplies a random, unguessable nonce and both already-admitted
 live process handles. The host creates a first-instance local-only pipe with an
-explicit host-account ACL and waits with a deadline or abort event. The client
+explicit account-wide ACL limited to the individual data and metadata rights
+needed by the client; it
+does not identify a particular process. The host waits with a deadline or abort
+event. The client
 uses identification-only SQOS; each side verifies its own role before the handle
 is returned or accepted. The bootstrap must coordinate both checks before any
-application data and supply its own one-use grant. A failed accept requires the
-caller to close and retire the server handle; it must never reconnect that
-instance. Same-account processes can still cause denial of service by racing the
+application data and supply its own one-use grant. Accept consumes the server
+instance exactly once and closes it on failure. Returned handles use blocking
+I/O; no grant or handshake is routed. Future integration must first provide
+bounded, cancellable I/O. Same-account processes can still cause denial of service by racing the
 pipe, but cannot pass the expected-process checks. The component neither launches
 nor elevates a process and does not establish signer or consent authority.
 

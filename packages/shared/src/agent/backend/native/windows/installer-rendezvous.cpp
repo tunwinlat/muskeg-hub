@@ -5,6 +5,10 @@
 
 namespace muskeg::windows {
 namespace {
+// Read access includes the rights required by GetNamedPipeInfo. Never grant
+// FILE_APPEND_DATA (also named FILE_CREATE_PIPE_INSTANCE for pipes).
+constexpr DWORD kClientRights = FILE_READ_DATA | FILE_READ_ATTRIBUTES | FILE_READ_EA |
+    READ_CONTROL | SYNCHRONIZE | FILE_WRITE_DATA;
 struct Handle {
   HANDLE value = nullptr;
   ~Handle() { if (value && value != INVALID_HANDLE_VALUE) CloseHandle(value); }
@@ -57,7 +61,7 @@ bool createAccountPipe(const std::wstring& name, HANDLE host, Handle& pipe) {
   PACL acl = reinterpret_cast<PACL>(aclStorage);
   SECURITY_DESCRIPTOR descriptor{};
   if (!InitializeAcl(acl, sizeof(aclStorage), ACL_REVISION) ||
-      !AddAccessAllowedAce(acl, ACL_REVISION, FILE_GENERIC_READ | FILE_GENERIC_WRITE | SYNCHRONIZE, sid) ||
+      !AddAccessAllowedAce(acl, ACL_REVISION, kClientRights, sid) ||
       !InitializeSecurityDescriptor(&descriptor, SECURITY_DESCRIPTOR_REVISION) ||
       !SetSecurityDescriptorDacl(&descriptor, TRUE, acl, FALSE) ||
       !SetSecurityDescriptorControl(&descriptor, SE_DACL_PROTECTED, SE_DACL_PROTECTED)) return false;
@@ -72,31 +76,44 @@ bool verifyClient(HANDLE pipe, HANDLE local, HANDLE peer) { return VerifyElevate
 bool verifyServer(HANDLE pipe, HANDLE local, HANDLE peer) { return VerifyFilteredHostServer(pipe, local, peer); }
 }  // namespace
 
-HANDLE CreateInstallerRendezvous(const wchar_t* nonce, HANDLE expectedHost) {
+InstallerRendezvous::~InstallerRendezvous() {
+  if (pipe_ != INVALID_HANDLE_VALUE) CloseHandle(pipe_);
+}
+
+bool CreateInstallerRendezvous(const wchar_t* nonce, HANDLE expectedHost, InstallerRendezvous& pending) {
+  if (pending.used_) return false;
+  pending.used_ = true;
   std::wstring name;
   Handle pipe;
   if (!nameFor(nonce, name) || !liveLocal(expectedHost) || !noImpersonation() ||
-      !createAccountPipe(name, expectedHost, pipe) || !liveLocal(expectedHost)) return INVALID_HANDLE_VALUE;
-  return pipe.release();
+      !createAccountPipe(name, expectedHost, pipe) || !liveLocal(expectedHost)) return false;
+  pending.pipe_ = pipe.release();
+  return true;
 }
 
-bool AcceptInstallerRendezvous(HANDLE pipe, HANDLE expectedHost, HANDLE expectedInstaller,
-                               DWORD timeoutMs, HANDLE abortEvent) {
-  if (!validTimeout(timeoutMs) || !liveLocal(expectedHost) || !noImpersonation() ||
-      !waitSlice(expectedInstaller, abortEvent, 0)) return false;
+HANDLE AcceptInstallerRendezvous(InstallerRendezvous& pending, HANDLE expectedHost, HANDLE expectedInstaller,
+                                 DWORD timeoutMs, HANDLE abortEvent) {
+  pending.used_ = true;
+  Handle pipe{pending.pipe_};
+  pending.pipe_ = INVALID_HANDLE_VALUE;
+  if (pipe.value == INVALID_HANDLE_VALUE || !validTimeout(timeoutMs) || !liveLocal(expectedHost) ||
+      !noImpersonation() || !waitSlice(expectedInstaller, abortEvent, 0)) return INVALID_HANDLE_VALUE;
   const ULONGLONG deadline = GetTickCount64() + timeoutMs;
   for (;;) {
-    if (ConnectNamedPipe(pipe, nullptr) || GetLastError() == ERROR_PIPE_CONNECTED) {
+    if (ConnectNamedPipe(pipe.value, nullptr) || GetLastError() == ERROR_PIPE_CONNECTED) {
       DWORD mode = PIPE_READMODE_BYTE | PIPE_WAIT;
-      return SetNamedPipeHandleState(pipe, &mode, nullptr, nullptr) &&
-          waitSlice(expectedInstaller, abortEvent, 0) && liveLocal(expectedHost) &&
-          verifyClient(pipe, expectedHost, expectedInstaller);
+      if (!SetNamedPipeHandleState(pipe.value, &mode, nullptr, nullptr) ||
+          !waitSlice(expectedInstaller, abortEvent, 0) || !liveLocal(expectedHost) ||
+          !verifyClient(pipe.value, expectedHost, expectedInstaller) ||
+          GetTickCount64() >= deadline || !waitSlice(expectedInstaller, abortEvent, 0) ||
+          !liveLocal(expectedHost)) return INVALID_HANDLE_VALUE;
+      return pipe.release();
     }
-    if (GetLastError() != ERROR_PIPE_LISTENING) return false;
+    if (GetLastError() != ERROR_PIPE_LISTENING) return INVALID_HANDLE_VALUE;
     const ULONGLONG now = GetTickCount64();
-    if (now >= deadline) return false;
+    if (now >= deadline) return INVALID_HANDLE_VALUE;
     const DWORD slice = static_cast<DWORD>((deadline - now) < 25 ? (deadline - now) : 25);
-    if (!waitSlice(expectedInstaller, abortEvent, slice)) return false;
+    if (!waitSlice(expectedInstaller, abortEvent, slice)) return INVALID_HANDLE_VALUE;
   }
 }
 
@@ -107,11 +124,12 @@ HANDLE OpenInstallerRendezvous(const wchar_t* nonce, HANDLE expectedInstaller, H
       !noImpersonation() || !waitSlice(expectedHost, abortEvent, 0)) return INVALID_HANDLE_VALUE;
   const ULONGLONG deadline = GetTickCount64() + timeoutMs;
   for (;;) {
-    Handle pipe{CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+    Handle pipe{CreateFileW(name.c_str(), kClientRights, 0, nullptr, OPEN_EXISTING,
                             SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr)};
     if (pipe.value != INVALID_HANDLE_VALUE) {
       if (!waitSlice(expectedHost, abortEvent, 0) || !liveLocal(expectedInstaller) ||
-          !verifyServer(pipe.value, expectedInstaller, expectedHost)) return INVALID_HANDLE_VALUE;
+          !verifyServer(pipe.value, expectedInstaller, expectedHost) || GetTickCount64() >= deadline ||
+          !waitSlice(expectedHost, abortEvent, 0) || !liveLocal(expectedInstaller)) return INVALID_HANDLE_VALUE;
       return pipe.release();
     }
     const DWORD error = GetLastError();
