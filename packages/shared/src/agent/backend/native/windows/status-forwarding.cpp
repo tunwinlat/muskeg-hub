@@ -31,9 +31,9 @@ struct StatusForwarding::State {
       OVERLAPPED operation{};
       operation.hEvent = event.value;
       const auto pipe = owner->dataHandle;
-      const auto started = write ? WriteFile(pipe, bytes, size, &actual, &operation)
-                                 : ReadFile(pipe, bytes, size, &actual, &operation);
-      if (started) return owner->active();
+      const auto started = write ? WriteFile(pipe, bytes, size, nullptr, &operation)
+                                 : ReadFile(pipe, bytes, size, nullptr, &operation);
+      if (started) return GetOverlappedResult(pipe, &operation, &actual, FALSE) && owner->active();
       if (GetLastError() != ERROR_IO_PENDING) return false;
       HANDLE waits[] = {owner->stop.value, owner->host, event.value};
       if (WaitForMultipleObjects(3, waits, FALSE, INFINITE) != WAIT_OBJECT_0 + 2) {

@@ -83,7 +83,7 @@ bool spawn(std::wstring args, const std::vector<HANDLE>& inherited, Handle& proc
   }
   PROCESS_INFORMATION result{};
   const auto started = configured && CreateProcessW(image, command.data(), nullptr, nullptr, TRUE,
-      CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT, nullptr, nullptr, &startup.StartupInfo, &result);
+      (job ? DETACHED_PROCESS : CREATE_NO_WINDOW) | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT, nullptr, nullptr, &startup.StartupInfo, &result);
   DeleteProcThreadAttributeList(list);
   if (!started) return false;
   process.value = result.hProcess;
@@ -112,16 +112,17 @@ int provider(bool flood, HANDLE ready) {
     // More than the stderr quota. Its bytes must never reach host stdout.
     for (unsigned i = 0; i < 32; ++i) {
       if (!WriteFile(error, bytes.data(), static_cast<DWORD>(bytes.size()), &count, nullptr) ||
-          count != bytes.size()) return fail("provider diagnostics");
+          count != bytes.size()) return 11;
     }
+    if (!SetEvent(ready)) return 12;
     std::array<BYTE, 32> prompt{};
     DWORD read = 0;
     while (read < prompt.size()) {
       if (!ReadFile(input, prompt.data() + read, static_cast<DWORD>(prompt.size()) - read, &count, nullptr) || !count)
-        return fail("provider read");
+        return 13;
       read += count;
     }
-    return WriteFile(output, prompt.data(), read, &count, nullptr) && count == read ? 0 : fail("provider echo");
+    return WriteFile(output, prompt.data(), read, &count, nullptr) && count == read ? 0 : 14;
   }
   // The host never reads. The writer must block after the finite pipe quotas
   // are exhausted, while this process deliberately never reads its stdin.
@@ -147,8 +148,8 @@ bool hostRoundtrip(HANDLE pipe) {
       operation.hEvent = event.value;
       DWORD count = 0;
       const auto size = static_cast<DWORD>(bytes.size()) - offset;
-      const auto ok = write ? WriteFile(pipe, bytes.data() + offset, size, &count, &operation)
-                            : ReadFile(pipe, bytes.data() + offset, size, &count, &operation);
+      const auto ok = write ? WriteFile(pipe, bytes.data() + offset, size, nullptr, &operation)
+                            : ReadFile(pipe, bytes.data() + offset, size, nullptr, &operation);
       if (!ok) {
         if (GetLastError() != ERROR_IO_PENDING) return false;
         if (WaitForSingleObject(event.value, kTimeout) != WAIT_OBJECT_0) {
@@ -156,8 +157,8 @@ bool hostRoundtrip(HANDLE pipe) {
           GetOverlappedResult(pipe, &operation, &count, TRUE);
           return false;
         }
-        if (!GetOverlappedResult(pipe, &operation, &count, FALSE)) return false;
       }
+      if (!GetOverlappedResult(pipe, &operation, &count, FALSE)) return false;
       if (!count || count > size) return false;
       offset += count;
     }
@@ -172,13 +173,14 @@ int host(const wchar_t* name, DWORD brokerPid, std::wstring_view mode, HANDLE re
   const auto data = connection->data();
   if (mode == L"echo") {
     if (!hostRoundtrip(data)) ExitProcess(2);
+    if (!SetEvent(ready)) ExitProcess(5);
   } else {
     std::vector<BYTE> bytes(1024 * 1024, 0x41);
     const Handle event(CreateEventW(nullptr, TRUE, FALSE, nullptr));
     OVERLAPPED operation{};
     operation.hEvent = event.value;
     DWORD count = 0;
-    if (!event.value || WriteFile(data, bytes.data(), static_cast<DWORD>(bytes.size()), &count, &operation) ||
+    if (!event.value || WriteFile(data, bytes.data(), static_cast<DWORD>(bytes.size()), nullptr, &operation) ||
         GetLastError() != ERROR_IO_PENDING || WaitForSingleObject(event.value, 200) != WAIT_TIMEOUT ||
         !SetEvent(ready) || WaitForSingleObject(proceed, kTimeout) != WAIT_OBJECT_0) ExitProcess(3);
     if (mode == L"lost") ExitProcess(79);  // Outstanding host I/O dies with the process.
@@ -208,6 +210,15 @@ struct Operation {
       TerminateProcess(host.value, 1);
       WaitForSingleObject(host.value, kTimeout);
     }
+  }
+
+  bool failed(const char* step) const {
+    const auto error = GetLastError();
+    DWORD hostExit = 0, providerExit = 0;
+    GetExitCodeProcess(host.value, &hostExit);
+    GetExitCodeProcess(provider.value, &providerExit);
+    std::fprintf(stderr, "%s: host %lu, provider %lu, Win32 error %lu\n", step, hostExit, providerExit, error);
+    return false;
   }
 
   bool stopAndDrain() {
@@ -250,15 +261,18 @@ bool run(std::wstring_view mode) {
           {hostReady.value, proceed.value, returned.value}, op->host)) return false;
   auto acceptedData = AcceptStatusRendezvous(data, GetCurrentProcess(), op->host.value, kTimeout, nullptr, RendezvousKind::StatusData);
   auto acceptedControl = AcceptStatusRendezvous(control, GetCurrentProcess(), op->host.value, kTimeout, nullptr);
-  if (!acceptedData || !acceptedControl) return false;
+  if (!acceptedData || !acceptedControl) return op->failed("authenticate relay endpoints");
   op->forwarding = StatusForwarding::Start(std::move(acceptedData), op->host.value,
       op->input.value, op->output.value, op->error.value);
-  if (!op->forwarding) return false;
+  if (!op->forwarding) return op->failed("start forwarding");
   const bool flood = mode != L"echo";
   const bool lost = mode == L"lost";
-  if (flood && (WaitForSingleObject(providerReady.value, kTimeout) != WAIT_OBJECT_0 ||
-      WaitForSingleObject(hostReady.value, kTimeout) != WAIT_OBJECT_0 ||
-      WaitForSingleObject(op->provider.value, 0) != WAIT_TIMEOUT)) return false;
+  if (WaitForSingleObject(providerReady.value, kTimeout) != WAIT_OBJECT_0)
+    return op->failed("provider did not complete its first write");
+  if (WaitForSingleObject(hostReady.value, kTimeout) != WAIT_OBJECT_0)
+    return op->failed("host did not complete expected data step");
+  if (flood && WaitForSingleObject(op->provider.value, 0) != WAIT_TIMEOUT)
+    return op->failed("flooding provider exited before retirement");
   if (flood && !lost && !SetEvent(proceed.value)) return false;
   // Give the control worker a pending read before the abrupt host exit.
   std::thread interrupt;
@@ -277,13 +291,15 @@ bool run(std::wstring_view mode) {
   if (WaitForSingleObject(op->host.value, kTimeout) != WAIT_OBJECT_0) {
     TerminateProcess(op->host.value, 1);
     WaitForSingleObject(op->host.value, kTimeout);
-    return false;
+    return op->failed("host did not exit");
   }
   DWORD hostExit = 0, providerExit = 0;
-  if (lost && WaitForSingleObject(op->done.value, kTimeout) != WAIT_OBJECT_0) return false;
-  return GetExitCodeProcess(op->host.value, &hostExit) && hostExit == (lost ? 79 : 0) &&
+  if (lost && WaitForSingleObject(op->done.value, kTimeout) != WAIT_OBJECT_0) return op->failed("interruption did not drain job");
+  const bool ok = GetExitCodeProcess(op->host.value, &hostExit) && hostExit == (lost ? 79ul : 0ul) &&
       GetExitCodeProcess(op->provider.value, &providerExit) && (flood ? providerExit == 7 : providerExit != STILL_ACTIVE) &&
       (lost ? status == InstallerFrameStatus::PeerGone : status == InstallerFrameStatus::Complete);
+  if (!ok) std::fprintf(stderr, "terminal control state %d\n", static_cast<int>(status));
+  return ok || op->failed("unexpected terminal state");
 }
 }  // namespace
 
