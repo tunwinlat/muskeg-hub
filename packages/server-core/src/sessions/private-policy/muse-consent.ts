@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { resolve } from 'node:path'
-import { getLlmConnection } from '@craft-agent/shared/config'
+import { getLlmConnection, NATIVE_CODEX_MODEL_ID } from '@craft-agent/shared/config'
 import { getManagedConnectionEpoch, managedConnectionAuthorityFingerprint } from '@craft-agent/shared/config/storage'
 import { windowsDirectProviderReport } from '@craft-agent/shared/agent/windows-direct'
 import { readWindowsDirectApproval, isWindowsDirectApprovalIdentityCurrent, isWindowsDirectTrustCurrent } from '@craft-agent/shared/agent/windows-direct-trust'
@@ -15,11 +15,16 @@ export { standardDirectAdmissionReady, WINDOWS_STANDARD_MUSE_ADMISSION_READY } f
 
 export const DIRECT_VISIBILITY_POLICY_VERSION = 'direct-visibility-v1'
 
+/** A mutable provider default cannot identify the model covered by a Standard receipt. */
+export function standardDirectModelEligible(provider: WindowsDirectProvider, model: string): boolean {
+  return !!model && !(provider === 'codex' && model === NATIVE_CODEX_MODEL_ID)
+}
+
 export function directConsentBinding(ctx: RequestContext, scope: LocalNativeWorkspaceAuthority | undefined,
   workspaceId: string, workspaceRoot: string, slug: string, model: string,
   provider: WindowsDirectProvider): ConsentBinding | undefined {
   const attachment = ctx.workspaceAttachment
-  if (!standardDirectAdmissionReady(provider) || process.platform !== 'win32' || nativeAccountBusy(provider) || !scope || !scope.isCurrent() || !attachment || attachment.signal.aborted ||
+  if (!standardDirectAdmissionReady(provider) || !standardDirectModelEligible(provider, model) || process.platform !== 'win32' || nativeAccountBusy(provider) || !scope || !scope.isCurrent() || !attachment || attachment.signal.aborted ||
       ctx.workspaceId !== workspaceId || scope.workspaceId !== workspaceId || scope.attachmentId !== attachment.id ||
       scope.signal !== attachment.signal || resolve(scope.workspaceRoot) !== resolve(workspaceRoot)) return
   const connection = getLlmConnection(slug)

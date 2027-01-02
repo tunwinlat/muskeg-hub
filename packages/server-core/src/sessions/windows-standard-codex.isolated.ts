@@ -37,7 +37,7 @@ if (!process.env.STANDARD_CODEX_CHILD) {
     config.saveConfig({ workspaces: [], activeWorkspaceId: null, activeSessionId: null })
     const workspace = config.addWorkspace({ name: 'Fixture', rootPath: join(process.env.HOME!, 'workspace') })
     expect(config.addLlmConnection({ slug: 'fixture-codex', name: 'Fixture', providerType: 'codex', authType: 'none',
-      models: ['codex/fixture-model'], defaultModel: 'codex/fixture-model', createdAt: 1 })).toBe(true)
+      models: ['codex/fixture-model', 'codex/auto'], defaultModel: 'codex/fixture-model', createdAt: 1 })).toBe(true)
     const platform = { logger: { info() {}, warn() {}, error() {}, debug() {} }, appRootPath: process.env.HOME!,
       resourcesPath: process.env.HOME!, isPackaged: false }
     setSessionPlatform(platform as never)
@@ -84,7 +84,11 @@ if (!process.env.STANDARD_CODEX_CHILD) {
       expect((await handlers.get(RPC_CHANNELS.workspace.PRIVATE_ENABLE)(ctx, workspace.id, '123456')).ok).toBe(true)
       expect((await handlers.get(RPC_CHANNELS.workspace.PRIVATE_UNLOCK)(ctx, workspace.id, '123456')).ok).toBe(true)
       let policy = await getPolicy(ctx, workspace.id)
-      const offer = policy.windowsDirect.find((row: any) => row.provider === 'codex')
+      const alias = policy.windowsDirect.find((row: any) => row.provider === 'codex' && row.model === 'codex/auto')
+      expect(alias.canCreatePublic).toBe(true)
+      expect(alias.canCreateStandard).toBe(false)
+      expect(alias.acknowledgementToken).toBeUndefined()
+      const offer = policy.windowsDirect.find((row: any) => row.provider === 'codex' && row.model === 'codex/fixture-model')
       expect(offer.acknowledgementToken).toBeTruthy()
       await expect(acknowledge(ctx, workspace.id, 'fixture-codex', policy.policyVersion, offer.acknowledgementToken)).rejects.toThrow()
       const directOffer = (await getPolicy(ctx, workspace.id)).windowsDirect.find((row: any) => row.provider === 'codex')
@@ -93,6 +97,17 @@ if (!process.env.STANDARD_CODEX_CHILD) {
       const row = policy.windowsDirect.find((item: any) => item.provider === 'codex')
       expect(row.canCreateStandard).toBe(true)
       const selected = { ...options, windowsDirect: { provider: 'codex', consentReceiptId: row.consentReceiptId } }
+      const { attachmentConsent } = await import('./private-policy/managed-pi')
+      const { bindLocalNativeWorkspace } = await import('../domain/native-workspace-authority')
+      const { directConsentBinding } = await import('./private-policy/muse-consent')
+      const scope = bindLocalNativeWorkspace(ctx as never, () => true)
+      const binding = directConsentBinding(ctx as never, scope, workspace.id, workspace.rootPath, 'fixture-codex', 'codex/fixture-model', 'codex')!
+      const forged = attachmentConsent.offer(ctx.workspaceAttachment, { ...binding, model: 'codex/auto' })
+      await expect(acknowledge(ctx, workspace.id, 'fixture-codex', offer.policyVersion, forged)).rejects.toThrow()
+      await expect(create(ctx, workspace.id, { ...selected, model: 'codex/auto' })).rejects.toThrow()
+      const publicAuto = await create(ctx, workspace.id, { ...options, isPrivate: false, privacyMode: undefined,
+        windowsDirect: { provider: 'codex' }, model: 'codex/auto' })
+      expect(publicAuto.windowsDirectRoute?.model).toBe('codex/auto')
       await expect(create(ctx, workspace.id, { ...selected, model: 'wrong' })).rejects.toThrow()
       await expect(create(ctx, workspace.id, { ...selected, parentSessionId: 'prior' })).rejects.toThrow()
       await expect(create({ ...ctx, authenticatedByCookie: true }, workspace.id, selected)).rejects.toThrow()
@@ -105,6 +120,12 @@ if (!process.env.STANDARD_CODEX_CHILD) {
       await expect(send(ctx, session.id, 'prompt', [{ name: 'file' }])).rejects.toThrow()
       await expect(send(ctx, session.id, 'prompt', undefined, undefined, { badges: [{ rawText: 'x' }] })).rejects.toThrow()
       const managed = manager.sessions.get(session.id)
+      const originalRoute = managed.windowsDirectRoute
+      managed.windowsDirectRoute = { ...originalRoute, model: 'codex/auto' }
+      managed.model = 'codex/auto'
+      await expect(send(ctx, session.id, 'prompt')).rejects.toThrow()
+      managed.windowsDirectRoute = originalRoute
+      managed.model = 'codex/fixture-model'
       managed.transferredSessionSummary = 'foreign handoff'
       await expect(send(ctx, session.id, 'prompt')).rejects.toThrow()
       managed.transferredSessionSummary = undefined

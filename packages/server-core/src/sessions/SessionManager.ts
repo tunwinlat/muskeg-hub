@@ -20,7 +20,7 @@ import { isPrivateSession, CodedError } from '@craft-agent/shared/protocol'
 import { managedPiHostReadiness } from './private-policy/managed-pi'
 import { withPrivateDefaultPublication } from './private-policy/default-publication'
 import { beginMusePublication } from './private-policy/muse-publication-window'
-import { WINDOWS_STANDARD_MUSE_ADMISSION_READY, standardDirectAdmissionReady, DIRECT_VISIBILITY_POLICY_VERSION } from './private-policy/muse-consent'
+import { WINDOWS_STANDARD_MUSE_ADMISSION_READY, standardDirectAdmissionReady, standardDirectModelEligible, DIRECT_VISIBILITY_POLICY_VERSION } from './private-policy/muse-consent'
 import { authorizeStandardPrivateGrant } from './private-policy/authority'
 import { markPrivatePolicyUsed } from './private-policy/workspace-floor'
 import { CLIENT_BROWSER_INVOKE } from '@craft-agent/server-core/transport'
@@ -4878,6 +4878,7 @@ export class SessionManager implements ISessionManager {
           (provider !== 'codex' && provider !== 'muse' && provider !== 'antigravity') ||
           !connection || connection.providerType !== provider || !options.llmConnection || connection.slug !== options.llmConnection ||
           typeof model !== 'string' || !model || model === 'fast' || model === 'default' ||
+          (directStandard && !standardDirectModelEligible(provider, model)) ||
           targetBackendContext.resolvedModel !== model ||
           ![...(connection.models ?? []).map(m => typeof m === 'string' ? m : m.id), connection.defaultModel].includes(model) ||
           options.permissionMode !== 'allow-all' || !Array.isArray(options.enabledSourceSlugs) || options.enabledSourceSlugs.length ||
@@ -9268,7 +9269,7 @@ export class SessionManager implements ISessionManager {
           managedModel: managed.model })
         if (!resolved.connection) throw new Error('Private policy admission is unavailable')
         if (directStandard) {
-          if (resolved.provider !== managed.windowsDirectRoute?.provider || managed.windowsDirectRoute?.connectionSlug !== resolved.connection.slug ||
+          if (!managed.windowsDirectRoute || resolved.provider !== managed.windowsDirectRoute.provider || !standardDirectModelEligible(managed.windowsDirectRoute.provider, resolved.resolvedModel) || managed.windowsDirectRoute.connectionSlug !== resolved.connection.slug ||
               managed.windowsDirectRoute.model !== resolved.resolvedModel || !managed.privateMuseBirthId) throw new Error('Private direct admission is unavailable')
           rpcContext!.authorizeMusePolicy!(managed.workspace.id, resolved.connection.slug, resolved.resolvedModel)
         } else {
