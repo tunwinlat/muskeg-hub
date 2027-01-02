@@ -144,6 +144,7 @@ jobs:
             ./packages/server-core/src/sessions/windows-direct-providers-flow.isolated.ts
             ./packages/server-core/src/sessions/private-muse-admission.test.ts
             ./packages/server-core/src/handlers/rpc/muse-pin-floor.isolated.ts
+            ./packages/shared/src/agent/backend/native/login-drain.isolated.ts
           )
           result=0
           for file in "${files[@]}"; do
