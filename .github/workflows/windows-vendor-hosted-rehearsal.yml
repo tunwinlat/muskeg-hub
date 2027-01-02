@@ -56,7 +56,7 @@ jobs:
               if ($LASTEXITCODE) { throw "Ordinary same-logon endpoint fixture failed ($mode, exit $LASTEXITCODE)." }
               Write-Host "Ordinary same-logon endpoint fixture passed ($mode)."
             }
-            foreach ($mode in 'mutual', 'wrong-host', 'wrong-client', 'bounds') {
+            foreach ($mode in 'mutual', 'wrong-host', 'wrong-client', 'cancel-server', 'cancel-client', 'deadline-server', 'deadline-client', 'bounds') {
               if ($mode -eq 'bounds') { & ./rendezvous.exe $mode }
               else { & ./rendezvous.exe $mode $PID }
               if ($LASTEXITCODE) { throw "Installer rendezvous fixture failed ($mode, exit $LASTEXITCODE)." }
