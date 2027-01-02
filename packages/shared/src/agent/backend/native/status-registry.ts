@@ -19,25 +19,51 @@ export type TrustedDrainReceipt = Readonly<{ kind: 'Drained'; scope: StatusScope
 const key = (scope: StatusScope) => JSON.stringify([scope.provider, scope.workspaceId, scope.profileId])
 const validText = (s: unknown): s is string => typeof s === 'string' && s.length > 0 && s.length <= 512 && !/[\x00-\x1f\x7f]/.test(s)
 const validLaunch = (s: unknown): s is string => typeof s === 'string' && /^[0-9a-f]{32}$/.test(s)
+const exactKeys = (value: any, keys: readonly string[]) => {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
+  const actual = Object.keys(value).sort(), expected = [...keys].sort()
+  return actual.length === expected.length && actual.every((key, index) => key === expected[index])
+}
 function copyScope(value: any): StatusScope {
   if (!value || (value.provider !== 'muse' && value.provider !== 'antigravity') ||
       !validText(value.workspaceId) || !/^[A-Za-z0-9_-]{1,128}$/.test(value.workspaceId) ||
-      !validText(value.profileId)) throw new Error('Invalid registry scope')
+      !validText(value.profileId) || /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(value.profileId)) throw new Error('Invalid registry scope')
   return Object.freeze({ provider: value.provider, workspaceId: value.workspaceId, profileId: value.profileId })
 }
 function validate(value: any): DurableStatusSnapshot {
-  if (!value || value.version !== 1 || !Array.isArray(value.unresolved) || value.unresolved.length > 256 ||
+  if (!exactKeys(value, ['version', 'unresolved', 'used']) || value.version !== 1 || !Array.isArray(value.unresolved) || value.unresolved.length > 256 ||
       !Array.isArray(value.used) || value.used.length > 1024) throw new Error('Invalid registry')
   const used = new Set<string>()
   for (const id of value.used) { if (!validLaunch(id) || used.has(id)) throw new Error('Invalid registry'); used.add(id) }
   const scopes = new Set<string>(), active = new Set<string>()
   const unresolved = value.unresolved.map((row: any) => {
+    if (!exactKeys(row, ['scope', 'launchId']) || !exactKeys(row.scope, ['provider', 'workspaceId', 'profileId'])) throw new Error('Invalid registry')
     const scope = copyScope(row?.scope), id = row?.launchId
     if (!validLaunch(id) || !used.has(id) || active.has(id) || scopes.has(key(scope))) throw new Error('Invalid registry')
     active.add(id); scopes.add(key(scope))
     return Object.freeze({ scope, launchId: id })
   })
   return Object.freeze({ version: 1 as const, unresolved: Object.freeze(unresolved), used: Object.freeze([...used]) })
+}
+
+/** Canonical bounded bytes only; authentication and anti-rollback belong to
+ * the protected store, not this codec. */
+export function encodeStatusSnapshot(value: unknown): Uint8Array {
+  const snapshot = validate(value)
+  const unresolved = [...snapshot.unresolved].sort((a, b) => a.launchId < b.launchId ? -1 : a.launchId > b.launchId ? 1 : 0)
+  const bytes = new TextEncoder().encode(JSON.stringify({ version: 1, unresolved, used: [...snapshot.used].sort() }))
+  if (!bytes.length || bytes.length > 1024 * 1024) throw new Error('Invalid registry size')
+  return bytes
+}
+
+export function decodeStatusSnapshot(bytes: Uint8Array): DurableStatusSnapshot {
+  if (!(bytes instanceof Uint8Array) || !bytes.length || bytes.length > 1024 * 1024) throw new Error('Invalid registry size')
+  let text: string, parsed: unknown
+  try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); parsed = JSON.parse(text) }
+  catch { throw new Error('Invalid registry encoding') }
+  const canonical = encodeStatusSnapshot(parsed)
+  if (canonical.length !== bytes.length || canonical.some((byte, index) => byte !== bytes[index])) throw new Error('Noncanonical registry')
+  return validate(parsed)
 }
 
 /** The host holds its independent cross-process lock for this object's entire

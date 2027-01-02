@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import { closeSync, fsyncSync, mkdtempSync, openSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { DurableStatusRegistry, type DurableStatusSnapshot, type TrustedDrainReceipt, type TrustedStatusStore } from './status-registry.ts'
+import { decodeStatusSnapshot, DurableStatusRegistry, encodeStatusSnapshot, type DurableStatusSnapshot, type TrustedDrainReceipt, type TrustedStatusStore } from './status-registry.ts'
 
 // Disposable synthetic store only: no authentication, Windows locking or
 // reparse protection. Production must supply a separately trusted native store.
@@ -11,11 +11,11 @@ class FixtureStore implements TrustedStatusStore {
   fail = false
   failAfterPublish = false
   constructor() { writeFileSync(join(this.dir, 'current'), JSON.stringify({ version: 1, unresolved: [], used: [] })) }
-  async read() { return JSON.parse(readFileSync(join(this.dir, 'current'), 'utf8')) }
+  async read() { return decodeStatusSnapshot(readFileSync(join(this.dir, 'current'))) }
   async consumeVerifiedDrain(token: unknown) { return token as TrustedDrainReceipt }
   async commit(snapshot: DurableStatusSnapshot) {
     const fd = openSync(join(this.dir, 'pending'), 'wx', 0o600)
-    try { writeFileSync(fd, JSON.stringify(snapshot)); fsyncSync(fd) } finally { closeSync(fd) }
+    try { writeFileSync(fd, encodeStatusSnapshot(snapshot)); fsyncSync(fd) } finally { closeSync(fd) }
     if (this.fail) throw new Error('interrupted before publish')
     renameSync(join(this.dir, 'pending'), join(this.dir, 'current'))
     if (this.failAfterPublish) throw new Error('acknowledgement lost')
