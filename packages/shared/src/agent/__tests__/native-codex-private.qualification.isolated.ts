@@ -9,6 +9,44 @@ const { NativeCodexAgent, setNativeCodexHost } = await import('../native-codex-a
 const { createMockBackendConfig, createMockSession, createMockWorkspace, collectEvents } = await import('./test-utils.ts');
 const { PRIVATE_TOOLS, boundedPrivateJson } = await import('../backend/codex/private-tool-contract.ts');
 
+test('private session admission refuses saved or forked state before starting a client', async () => {
+  const workspace = createMockWorkspace({ rootPath: '/fixture/workspace' });
+  for (const saved of ['codex:01a263b5-a144-7103-af44-1830a1c1b3e8', 'codex:malformed', 'other-provider-id']) {
+    const session = createMockSession({ id: 'fixture', workspaceRootPath: workspace.rootPath, sdkSessionId: saved });
+    const agent = new NativeCodexAgent(createMockBackendConfig({ provider: 'codex', workspace, session, isHeadless: true }));
+    let starts = 0;
+    (agent as any).ensureClient = async () => { starts++; throw new Error('fixture start'); };
+    try {
+      await expect((agent as any).runTurn({}, 'hello')).rejects.toThrow('cannot resume or fork');
+      expect(starts).toBe(0);
+      agent.setSessionId(null);
+      await expect((agent as any).runTurn({}, 'hello')).rejects.toThrow('fixture start');
+      expect(starts).toBe(1);
+      (agent as any).threadId = '01a263b5-a144-7103-af44-1830a1c1b3e8';
+      (agent as any).qualifiedPrivateThread = (agent as any).threadId;
+      (agent as any).loadedThreadId = null;
+      await expect((agent as any).runTurn({}, 'retry')).rejects.toThrow('no longer live');
+      expect(starts).toBe(1);
+    } finally { agent.destroy(); }
+  }
+  const session = createMockSession({ id: 'fixture', workspaceRootPath: workspace.rootPath, branchFromMessageId: 'branch' });
+  const agent = new NativeCodexAgent(createMockBackendConfig({ provider: 'codex', workspace, session, isHeadless: true }));
+  try { await expect(agent.ensureBranchReady()).rejects.toThrow('cannot resume or fork'); }
+  finally { agent.destroy(); }
+});
+
+test('private qualification binding does not admit a Windows host', () => {
+  const original = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  const agent = new NativeCodexAgent(createMockBackendConfig({ provider: 'codex', isHeadless: true }));
+  try {
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    expect(() => (agent as any).assertPrivateSessionEligible()).toThrow("ChatGPT Codex isn't available on Windows yet.");
+  } finally {
+    Object.defineProperty(process, 'platform', original);
+    agent.destroy();
+  }
+});
+
 test('private catalog serialization is bounded before compilation', () => {
   expect(boundedPrivateJson({ key: 'value' }, 100)).toBe('{"key":"value"}');
   expect(boundedPrivateJson({ key: 'x'.repeat(200) }, 100)).toBeUndefined();

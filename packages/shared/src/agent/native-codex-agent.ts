@@ -759,6 +759,8 @@ export class NativeCodexAgent extends BaseAgent {
   private permissionCounter = 0;
   private mcp?: CraftCodexMcpServer;
   private qualifiedPrivateThread: string | null = null;
+  /** Preserve even malformed saved IDs: qualification must never silently replace old history. */
+  private privateSavedSessionId: string | null;
   private readonly privateValidators = new Map<string, ValidateFunction>();
   private idleTimer?: ReturnType<typeof setTimeout>;
   /** Codex model slug → supported efforts; '' → the account default model. */
@@ -770,6 +772,7 @@ export class NativeCodexAgent extends BaseAgent {
 
   constructor(config: BackendConfig) {
     super(config, config.model ?? AUTO_MODEL);
+    this.privateSavedSessionId = config.session?.sdkSessionId || null;
     this.threadId = this.parseSdkId(config.session?.sdkSessionId);
     if (!config.isHeadless) this.startConfigWatcher();
   }
@@ -791,6 +794,7 @@ export class NativeCodexAgent extends BaseAgent {
   override setSessionId(sessionId: string | null): void {
     this.forceAbort(AbortReason.UserStop);
     this.threadEpoch++;
+    this.privateSavedSessionId = sessionId || null;
     this.threadId = this.parseSdkId(sessionId);
     this.loadedThreadId = null;
     this.qualifiedPrivateThread = null;
@@ -1246,8 +1250,23 @@ export class NativeCodexAgent extends BaseAgent {
   // Threads
   // ============================================================
 
+  /** Private qualification can only start a genuinely new session or use its still-live thread. */
+  private assertPrivateSessionEligible(): void {
+    if (!privateToolTransport()) return;
+    // The production transport remains the authority on host availability. Qualification's
+    // build-time catalog binding is never evidence of Windows isolation.
+    assertWindowsCodexExecutionAvailable();
+    if (this.privateSavedSessionId || this.config.session?.branchFromSdkSessionId || this.config.session?.branchFromMessageId) {
+      throw new Error('Private tool transport cannot resume or fork without verified tool registration.');
+    }
+    if (this.threadId && (this.loadedThreadId !== this.threadId || this.qualifiedPrivateThread !== this.threadId || !this.client || this.client.isClosed)) {
+      throw new Error('The private Codex thread is no longer live and cannot be resumed without verified tool registration.');
+    }
+  }
+
   private async ensureThread(client: CodexAppServerClient): Promise<{ threadId: string; recovered: boolean }> {
     assertWindowsCodexExecutionAvailable();
+    this.assertPrivateSessionEligible();
     if (this.threadId && this.loadedThreadId === this.threadId) return { threadId: this.threadId, recovered: false };
     // The session's thread may be reset (clearHistory, setSessionId) while a request is in flight:
     // then nothing here may record or persist a thread.
@@ -1345,6 +1364,7 @@ export class NativeCodexAgent extends BaseAgent {
   }
 
   override async ensureBranchReady(): Promise<void> {
+    this.assertPrivateSessionEligible();
     if (!this.config.session?.branchFromMessageId || this.threadId) return;
     assertWindowsCodexExecutionAvailable();
     if (!this.parseSdkId(this.config.session.branchFromSdkSessionId)) {
@@ -1471,6 +1491,7 @@ export class NativeCodexAgent extends BaseAgent {
 
   private async runTurn(active: ActiveTurn, messageParam: string, attachments?: FileAttachment[], options?: ChatOptions): Promise<void> {
     assertWindowsCodexExecutionAvailable();
+    this.assertPrivateSessionEligible();
     let client = await this.ensureClient();
     if (active.stopped) return this.settle(active);
 
