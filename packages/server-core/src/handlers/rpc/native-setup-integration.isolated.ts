@@ -151,6 +151,13 @@ test('registered setup RPC binds live synthetic login controls to attachment and
       status = await invoke(context, 'muse', 'status', 'direct') as { state: string }
     } while (status.state !== 'signed-out' && Date.now() < deadline)
     expect(status.state).toBe('signed-out')
+
+    const launchesBeforeRevoke = launches
+    const revocable = await invoke(context, 'muse', 'login', 'direct') as { state: string, loginId: string }
+    expect(revocable.state).toBe('pending')
+    await waitFor(() => launches > launchesBeforeRevoke)
+    approvalCurrent = false
+    expect(await invoke(context, 'muse', 'poll', revocable.loginId, 'direct')).toMatchObject({ state: 'unsupported' })
   } finally {
     controller.abort(); approved.mockRestore(); readApproval.mockRestore(); currentApproval.mockRestore()
     registration.mockRestore(); workspace.mockRestore()

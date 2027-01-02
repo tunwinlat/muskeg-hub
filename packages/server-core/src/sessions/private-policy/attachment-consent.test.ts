@@ -41,4 +41,19 @@ describe('attachment-scoped consent', () => {
       expect(() => store.acknowledge(a, stale, { ...binding(), ...change })).toThrow()
     }
   })
+
+  test('spends a server-resolved offer before awaiting and refuses changed authority', async () => {
+    const store = new AttachmentConsentStore()
+    const a = attachment()
+    const token = store.offer(a, binding())
+    const held = Promise.withResolvers<ConsentBinding>()
+    const pending = store.acknowledgeResolved(a, token, () => held.promise)
+    await expect(store.acknowledgeResolved(a, token, async () => binding())).rejects.toThrow()
+    held.resolve({ ...binding(), model: 'other' })
+    await expect(pending).rejects.toThrow()
+    expect(store.has(a, binding())).toBe(false)
+    const accepted = store.offer(a, binding())
+    await store.acknowledgeResolved(a, accepted, async offered => ({ ...offered }))
+    expect(store.has(a, binding())).toBe(true)
+  })
 })

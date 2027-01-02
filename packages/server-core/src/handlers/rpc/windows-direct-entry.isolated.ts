@@ -27,7 +27,7 @@ test('closed direct create and send reject before publication or queue; controls
   const nativeOwner = { workspaceId: 'workspace', workspaceRoot: root, attachmentId: 'first',
     registrationEpoch: 'registration', signal: first.signal, isCurrent: () => !first.signal.aborted }
   const registrations = new WeakMap<object, unknown>([[session, { workspaceId: 'workspace', rootPath: root, epoch: 'registration' }]])
-  const owners = new WeakMap<object, unknown>([[session, { generation: 1, authority: nativeOwner }]])
+  const owners = new WeakMap<object, unknown>([[session, { generation: 1, authority: nativeOwner, grant: { isCurrent: () => true } }]])
   const pendingAdmissions = new WeakMap<object, unknown>()
   const controls: string[] = [], events: unknown[] = []
   const manager = Object.assign(Object.create(SessionManager.prototype), {
@@ -76,21 +76,24 @@ test('closed direct create and send reject before publication or queue; controls
     let grantCurrent = true
     owners.set(session, { generation: 1, authority: nativeOwner, grant: { isCurrent: () => grantCurrent } })
     grantCurrent = false
-    await expect(stop(ctx, 'session')).rejects.toThrow('owning desktop workspace')
-    expect(controls).toEqual(['approval', 'stop'])
+    await expect(approve(ctx, 'session', 'request', true, false)).rejects.toThrow('owning desktop workspace')
+    await stop(ctx, 'session')
+    expect(controls).toEqual(['approval', 'stop', 'stop'])
 
     owners.delete(session)
     session.isProcessing = false
     const pending = new AbortController()
     pendingAdmissions.set(session, { context: {}, authority: nativeOwner, cancel: pending })
     await expect(approve(other, 'session', 'request', true, false)).rejects.toThrow('owning desktop workspace')
-    await approve(ctx, 'session', 'request', true, false)
-    expect(controls).toEqual(['approval', 'stop', 'approval'])
+    await expect(approve(ctx, 'session', 'request', true, false)).rejects.toThrow('owning desktop workspace')
+    await expect(stop(other, 'session')).rejects.toThrow('owning desktop workspace')
+    await stop(ctx, 'session')
+    expect(controls).toEqual(['approval', 'stop', 'stop', 'stop'])
     pending.abort()
-    await expect(stop(ctx, 'session')).rejects.toThrow('owning desktop workspace')
+    await stop(ctx, 'session')
     first.abort()
     await expect(approve(ctx, 'session', 'request', true, false)).rejects.toThrow('owning desktop workspace')
-    expect(controls).toEqual(['approval', 'stop', 'approval'])
+    expect(controls).toEqual(['approval', 'stop', 'stop', 'stop', 'stop'])
   } finally {
     first.abort(); second.abort(); registration.mockRestore()
     Object.defineProperty(process, 'platform', { value: platform, configurable: true })

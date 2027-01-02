@@ -3,7 +3,7 @@ import { captureDirectTurnGrant, type DirectTurnSnapshot } from './windows-direc
 
 function snapshot(): DirectTurnSnapshot {
   return { provider: 'muse', workspaceId: 'workspace', workspaceRoot: '/workspace', attachmentId: 'attachment',
-    sessionId: 'session', connectionSlug: 'connection', model: 'model', registrationEpoch: 'registration',
+    sessionId: 'session', connectionSlug: 'connection', model: 'model', cwd: '/workspace', cwdIdentity: 'device:inode', registrationEpoch: 'registration',
     connectionEpoch: '1', connectionFingerprint: 'fingerprint', approvalIdentity: 'muse:approval', policyGeneration: 'policy',
     turnGeneration: 1, signal: new AbortController().signal }
 }
@@ -11,7 +11,7 @@ function snapshot(): DirectTurnSnapshot {
 it('binds each server-owned authority dimension and cannot revive after a mismatch', () => {
   const original = snapshot()
   for (const [key, replacement] of Object.entries({ provider: 'codex', workspaceId: 'different', workspaceRoot: '/other',
-    attachmentId: 'other', sessionId: 'other', connectionSlug: 'other', model: 'other', registrationEpoch: '2',
+    attachmentId: 'other', sessionId: 'other', connectionSlug: 'other', model: 'other', cwd: '/workspace/other', cwdIdentity: 'other', registrationEpoch: '2',
     connectionEpoch: '2', connectionFingerprint: 'other', approvalIdentity: 'other', policyGeneration: '2', turnGeneration: 2,
     signal: new AbortController().signal })) {
     let current: DirectTurnSnapshot | undefined = original
@@ -38,4 +38,19 @@ it('refuses missing authority and treats read errors or attachment abort as revo
   const second = captureDirectTurnGrant(() => current)
   controller.abort()
   expect(second.isCurrent()).toBe(false)
+})
+
+it('spends a Muse claim once and rejects a result after revocation', async () => {
+  let current: DirectTurnSnapshot | undefined = snapshot()
+  let calls = 0
+  const held = Promise.withResolvers<boolean>()
+  const grant = captureDirectTurnGrant(() => current, { claimEphemeralFirstStart: async () => { calls++; return held.promise } })
+  expect(grant.privacy).toBe('standard-private')
+  const first = grant.claimEphemeralFirstStart!()
+  expect(await grant.claimEphemeralFirstStart!()).toBe(false)
+  current = undefined
+  held.resolve(true)
+  expect(await first).toBe(false)
+  expect(calls).toBe(1)
+  expect(() => captureDirectTurnGrant(() => ({ ...snapshot(), provider: 'codex' }), { claimEphemeralFirstStart: async () => true })).toThrow()
 })
