@@ -33,7 +33,8 @@ function Get-SanitizedFailure([Exception]$Exception) {
     if ($Exception -is [ComponentModel.Win32Exception]) {
         return @{ exceptionKind='win32'; failureCode=[int]$Exception.HResult; windowsErrorCode=[int]$Exception.NativeErrorCode }
     }
-    $kind = if ($Exception -is [UnauthorizedAccessException]) { 'access' }
+    $kind = if ($Exception -is [Security.SecurityException]) { 'security' }
+        elseif ($Exception -is [UnauthorizedAccessException]) { 'access' }
         elseif ($Exception -is [IO.IOException]) { 'io' }
         elseif ($Exception -is [ArgumentException]) { 'argument' }
         elseif ($Exception -is [InvalidOperationException]) { 'invalid-operation' }
@@ -117,7 +118,9 @@ public static class V106Functional {
         return value;
     }
     public static bool Standard(Process process,string sid) {
-        if (!OpenProcessToken(process.Handle,8,out var token)) throw Failure();
+        // WindowsPrincipal.IsInRole duplicates primary tokens for its membership query.
+        const uint TokenQuery = 0x0008, TokenDuplicate = 0x0002;
+        if (!OpenProcessToken(process.Handle,TokenQuery | TokenDuplicate,out var token)) throw Failure();
         using (token) using (var identity = new WindowsIdentity(token.DangerousGetHandle())) {
             var admin = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid,null);
             return identity.User.Value == sid && !identity.Groups.Contains(admin) &&
@@ -423,20 +426,35 @@ try {
     if ($loopback) { $loopback.Stop() }
     if ($user) {
         try {
+            $profileFilter = "SID='$($user.SID.Value)'"
             $profileStep = 'query-owned-profile'
-            $ownedProfile = Get-CimInstance Win32_UserProfile -Filter "SID='$($user.SID.Value)'" -OperationTimeoutSec 15
-            if ($ownedProfile) {
+            $ownedProfile = Get-CimInstance Win32_UserProfile -Filter $profileFilter -OperationTimeoutSec 15
+            $unloadClock = [Diagnostics.Stopwatch]::StartNew()
+            while ($ownedProfile) {
                 $profileStep = 'verify-owned-profile-path'
-                if ($ownedProfile.LocalPath -ine $profile) { throw 'Profile path unverified.' }
+                if ($ownedProfile.SID -cne $user.SID.Value -or $ownedProfile.LocalPath -ine $profile) {
+                    throw 'Profile identity or path unverified.'
+                }
+                $profileStep = 'verify-owned-job-before-profile-removal'
+                if ($cleanup.Contains('owned-job')) { throw 'Owned process retirement unverified.' }
                 $profileStep = 'verify-owned-profile-unloaded'
-                if ($ownedProfile.Loaded) { throw 'Profile still loaded.' }
+                if ($ownedProfile.Loaded -isnot [bool]) { throw 'Profile load state unverified.' }
+                if (-not $ownedProfile.Loaded) { break }
+                $remaining = 15 - $unloadClock.Elapsed.TotalSeconds
+                if ($remaining -lt 1.25) { throw 'Profile still loaded after bounded wait.' }
+                Start-Sleep -Milliseconds 250
+                $profileStep = 'query-owned-profile-unload-state'
+                $queryTimeout = [uint32][Math]::Min(3, [Math]::Floor($remaining - 0.25))
+                $ownedProfile = Get-CimInstance Win32_UserProfile -Filter $profileFilter -OperationTimeoutSec $queryTimeout
+            }
+            if ($ownedProfile) {
                 $profileStep = 'remove-owned-profile'
                 Remove-CimInstance -InputObject $ownedProfile -OperationTimeoutSec 20
             }
             $profileStep = 'verify-owned-profile-path-absent'
             if ($profile -and (Test-Path -LiteralPath $profile -ErrorAction Stop)) { throw 'Owned profile path remains.' }
             $profileStep = 'verify-owned-profile-registration-absent'
-            if (Get-CimInstance Win32_UserProfile -Filter "SID='$($user.SID.Value)'" -OperationTimeoutSec 15) {
+            if (Get-CimInstance Win32_UserProfile -Filter $profileFilter -OperationTimeoutSec 15) {
                 throw 'Owned profile registration remains.'
             }
         } catch {
