@@ -10,6 +10,24 @@ const config = (sdkSessionId?: string): BackendConfig => ({
 });
 
 describe('native agent', () => {
+  it.skipIf(process.platform !== 'win32')('direct Windows prompts skip Hub history, skills and host context', async () => {
+    const prompts: string[] = [];
+    const agent = new NativeAgent({ ...config(),
+      getTransferredSessionSummary: () => 'synthetic unrelated history',
+      getNativeTurnAuthority: signal => {
+        const base = { workspaceId: 'test', workspaceRoot: 'C:\\workspace', attachmentId: 'attached',
+          policyGeneration: 'test', signal, isCurrent: () => !signal.aborted };
+        return { ...base, windowsDirect: { ...base, provider: 'muse', operation: 'turn', privacy: 'public', sessionId: 'test' } };
+      },
+    }, 'muse', async (_, turn) => { prompts.push(turn.prompt); });
+    agent.setPermissionMode('allow-all');
+    for await (const _ of agent.chat('user message', undefined, {
+      sessionContext: 'synthetic host-only context', turnContext: 'synthetic hidden instructions',
+    })) { /* drain */ }
+    for await (const _ of agent.chat('retry', undefined, { isRetry: true })) { /* drain */ }
+    expect(prompts).toEqual(['user message']);
+    agent.destroy();
+  });
   it('keeps private folders without requesting Windows authority on other platforms', async () => {
     if (process.platform === 'win32') return;
     let seen: NativeTurn | undefined, called = false;

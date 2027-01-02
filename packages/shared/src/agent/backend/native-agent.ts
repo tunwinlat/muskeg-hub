@@ -4,9 +4,9 @@ import type { LLMQueryRequest, LLMQueryResult } from '../llm-tool.ts';
 import type { PermissionMode } from '../mode-manager.ts';
 import { BaseAgent } from '../base-agent.ts';
 import { EventQueue } from './event-queue.ts';
-import type { AbortReason, BackendConfig } from './types.ts';
+import type { AbortReason, BackendConfig, ChatOptions } from './types.ts';
 import { nativeTurn } from './native/service.ts';
-import type { NativeProvider } from './native/types.ts';
+import type { NativeProvider, NativeWorkspaceAuthority } from './native/types.ts';
 import { WindowsVendorResumeUnavailable } from './native/windows-direct.ts';
 
 /** Host-managed provider. IDs are namespaced because the session header is shared by backends. */
@@ -26,21 +26,54 @@ export class NativeAgent extends BaseAgent {
     if (stored?.startsWith(prefix)) this.nativeSessionId = stored.slice(prefix.length) || undefined;
   }
 
+  override async *chat(message: string, attachments?: FileAttachment[], options?: ChatOptions): AsyncGenerator<AgentEvent> {
+    if (process.platform === 'win32' && this.getPermissionMode() === 'allow-all' && this.config.getNativeTurnAuthority) {
+      // Direct provider input deliberately skips BaseAgent's branch, transfer,
+      // skill file and session context injection.
+      const controller = new AbortController();
+      try {
+        const privateFolders = await this.config.getPrivateToolFolders?.() ?? [];
+        const authority = this.config.getNativeTurnAuthority(controller.signal, privateFolders);
+        if (authority?.windowsDirect) {
+          if (options?.isRetry || this.config.session?.branchFromMessageId) {
+            yield { type: 'error', message: 'Direct Windows providers require a new authorized turn.' };
+            yield { type: 'complete' };
+            return;
+          }
+          yield* this.chatVendor(message, attachments, { controller, privateFolders, authority });
+          return;
+        }
+      } finally { controller.abort(); }
+    }
+    yield* super.chat(message, attachments, options);
+  }
+
   protected async *chatImpl(message: string, attachments?: FileAttachment[]): AsyncGenerator<AgentEvent> {
+    yield* this.chatVendor(message, attachments);
+  }
+
+  private async *chatVendor(message: string, attachments?: FileAttachment[], direct?: {
+    controller: AbortController;
+    privateFolders: readonly string[];
+    authority: NativeWorkspaceAuthority;
+  }): AsyncGenerator<AgentEvent> {
     if (this.closed || this.controller || this.getPermissionMode() !== 'allow-all' || attachments?.length) {
       yield { type: 'error', message: 'Native agent requires Execute mode and does not support attachments.' };
       yield { type: 'complete' };
       return;
     }
-    const controller = new AbortController();
+    const controller = direct?.controller ?? new AbortController();
     this.controller = controller;
     const queue = new EventQueue();
     const launch = async () => {
-      const privateFolders = await this.config.getPrivateToolFolders?.();
+      const privateFolders = direct?.privateFolders ?? await this.config.getPrivateToolFolders?.();
       controller.signal.throwIfAborted();
+      const authority = direct?.authority ?? (process.platform === 'win32'
+        ? this.config.getNativeTurnAuthority?.(controller.signal, privateFolders ?? []) : undefined);
+      if (!direct && authority?.windowsDirect) throw new Error('Direct Windows provider requires raw user input');
       return this.turn(this.nativeProvider, {
         privateFolders,
-        authority: process.platform === 'win32' ? this.config.getNativeTurnAuthority?.(controller.signal, privateFolders ?? []) : undefined,
+        authority,
         cwd: this.workingDirectory, model: this._model, prompt: message,
         sessionId: this.nativeSessionId, signal: controller.signal, permissionMode: 'allow-all',
         approve: async (tool, input) => {

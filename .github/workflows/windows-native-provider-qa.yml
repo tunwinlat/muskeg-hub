@@ -70,6 +70,10 @@ jobs:
         run: bun --no-env-file scripts/ci/codex-runtime-qualification.ts --stdio-only
       - name: Exercise synthetic provider children and operation ownership
         run: bun test --no-env-file packages/shared/src/agent/backend/native/windows-lifecycle.test.ts
+      - name: Verify desktop executable trust and raw prompt admission
+        run: bun test --no-env-file packages/shared/src/agent/backend/windows-direct/trust.test.ts packages/shared/src/agent/backend/windows-direct/runtime.test.ts packages/shared/src/agent/backend/__tests__/native-agent.test.ts packages/shared/src/agent/backend/codex/app-server-client.test.ts
+      - name: Exercise direct vendor login, approval, resume and retirement over stdio
+        run: bun test --no-env-file packages/shared/src/agent/backend/native/windows-direct.isolated.ts
       - name: Exercise the native service lifecycle in an isolated process
         run: bun test --no-env-file ./packages/shared/src/agent/backend/native/windows-service.isolated.ts
       - name: Exercise the status connector and protected first-start ledger
