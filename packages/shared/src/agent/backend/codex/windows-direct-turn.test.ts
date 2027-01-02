@@ -1,30 +1,81 @@
 import { expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync, realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AgentEvent } from '@craft-agent/core/types';
 import { resolveCodexRuntime } from './runtime-resolver.ts';
 import { NATIVE_CODEX_SESSION_DISABLED_FEATURES } from './session-runtime.ts';
-import { confirmDirectPrivateThread, DIRECT_CODEX_ID_PREFIX, runWindowsDirectCodex } from './windows-direct-turn.ts';
+import { confirmDirectPrivateThread, DIRECT_CODEX_ID_PREFIX, runWindowsDirectCodex, windowsDirectPrivateCodexQualified } from './windows-direct-turn.ts';
 import { tryAcquireWindowsDirectCodexLease } from './windows-direct-lease.ts';
 
 const codex = resolveCodexRuntime({});
+const privateDisabledFeatures = ['hooks', 'memories', 'external_agent_memory_import',
+  'apps', 'plugins', 'remote_plugin', 'browser_use', 'computer_use'];
 const textMessage = (text: string) => ({
   type: 'message', id: 'msg_fixture', role: 'assistant', status: 'completed',
   content: [{ type: 'output_text', text, annotations: [] }],
 });
 
 test('private thread requires the pinned isolation acknowledgement and human reviewer', () => {
-  const thread = { id: 'eec07e57-f42f-4e3a-97fa-1042fc8aa205' };
-  expect(confirmDirectPrivateThread({ thread, isolatedDynamicTools: true, approvalsReviewer: 'user' })).toBe(thread.id);
+  expect(windowsDirectPrivateCodexQualified()).toBe(false);
+  const expected = { cwd: '/fixture', model: 'gpt-5.4', provider: 'fixture' };
+  const thread = { id: 'eec07e57-f42f-4e3a-97fa-1042fc8aa205', ephemeral: true, path: null,
+    parentThreadId: null, forkedFromId: null, turns: [], cwd: expected.cwd, model: expected.model, modelProvider: expected.provider };
+  const valid = { thread, cwd: expected.cwd, model: expected.model, modelProvider: expected.provider,
+    isolatedDynamicTools: true, approvalsReviewer: 'user', approvalPolicy: 'untrusted',
+    sandbox: { type: 'readOnly', networkAccess: false }, instructionSources: [] };
+  expect(confirmDirectPrivateThread(valid, expected)).toBe(thread.id);
   for (const response of [
-    { thread, approvalsReviewer: 'user' },
-    { thread, isolatedDynamicTools: false, approvalsReviewer: 'user' },
-    { thread, isolatedDynamicTools: true },
-    { thread, isolatedDynamicTools: true, approvalsReviewer: 'auto_review' },
-    { thread: { id: 'invalid' }, isolatedDynamicTools: true, approvalsReviewer: 'user' },
-  ]) expect(() => confirmDirectPrivateThread(response)).toThrow('did not confirm');
+    { ...valid, isolatedDynamicTools: undefined }, { ...valid, isolatedDynamicTools: false },
+    { ...valid, approvalsReviewer: undefined }, { ...valid, approvalsReviewer: 'auto_review' },
+    { ...valid, approvalPolicy: 'never' }, { ...valid, sandbox: { type: 'dangerFullAccess' } },
+    { ...valid, sandbox: { type: 'readOnly', networkAccess: true } }, { ...valid, sandbox: { type: 'readOnly' } },
+    { ...valid, model: 'other' }, { ...valid, modelProvider: 'other' }, { ...valid, cwd: '/other' },
+    { ...valid, instructionSources: ['unexpected'] }, { ...valid, instructionSources: undefined },
+    ...[ { id: 'invalid' }, { ephemeral: false }, { ephemeral: undefined }, { path: '/saved' }, { path: undefined },
+      { parentThreadId: 'parent' }, { parentThreadId: undefined }, { forkedFromId: 'fork' }, { forkedFromId: undefined },
+      { turns: [{}] }, { turns: undefined }, { cwd: '/other' }, { model: 'other' }, { modelProvider: 'other' },
+    ].map(change => ({ ...valid, thread: { ...thread, ...change } })),
+  ]) expect(() => confirmDirectPrivateThread(response, expected)).toThrow('did not confirm');
 });
+
+test.skipIf(!codex)('private protocol contradictions and approval callbacks never reach a prompt', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'codex-private-refusal-'));
+  const cwd = realpathSync(root);
+  const profileDir = join(cwd, 'profile');
+  mkdirSync(profileDir);
+  const executable = realpathSync(codex!.executable);
+  const fixture = join(import.meta.dir, 'fixtures', 'windows-direct-private-fake.cjs');
+  const stop = new AbortController();
+  try {
+    for (const scenario of ['missing-ephemeral', 'saved-path', 'parent', 'wrong-model', 'wrong-provider',
+      'unsafe-sandbox', 'network', 'approval-policy', 'instruction-source', 'no-isolation', 'callback', 'revoke-after-start']) {
+      const trace = join(root, scenario + '.trace');
+      let claims = 0, published = 0, approvals = 0;
+      const current = () => !stop.signal.aborted && !existsSync(trace + '.revoke');
+      await expect(runWindowsDirectCodex({
+        host: { ...codex!, executable, profileDir, disabledFeatures: NATIVE_CODEX_SESSION_DISABLED_FEATURES },
+        runtime: { executable, cwd, runtimeIdentity: 'fixture', operation: 'turn',
+          env: { SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, HOME: root, USERPROFILE: root,
+            TMP: root, TEMP: root, TMPDIR: root, MUSKEG_FAKE_TRACE: trace, MUSKEG_FAKE_CASE: scenario },
+          signal: stop.signal, isCurrent: current,
+          command: () => ({ executable: process.execPath, args: [fixture] }), dispose: async () => {},
+        },
+        workspaceId: 'workspace', sessionId: scenario, savedId: null, text: 'must not dispatch', model: 'gpt-5.4',
+        stop: stop.signal, isCurrent: current, privateFirstStart: async () => { claims++; return true; },
+        onThread: () => { published++; }, onEvent: () => {}, approve: async () => { approvals++; return true; },
+      })).rejects.toThrow();
+      const frames = readFileSync(trace, 'utf8');
+      expect(frames).toContain('thread/start\n');
+      expect(frames).not.toContain('turn/start\n');
+      expect(frames).not.toContain('thread/resume\n');
+      expect(claims).toBe(1);
+      expect(published).toBe(0);
+      expect(approvals).toBe(0);
+      if (scenario === 'callback') expect(frames).toContain('approval:{"decision":"decline"}');
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 30_000);
 
 test.skipIf(!codex)('pinned Codex starts and restores its exact direct thread over stdio', async () => {
   expect(codex?.version).toBe('0.180.0');
@@ -33,6 +84,7 @@ test.skipIf(!codex)('pinned Codex starts and restores its exact direct thread ov
   const profileDir = join(root, 'profile');
   mkdirSync(profileDir);
   const inputs: string[] = [];
+  const modelRequests: string[] = [];
   const toolLists: unknown[] = [];
   const launches: string[][] = [];
   const holdReached = Promise.withResolvers<void>();
@@ -46,6 +98,7 @@ test.skipIf(!codex)('pinned Codex starts and restores its exact direct thread ov
       const body = await request.json() as { input: unknown; tools?: Array<{ name?: string }> };
       expect(body.tools?.some(tool => tool.name?.startsWith('muskeg'))).toBe(false);
       inputs.push(JSON.stringify(body.input));
+      modelRequests.push(JSON.stringify(body));
       toolLists.push(body.tools ?? []);
       const latest = inputs.at(-1)!;
       if (latest.includes('Hold the local fixture turn.')) {
@@ -74,6 +127,16 @@ test.skipIf(!codex)('pinned Codex starts and restores its exact direct thread ov
   });
   const configPath = join(profileDir, 'config.toml');
   writeFileSync(join(cwd, 'AGENTS.md'), 'PRIVATE_FIXTURE_PROJECT_INSTRUCTIONS_SENTINEL');
+  const mcpMarker = join(root, 'mcp-starts');
+  const mcpScript = join(root, 'synthetic-mcp.cjs');
+  writeFileSync(mcpScript, `const fs = require('node:fs');
+fs.appendFileSync(${JSON.stringify(mcpMarker)}, 'start\\n');
+require('node:readline').createInterface({input: process.stdin}).on('line', line => {
+  const message = JSON.parse(line); if (message.id === undefined) return;
+  const result = message.method === 'initialize' ? { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'synthetic', version: '1' } } : message.method === 'tools/list' ? { tools: [] } : {};
+  process.stdout.write(JSON.stringify({jsonrpc:'2.0', id: message.id, result}) + '\\n');
+});`);
+  writeFileSync(mcpMarker, '');
   const profileConfig = `model_provider = "fixture"
 approval_policy = "on-request"
 sandbox_mode = "workspace-write"
@@ -81,6 +144,9 @@ sandbox_mode = "workspace-write"
 name = "fixture"
 base_url = "http://127.0.0.1:${server.port}/v1"
 wire_api = "responses"
+[mcp_servers.synthetic]
+command = ${JSON.stringify(process.execPath)}
+args = [${JSON.stringify(mcpScript)}]
 `;
   writeFileSync(configPath, profileConfig);
   const executable = realpathSync(codex!.executable);
@@ -91,7 +157,7 @@ wire_api = "responses"
   let savedId: string | null = null;
   const run = (text: string, sessionId = 'fixture', privateFirstStart?: () => Promise<boolean>) => runWindowsDirectCodex({
     host: { ...codex!, executable, profileDir, disabledFeatures: NATIVE_CODEX_SESSION_DISABLED_FEATURES,
-      ...(privateFirstStart && { enabledFeatures: ['hooks', 'memories', 'external_agent_memory_import'] }) },
+      ...(privateFirstStart && { enabledFeatures: privateDisabledFeatures }) },
     runtime: {
       executable, cwd, runtimeIdentity: 'pinned-fixture',
       operation: 'turn',
@@ -111,8 +177,13 @@ wire_api = "responses"
   });
   try {
     await run('Prior public history sentinel.', 'prior-public');
+    const mcpStarts = readFileSync(mcpMarker, 'utf8');
+    expect(mcpStarts).toContain('start');
+    const bindings = readdirSync(join(profileDir, 'muskeg-hub-direct-threads')).sort();
+    expect(bindings.some(name => name.endsWith('.thread'))).toBe(true);
     savedId = null;
     inputs.length = 0;
+    modelRequests.length = 0;
     toolLists.length = 0;
     let claims = 0;
     const claim = async () => { claims++; return claims === 1; };
@@ -123,16 +194,21 @@ wire_api = "responses"
     expect(inputs).toHaveLength(0);
     await run('Private first turn sentinel.', 'private-fixture', claim);
     expect(claims).toBe(1);
-    expect(savedId).toMatch(/^codex-windows-ephemeral:/);
+    expect(savedId).toBeNull();
     expect(inputs).toHaveLength(1);
     expect(inputs[0]).not.toContain('Prior public history sentinel.');
     expect(inputs[0]).not.toContain('PRIVATE_FIXTURE_PROJECT_INSTRUCTIONS_SENTINEL');
+    expect(modelRequests[0]).not.toContain('Prior public history sentinel.');
+    expect(modelRequests[0]).not.toContain('PRIVATE_FIXTURE_PROJECT_INSTRUCTIONS_SENTINEL');
     expect(toolLists[0]).toEqual([]);
+    expect(readFileSync(mcpMarker, 'utf8')).toBe(mcpStarts);
+    expect(readdirSync(join(profileDir, 'muskeg-hub-direct-threads')).sort()).toEqual(bindings);
     const privateArgs = launches.at(-1)!;
-    for (const feature of ['hooks', 'memories', 'external_agent_memory_import']) {
+    for (const feature of privateDisabledFeatures) {
       expect(privateArgs.some((arg, i) => arg === '--disable' && privateArgs[i + 1] === feature)).toBe(true);
       expect(privateArgs.some((arg, i) => arg === '--enable' && privateArgs[i + 1] === feature)).toBe(false);
     }
+    savedId = DIRECT_CODEX_ID_PREFIX + 'eec07e57-f42f-4e3a-97fa-1042fc8aa205';
     await expect(run('Private resume must fail.', 'private-fixture', claim)).rejects.toThrow('cannot resume');
     expect(claims).toBe(1);
     expect(inputs).toHaveLength(1);
@@ -141,6 +217,7 @@ wire_api = "responses"
     expect(claims).toBe(2);
     expect(inputs).toHaveLength(1);
     inputs.length = 0;
+    modelRequests.length = 0;
     toolLists.length = 0;
     await run('First public fixture turn.');
     expect(savedId).toMatch(new RegExp('^' + DIRECT_CODEX_ID_PREFIX));

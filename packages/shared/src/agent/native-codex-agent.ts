@@ -64,7 +64,7 @@ import { CODEX_USAGE_TTL_MS, codexRateLimitsToUsage, sameProviderUsage, type Pro
 import { hasMediaModels } from '../media/service.ts';
 import { codexRuntimeStale, shouldRestartCodexRuntime, type CodexRuntimeShape } from './backend/codex/runtime-restart.ts';
 import { getNativeCodexHost, nativeCodexSessionHost } from './backend/codex/session-runtime.ts';
-import { DIRECT_CODEX_ID_PREFIX, runWindowsDirectCodex } from './backend/codex/windows-direct-turn.ts';
+import { DIRECT_CODEX_ID_PREFIX, runWindowsDirectCodex, windowsDirectPrivateCodexQualified } from './backend/codex/windows-direct-turn.ts';
 import { prepareWindowsDirectRuntime, type PreparedWindowsDirectRuntime } from './backend/windows-direct/runtime.ts';
 import { getSessionToolProxyDefs, SESSION_TOOL_NAMES } from './backend/pi/session-tool-defs.ts';
 import { AbortReason, type BackendConfig, type ChatOptions, type PendingSteer, type RedirectMetadata, type SdkMcpServerConfig } from './backend/types.ts';
@@ -1435,7 +1435,8 @@ export class NativeCodexAgent extends BaseAgent {
     const host = getNativeCodexHost();
     const privateFirstStart = grant?.privacy === 'standard-private' ? grant.claimEphemeralFirstStart : undefined;
     if (process.platform !== 'win32' || !options?.windowsDirectSelected || !grant ||
-        (grant.privacy !== 'public' && (grant.privacy !== 'standard-private' || typeof privateFirstStart !== 'function' || this.directSavedSessionId !== null)) ||
+        (grant.privacy !== 'public' && (grant.privacy !== 'standard-private' || !windowsDirectPrivateCodexQualified() ||
+          typeof privateFirstStart !== 'function' || this.directSavedSessionId !== null)) ||
         !session || grant.sessionId !== session.id ||
         grant.workspaceId !== this.config.workspace.id || !host || this.destroyed || this.disposed ||
         this.config.isHeadless || resolveSessionRole(session.id) !== 'user' ||
@@ -1445,7 +1446,7 @@ export class NativeCodexAgent extends BaseAgent {
         (this.directSavedSessionId !== null && !this.directSavedSessionId.startsWith(DIRECT_CODEX_ID_PREFIX))) {
       yield { type: 'error', message: !grant ? new CodexExecutionUnavailableError('win32').message
         : grant.privacy === 'standard-private'
-        ? 'Native Codex needs a separately authenticated session profile before it can run this Private conversation.'
+        ? 'Windows direct Codex requires a current Standard Private grant for a new, plain-text first turn.'
         : 'Windows direct Codex requires a new or previously authorized public Execute session, with plain text input.' };
       yield { type: 'complete' };
       return;
