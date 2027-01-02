@@ -101,7 +101,7 @@ jobs:
             grep -Eq '^[1-9][0-9]*$'
           [[ "$attempt" =~ ^[0-9T:Z-]+$ && "$created" =~ ^[0-9T:Z-]+$ && ! "$created" < "$attempt" ]]
           gh api --hostname github.com meta --jq '[.web[] | select(type == "string") | select(contains(":") | not)]' > "$RUNNER_TEMP/v106-github-web-ipv4.json"
-          web_ranges_sha=$(sha256sum "$RUNNER_TEMP/v106-github-web-ipv4.json" | cut -d' ' -f1)
+          web_ranges_sha=$(sha256sum < "$RUNNER_TEMP/v106-github-web-ipv4.json" | cut -d' ' -f1)
           node -e '
             const [webRangesSha256, harnessSha, releaseRunId, releaseSourceSha, artifactId, archiveDigest, sumsSha256, windowsSha256, linuxSha256] = process.argv.slice(1)
             console.log(JSON.stringify({schema:"v106-windows-functional-release/v1", releaseRunAttempt:1, harnessSha,
