@@ -1262,6 +1262,11 @@ export class NativeCodexAgent extends BaseAgent {
     if (this.threadId && (this.loadedThreadId !== this.threadId || this.qualifiedPrivateThread !== this.threadId || !this.client || this.client.isClosed)) {
       throw new Error('The private Codex thread is no longer live and cannot be resumed without verified tool registration.');
     }
+    if (!this.threadId) {
+      let fresh = false;
+      try { fresh = this.config.hasPriorCodexConversation?.() === false; } catch { /* unavailable proof */ }
+      if (!fresh) throw new Error('Private Codex requires trusted proof that this conversation has no prior history.');
+    }
   }
 
   private async ensureThread(client: CodexAppServerClient): Promise<{ threadId: string; recovered: boolean }> {
@@ -1274,6 +1279,7 @@ export class NativeCodexAgent extends BaseAgent {
     const active = this.active;
     const current = () => {
       if (this.threadEpoch !== epoch) throw new Error('The Codex conversation was reset while its thread loaded.');
+      this.assertPrivateSessionEligible();
     };
     const privateMode = privateToolTransport();
     if (privateMode && (this.threadId || this.config.session?.branchFromSdkSessionId)) {
@@ -1342,8 +1348,10 @@ export class NativeCodexAgent extends BaseAgent {
       }
     }
 
+    const startSettings = await common(false);
+    current();
     const result = object(await client.request('thread/start', {
-      ...await common(false),
+      ...startSettings,
       ...(this.modelSlug() && { model: this.modelSlug() }),
       ephemeral: privateMode,
       ...(privateMode ? { dynamicTools: PRIVATE_TOOLS, isolatedDynamicTools: true, environments: [], baseInstructions: 'You are a helpful assistant.' } : {}),

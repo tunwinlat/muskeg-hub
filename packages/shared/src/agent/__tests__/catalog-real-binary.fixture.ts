@@ -50,7 +50,7 @@ test('pinned Codex dispatches private discovery and a current synthetic source c
     return defs
   }, proxyToolIdentity: (name: string) => name === 'mcp__fixture__read' ? identity : undefined, isProxyTool: (name: string) => name === 'mcp__fixture__read', callTool: async (_name: string, args: any) => { calls.push(args); if (args.value === 'held') { callEntered(); await callContinue; return { content: 'LATE_SYNTHETIC_RESULT', isError: false } }; return { content: 'synthetic result', isError: false } } }
   const workspace = createMockWorkspace({ rootPath: workspacePath })
-  const agent = new NativeCodexAgent(createMockBackendConfig({ provider: 'codex', model: 'codex/gpt-5.4', workspace, session: createMockSession({ id: 'qualification', workspaceRootPath: workspacePath, workingDirectory: project }), mcpPool: pool as never }))
+  const agent = new NativeCodexAgent(createMockBackendConfig({ provider: 'codex', hasPriorCodexConversation: () => false, model: 'codex/gpt-5.4', workspace, session: createMockSession({ id: 'qualification', workspaceRootPath: workspacePath, workingDirectory: project }), mcpPool: pool as never }))
   ;(agent as any).buildDeveloperInstructions = () => 'Synthetic qualification.'
   ;(agent as any).sourceManager.getActiveSlugs = () => new Set(['fixture', 'revoked'])
   ;(agent as any).sourceManager.getAllSources = () => [{ config: { slug: 'fixture' } }]

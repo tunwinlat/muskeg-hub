@@ -13,7 +13,7 @@ test('private session admission refuses saved or forked state before starting a 
   const workspace = createMockWorkspace({ rootPath: '/fixture/workspace' });
   for (const saved of ['codex:01a263b5-a144-7103-af44-1830a1c1b3e8', 'codex:malformed', 'other-provider-id']) {
     const session = createMockSession({ id: 'fixture', workspaceRootPath: workspace.rootPath, sdkSessionId: saved });
-    const agent = new NativeCodexAgent(createMockBackendConfig({ provider: 'codex', workspace, session, isHeadless: true }));
+    const agent = new NativeCodexAgent(createMockBackendConfig({ provider: 'codex', hasPriorCodexConversation: () => false, workspace, session, isHeadless: true }));
     let starts = 0;
     (agent as any).ensureClient = async () => { starts++; throw new Error('fixture start'); };
     try {
@@ -30,14 +30,14 @@ test('private session admission refuses saved or forked state before starting a 
     } finally { agent.destroy(); }
   }
   const session = createMockSession({ id: 'fixture', workspaceRootPath: workspace.rootPath, branchFromMessageId: 'branch' });
-  const agent = new NativeCodexAgent(createMockBackendConfig({ provider: 'codex', workspace, session, isHeadless: true }));
+  const agent = new NativeCodexAgent(createMockBackendConfig({ provider: 'codex', hasPriorCodexConversation: () => false, workspace, session, isHeadless: true }));
   try { await expect(agent.ensureBranchReady()).rejects.toThrow('cannot resume or fork'); }
   finally { agent.destroy(); }
 });
 
 test('private qualification binding does not admit a Windows host', () => {
   const original = Object.getOwnPropertyDescriptor(process, 'platform')!;
-  const agent = new NativeCodexAgent(createMockBackendConfig({ provider: 'codex', isHeadless: true }));
+  const agent = new NativeCodexAgent(createMockBackendConfig({ provider: 'codex', hasPriorCodexConversation: () => false, isHeadless: true }));
   try {
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
     expect(() => (agent as any).assertPrivateSessionEligible()).toThrow("ChatGPT Codex isn't available on Windows yet.");
@@ -45,6 +45,40 @@ test('private qualification binding does not admit a Windows host', () => {
     Object.defineProperty(process, 'platform', original);
     agent.destroy();
   }
+});
+
+test('private first thread needs a trusted fresh-history proof; live continuation does not', async () => {
+  for (const check of [undefined, () => true, () => { throw new Error('unavailable'); }, () => undefined]) {
+    const agent = new NativeCodexAgent(createMockBackendConfig({ provider: 'codex', isHeadless: true, hasPriorCodexConversation: check as (() => boolean) | undefined }));
+    let starts = 0;
+    (agent as any).ensureClient = async () => { starts++; throw new Error('unexpected start'); };
+    try {
+      expect(() => (agent as any).assertPrivateSessionEligible()).toThrow('trusted proof');
+      await expect((agent as any).runTurn({}, 'hello')).rejects.toThrow('trusted proof');
+      expect(starts).toBe(0);
+      (agent as any).threadId = '01a263b5-a144-7103-af44-1830a1c1b3e8';
+      (agent as any).loadedThreadId = (agent as any).threadId;
+      (agent as any).qualifiedPrivateThread = (agent as any).threadId;
+      (agent as any).client = { isClosed: false };
+      expect(() => (agent as any).assertPrivateSessionEligible()).not.toThrow();
+      (agent as any).client = undefined;
+      expect(() => (agent as any).assertPrivateSessionEligible()).toThrow('no longer live');
+    } finally { (agent as any).client = undefined; agent.destroy(); }
+  }
+});
+
+test('private freshness is checked again after thread setup and before dispatch', async () => {
+  let prior = false;
+  let starts = 0;
+  const agent = new NativeCodexAgent(createMockBackendConfig({ provider: 'codex', isHeadless: true, hasPriorCodexConversation: () => prior }));
+  (agent as any).runCwd = () => '/fixture';
+  (agent as any).permissionProfiles = () => ({});
+  (agent as any).buildDeveloperInstructions = () => { prior = true; return 'synthetic'; };
+  const client = { request: async () => { starts++; return {}; } };
+  try {
+    await expect((agent as any).ensureThread(client)).rejects.toThrow('trusted proof');
+    expect(starts).toBe(0);
+  } finally { agent.destroy(); }
 });
 
 test('private catalog serialization is bounded before compilation', () => {
@@ -130,7 +164,7 @@ test.each(['normal', 'missing isolation'] as const)('qualification: private stdi
   };
   const workspace = createMockWorkspace({ rootPath: workspacePath });
   const persisted: string[] = [];
-  const agent = new NativeCodexAgent(createMockBackendConfig({ provider: 'codex', model: 'codex/fixture', workspace, session: createMockSession({ id: sessionId, workspaceRootPath: workspacePath, workingDirectory: project }), mcpPool: pool as never, onSdkSessionIdUpdate: (id: string) => persisted.push(id) }));
+  const agent = new NativeCodexAgent(createMockBackendConfig({ provider: 'codex', hasPriorCodexConversation: () => false, model: 'codex/fixture', workspace, session: createMockSession({ id: sessionId, workspaceRootPath: workspacePath, workingDirectory: project }), mcpPool: pool as never, onSdkSessionIdUpdate: (id: string) => persisted.push(id) }));
   (agent as any).buildDeveloperInstructions = () => 'Synthetic qualification.';
   (agent as any).sourceManager.getActiveSlugs = () => new Set(['fixture', 'old']);
   (agent as any).sourceManager.getAllSources = () => [{ config: { slug: 'fixture' } }];

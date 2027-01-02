@@ -152,6 +152,8 @@ export interface BackendHostRuntimeContext {
  * Provider-specific runtime details are resolved by backend drivers internally.
  */
 export interface CoreBackendConfig {
+  /** Host-owned history check; false proves a fresh Codex conversation for private qualification. */
+  hasPriorCodexConversation?: () => boolean;
   /** Live, server-owned file deny list for this session. Independent of any window's PIN unlock. */
   getPrivateToolFolders?: () => Promise<readonly string[]>;
   /** Workspace configuration */
