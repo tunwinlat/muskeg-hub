@@ -8,6 +8,7 @@ import { startNative as startProductionTurn, supportsIsolation as supportsProduc
 import { managedRuntimeStatus, manageNativeRuntime } from './managed-runtime.ts'
 import { nativeRuntimeAdmission } from './managed-runtime-lock.ts'
 import { childProtocolConnection, NativeTransport, retainUntilDrain } from './transport.ts'
+import { nativeProviderStatus } from './owned-status.ts'
 import type { NativeAdapter, NativeAccountAction, NativeManagementAction, NativeProvider, NativeRpc, NativeSetupOptions, NativeStatus, NativeTurn } from './types.ts'
 export type * from './types.ts'
 
@@ -198,7 +199,7 @@ async function readAccount(provider: NativeProvider, owner: string, remoteLogin:
   const controller = new AbortController()
   const limit = setTimeout(() => controller.abort(), 30_000)
   try {
-    const status = await run(provider, controller, 'confined', rpc => adapters[provider].status(rpc))
+    const status = await run(provider, controller, 'confined', rpc => nativeProviderStatus(provider, rpc))
     if (controller.signal.aborted) return { state: 'cancelled' }
     if (status.state === 'connected') {
       verified.set(provider, { until: Date.now() + 30_000, status: { state: 'connected', models: status.models } })
