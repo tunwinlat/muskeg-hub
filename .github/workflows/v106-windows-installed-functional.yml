@@ -1,0 +1,224 @@
+# Reviewed same-repository PR branch only. This lane rehearses the hosted
+# standard-user preconditions for one authorized Release dry run.
+name: v1.0.6 Windows installed functional smoke
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/workflows/v106-windows-installed-functional.yml'
+      - 'scripts/release/verify/v106-windows-*functional*'
+      - 'scripts/release/verify/v106-windows-functional-fixtures/**'
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  preflight:
+    if: >-
+      github.repository == 'tunwinlat/muskeg-hub' &&
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'test/v106-windows-installed-functional'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Test scenario refusals
+        run: node --test scripts/release/verify/v106-windows-functional-scenarios.test.mjs
+      - name: Parse Windows functional wrapper
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          $null = [Management.Automation.Language.Parser]::ParseFile(
+              (Join-Path $PWD 'scripts/release/verify/v106-windows-installed-functional.ps1'),
+              [ref]$tokens, [ref]$errors)
+          if ($errors) { $errors | Out-String | Write-Error }
+
+  smoke:
+    needs: preflight
+    runs-on: windows-2025
+    timeout-minutes: 28
+    env:
+      RELEASE_RUN_ID: '53285962977'
+      RELEASE_SOURCE_SHA: '41649831567615cfe1b25de3c7fc5751738d3b97'
+      HARNESS_SHA: ${{ github.event.pull_request.head.sha }}
+      ARTIFACT_ID: '18461307804'
+      ARCHIVE_DIGEST: 'sha256:e6cb6b799ab19a88dfb5737ea0b661865a99df73930a2d8899174aa8f2b7e4ef'
+      SUMS_SHA: 'a211a35860617b3ff0e981768f18d2ffc7a0511645b590cfcc9e15ac8ca61c80'
+      WINDOWS_SHA: 'b7b7d1d0a94866009eb7fb4a55acf3779bfe7c7cb91f1d7547600690034b2486'
+      LINUX_SHA: '3258c192d7771d99cbfb5306904df5a34645c114516652de0d96da89b02dd53b'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Verify approved harness and Release attempt
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$HARNESS_SHA" =~ ^[a-f0-9]{40}$ && "$(git rev-parse HEAD)" == "$HARNESS_SHA" ]]
+          git merge-base --is-ancestor "$RELEASE_SOURCE_SHA" "$HARNESS_SHA"
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
+          for digest in "$SUMS_SHA" "$WINDOWS_SHA" "$LINUX_SHA"; do [[ "$digest" =~ ^[a-f0-9]{64}$ ]]; done
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RELEASE_RUN_ID" --jq '
+            select(.path == ".github/workflows/release.yml" and .event == "workflow_dispatch" and
+                   .head_branch == "test/v106-installed-candidate" and .conclusion == "success" and
+                   .repository.id == .head_repository.id and .run_attempt == 1) |
+            [.id, .head_sha, .repository.id] | @tsv')
+          read -r run_id head_sha repo_id <<< "$run"
+          [[ "$run_id" == "$RELEASE_RUN_ID" && "$head_sha" == "$RELEASE_SOURCE_SHA" && "$repo_id" =~ ^[1-9][0-9]*$ ]]
+          attempt=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/attempts/1" --jq '
+            select(.run_attempt == 1 and .conclusion == "success") | .run_started_at')
+          artifact=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID" --jq '
+            select(.name == "release-assets" and .expired == false) |
+            [.id, .workflow_run.id, .workflow_run.head_sha, .workflow_run.repository_id,
+             .workflow_run.head_repository_id, .digest, .created_at] | @tsv')
+          read -r artifact_id artifact_run artifact_head artifact_repo artifact_head_repo archive_digest created <<< "$artifact"
+          [[ "$artifact_id" == "$ARTIFACT_ID" && "$artifact_run" == "$run_id" && "$artifact_head" == "$head_sha" &&
+             "$artifact_repo" == "$repo_id" && "$artifact_head_repo" == "$repo_id" &&
+             "$archive_digest" == "$ARCHIVE_DIGEST" ]]
+          # This run must have assembled the inventory and skipped publication.
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/attempts/1/jobs" --jq '
+            select(any(.jobs[]; .name == "Assemble and verify release assets" and .conclusion == "success")
+              and any(.jobs[]; .name == "Publish GitHub release" and .conclusion == "skipped")) | .total_count' |
+            grep -Eq '^[1-9][0-9]*$'
+          [[ "$attempt" =~ ^[0-9T:Z-]+$ && "$created" =~ ^[0-9T:Z-]+$ && ! "$created" < "$attempt" ]]
+          gh api --hostname github.com meta --jq '[.web[] | select(type == "string") | select(contains(":") | not)]' > "$RUNNER_TEMP/v106-github-web-ipv4.json"
+          web_ranges_sha=$(sha256sum < "$RUNNER_TEMP/v106-github-web-ipv4.json" | cut -d' ' -f1)
+          node -e '
+            const [webRangesSha256, harnessSha, releaseRunId, releaseSourceSha, artifactId, archiveDigest, sumsSha256, windowsSha256, linuxSha256] = process.argv.slice(1)
+            console.log(JSON.stringify({schema:"v106-windows-functional-release/v1", releaseRunAttempt:1, harnessSha,
+              releaseRunId, releaseSourceSha, artifactId, archiveDigest, sumsSha256, windowsSha256, linuxSha256, webRangesSha256}, null, 2))
+          ' "$web_ranges_sha" "$HARNESS_SHA" "$run_id" "$head_sha" "$artifact_id" "$archive_digest" "$SUMS_SHA" "$WINDOWS_SHA" "$LINUX_SHA" > "$RUNNER_TEMP/v106-functional-provenance.json"
+
+      - name: Download exact Release artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ env.RELEASE_RUN_ID }}
+          artifact-ids: ${{ env.ARTIFACT_ID }}
+          digest-mismatch: error
+          path: ${{ runner.temp }}/v106-functional-assets
+
+      - name: Verify the Windows TCP canary result contract
+        shell: pwsh
+        run: |
+          $errors = $null
+          $tokens = $null
+          $wrapper = Join-Path $PWD 'scripts/release/verify/v106-windows-installed-functional.ps1'
+          $ast = [Management.Automation.Language.Parser]::ParseFile($wrapper,[ref]$tokens,[ref]$errors)
+          if ($errors) { throw 'Cannot parse the functional wrapper.' }
+          $canary = $ast.Find({ param($node)
+              $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Test-Canary'
+          },$true)
+          . ([scriptblock]::Create($canary.Extent.Text))
+          $loopback = [Net.IPAddress]::Loopback
+          $listener = [Net.Sockets.TcpListener]::new($loopback,0)
+          $closed = [Net.Sockets.Socket]::new('InterNetwork','Stream','Tcp')
+          try {
+              $listener.Start()
+              $closed.Bind([Net.IPEndPoint]::new($loopback,0))
+              $category = 'not-run'
+              $success = @(Test-Canary $loopback $listener.LocalEndpoint.Port ([ref]$category))
+              if ($success.Count -ne 1 -or $success[0] -isnot [bool] -or -not $success[0] -or $category -cne 'connected') {
+                  throw 'Connected socket must yield one true Boolean and connected classification.'
+              }
+              $category = 'not-run'
+              $failure = @(Test-Canary $loopback $closed.LocalEndPoint.Port ([ref]$category))
+              if ($failure.Count -ne 1 -or $failure[0] -isnot [bool] -or $failure[0] -or
+                  $category -cnotin @('refused','timed-out','access-denied')) {
+                  throw 'Closed socket must yield one false Boolean and a typed failure.'
+              }
+          } finally {
+              $closed.Dispose()
+              $listener.Stop()
+          }
+
+      - name: Run hosted standard-user preflight
+        shell: pwsh
+        run: |
+          & ./scripts/release/verify/v106-windows-installed-functional.ps1 `
+              -AssetDir (Join-Path $env:RUNNER_TEMP 'v106-functional-assets') `
+              -Binding (Join-Path $env:RUNNER_TEMP 'v106-functional-provenance.json') `
+              -EvidenceDir (Join-Path $env:RUNNER_TEMP 'v106-functional-evidence')
+
+      - name: Upload sanitized functional receipts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: v106-windows-installed-functional
+          path: |
+            ${{ runner.temp }}/v106-functional-provenance.json
+            ${{ runner.temp }}/v106-functional-evidence/result.json
+          if-no-files-found: warn
+          retention-days: 7
+
+  synthetic-pe:
+    needs: preflight
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - uses: actions/setup-dotnet@2016bd2012dba4e32de620c46fe006a3ac9f0602 # v5.0.1
+        with:
+          dotnet-version: '6.0.428'
+      - name: Verify synthetic x64 PE and local stdio protocol
+        shell: pwsh
+        env:
+          HARNESS_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          $root = $PWD.Path
+          $head = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:HARNESS_SHA) { throw 'Fixture checkout differs from the reviewed event head.' }
+          $fixture = Join-Path $root 'scripts/release/verify/v106-windows-functional-fixtures'
+          $scratch = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'v106-synthetic-pe')).FullName
+          Push-Location $scratch
+          try {
+              @{ sdk = @{ version='6.0.428'; rollForward='disable' } } | ConvertTo-Json | Set-Content -LiteralPath 'global.json'
+              dotnet publish (Join-Path $fixture 'muse.csproj') -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:RuntimeFrameworkVersion=6.0.36 -o $scratch
+              if ($LASTEXITCODE -ne 0) { throw 'Synthetic PE build failed.' }
+              $env:FIXTURE_EXE = Join-Path $scratch 'muse.exe'
+              $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($env:FIXTURE_EXE))
+              try {
+                  if ($reader.ReadUInt16() -ne 0x5A4D) { throw 'Synthetic fixture has no DOS marker.' }
+                  $reader.BaseStream.Position = 0x3c
+                  $reader.BaseStream.Position = $reader.ReadUInt32()
+                  if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0x8664) { throw 'Expected x64 PE fixture.' }
+              } finally { $reader.Dispose() }
+              node --test (Join-Path $fixture 'fixture.test.mjs')
+              if ($LASTEXITCODE -ne 0) { throw 'Synthetic PE stdio tests failed.' }
+              $hash = (Get-FileHash -LiteralPath $env:FIXTURE_EXE -Algorithm SHA256).Hash.ToLowerInvariant()
+              @{ schema='v106-windows-synthetic-stdio/v1'; status='passed'; architecture='x64'; sha256=$hash;
+                 sourceSha=$head; evidenceClass='standalone-synthetic-stdio' } |
+                  ConvertTo-Json | Set-Content -LiteralPath (Join-Path $scratch 'stdio.json')
+          } finally { Pop-Location }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: v106-windows-synthetic-stdio
+          path: ${{ runner.temp }}/v106-synthetic-pe/stdio.json
+          if-no-files-found: error
+          retention-days: 7
