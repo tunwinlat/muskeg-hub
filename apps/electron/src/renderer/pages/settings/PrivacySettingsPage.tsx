@@ -9,6 +9,8 @@ import { ProviderRow } from './PrivacyProviderRow'
 import { usePrivacyPolicy } from './usePrivacyPolicy'
 import { useTransportConnectionState } from '@/hooks/useTransportConnectionState'
 import { isWebUI, isWindows } from '@/lib/platform'
+import { mayUseLegacyPrivateFallback } from '@/lib/private-policy-actions'
+import { PrivacyDefaultControls, StrictProviderEmptyState } from './PrivacyDefaultControls'
 
 export const meta: DetailsPageMeta = { navigator: 'settings', slug: 'privacy' }
 
@@ -29,18 +31,16 @@ export default function PrivacySettingsPage() {
         <SettingsCard>
           {loading && <SettingsRow label={t('common.checking')} />}
           {error && <SettingsRow label={t('settings.privacy.unavailable')} description={t('settings.privacy.unavailableDescription')} />}
+          {mayUseLegacyPrivateFallback(policy) && <SettingsRow label={t('settings.privacy.legacyFallback')} description={t('settings.privacy.legacyFallbackDescription')} />}
+          {policy && !policy.admissionAvailable && policy.legacyPrivateFallbackAvailable === undefined && <SettingsRow label={t('settings.privacy.legacyUnknown')} description={t('settings.privacy.legacyUnknownDescription')} />}
           {policy && !policy.admissionAvailable && <SettingsRow label={t('settings.privacy.admissionUnavailable')} description={t('settings.privacy.admissionUnavailableDescription')} />}
-          {policy && <SettingsRow label={t('settings.privacy.defaultLabel')} description={t('settings.privacy.defaultDescription')} action={
-            <select aria-label={t('settings.privacy.defaultLabel')} disabled={busy} value={policy.defaultPrivateMode} onChange={event => void setDefault(event.target.value as 'standard' | 'strict')} className="max-w-full rounded border bg-background p-2">
-              <option value="standard">{t('settings.privacy.standard')}</option>
-              <option value="strict" disabled={!policy.strictAvailable}>{t('settings.privacy.strict')}</option>
-            </select>
-          } />}
+          {policy && <PrivacyDefaultControls policy={policy} busy={busy} setDefault={mode => void setDefault(mode)} />}
         </SettingsCard>
       </SettingsSection>
       {policy && <SettingsSection title={t('settings.privacy.providersTitle')}>
         <SettingsCard>
           {policy.admissionAvailable && !unlocked && <SettingsRow label={t(activeWorkspaceId && enabledWorkspaces.has(activeWorkspaceId) ? 'settings.privacy.unlockForConsent' : 'settings.privacy.enableForConsent')} action={activeWorkspaceId && enabledWorkspaces.has(activeWorkspaceId) ? <Button variant="secondary" onClick={() => setPinPrompt({ workspaceId: activeWorkspaceId })}>{t('settings.privacy.unlockPrivate')}</Button> : undefined} />}
+          <StrictProviderEmptyState policy={policy} />
           {policy.providers.length === 0 && <SettingsRow label={t('settings.privacy.noProviders')} />}
           {policy.providers.map(provider => <ProviderRow key={provider.connectionSlug} provider={provider} busy={busy} locked={!unlocked} admissionAvailable={policy.admissionAvailable} acknowledge={() => void acknowledge(provider.connectionSlug)} />)}
         </SettingsCard>

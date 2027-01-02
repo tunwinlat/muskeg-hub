@@ -242,6 +242,9 @@ export class PiAgent extends BaseAgent {
   private subprocessStarting: Promise<void> | null = null;
   private subprocessStopping: Promise<void> | null = null;
   private destroyed = false;
+  private isolatedSummaryStarted = false;
+  private isolatedSummaryFenced = false;
+  private isolatedChildClosed: Promise<void> | null = null;
 
   private static readonly MAX_IDLE_SUBPROCESSES = 8;
   private static readonly idleAgents = new Set<PiAgent>();
@@ -753,6 +756,9 @@ export class PiAgent extends BaseAgent {
     });
 
     this.subprocess = child;
+    if (this.isolatedSummaryStarted) {
+      this.isolatedChildClosed = new Promise<void>((resolve) => child.once('close', () => resolve()));
+    }
     this.supportsIdleShutdown = false;
     this.subprocessStartupError = null;
     this.subprocessReady = new Promise<void>((resolve) => {
@@ -1175,6 +1181,7 @@ export class PiAgent extends BaseAgent {
    * Send a JSONL command to the subprocess stdin.
    */
   private send(cmd: Record<string, unknown>): void {
+    if (this.isolatedSummaryFenced) return;
     if (this.subprocessStopping && cmd.type !== 'shutdown') return;
     const shutdown = this.idleShutdown;
     if (shutdown && ['set_model', 'set_thinking_level', 'register_tools', 'token_update', 'abort'].includes(cmd.type as string)) {
@@ -3079,9 +3086,56 @@ export class PiAgent extends BaseAgent {
     return this.withSubprocessWork(() => this.requestMiniCompletion(prompt));
   }
 
-  private async requestMiniCompletion(prompt: string): Promise<string | null> {
+  /** One-use operation for a fresh throwaway agent. A result is not a drain witness. */
+  startIsolatedSummary(prompt: string, options: { deadlineMs: number; beforeSend: () => void }): {
+    result: Promise<string | null>; drained: Promise<void>; cancel: () => void;
+  } {
+    if (this.isolatedSummaryStarted || this.destroyed || this.subprocess || this.subprocessStarting ||
+        !Number.isFinite(options.deadlineMs) || options.deadlineMs <= 0) {
+      throw new Error('Isolated summary requires a fresh Pi agent and a positive deadline');
+    }
+    this.isolatedSummaryStarted = true;
+    let resolveDrain!: () => void;
+    const drained = new Promise<void>(resolve => { resolveDrain = resolve; });
+    let rejectCancelled!: (error: Error) => void;
+    const cancelled = new Promise<never>((_, reject) => { rejectCancelled = reject; });
+    let stopped = false;
+    const stop = (reason: string) => {
+      if (stopped) return;
+      stopped = true;
+      // Fence synchronously, before a caller can observe cancellation or drain.
+      this.isolatedSummaryFenced = true;
+      this.destroyed = true;
+      this.subprocessGeneration++;
+      const closed = this.isolatedChildClosed;
+      this.destroy(); // Bounded kill runs independently; close remains the drain witness.
+      rejectCancelled(new Error(reason));
+      if (closed) void closed.then(resolveDrain);
+      else resolveDrain(); // Generation and destroyed fence prevent any pending startup from spawning.
+    };
+    const timer = setTimeout(() => stop('Isolated summary deadline exceeded'), options.deadlineMs);
+    const work = (async () => {
+      const auth = await this.postInit();
+      if (!auth.authInjected) throw new Error(auth.authWarning ?? 'Summary credentials unavailable');
+      if (this.isolatedSummaryFenced) throw new Error('Isolated summary cancelled');
+      return this.withSubprocessWork(() => this.requestMiniCompletion(prompt, () => {
+        if (this.isolatedSummaryFenced) throw new Error('Isolated summary cancelled');
+        options.beforeSend();
+        if (this.isolatedSummaryFenced) throw new Error('Isolated summary cancelled');
+      }));
+    })();
+    const result = Promise.race([work, cancelled]).finally(() => {
+      clearTimeout(timer);
+      stop('Isolated summary finished');
+    });
+    return { result, drained, cancel: () => stop('Isolated summary cancelled') };
+  }
+
+  private async requestMiniCompletion(prompt: string, beforeSend?: () => void): Promise<string | null> {
     // If subprocess isn't running, spawn it
     await this.ensureSubprocess();
+
+    beforeSend?.();
 
     const id = `mini-${++this.rpcIdCounter}`;
     const resultPromise = new Promise<string | null>((resolve, reject) => {

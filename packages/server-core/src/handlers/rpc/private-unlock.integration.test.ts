@@ -72,10 +72,12 @@ it('enforces the Private PIN per connection for unlock, lock, PIN change, disabl
       const attached = { clientId: 'a', workspaceId: workspace.id, webContentsId: null, workspaceAttachment: { id: 'attachment', signal: controller.signal } }
       const getPolicy = handlers.get(RPC_CHANNELS.privacy.GET_WORKSPACE_POLICY)
       const setPolicy = handlers.get(RPC_CHANNELS.privacy.SET_DEFAULT_PRIVATE_MODE)
-      const emptyPolicy = { defaultPrivateMode: 'standard', admissionAvailable: false, managedPiHost: { support: process.platform === 'linux' ? 'supported' : 'unsupported', releaseQualified: false }, consentScope: 'attachment', policyVersion: 'private-policy-v1', strictAvailable: false, providers: [] }
+      const emptyPolicy = { defaultPrivateMode: 'standard', legacyPrivateFallbackAvailable: true, admissionAvailable: false, managedPiHost: { support: process.platform === 'linux' ? 'supported' : 'unsupported', releaseQualified: false }, consentScope: 'attachment', policyVersion: 'private-policy-v1', strictAvailable: false, providers: [] }
       assert.deepEqual(await getPolicy(attached, workspace.id), emptyPolicy)
-      await assert.rejects(setPolicy(attached, workspace.id, 'strict'), /verified runtime/)
-      assert.deepEqual(await setPolicy(attached, workspace.id, 'standard'), emptyPolicy)
+      assert.deepEqual(await setPolicy(attached, workspace.id, 'strict'), { ...emptyPolicy, defaultPrivateMode: 'strict', legacyPrivateFallbackAvailable: false })
+      assert.equal(loadWorkspaceConfig(workspace.rootPath).defaultPrivateMode, 'strict')
+      assert.deepEqual(await getPolicy(attached, workspace.id), { ...emptyPolicy, defaultPrivateMode: 'strict', legacyPrivateFallbackAvailable: false })
+      assert.deepEqual(await setPolicy(attached, workspace.id, 'standard'), { ...emptyPolicy, legacyPrivateFallbackAvailable: false })
       assert.equal(loadWorkspaceConfig(workspace.rootPath).defaultPrivateMode, 'standard')
       await assert.rejects(setPolicy(attached, workspace.id, 'legacy'))
       await assert.rejects(getPolicy({ ...attached, workspaceId: 'other' }, workspace.id))
@@ -115,7 +117,7 @@ it('enforces the Private PIN per connection for unlock, lock, PIN change, disabl
       assert.equal(offer.availability, 'limited')
       assert.equal(offer.model, 'gpt-4.1')
       assert.equal(offer.acknowledgementToken, undefined)
-      await assert.rejects(ack(owner, workspace.id, 'pi-test', 'private-policy-v1', 'synthetic-token'), /Private consent unavailable/)
+      await assert.rejects(ack(owner, workspace.id, 'pi-test', 'private-policy-v1', 'synthetic-token'), /Privacy consent expired or changed/)
       assert.equal((await getPolicy(owner, workspace.id)).providers.find(p => p.connectionSlug === 'pi-test').acknowledged, false)
       const otherOwner = { ...owner, workspaceAttachment: { id: 'owner', signal: new AbortController().signal } }
       assert.equal((await getPolicy(otherOwner, workspace.id)).providers.find(p => p.connectionSlug === 'pi-test').acknowledged, false)

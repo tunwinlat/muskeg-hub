@@ -686,8 +686,17 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
           throw new Error(`Invalid coding mode value: ${String(command.enabled)}. Expected a boolean`)
         }
         return sessionManager.setSessionCodingMode(sessionId, command.enabled)
-      case 'continueInNewSession':
-        return sessionManager.continueSessionInNewSession(sessionId, command.codingMode === true)
+      case 'continueInNewSession': {
+        const attachment = ctx.workspaceAttachment
+        const workspaceId = ctx.workspaceId
+        return sessionManager.continueSessionInNewSession(sessionId, command.codingMode === true, targetId => {
+          if (attachment && (attachment.signal.aborted || !workspaceId || ctx.workspaceId !== workspaceId ||
+              ctx.workspaceAttachment?.signal !== attachment.signal || sessionManager.getSessionSnapshot(sessionId)?.workspaceId !== workspaceId ||
+              (targetId && sessionManager.getSessionSnapshot(targetId)?.workspaceId !== workspaceId))) throw new Error('Workspace attachment required')
+          guardSession(ctx, sessionId)
+          if (targetId) guardSession(ctx, targetId)
+        }, attachment?.signal)
+      }
       case 'previewCodexContinuation':
       case 'confirmCodexContinuation': {
         const authority = localWorkspaceAuthority(ctx)
@@ -1013,13 +1022,19 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
     await sessionManager.waitForInit()
     const workspaceId = ctx.workspaceId ?? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
     if (!workspaceId) throw new Error('No workspace context')
-    guardSession(ctx, sessionId)
+    const attachment = ctx.workspaceAttachment
+    const authorize = () => {
+      if (attachment && (attachment.signal.aborted || ctx.workspaceId !== workspaceId ||
+          ctx.workspaceAttachment?.signal !== attachment.signal)) throw new Error('Workspace attachment required')
+      guardSession(ctx, sessionId)
+    }
+    authorize()
 
-    const payload = await sessionManager.exportRemoteSessionTransfer(sessionId, workspaceId)
+    const payload = await sessionManager.exportRemoteSessionTransfer(sessionId, workspaceId, authorize, attachment?.signal)
     if (!payload) throw new Error(`Failed to export remote transfer for session ${sessionId}`)
     const source = sessionManager.getSessionSnapshot(sessionId)
     if (!source || source.workspaceId !== workspaceId || source.privacyMode !== undefined) throw new Error('Private policy transfer is unavailable')
-    guardSession(ctx, sessionId)
+    authorize()
     return payload
   })
 

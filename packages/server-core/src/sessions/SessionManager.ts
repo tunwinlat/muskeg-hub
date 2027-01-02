@@ -18,6 +18,7 @@ import type { EventSink, RpcServer } from '@craft-agent/server-core/transport'
 import type { PrivateSessionRef } from './private-access'
 import { isPrivateSession, CodedError } from '@craft-agent/shared/protocol'
 import { managedPiHostReadiness, PRIVATE_POLICY_VERSION } from './private-policy/managed-pi'
+import { withPrivateDefaultPublication } from './private-policy/default-publication'
 import { beginMusePublication } from './private-policy/muse-publication-window'
 import { WINDOWS_STANDARD_MUSE_ADMISSION_READY } from './private-policy/muse-consent'
 import { authorizeStandardPrivateGrant } from './private-policy/authority'
@@ -36,7 +37,8 @@ import { CoordinationRunStore, CoordinationRecords, type CoordinationHost, type 
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } from 'fs'
 import { readFile, writeFile, mkdir, readdir } from 'fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
-import { type AgentEvent, type ChatOptions, getPermissionMode, setPermissionMode, setGuardedModeActiveResolver, clampPermissionMode, planExecutionMode, parsePermissionMode, hydratePreviousPermissionMode, getPermissionModeDiagnostics, type PermissionMode, unregisterSessionScopedToolCallbacks, mergeSessionScopedToolCallbacks, AbortReason, type AuthRequest, type AuthResult, type CredentialAuthRequest, type BrowserPaneFns, generateConversationSummary, resolveKeepBackgroundTasksAlive } from '@craft-agent/shared/agent'
+import { type AgentEvent, type ChatOptions, getPermissionMode, setPermissionMode, setGuardedModeActiveResolver, clampPermissionMode, planExecutionMode, parsePermissionMode, hydratePreviousPermissionMode, getPermissionModeDiagnostics, type PermissionMode, unregisterSessionScopedToolCallbacks, mergeSessionScopedToolCallbacks, AbortReason, type AuthRequest, type AuthResult, type CredentialAuthRequest, type BrowserPaneFns, generateConversationSummary, buildConversationSummaryPrompt, resolveKeepBackgroundTasksAlive } from '@craft-agent/shared/agent'
+import { forwardHandoffAbort, raceHandoffDeadline } from './handoff-deadline'
 import {
   resolveSessionConnection,
   createBackendFromConnection,
@@ -1581,6 +1583,10 @@ export class SessionManager implements ISessionManager {
   private deletedPrivateSessions: Map<string, string> = new Map()
   /** Test seam for HANDOFF_SUMMARY_WAIT_MS. */
   private handoffSummaryWaitMs = HANDOFF_SUMMARY_WAIT_MS
+  private expiredHandoffSummaries = new WeakSet<ManagedSession>()
+  private handoffCancellations = new WeakMap<ManagedSession, AbortController>()
+  private readonly activeHandoffSources = new Map<string, { workspaceId: string; count: number }>()
+  private readonly privateDisableInFlight = new Set<string>()
   // Delta batching for performance - reduces IPC events from 50+/sec to ~20/sec
   /** Orchestration mode of projects: orchestrator creation, with concurrent calls coalesced (sessions/orchestration.ts). */
   private readonly orchestration = new ProjectOrchestration({
@@ -4708,6 +4714,10 @@ export class SessionManager implements ISessionManager {
       musePublicationHeld?: boolean
       /** Internal recursive acquisition; never accepted from a client. */
       heldPrivacySources?: string[]
+      /** Internal serialization with workspace preference writes. */
+      privateDefaultPublicationHeld?: boolean
+      /** Internal source reservation belonging to this continuation's own handoff. */
+      handoffAdmissionOwner?: string
     },
   ): Promise<Session> {
     const initialDirectAccount = internal?.wireRequest ? internal.directAccountSnapshot : captureNativeAccount(options?.windowsDirect?.provider)
@@ -4740,6 +4750,7 @@ export class SessionManager implements ISessionManager {
     }
     assertNoPolicySource()
     const nextSource = sources.find(id => !internal?.heldPrivacySources?.includes(id))
+    if (nextSource && this.activeHandoffSources.has(nextSource) && internal?.handoffAdmissionOwner !== nextSource) throw this.handoffBusy()
     if (managedPiHostReadiness().ready && nextSource) {
       return this.sendInSlot(this.reserveAdmission(nextSource), () => this.createSession(workspaceId, options, {
         ...internal, heldPrivacySources: [...(internal?.heldPrivacySources ?? []), nextSource],
@@ -4748,6 +4759,11 @@ export class SessionManager implements ISessionManager {
     const workspace = getWorkspaceByNameOrId(workspaceId)
     if (!workspace) {
       throw new Error(`Workspace ${workspaceId} not found`)
+    }
+    if (options?.isPrivate === true && options.privacyMode === undefined && !options.windowsDirect && !internal?.privateDefaultPublicationHeld) {
+      return withPrivateDefaultPublication(workspace.id, () => this.createSession(workspaceId, options, {
+        ...internal, privateDefaultPublicationHeld: true,
+      }))
     }
     if (managedPiHostReadiness().ready) {
       for (const sourceId of sources) {
@@ -4899,6 +4915,19 @@ export class SessionManager implements ISessionManager {
     if (!managedPiHostReadiness().ready && options?.privacyMode !== undefined && !museStandard) throw new Error('Private policy creation is unavailable')
     const grandfatheredBranch = !!branchSource && branchSource.workspace.id === workspace.id && branchSource.isPrivate === true &&
       branchSource.privacyMode === undefined && !options?.parentSessionId && options?.privacyMode === undefined && !!internal?.authorizeBranchSource
+    // An explicit new Private request must honor the saved preference even when
+    // the managed Pi rollout is closed. Legacy-derived sessions keep provenance.
+    const assertDefaultAvailable = () => {
+      const legacySource = !internal?.wireRequest && sources.some(id => {
+        const source = this.sessions.get(id)
+        return source?.workspace.id === workspace.id && source.isPrivate === true && source.privacyMode === undefined
+      })
+      if (options?.isPrivate !== true || grandfatheredBranch || legacySource || options.privacyMode !== undefined) return
+      const saved = loadWorkspaceConfig(workspace.rootPath)?.defaultPrivateMode
+      if (saved === 'strict') throw new Error('Strict Private is unavailable')
+      if (saved !== undefined && !managedPiHostReadiness().ready) throw new Error('Private policy creation is unavailable')
+    }
+    assertDefaultAvailable()
     const requestedPrivateMode = museStandard ? 'standard' : managedPiHostReadiness().ready && options?.isPrivate === true && !grandfatheredBranch
       ? options.privacyMode ?? wsConfig?.defaultPrivateMode ?? 'standard' : undefined
     if (requestedPrivateMode !== undefined && requestedPrivateMode !== 'standard') throw new Error('Strict Private is unavailable')
@@ -5411,6 +5440,7 @@ export class SessionManager implements ISessionManager {
       try {
         assertNoPolicySource()
         assertWireTask()
+        assertDefaultAvailable()
         if (inheritedDuringSave) {
           managed.isPrivate = true
           await sessionPersistenceQueue.patchHeader(workspaceRootPath, managed.id, () => ({ isPrivate: true }))
@@ -5427,6 +5457,7 @@ export class SessionManager implements ISessionManager {
         }
         assertDirectCreation?.()
         assertNoPolicySource()
+        assertDefaultAvailable()
         if (internal?.preparePublication) {
           internal.preparePublication(managed.isPrivate === true, storedSession.id)
         } else if (managed.isPrivate && managed.taskSlug && !managed.parentSessionId) {
@@ -8983,6 +9014,7 @@ export class SessionManager implements ISessionManager {
     if (this.replacingOrchestrators.has(sessionId)) {
       throw new Error('This orchestrator is being replaced by a new chat. Try again in a moment.')
     }
+    if (this.activeHandoffSources.has(sessionId)) throw this.handoffBusy()
     try {
       await this.sendInSlot(this.reserveAdmission(sessionId), endAdmission =>
         this.sendAdmittedMessage(endAdmission, sessionId, message, attachments, storedAttachments, options, existingMessageId, _isAuthRetry, onAck, rpcContext, undefined, initialAccount))
@@ -9047,6 +9079,50 @@ export class SessionManager implements ISessionManager {
     })
     this.admissionTails.set(sessionId, tail)
     return { ready, release }
+  }
+
+  private handoffBusy(): CodedError {
+    return new CodedError('HANDOFF_DRAIN_PENDING', 'A conversation handoff is still stopping. Try again when it has finished.')
+  }
+
+  private beginPiHandoff(source: ManagedSession): () => void {
+    if (this.privateDisableInFlight.has(source.workspace.id)) throw this.handoffBusy()
+    const active = this.activeHandoffSources.get(source.id)
+    if (active) throw this.handoffBusy()
+    this.activeHandoffSources.set(source.id, { workspaceId: source.workspace.id, count: 1 })
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      const current = this.activeHandoffSources.get(source.id)
+      if (!current) return
+      if (current.count === 1) this.activeHandoffSources.delete(source.id)
+      else current.count--
+    }
+  }
+
+  private assertNoHandoffInFamily(sessionId: string): void {
+    if (this.activeHandoffSources.has(sessionId)) throw this.handoffBusy()
+    for (const id of this.activeHandoffSources.keys()) {
+      const visited = new Set<string>()
+      let current = this.sessions.get(id)
+      while (current?.parentSessionId && !visited.has(current.id)) {
+        visited.add(current.id)
+        if (current.parentSessionId === sessionId) throw this.handoffBusy()
+        current = this.sessions.get(current.parentSessionId)
+      }
+    }
+  }
+
+  assertPrivateDisableAvailable(workspaceId: string): void {
+    if (this.privateDisableInFlight.has(workspaceId) ||
+        [...this.activeHandoffSources.values()].some(active => active.workspaceId === workspaceId)) throw this.handoffBusy()
+  }
+
+  beginPrivateDisable(workspaceId: string): () => void {
+    this.assertPrivateDisableAvailable(workspaceId)
+    this.privateDisableInFlight.add(workspaceId)
+    return () => { this.privateDisableInFlight.delete(workspaceId) }
   }
 
   /**
@@ -11784,9 +11860,13 @@ export class SessionManager implements ISessionManager {
 
   /** Move a session and its descendants together within their workspace. */
   async setSessionPrivate(sessionId: string, isPrivate: boolean, authorizeRelease?: (id: string) => void, admissionHeld = false): Promise<void> {
-    if (managedPiHostReadiness().ready && !admissionHeld) {
-      return this.sendInSlot(this.reserveAdmission(sessionId), () => this.setSessionPrivate(sessionId, isPrivate, authorizeRelease, true))
+    if (!admissionHeld) {
+      this.assertNoHandoffInFamily(sessionId)
+      if (managedPiHostReadiness().ready) {
+        return this.sendInSlot(this.reserveAdmission(sessionId), () => this.setSessionPrivate(sessionId, isPrivate, authorizeRelease, true))
+      }
     }
+    this.assertNoHandoffInFamily(sessionId)
     const root = this.sessions.get(sessionId)
     if (!root) throw new Error(`Session ${sessionId} not found`)
     if (root.windowsDirectRoute) throw new Error('Windows direct sessions cannot be moved to Private')
@@ -11814,6 +11894,13 @@ export class SessionManager implements ISessionManager {
     const changed = [...family].filter(session =>
       !!session.isPrivate !== isPrivate || this.pendingPrivateWrites.has(session),
     )
+    const assertDefaultAvailable = () => {
+      if (!isPrivate || !changed.some(session => !session.isPrivate)) return
+      const saved = loadWorkspaceConfig(root.workspace.rootPath)?.defaultPrivateMode
+      if (saved === 'strict') throw new Error('Strict Private is unavailable')
+      if (saved !== undefined && !managedPiHostReadiness().ready) throw new Error('Private policy transition is unavailable')
+    }
+    assertDefaultAvailable()
     if (managedPiHostReadiness().ready && isPrivate && changed.some(session => !session.isPrivate)) {
       throw new Error('Private policy authorization is required')
     }
@@ -11826,13 +11913,6 @@ export class SessionManager implements ISessionManager {
       }).provider
       return provider === 'antigravity' || provider === 'muse'
     })) throw new Error('Native agent sessions cannot be made Private.')
-    if (isPrivate && changed.length) {
-      const directory = this.projectLinkDirectory(root.workspace.rootPath)
-      const inbox = readProjectLinkInbox(directory)
-      const ids = new Set(changed.map(session => session.id))
-      const retained = inbox.filter(message => !ids.has(message.fromSessionId) && !ids.has(message.toSessionId))
-      if (retained.length !== inbox.length) writeProjectLinkInbox(directory, retained)
-    }
     for (const session of changed) {
       this.recoveryPrivacyRevisions.set(session.id, (this.recoveryPrivacyRevisions.get(session.id) ?? 0) + 1)
       this.recoveryPrivacyInFlight.set(session.id, (this.recoveryPrivacyInFlight.get(session.id) ?? 0) + 1)
@@ -11850,6 +11930,16 @@ export class SessionManager implements ISessionManager {
         // A public root may contain an independently private descendant. Check the entire
         // transition before changing anything, including when the root itself is already public.
         for (const session of changed) authorizeRelease?.(session.id)
+      }
+
+      assertDefaultAvailable()
+      this.assertNoHandoffInFamily(sessionId)
+      if (isPrivate && changed.length) {
+        const directory = this.projectLinkDirectory(root.workspace.rootPath)
+        const inbox = readProjectLinkInbox(directory)
+        const ids = new Set(changed.map(session => session.id))
+        const retained = inbox.filter(message => !ids.has(message.fromSessionId) && !ids.has(message.toSessionId))
+        if (retained.length !== inbox.length) writeProjectLinkInbox(directory, retained)
       }
 
       // Every viewer must see the new privacy state for the whole family before any I/O yields.
@@ -11908,11 +11998,14 @@ export class SessionManager implements ISessionManager {
 
   /** A policy-managed move is admitted and published as one privacy pair. */
   async setSessionPrivateStandard(sessionId: string, authorize: (workspaceId: string, connectionSlug: string, model: string) => void, explicitMode?: 'standard'): Promise<void> {
+    this.assertNoHandoffInFamily(sessionId)
     await this.sendInSlot(this.reserveAdmission(sessionId), async () => {
+      this.assertNoHandoffInFamily(sessionId)
       const root = this.sessions.get(sessionId)
       if (!root) throw new Error('Session not found')
       if (root.windowsDirectRoute) throw new Error('Windows direct sessions cannot be moved to Private')
       const check = () => {
+        this.assertNoHandoffInFamily(sessionId)
         if (!managedPiHostReadiness().ready) throw new Error('Private policy transition is unavailable')
         const workspaceConfig = loadWorkspaceConfig(root.workspace.rootPath)
         const resolved = resolveBackendContext({ sessionConnectionSlug: root.llmConnection,
@@ -14048,11 +14141,19 @@ export class SessionManager implements ISessionManager {
   }
 
   /** Existing coding-mode switch with an asynchronous summary. */
-  async continueSessionInNewSession(sessionId: string, codingMode: boolean): Promise<{ sessionId: string }> {
+  async continueSessionInNewSession(sessionId: string, codingMode: boolean, authorize?: (targetId?: string) => void, attachmentSignal?: AbortSignal): Promise<{ sessionId: string }> {
     const managed = this.sessions.get(sessionId)
     if (!managed) throw new Error(`Session ${sessionId} not found`)
+    authorize?.()
+    if (this.recoveryPrivacyInFlight.has(managed.id) || this.isDeletedOrDeleting(managed)) throw new Error('Handoff summary unavailable')
+    const sourcePrivate = managed.isPrivate === true
+    const sourceRevision = this.recoveryPrivacyRevisions.get(managed.id)
+    const piBinding = this.handoffPiBinding(managed)
+    const releaseHandoff = piBinding ? this.beginPiHandoff(managed) : () => {}
 
-    const session = await this.createSession(managed.workspace.id, {
+    let session: Session
+    try {
+    session = await this.createSession(managed.workspace.id, {
       permissionMode: managed.permissionMode,
       thinkingLevel: managed.thinkingLevel,
       workingDirectory: managed.workingDirectory ?? 'none',
@@ -14061,24 +14162,42 @@ export class SessionManager implements ISessionManager {
       enabledSourceSlugs: managed.enabledSourceSlugs,
       projectId: managed.projectId,
       codingMode,
-    }, { privacySourceSessionId: managed.id })
+    }, { privacySourceSessionId: managed.id, ...(piBinding ? { handoffAdmissionOwner: managed.id } : {}) })
+    } catch (error) {
+      releaseHandoff()
+      throw error
+    }
 
     const created = this.sessions.get(session.id)
     if (created) {
-      const summarize = () => this.attachHandoffSummary(managed, created)
+      const piSummary = !!piBinding
+      const controller = piSummary ? new AbortController() : undefined
+      const unlinkAttachment = controller ? forwardHandoffAbort(attachmentSignal, controller) : () => {}
+      if (controller) this.handoffCancellations.set(created, controller)
+      const targetPrivate = created.isPrivate === true
+      const targetRevision = this.recoveryPrivacyRevisions.get(created.id)
+      const summarize = () => this.attachHandoffSummary(managed, created, controller?.signal, () => authorize?.(created.id), piBinding,
+        { sourcePrivate, sourceRevision, targetPrivate, targetRevision })
       // The background summary reads and transmits the source after creation returns. Keep it
       // ordered with a policy move as well as the initial publication.
-      const work = managedPiHostReadiness().ready
+      const work = managedPiHostReadiness().ready || piSummary
         ? this.sendInSlot(this.reserveAdmission(managed.id), async () => {
           if (this.sessions.get(managed.id) !== managed || managed.privacyMode !== undefined) return
           await summarize()
         })
         : summarize()
-      const pending: Promise<void> = work.finally(() => {
+      const heldWork = work.finally(releaseHandoff)
+      const visible = controller ? raceHandoffDeadline(heldWork, controller, this.handoffSummaryWaitMs).catch(error => {
+        this.expiredHandoffSummaries.add(created)
+        sessionLog.warn(`Session ${created.id}: handoff summary unavailable:`, error)
+      }) : heldWork
+      const pending: Promise<void> = visible.finally(() => {
+        unlinkAttachment()
         if (created.pendingHandoffSummary === pending) created.pendingHandoffSummary = undefined
+        if (this.handoffCancellations.get(created) === controller) this.handoffCancellations.delete(created)
       })
       created.pendingHandoffSummary = pending
-    }
+    } else releaseHandoff()
     sessionLog.info(`Session ${sessionId}: continued in ${session.id} with coding mode ${codingMode ? 'on' : 'off'}; summarizing the conversation in the background`)
     return { sessionId: session.id }
   }
@@ -14094,6 +14213,10 @@ export class SessionManager implements ISessionManager {
       new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), this.handoffSummaryWaitMs) }),
     ])
     clearTimeout(timer)
+    if (!ready) {
+      this.expiredHandoffSummaries.add(managed)
+      this.handoffCancellations.get(managed)?.abort()
+    }
     sessionLog.info(`Session ${managed.id}: first turn waited ${Date.now() - startedAt} ms for the previous session's summary${ready ? '' : ', starting without it'}`)
   }
 
@@ -14102,12 +14225,28 @@ export class SessionManager implements ISessionManager {
    * first turn (`transferredSessionSummary`). Never throws: without a summary the new session just
    * starts without the earlier context.
    */
-  private async attachHandoffSummary(source: ManagedSession, target: ManagedSession): Promise<void> {
+  private async attachHandoffSummary(source: ManagedSession, target: ManagedSession, signal?: AbortSignal, authorize?: () => void, piBinding?: ReturnType<SessionManager['handoffPiBinding']>, initial?: { sourcePrivate: boolean; sourceRevision: number | undefined; targetPrivate: boolean; targetRevision: number | undefined }): Promise<void> {
     const startedAt = Date.now()
+    const sourceRevision = initial ? initial.sourceRevision : this.recoveryPrivacyRevisions.get(source.id)
+    const targetRevision = initial ? initial.targetRevision : this.recoveryPrivacyRevisions.get(target.id)
+    const sourcePrivate = initial ? initial.sourcePrivate : source.isPrivate === true
+    const targetPrivate = initial ? initial.targetPrivate : target.isPrivate === true
+    const assertCurrent = () => {
+      if (signal?.aborted || this.expiredHandoffSummaries.has(target) || this.sessions.get(source.id) !== source ||
+          this.sessions.get(target.id) !== target || this.isDeletedOrDeleting(source) || this.isDeletedOrDeleting(target) ||
+          this.recoveryPrivacyInFlight.has(source.id) || this.recoveryPrivacyInFlight.has(target.id) ||
+          (source.isPrivate === true) !== sourcePrivate || (target.isPrivate === true) !== targetPrivate ||
+          (source.isPrivate === true && target.isPrivate !== true) || source.privacyMode !== undefined || target.privacyMode !== undefined ||
+          this.recoveryPrivacyRevisions.get(source.id) !== sourceRevision ||
+          this.recoveryPrivacyRevisions.get(target.id) !== targetRevision) throw new Error('Handoff summary authority expired')
+      authorize?.()
+    }
     try {
-      const summary = await this.generateSessionHandoffSummary(source)
-      // Deleted while the summary was generated
-      if (this.sessions.get(target.id) !== target) return
+      assertCurrent()
+      const summary = await this.generateSessionHandoffSummary(source, { signal, assertCurrent, piBinding })
+      // A first send that stopped waiting must not receive this result later.
+      // Likewise, never publish across a source or destination privacy transition.
+      assertCurrent()
       if (summary) {
         target.transferredSessionSummary = summary
         target.transferredSessionSummaryApplied = false
@@ -15608,26 +15747,119 @@ export class SessionManager implements ISessionManager {
    * Summarize a session's conversation for a handoff into a fresh session: remote transfer and
    * "continue in a new session" (coding mode switch). Null when there is nothing to summarize.
    */
-  private async generateSessionHandoffSummary(managed: ManagedSession): Promise<string | null> {
-    if (managed.privacyMode !== undefined) return null
-    await this.ensureMessagesLoaded(managed)
+  private handoffBackendContext(managed: ManagedSession) {
+    const config = loadWorkspaceConfig(managed.workspace.rootPath)
+    return resolveBackendContext({ sessionConnectionSlug: managed.llmConnection,
+      workspaceDefaultConnectionSlug: config?.defaults?.defaultLlmConnection, managedModel: managed.model })
+  }
 
-    const messages = managed.messages
+  private handoffPiBinding(managed: ManagedSession) {
+    const context = this.handoffBackendContext(managed)
+    if (context.provider !== 'pi') return undefined
+    const connection = context.connection
+    return { slug: connection?.slug, model: context.resolvedModel,
+      epoch: connection && getManagedConnectionEpoch(connection.slug),
+      revision: connection && getLlmCredentialRevision(connection.slug),
+      fingerprint: connection && managedConnectionAuthorityFingerprint(connection) }
+  }
+
+  private async generateSessionHandoffSummary(managed: ManagedSession, control?: { signal?: AbortSignal; assertCurrent: () => void; piBinding?: ReturnType<SessionManager['handoffPiBinding']> }): Promise<string | null> {
+    if (managed.privacyMode !== undefined) return null
+    // Read cold transcripts without hydrating the live queue: hydration can schedule replay.
+    // An unreadable cold transcript must not become an empty or partial summary.
+    let transcript = managed.messages
+    if (!managed.messagesLoaded) {
+      await this.pendingNamePatches.get(managed.id)
+      await sessionPersistenceQueue.flush(managed.id)
+      const stored = loadStoredSession(managed.workspace.rootPath, managed.id)
+      if (!stored) throw new Error('Handoff summary unavailable')
+      transcript = (stored.messages ?? []).map(storedToMessage)
+    }
+    control?.assertCurrent()
+
+    const queuedIds = new Set(managed.messageQueue.map(item => item.messageId).filter((id): id is string => !!id))
+    const selected = transcript
       .filter(m => m.role === 'user' || m.role === 'assistant')
-      .filter(m => !m.isIntermediate)
-      .map(m => ({
-        type: m.role as 'user' | 'assistant',
-        content: m.content,
-      }))
+      .filter(m => !m.isIntermediate && !m.isQueued && !m.isPending && !queuedIds.has(m.id))
+      .map(m => ({ id: m.id, type: m.role as 'user' | 'assistant', content: m.content }))
+    const messages = selected.map(({ type, content }) => ({ type, content }))
+
+    const assertInputsCurrent = () => {
+      const current = managed.messagesLoaded ? managed.messages :
+        loadStoredSession(managed.workspace.rootPath, managed.id)?.messages.map(storedToMessage)
+      if (!current) throw new Error('Handoff summary unavailable')
+      const queued = new Set(managed.messageQueue.map(item => item.messageId))
+      const cards = new Map(current.map(item => [item.id, item]))
+      for (const input of selected) {
+        const card = cards.get(input.id)
+        if (!card || card.role !== input.type || card.content !== input.content || card.isQueued || card.isPending || queued.has(input.id)) {
+          throw new Error('Handoff summary authority expired')
+        }
+      }
+    }
 
     if (messages.length === 0) return null
 
+    const context = this.handoffBackendContext(managed)
+    if (control?.signal && context.provider !== 'pi') throw new Error('Handoff provider changed')
+    const connection = context.connection
+    const epoch = connection && getManagedConnectionEpoch(connection.slug)
+    const revision = connection && getLlmCredentialRevision(connection.slug)
+    const fingerprint = connection && managedConnectionAuthorityFingerprint(connection)
+    if (control?.signal && (revision === -1 || !control.piBinding || control.piBinding.slug !== connection?.slug ||
+        control.piBinding.model !== context.resolvedModel || control.piBinding.epoch !== epoch ||
+        control.piBinding.revision !== revision || control.piBinding.fingerprint !== fingerprint)) {
+      throw new Error('Handoff provider changed')
+    }
     const agent = this.createUtilityAgent(managed.workspace, {
       id: `${managed.id}-remote-transfer-summary`,
       llmConnection: managed.llmConnection,
       model: managed.model,
       managed,
     })
+    if (context.provider === 'pi') {
+      const isolated = agent as AgentInstance & { startIsolatedSummary?: (prompt: string, options: { deadlineMs: number; beforeSend: () => void }) => {
+        result: Promise<string | null>; drained: Promise<void>; cancel: () => void
+      } }
+      if (!control?.signal || !connection || !isolated.startIsolatedSummary) {
+        agent.destroy()
+        throw new Error('Isolated Pi handoff is unavailable')
+      }
+      const assertCurrent = () => {
+        control.assertCurrent()
+        assertInputsCurrent()
+        const current = this.handoffBackendContext(managed)
+        if (control.signal!.aborted || revision === -1 || current.provider !== 'pi' || current.connection?.slug !== connection.slug ||
+            current.resolvedModel !== context.resolvedModel || getManagedConnectionEpoch(connection.slug) !== epoch ||
+            getLlmCredentialRevision(connection.slug) !== revision ||
+            managedConnectionAuthorityFingerprint(current.connection) !== fingerprint) throw new Error('Handoff summary authority expired')
+      }
+      const prompt = buildConversationSummaryPrompt(messages)
+      if (!prompt) { agent.destroy(); return null }
+      try { assertCurrent() } catch (error) { agent.destroy(); throw error }
+      let operation: ReturnType<NonNullable<typeof isolated.startIsolatedSummary>>
+      try {
+        operation = isolated.startIsolatedSummary(prompt, { deadlineMs: this.handoffSummaryWaitMs, beforeSend: assertCurrent })
+      } catch {
+        // Unexpected setup failure supplies no exact-child exit witness.
+        agent.destroy()
+        await new Promise<void>(() => {})
+        throw new Error('Isolated Pi handoff is unavailable')
+      }
+      const cancel = () => operation.cancel()
+      control.signal.addEventListener('abort', cancel, { once: true })
+      if (control.signal.aborted) cancel()
+      let result: string | null
+      try {
+        result = await operation.result
+      } finally {
+        control.signal.removeEventListener('abort', cancel)
+        // A rejected drain is not proof. Keep the source slot quarantined.
+        await operation.drained.catch(() => new Promise<void>(() => {}))
+      }
+      assertCurrent()
+      return result
+    }
     try {
       // On the session's own connection or not at all: without postInit the CLI started from
       // process.env, which holds another session's credentials, or none (the user's own login).
@@ -15636,6 +15868,8 @@ export class SessionManager implements ISessionManager {
         sessionLog.warn(`[handoff] No summary for ${managed.id}: ${authWarning ?? 'no credentials'}`)
         return null
       }
+      control?.assertCurrent()
+      assertInputsCurrent()
       return await generateConversationSummary(messages, agent.runMiniCompletion.bind(agent))
     } finally {
       agent.destroy()
@@ -15720,19 +15954,33 @@ export class SessionManager implements ISessionManager {
     })
   }
 
-  async exportRemoteSessionTransfer(sessionId: string, workspaceId: string): Promise<RemoteSessionTransferPayload | null> {
-    if (managedPiHostReadiness().ready) {
-      return this.sendInSlot(this.reserveAdmission(sessionId), () => this.exportRemoteSessionTransferInSlot(sessionId, workspaceId))
+  async exportRemoteSessionTransfer(sessionId: string, workspaceId: string, authorize?: () => void, attachmentSignal?: AbortSignal): Promise<RemoteSessionTransferPayload | null> {
+    if (this.activeHandoffSources.has(sessionId)) throw this.handoffBusy()
+    const source = this.sessions.get(sessionId)
+    if (source && (this.recoveryPrivacyInFlight.has(source.id) || this.isDeletedOrDeleting(source))) throw new Error('Handoff summary unavailable')
+    const initial = source ? { source, isPrivate: source.isPrivate === true, revision: this.recoveryPrivacyRevisions.get(source.id) } : undefined
+    const piBinding = source && this.handoffPiBinding(source)
+    if (source && piBinding) {
+      const releaseHandoff = this.beginPiHandoff(source)
+      const controller = new AbortController()
+      const unlinkAttachment = forwardHandoffAbort(attachmentSignal, controller)
+      const work = this.sendInSlot(this.reserveAdmission(sessionId), () =>
+        this.exportRemoteSessionTransferInSlot(sessionId, workspaceId, authorize, controller.signal, initial, piBinding)).finally(releaseHandoff)
+      return raceHandoffDeadline(work, controller, this.handoffSummaryWaitMs).finally(unlinkAttachment)
     }
-    return this.exportRemoteSessionTransferInSlot(sessionId, workspaceId)
+    if (managedPiHostReadiness().ready) {
+      return this.sendInSlot(this.reserveAdmission(sessionId), () => this.exportRemoteSessionTransferInSlot(sessionId, workspaceId, authorize, undefined, initial))
+    }
+    return this.exportRemoteSessionTransferInSlot(sessionId, workspaceId, authorize, undefined, initial)
   }
 
-  private async exportRemoteSessionTransferInSlot(sessionId: string, workspaceId: string): Promise<RemoteSessionTransferPayload | null> {
+  private async exportRemoteSessionTransferInSlot(sessionId: string, workspaceId: string, authorize?: () => void, signal?: AbortSignal, initial?: { source: ManagedSession; isPrivate: boolean; revision: number | undefined }, piBinding?: ReturnType<SessionManager['handoffPiBinding']>): Promise<RemoteSessionTransferPayload | null> {
     const managed = this.sessions.get(sessionId)
     if (!managed) {
       sessionLog.warn(`[dispatch] Cannot export remote transfer: ${sessionId} not found`)
       return null
     }
+    if (initial && managed !== initial.source) throw new Error('Private policy transfer is unavailable')
     if (managed.privacyMode !== undefined) throw new Error('Private policy transfer is unavailable')
 
     if (managed.workspace.id !== workspaceId) {
@@ -15745,12 +15993,24 @@ export class SessionManager implements ISessionManager {
       return null
     }
 
-    this.persistSession(managed)
+    const privacyRevision = initial ? initial.revision : this.recoveryPrivacyRevisions.get(sessionId)
+    const sourcePrivate = initial ? initial.isPrivate : managed.isPrivate === true
+    const assertCurrent = () => {
+      if (signal?.aborted || this.sessions.get(sessionId) !== managed || managed.workspace.id !== workspaceId ||
+          this.isDeletedOrDeleting(managed) || this.recoveryPrivacyInFlight.has(sessionId) ||
+          (managed.isPrivate === true) !== sourcePrivate || managed.privacyMode !== undefined ||
+          this.recoveryPrivacyRevisions.get(sessionId) !== privacyRevision) {
+        throw new Error('Private policy transfer is unavailable')
+      }
+      authorize?.()
+    }
+    assertCurrent()
+    if (managed.messagesLoaded) this.persistSession(managed)
     await sessionPersistenceQueue.flush(sessionId)
 
-    if (this.sessions.get(sessionId) !== managed || managed.workspace.id !== workspaceId || managed.privacyMode !== undefined) throw new Error('Private policy transfer is unavailable')
-    const summary = await this.generateSessionHandoffSummary(managed)
-    if (this.sessions.get(sessionId) !== managed || managed.workspace.id !== workspaceId || managed.privacyMode !== undefined) throw new Error('Private policy transfer is unavailable')
+    assertCurrent()
+    const summary = await this.generateSessionHandoffSummary(managed, { signal, assertCurrent, piBinding })
+    assertCurrent()
     if (!summary) {
       sessionLog.warn(`[dispatch] Failed to generate remote transfer summary for ${sessionId}`)
       return null
