@@ -9,6 +9,8 @@ export interface WindowsDirectRuntimeGrant {
   readonly workspaceRoot: string
   readonly attachmentId: string
   readonly policyGeneration: string
+  /** Exact providerIdentity captured from the host advisory report. */
+  readonly approvalIdentity?: string
   readonly privacy: 'public' | 'standard-private'
   readonly sessionId?: string
   readonly signal: AbortSignal

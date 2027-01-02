@@ -41,7 +41,8 @@ export class NativeTransport implements NativeRpc {
   private finish!: (reason: Error) => void
   readonly closed = new Promise<Error>(resolve => { this.finish = resolve })
 
-  constructor(connection: NativeProtocolConnection | ChildProcessWithoutNullStreams, readonly cwd: string) {
+  constructor(connection: NativeProtocolConnection | ChildProcessWithoutNullStreams, readonly cwd: string,
+    private readonly authorize?: () => boolean, private readonly onRevoked?: () => void) {
     const child = 'closed' in connection ? connection : childProtocolConnection(connection)
     this.child = child
     const close = () => this.close()
@@ -79,12 +80,21 @@ export class NativeTransport implements NativeRpc {
   onNotification(fn: Parameters<NativeRpc['onNotification']>[0]) { this.notification = fn }
   onRequest(fn: Parameters<NativeRpc['onRequest']>[0]) { this.incoming = fn }
 
+  private current(): boolean {
+    if (this.ended) return false
+    try { if (!this.authorize || this.authorize()) return true } catch { /* Fail closed. */ }
+    this.close()
+    this.onRevoked?.()
+    return false
+  }
+
   private send(payload: object) {
-    if (this.ended) throw new Error('Native agent disconnected')
+    if (!this.current()) throw new Error('Native agent disconnected')
     const frame = JSON.stringify({ jsonrpc: '2.0', ...payload })
     if (Buffer.byteLength(frame) > LIMIT || this.child.stdin.writableLength > LIMIT) {
       throw new Error('Native agent message limit exceeded')
     }
+    if (!this.current()) throw new Error('Native agent disconnected')
     this.child.stdin.write(frame + '\n')
   }
 
@@ -108,6 +118,7 @@ export class NativeTransport implements NativeRpc {
   }
 
   private receive(msg: any) {
+    if (!this.current()) return
     if (msg?.jsonrpc !== '2.0') return this.close()
     const { method, params, id, error } = msg
     if (typeof method === 'string') {
@@ -120,7 +131,7 @@ export class NativeTransport implements NativeRpc {
       }
       const handler = this.incoming
       if (!handler) return respond({ error: { code: -32601, message: 'Unsupported request' } })
-      void Promise.resolve().then(() => this.ended ? null : handler(method, params)).then(
+      void Promise.resolve().then(() => this.current() ? handler(method, params) : null).then(
         result => respond({ result: result ?? null }),
         () => respond({ error: { code: -32603, message: 'Request refused' } }),
       ).catch(() => this.close())

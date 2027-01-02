@@ -181,6 +181,14 @@ export function readWindowsDirectApproval(provider: WindowsDirectProvider): Wind
   if (isWindowsDirectProvider(provider)) return desktopTrust?.snapshot(provider)
 }
 
+/** Synchronous host-owned revocation check for an identity captured at issuance. */
+export function isWindowsDirectApprovalIdentityCurrent(provider: WindowsDirectProvider, identity: string | undefined): boolean {
+  try {
+    const record = readWindowsDirectApproval(provider)
+    return !!record && identity === `${provider}:${record.approvalId}` && isWindowsDirectTrustCurrent(provider, record)
+  } catch { return false }
+}
+
 export async function getTrustedWindowsDirectExecutable(provider: WindowsDirectProvider): Promise<WindowsDirectApproval | undefined> {
   if (!isWindowsDirectProvider(provider)) return
   try {

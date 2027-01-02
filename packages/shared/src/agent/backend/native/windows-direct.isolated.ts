@@ -12,11 +12,22 @@ writeFileSync(join(root, 'fixture.txt'), 'synthetic workspace file')
 const script = fileURLToPath(new URL('./fixtures/windows-direct-runtime.ts', import.meta.url))
 let launches = 0
 Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+const trust = await import('../windows-direct/trust.ts')
+let approvalId = '11111111-1111-4111-8111-111111111111'
+let prepareGate: Promise<void> | undefined
+let prepareEntered: (() => void) | undefined
+trust.bindWindowsDirectTrustStore({
+  snapshot(provider) { return { executable: `C:\\fixture\\${provider === 'antigravity' ? 'agy' : provider}.exe`, digest: 'a'.repeat(64), approvalId } },
+  async read(provider) { return this.snapshot(provider) },
+  isCurrent(_provider, record) { return record.approvalId === approvalId },
+})
 mock.module('../windows-direct/runtime.ts', () => ({
   async prepareWindowsDirectRuntime(grant: WindowsDirectRuntimeGrant, provider: WindowsDirectRuntimeGrant['provider'],
     operation: WindowsDirectRuntimeGrant['operation'], cwd: string, signal: AbortSignal) {
     expect(grant.provider).toBe(provider)
     expect(grant.operation).toBe(operation)
+    prepareEntered?.()
+    if (prepareGate) await prepareGate
     signal.throwIfAborted()
     if (!grant.isCurrent()) throw new Error('Fixture authority expired')
     const accountCwd = operation !== 'turn' ? mkdtempSync(join(root, 'account-')) : undefined
@@ -52,7 +63,7 @@ const authority = (
   const signal = options.signal ?? new AbortController().signal
   const base = { workspaceId: 'fixture-workspace', workspaceRoot: root, attachmentId: 'fixture-attachment',
     policyGeneration: 'fixture-revision', signal, isCurrent: () => !signal.aborted }
-  return { ...base, windowsDirect: Object.freeze({ ...base, provider, operation, privacy: 'public',
+  return { ...base, windowsDirect: Object.freeze({ ...base, provider, operation, privacy: 'public', approvalIdentity: `${provider}:${approvalId}`,
     sessionId: operation === 'turn' ? provider + '-public-session' : undefined, ...options }) }
 }
 const wait = async <T>(observe: () => T | undefined): Promise<T> => {
@@ -129,7 +140,7 @@ test('direct vendor setup, scoped live resume, one-use approval and cancellation
         .includes(provider === 'muse' ? 'turn/start' : 'session/prompt') ? true : undefined)
       stop.abort()
       expect(await inFlight).toBe('cancelled')
-      expect(trace(provider).slice(priorTrace.length)).toContain('turn-interrupted')
+      expect(trace(provider).slice(priorTrace.length)).not.toContain('turn-interrupted')
     } finally { stop.abort(); await inFlight }
 
     const detached = new AbortController()
@@ -149,6 +160,37 @@ test('direct vendor setup, scoped live resume, one-use approval and cancellation
     } finally { detached.abort(); approval.resolve(false); await revocable }
   }
 }, 20_000)
+
+test('same executable reapproval during preparation cannot launch under the captured approval', async () => {
+  const owner = authority('muse', 'status')
+  const before = launches
+  const entered = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>()
+  prepareGate = resume.promise
+  prepareEntered = entered.resolve
+  try {
+    const pending = nativeSetup('muse', 'status', 'desktop', undefined, owner)
+    await entered.promise
+    approvalId = '22222222-2222-4222-8222-222222222222'
+    resume.resolve()
+    expect((await pending).state).not.toBe('connected')
+    expect(launches).toBe(before)
+  } finally {
+    approvalId = '11111111-1111-4111-8111-111111111111'
+    prepareGate = undefined
+    prepareEntered = undefined
+    resume.resolve()
+  }
+})
+
+test('login controls reject a replacement attachment signal with the same IDs', async () => {
+  const owner = authority('antigravity', 'login')
+  const replacement = authority('antigravity', 'login')
+  const started = await nativeSetup('antigravity', 'login', 'desktop', { loginMode: 'interactive' }, owner)
+  expect(started.state).toBe('pending')
+  expect(await nativeSetup('antigravity', 'poll', 'desktop', { loginId: started.loginId }, replacement)).toEqual({ state: 'expired' })
+  expect(await nativeSetup('antigravity', 'cancel', 'desktop', { loginId: started.loginId }, replacement)).toEqual({ state: 'expired' })
+  await nativeSetup('antigravity', 'cancel', 'desktop', { loginId: started.loginId }, owner)
+}, 10_000)
 
 test('Standard Private requires an acknowledged ephemeral Muse path and a one-shot host claim', async () => {
   const claim = (sessionId: string) => {
