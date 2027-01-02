@@ -119,7 +119,10 @@ function Invoke-BoundedProcess([string]$File, [string]$Arguments, [int]$Timeout,
 }
 
 function Get-Listener {
-    Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue
+    # A filtered CIM query emits an error when it finds no matching instance.
+    # Query the table first so an empty port is distinct from a failed query.
+    NetTCPIP\Get-NetTCPConnection -ErrorAction Stop |
+        Where-Object { $_.State -eq 'Listen' -and $_.LocalPort -eq $Port }
 }
 
 function Require-OwnedListener {
@@ -131,6 +134,19 @@ function Require-OwnedListener {
 }
 
 try {
+    $result.phase = 'loopback-preflight'
+    $result.launch.listenerPreflight = 'query-failed'
+    # PowerShell still needs its module search path to load the Windows CIM cmdlet.
+    # Load the system module before removing inherited variables from child launches.
+    $netTcpModule = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\Modules\NetTCPIP\NetTCPIP.psd1'
+    Import-Module -Name $netTcpModule -ErrorAction Stop
+    if (Get-Listener) {
+        $result.launch.listenerPreflight = 'occupied'
+        throw 'CDP port already occupied.'
+    }
+    $result.launch.listenerPreflight = 'clear'
+    $result.phase = 'package-verification'
+
     # Preserve only the OS values required by the disposable account's per-user NSIS installer.
     $keep = @('SystemRoot', 'WINDIR', 'SystemDrive', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA',
         'ProgramFiles', 'ProgramFiles(x86)', 'ProgramW6432', 'CommonProgramFiles', 'CommonProgramFiles(x86)',
@@ -151,8 +167,6 @@ try {
     $result.observedSha256 = (Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash.ToLowerInvariant()
     if ($result.observedSha256 -ne $result.expectedSha256) { throw 'Installer SHA-256 mismatch.' }
 
-    $result.phase = 'loopback-preflight'
-    if (Get-Listener) { throw 'CDP port already occupied.' }
     $result.phase = 'nsis-install'
     $setupStarted = $true
     # Use the same one-click invocation as the Release installed smoke. The package
