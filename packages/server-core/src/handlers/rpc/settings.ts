@@ -11,7 +11,7 @@ import type { HandlerDeps } from '../handler-deps'
 import { requestClientOpenFileDialog } from '@craft-agent/server-core/transport'
 import { isValidWorkingDirectory } from '../../utils/path-validation'
 import { assertCanSeeSession, canSeeSession, privateLockedError, privateUnlocks as defaultPrivateUnlocks, sessionsLoaded } from '../../sessions/private-access'
-import { attachmentConsent, qualifiedManagedPi, revokeAttachmentConsent, revokeWorkspaceConsent, PRIVATE_POLICY_VERSION, STANDARD_PRIVATE_ADMISSION_READY, managedPiHostReadiness } from '../../sessions/private-policy/managed-pi'
+import { attachmentConsent, qualifiedManagedPi, revokeAttachmentConsent, revokeWorkspaceConsent, PRIVATE_POLICY_VERSION, managedPiHostReadiness } from '../../sessions/private-policy/managed-pi'
 import { workspaceHasPrivatePolicyEvidence } from '../../sessions/private-policy/workspace-floor'
 import { musePublicationPending, musePublicationRevision } from '../../sessions/private-policy/muse-publication-window'
 import { PrivateMuseAdmission } from '../../sessions/private-muse-admission'
@@ -491,7 +491,7 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
               resolve(entry.rootPath) === resolve(target.rootPath)) ||
             museEvidence !== 'absent' || musePublicationRevision(current.workspace.id) !== revision)) ||
           musePublicationPending(current.workspace.id) ||
-          workspaceHasPrivatePolicyEvidence(current.workspace.rootPath, !!target || STANDARD_PRIVATE_ADMISSION_READY) ||
+          workspaceHasPrivatePolicyEvidence(current.workspace.rootPath, !!target || managedPiHostReadiness().ready) ||
           deps.sessionManager.getSessions(current.workspace.id).some(session => session.privacyMode !== undefined)) {
         throw new Error('Private policy sessions must be resolved before disabling Private')
       }

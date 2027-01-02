@@ -13,10 +13,20 @@ if (!process.env.LEGACY_COMPAT_CHILD) {
     try { expect({ code, output: out + err }).toMatchObject({ code: 0 }) }
     finally { rmSync(home, { recursive: true, force: true }) }
   }, 45000)
+  it('keeps Boolean Legacy behavior on an unqualified rollout host', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'legacy-unqualified-'))
+    const child = Bun.spawn([process.execPath, 'test', import.meta.path], {
+      env: { ...process.env, HOME: home, CRAFT_CONFIG_DIR: join(home, 'config'), LEGACY_COMPAT_CHILD: '1', LEGACY_UNQUALIFIED: '1' }, stdout: 'pipe', stderr: 'pipe',
+    })
+    const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
+    try { expect({ code, output: out + err }).toMatchObject({ code: 0 }) }
+    finally { rmSync(home, { recursive: true, force: true }) }
+  }, 45000)
 } else {
   it('permits trusted Legacy continuation and rejects a naked wire parent', async () => {
     const real = await import('./managed-pi')
-    mock.module('./managed-pi', () => ({ ...real, STANDARD_PRIVATE_ADMISSION_READY: true, managedPiHostReadiness: () => ({ support: 'supported', releaseQualified: true, ready: true }) }))
+    const qualified = !process.env.LEGACY_UNQUALIFIED
+    mock.module('./managed-pi', () => ({ ...real, STANDARD_PRIVATE_ADMISSION_READY: true, managedPiHostReadiness: () => ({ support: 'supported', releaseQualified: qualified, ready: qualified }) }))
     const backend = await import('@craft-agent/shared/agent/backend')
     mock.module('@craft-agent/shared/agent/backend', () => ({ ...backend, createBackendFromResolvedContext: () => ({
       supportsBranching: false, postInit: async () => ({}), getSummarizeCallback: () => undefined,
@@ -57,6 +67,26 @@ if (!process.env.LEGACY_COMPAT_CHILD) {
     const ctx = { clientId: 'owner', workspaceId: workspace.id, webContentsId: null }
     try {
       const create = handlers.get(RPC_CHANNELS.sessions.CREATE)
+      if (!qualified) {
+        let preflights = 0
+        ;(manager as any).getOrCreateAgent = async () => { preflights++; throw new Error('unexpected preflight') }
+        for (const mode of ['standard', 'strict']) {
+          const policy = await createStored(workspace.rootPath, { isPrivate: true, privacyMode: mode as any })
+          const saved = loadSession(workspace.rootPath, policy.id)!
+          ;(manager as any).sessions.set(policy.id, createManagedSession(saved as never, workspace as never, { messagesLoaded: true, messages: [] }))
+          await expect(manager.createSession(workspace.id, { parentSessionId: policy.id })).rejects.toThrow('Private policy continuation')
+          await expect(manager.createSession(workspace.id, { branchFromSessionId: policy.id, branchFromMessageId: 'message' })).rejects.toThrow('Private policy continuation')
+        }
+        expect(preflights).toBe(0)
+        const booleanChild = await create(ctx, workspace.id, { isPrivate: true, llmConnection: 'pi-fixture', model: 'gpt-4.1' })
+        expect(loadSession(workspace.rootPath, booleanChild.id)).toMatchObject({ isPrivate: true })
+        const publicChat = await create(ctx, workspace.id, { llmConnection: 'pi-fixture', model: 'gpt-4.1' })
+        await handlers.get(RPC_CHANNELS.sessions.COMMAND)(ctx, publicChat.id, { type: 'setPrivate', isPrivate: true })
+        expect(manager.getSessionSnapshot(publicChat.id)?.isPrivate).toBe(true)
+        await expect(create(ctx, workspace.id, { isPrivate: true, privacyMode: 'standard' })).rejects.toThrow('Private policy creation is unavailable')
+        await expect(handlers.get(RPC_CHANNELS.sessions.COMMAND)(ctx, publicChat.id, { type: 'setPrivate', isPrivate: true, privacyMode: 'standard' })).rejects.toThrow('Private policy transition is unavailable')
+        return
+      }
       await expect(create(ctx, workspace.id, { parentSessionId: legacy.id })).rejects.toThrow('Private policy continuation')
       await expect(create(ctx, workspace.id, { parentSessionId: legacy.id, isPrivate: true })).rejects.toThrow('Private policy continuation')
       setTaskPrivate(workspace.rootPath, 'legacy-task-fixture', true)
