@@ -4,7 +4,7 @@ import { captureDirectTurnGrant, type DirectTurnSnapshot } from './windows-direc
 function snapshot(): DirectTurnSnapshot {
   return { provider: 'muse', workspaceId: 'workspace', workspaceRoot: '/workspace', attachmentId: 'attachment',
     sessionId: 'session', connectionSlug: 'connection', model: 'model', cwd: '/workspace', cwdIdentity: 'device:inode', registrationEpoch: 'registration',
-    connectionEpoch: '1', connectionFingerprint: 'fingerprint', approvalIdentity: 'muse:approval', policyGeneration: 'policy',
+    connectionEpoch: '1', accountRevision: '1', connectionFingerprint: 'fingerprint', approvalIdentity: 'muse:approval', policyGeneration: 'policy',
     turnGeneration: 1, signal: new AbortController().signal }
 }
 
@@ -12,7 +12,7 @@ it('binds each server-owned authority dimension and cannot revive after a mismat
   const original = snapshot()
   for (const [key, replacement] of Object.entries({ provider: 'codex', workspaceId: 'different', workspaceRoot: '/other',
     attachmentId: 'other', sessionId: 'other', connectionSlug: 'other', model: 'other', cwd: '/workspace/other', cwdIdentity: 'other', registrationEpoch: '2',
-    connectionEpoch: '2', connectionFingerprint: 'other', approvalIdentity: 'other', policyGeneration: '2', turnGeneration: 2,
+    connectionEpoch: '2', accountRevision: '2', connectionFingerprint: 'other', approvalIdentity: 'other', policyGeneration: '2', turnGeneration: 2,
     signal: new AbortController().signal })) {
     let current: DirectTurnSnapshot | undefined = original
     const grant = captureDirectTurnGrant(() => current)

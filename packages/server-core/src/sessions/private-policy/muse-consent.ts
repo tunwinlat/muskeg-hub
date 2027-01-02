@@ -8,6 +8,7 @@ import type { RequestContext } from '../../transport'
 import type { LocalNativeWorkspaceAuthority } from '../../domain/native-workspace-authority'
 import type { ConsentBinding } from './attachment-consent'
 import { PRIVATE_POLICY_VERSION, privateConsentGeneration } from './managed-pi'
+import { nativeAccountRevision } from '../../domain/native-account-revision'
 
 /** Separate from managed Pi: no Muse receipt is usable until all storage/host gates are qualified. */
 export const WINDOWS_STANDARD_MUSE_ADMISSION_READY = false
@@ -29,7 +30,7 @@ export function museConsentBinding(ctx: RequestContext, scope: LocalNativeWorksp
     policyVersion: PRIVATE_POLICY_VERSION, credentialClass: 'embedded',
     // Disclosure consent is independent of the runtime private-folder scope: publishing this
     // session rotates that scope, but does not change the disclosed direct CLI capability.
-    generation: JSON.stringify([scope.registrationEpoch, getManagedConnectionEpoch(slug),
+    generation: JSON.stringify([scope.registrationEpoch, getManagedConnectionEpoch(slug), nativeAccountRevision('muse'),
       privateConsentGeneration(attachment.signal, workspaceId)]) }
 }
 

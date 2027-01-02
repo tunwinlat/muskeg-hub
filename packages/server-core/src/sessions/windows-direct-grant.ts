@@ -16,6 +16,7 @@ export type DirectTurnSnapshot = Readonly<{
   cwdIdentity: string
   registrationEpoch: string
   connectionEpoch: string
+  accountRevision: string
   connectionFingerprint: string
   approvalIdentity: string
   policyGeneration: string
@@ -29,7 +30,7 @@ export function captureDirectTurnGrant(readCurrent: () => DirectTurnSnapshot | u
   const initial = readCurrent()
   if (!initial || initial.signal.aborted || !initial.workspaceId || !initial.workspaceRoot || !initial.attachmentId ||
       !initial.sessionId || !initial.connectionSlug || !initial.model || !initial.cwd || !initial.cwdIdentity || !initial.registrationEpoch ||
-      !initial.connectionEpoch || !initial.connectionFingerprint || !initial.approvalIdentity || !initial.policyGeneration) {
+      !initial.connectionEpoch || !initial.accountRevision || !initial.connectionFingerprint || !initial.approvalIdentity || !initial.policyGeneration) {
     throw new Error('Windows direct turn authority unavailable')
   }
   const identity = Object.freeze({ ...initial })

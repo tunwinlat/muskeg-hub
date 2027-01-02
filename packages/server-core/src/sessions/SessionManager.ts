@@ -13,6 +13,7 @@ import { windowsDirectProviderReport } from '@craft-agent/shared/agent/windows-d
 import { readWindowsDirectApproval, isWindowsDirectApprovalIdentityCurrent, isWindowsDirectTrustCurrent } from '@craft-agent/shared/agent/windows-direct-trust'
 import { getManagedConnectionEpoch, managedConnectionAuthorityFingerprint } from '@craft-agent/shared/config/storage'
 import { captureNativeWorkspaceAuthority, type LocalNativeWorkspaceAuthority } from '../domain/native-workspace-authority'
+import { nativeAccountRevision } from '../domain/native-account-revision'
 import type { EventSink, RpcServer } from '@craft-agent/server-core/transport'
 import type { PrivateSessionRef } from './private-access'
 import { isPrivateSession, CodedError } from '@craft-agent/shared/protocol'
@@ -4839,6 +4840,7 @@ export class SessionManager implements ISessionManager {
         throw new Error('Windows direct session creation is unavailable')
       }
       const epoch = getManagedConnectionEpoch(connection.slug)
+      const accountRevision = nativeAccountRevision(provider)
       const fingerprint = managedConnectionAuthorityFingerprint(connection)
       const approval = readWindowsDirectApproval(provider)
       const report = await windowsDirectProviderReport(provider, museStandard ? 'standard-private' : 'public')
@@ -4848,7 +4850,7 @@ export class SessionManager implements ISessionManager {
       directApprovalIdentity = report.providerIdentity
       assertDirectCreation = () => {
         const current = getLlmConnection(connection.slug)
-        if (!authority.isCurrent() || !current || getManagedConnectionEpoch(connection.slug) !== epoch ||
+        if (!authority.isCurrent() || !current || getManagedConnectionEpoch(connection.slug) !== epoch || nativeAccountRevision(provider) !== accountRevision ||
             managedConnectionAuthorityFingerprint(current) !== fingerprint || !isWindowsDirectApprovalIdentityCurrent(provider, report.providerIdentity) ||
             !isWindowsDirectTrustCurrent(provider, approval)) {
           throw new Error('Windows direct session authority expired')
@@ -9151,7 +9153,7 @@ export class SessionManager implements ISessionManager {
     }
     const directRoute = managed.windowsDirectRoute
     let directPreflight: { check: () => void; signal: AbortSignal; approvalIdentity: string;
-      connectionEpoch: string; connectionFingerprint: string; policyGeneration: string; cwd: string; cwdIdentity: string } | undefined
+      connectionEpoch: string; accountRevision: string; connectionFingerprint: string; policyGeneration: string; cwd: string; cwdIdentity: string } | undefined
     if (directRoute) {
       if (!windowsNative || !nativeAuthority || !rpcContext || (!museStandard && (managed.isPrivate || managed.privacyMode !== undefined)) ||
           managed.isProcessing || managed.pendingQueueReplays || managed.messageQueue.length || existingMessageId || _isAuthRetry ||
@@ -9168,6 +9170,7 @@ export class SessionManager implements ISessionManager {
       const connection = getLlmConnection(directRoute.connectionSlug)
       if (!policy || !connection || connection.providerType !== directRoute.provider) throw new Error('Windows direct turn admission is unavailable')
       const connectionEpoch = getManagedConnectionEpoch(connection.slug)
+      const accountRevision = nativeAccountRevision(directRoute.provider)
       const connectionFingerprint = managedConnectionAuthorityFingerprint(connection)
       const cwd = nativeWorkingDirectory(managed.workingDirectory ?? managed.workspace.rootPath, [managed.workspace.rootPath])
       const cwdStat = statSync(cwd, { bigint: true })
@@ -9201,6 +9204,7 @@ export class SessionManager implements ISessionManager {
             ![...(current.models ?? []).map(m => typeof m === 'string' ? m : m.id), current.defaultModel].includes(directRoute.model) ||
             currentCwd !== cwd || `${currentCwdStat.dev}:${currentCwdStat.ino}` !== cwdIdentity ||
             getManagedConnectionEpoch(current.slug) !== connectionEpoch ||
+            nativeAccountRevision(directRoute.provider) !== accountRevision ||
             managedConnectionAuthorityFingerprint(current) !== connectionFingerprint ||
             getWindowsNativeScopePolicy()?.generation !== policy.generation ||
             !isWindowsDirectApprovalIdentityCurrent(directRoute.provider, approvalIdentity) ||
@@ -9208,7 +9212,7 @@ export class SessionManager implements ISessionManager {
           throw new Error('Windows direct turn authority expired')
         }
       }
-      directPreflight = { check, signal, approvalIdentity, connectionEpoch, connectionFingerprint, policyGeneration: policy.generation, cwd, cwdIdentity }
+      directPreflight = { check, signal, approvalIdentity, connectionEpoch, accountRevision, connectionFingerprint, policyGeneration: policy.generation, cwd, cwdIdentity }
       check()
       if (museStandard) {
         const registration = this.nativeSessionRegistrations.get(managed)
@@ -9868,6 +9872,7 @@ export class SessionManager implements ISessionManager {
               connectionSlug: directRoute.connectionSlug, model: directRoute.model,
               cwd: directPreflight!.cwd, cwdIdentity: directPreflight!.cwdIdentity,
               registrationEpoch: registration.epoch, connectionEpoch: directPreflight!.connectionEpoch,
+              accountRevision: directPreflight!.accountRevision,
               connectionFingerprint: directPreflight!.connectionFingerprint, approvalIdentity: directPreflight!.approvalIdentity,
               policyGeneration: directPreflight!.policyGeneration, turnGeneration: myGeneration, signal: directPreflight!.signal }
           } catch { return }
