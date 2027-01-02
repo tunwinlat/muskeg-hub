@@ -47,7 +47,7 @@ bool eligibleToken() {
 }
 
 bool localPath(std::wstring_view path) {
-  if (path.size() < 4 || path.size() > 4096 || path[1] != L':' || path[2] != L'\\' ||
+  if (path.size() < 3 || path.size() > 4096 || path[1] != L':' || path[2] != L'\\' ||
       !((path[0] >= L'A' && path[0] <= L'Z') || (path[0] >= L'a' && path[0] <= L'z')) ||
       path.find_first_of(L"/:*?\"<>|", 2) != std::wstring_view::npos) return false;
   wchar_t drive[] = {path[0], L':', L'\\', 0};
@@ -239,5 +239,11 @@ int execute(int argc, wchar_t** argv) {
 int wmain(int argc, wchar_t** argv) {
   if (!eligibleToken()) return 125;
   if (argc == 2 && std::wstring_view(argv[1]) == L"--probe") return 0;
+  if (argc == 3 && std::wstring_view(argv[1]) == L"--probe-directory") {
+    if (!localPath(argv[2])) return 125;
+    const auto attributes = GetFileAttributesW(argv[2]);
+    return attributes != INVALID_FILE_ATTRIBUTES &&
+        (attributes & FILE_ATTRIBUTE_DIRECTORY) && !(attributes & FILE_ATTRIBUTE_REPARSE_POINT) ? 0 : 125;
+  }
   try { return execute(argc, argv); } catch (...) { return 125; }
 }

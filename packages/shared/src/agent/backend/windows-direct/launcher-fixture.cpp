@@ -155,20 +155,27 @@ int disappearingHost(const wchar_t* launcher, const wchar_t* digest) {
 }
 
 int medium(const wchar_t* launcher, const wchar_t* digest) {
+  Handle actualToken;
+  TOKEN_ELEVATION actualElevation{};
+  DWORD bytes = 0, session = 0;
+  if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &actualToken.value)) return 21;
+  if (!GetTokenInformation(actualToken.value, TokenElevation, &actualElevation, sizeof(actualElevation), &bytes) ||
+      actualElevation.TokenIsElevated) return 22;
+  if (!GetTokenInformation(actualToken.value, TokenSessionId, &session, sizeof(session), &bytes) || !session) return 23;
   Child probe;
-  if (!start(launcher, L"--probe", probe) || !waitExit(probe.process.value, 0)) return fail("medium interactive admission");
+  if (!start(launcher, L"--probe", probe) || !waitExit(probe.process.value, 0)) return 24;
   const std::wstring badDigest(64, L'0');
   Scenario refused, verb;
   if (!refused.launch(launcher, badDigest.c_str()) || !waitExit(refused.wrapper.process.value, 125) ||
       !verb.launch(launcher, digest, L"auth") || !waitExit(verb.wrapper.process.value, 125))
-    return fail("hash or fixed command refusal");
+    return 25;
   Scenario regular;
   Handle leader, descendant;
   if (!regular.launch(launcher, digest) ||
       !regular.identities(line(regular.output.value), leader, descendant) || line(regular.error.value) != "diagnostic" ||
       !writeAll(regular.input.value, "x") || !waitExit(regular.wrapper.process.value, 0) ||
       WaitForSingleObject(leader.value, kTimeout) != WAIT_OBJECT_0 ||
-      WaitForSingleObject(descendant.value, kTimeout) != WAIT_OBJECT_0) return fail("normal stdio and drain");
+      WaitForSingleObject(descendant.value, kTimeout) != WAIT_OBJECT_0) return 26;
   Scenario forced;
   Handle forcedLeader, forcedDescendant;
   if (!forced.launch(launcher, digest) ||
@@ -176,7 +183,7 @@ int medium(const wchar_t* launcher, const wchar_t* digest) {
       !TerminateProcess(forced.wrapper.process.value, 79) ||
       !waitExit(forced.wrapper.process.value, 79) ||
       WaitForSingleObject(forcedLeader.value, kTimeout) != WAIT_OBJECT_0 ||
-      WaitForSingleObject(forcedDescendant.value, kTimeout) != WAIT_OBJECT_0) return fail("wrapper stop and job close");
+      WaitForSingleObject(forcedDescendant.value, kTimeout) != WAIT_OBJECT_0) return 27;
 
   Handle hostInput, heldInput, hostOutput, heldOutput, hostError, heldError;
   Child host;
@@ -233,6 +240,9 @@ int wmain(int argc, wchar_t** argv) {
     return fail("start runner under non-elevated token");
   input.close(); output.close(); error.close();
   if (!waitExit(worker.process.value, 0)) {
+    DWORD exit = 0;
+    GetExitCodeProcess(worker.process.value, &exit);
+    std::fprintf(stderr, "Non-elevated worker exit %lu (21 token, 22 elevation, 23 session, 24 probe, 25 denial, 26 stdio, 27 stop).\n", exit);
     const auto diagnostic = line(parentError.value);
     if (!diagnostic.empty()) std::fprintf(stderr, "%s\n", diagnostic.c_str());
     if (WaitForSingleObject(worker.process.value, 0) == WAIT_TIMEOUT) TerminateProcess(worker.process.value, 1);
