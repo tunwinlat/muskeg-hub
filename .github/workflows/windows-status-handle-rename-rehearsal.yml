@@ -1,7 +1,7 @@
 name: Windows status handle rename rehearsal
 on:
   push:
-    branches: [test/windows-status-handle-rename-rehearsal]
+    branches: [test/windows-status-native-rename-diagnostic]
 permissions:
   contents: read
 jobs:
@@ -17,11 +17,11 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $candidate = 'd0ee4bc35398dedb7a006668f8d9b2ef00a02635'
+          $candidate = 'c75d830b8e43ebccada681739625b9b82bdb9ff7'
           $relative = 'packages/shared/src/agent/backend/native/windows'
           git diff --exit-code $candidate HEAD -- $relative
           if ($LASTEXITCODE -ne 0) { throw 'Native source differs from the reviewed head.' }
-          git ls-tree HEAD "$relative/scope-admission.cpp" "$relative/status-handle-rename.h" "$relative/tests/status-handle-rename-fixture.cpp"
+          git ls-tree HEAD "$relative/tests/status-native-rename-fixture.cpp"
           $vs = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           if ($LASTEXITCODE -ne 0 -or !$vs) { throw 'MSVC x64 is required.' }
           $native = Join-Path $env:GITHUB_WORKSPACE $relative
@@ -29,7 +29,7 @@ jobs:
           $env:TEMP = $scratch.FullName
           Push-Location $scratch.FullName
           try {
-            cmd.exe /d /c ('call "{0}\VC\Auxiliary\Build\vcvars64.bat" && cl.exe /nologo /std:c++17 /EHsc /W4 /WX /MT /c "{1}/scope-admission.cpp" && cl.exe /nologo /std:c++17 /EHsc /W4 /WX /MT "{1}/tests/status-handle-rename-fixture.cpp" /Fe:status-handle-rename-fixture.exe' -f $vs, $native)
+            cmd.exe /d /c ('call "{0}\VC\Auxiliary\Build\vcvars64.bat" && cl.exe /nologo /std:c++17 /EHsc /W4 /WX /MT "{1}/tests/status-native-rename-fixture.cpp" /Fe:status-handle-rename-fixture.exe' -f $vs, $native)
             if ($LASTEXITCODE -ne 0) { throw "Native compile failed with exit $LASTEXITCODE." }
             $fs = ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($scratch.FullName))).DriveFormat
             if ($fs -ne 'NTFS') { throw 'The fixture requires NTFS.' }
