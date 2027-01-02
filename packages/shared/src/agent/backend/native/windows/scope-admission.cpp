@@ -476,4 +476,12 @@ ReservationStatus InspectPreparedScope(const std::wstring& workspaceId, const st
   return ReservationStatus::Quarantined;
 }
 
+ReservationStatus InspectStatusRecoveryRecord(Vendor provider, const std::wstring& workspaceId,
+                                              const std::wstring& profileId, const std::wstring& launchId) {
+  if (!descriptorFor(provider) || profileId.empty() || profileId.size() > 512 ||
+      std::any_of(profileId.begin(), profileId.end(), [](wchar_t c) { return c < 0x20 || c == 0x7f; }))
+    return ReservationStatus::Unknown;
+  return InspectPreparedScope(workspaceId, launchId);
+}
+
 }  // namespace muskeg::windows

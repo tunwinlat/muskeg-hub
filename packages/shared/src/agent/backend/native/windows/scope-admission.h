@@ -1,5 +1,6 @@
 #pragma once
 
+#include "vendor-descriptors.h"
 #include <windows.h>
 #include <memory>
 #include <string>
@@ -39,6 +40,12 @@ class PreparedScope {
 // Reads the broker's on-disk receipt. This never authorizes mutation or reuse.
 ReservationStatus InspectPreparedScope(const std::wstring& workspaceId,
                                        const std::wstring& launchId);
+
+// The authenticated host selects the registry record. Inspection verifies the
+// existing workspace/launch receipt only; it does not authenticate the
+// provider or profile mapping and never establishes retirement.
+ReservationStatus InspectStatusRecoveryRecord(Vendor provider, const std::wstring& workspaceId,
+                                              const std::wstring& profileId, const std::wstring& launchId);
 
 // The trusted host assigns the workspace and a fresh random launch ID
 // (32 lowercase hex digits). Admission commits a receipt before launch.
