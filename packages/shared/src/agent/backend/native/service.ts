@@ -75,7 +75,7 @@ async function run<T>(provider: NativeProvider, controller: AbortController, tar
     if (owner.windowsDirect) {
       // Status probes made before and after sign-in belong to the same login grant.
       try { return await runWindowsDirectVendor(provider, login ? 'login' : kind, owner, controller, fn,
-        typeof target === 'object' ? target : undefined, gracefulLogin) }
+        typeof target === 'object' ? target : undefined) }
       finally { clearTimeout(timeout); ops.delete(controller) }
     }
     const attachmentAbort = () => controller.abort()
