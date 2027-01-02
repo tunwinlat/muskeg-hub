@@ -32,25 +32,20 @@ async function fixture() {
   const actions: string[] = []
   let commitRefused = false
   const response = controlFrame('Drained')
-  const partial = response.indexOf(0xc3) + 1
   const connection: VerifiedWindowsStatusConnection = {
     grant,
     provider: { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), closed: new Promise(() => {}) },
     stopForwarding: () => { actions.push('forwarding stopped') },
-    writeControl: async bytes => {
+    exchangeControl: async bytes => {
       expect(actions).toEqual(['forwarding stopped'])
       const frame = new TextDecoder().decode(bytes)
-      expect(frame).toBe(new TextDecoder().decode(response).replace(''Drained'', ''revoke''))
+      expect(frame).toBe(new TextDecoder().decode(response).replace('"Drained"', '"revoke"'))
       actions.push('control sent')
-    },
-    async *readControl() {
       if (commitRefused || !await registry.settle(token, { scope, launchId: operation })) {
-        yield controlFrame('Quarantined')
-        return
+        return controlFrame('Quarantined')
       }
       actions.push('native settlement')
-      yield response.subarray(0, partial)
-      yield response.subarray(partial)
+      return response
     },
     close: () => { actions.push('closed') },
   }
@@ -83,11 +78,12 @@ test('status launch commits its hold and retires through separate control and ve
 for (const badReply of ['invalid UTF-8', 'oversize', 'truncated', 'quarantined'] as const) {
   test(`status connector retains the reservation after a ${badReply} reply`, async () => {
     const f = await fixture()
-    f.connection.readControl = async function* () {
-      if (badReply === 'invalid UTF-8') yield Uint8Array.of(0xff, 10)
-      if (badReply === 'oversize') yield new Uint8Array(4097)
-      if (badReply === 'truncated') yield new TextEncoder().encode('{')
-      if (badReply === 'quarantined') yield controlFrame('Quarantined')
+    f.connection.exchangeControl = async () => {
+      f.actions.push('control sent')
+      if (badReply === 'invalid UTF-8') return Uint8Array.of(0xff, 10)
+      if (badReply === 'oversize') return new Uint8Array(4097)
+      if (badReply === 'truncated') return new TextEncoder().encode('{')
+      return controlFrame('Quarantined')
     }
     const owner = await f.launch()
     expect((await owner.retire()).kindOfRetirement).toBe('Quarantined')
@@ -98,9 +94,9 @@ for (const badReply of ['invalid UTF-8', 'oversize', 'truncated', 'quarantined']
 
 test('a Drained frame for a different operation cannot release the scope', async () => {
   const f = await fixture()
-  f.connection.readControl = async function* () {
+  f.connection.exchangeControl = async () => {
     const different = new TextDecoder().decode(controlFrame('Drained')).replace(operation, '2'.repeat(32))
-    yield new TextEncoder().encode(different)
+    return new TextEncoder().encode(different)
   }
   expect((await (await f.launch()).retire()).kindOfRetirement).toBe('Quarantined')
   expect(f.snapshot().unresolved).toEqual([{ scope, launchId: operation }])

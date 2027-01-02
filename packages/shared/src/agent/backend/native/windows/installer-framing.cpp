@@ -164,8 +164,8 @@ static InstallerFrameResult exchangeLocalFrames(HANDLE pipe, HANDLE expectedPeer
 }
 
 InstallerFrameResult ExchangeInstallerFrames(HANDLE pipe, HANDLE expectedPeer, HANDLE abortEvent,
-    DWORD timeoutMs, InstallerFrameOrder order, const std::vector<uint8_t>& send) {
-  return exchangeLocalFrames(pipe, expectedPeer, abortEvent, timeoutMs, order, send, {kInstallerFrameMax, {}, {}});
+    DWORD timeoutMs, InstallerFrameOrder order, const std::vector<uint8_t>& send, size_t maximum) {
+  return exchangeLocalFrames(pipe, expectedPeer, abortEvent, timeoutMs, order, send, {maximum, {}, {}});
 }
 
 InstallerFrameStatus RespondLocalFrame(HANDLE pipe, HANDLE expectedPeer, HANDLE abortEvent,

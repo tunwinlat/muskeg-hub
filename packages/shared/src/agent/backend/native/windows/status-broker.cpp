@@ -7,7 +7,6 @@ namespace {
 struct Close {
   void operator()(void* value) const { if (value != INVALID_HANDLE_VALUE) CloseHandle(value); }
 };
-constexpr size_t kStatusControlLimit = 4096;
 }
 
 RegisteredStatusBroker::RegisteredStatusBroker(
@@ -109,7 +108,7 @@ InstallerFrameStatus ServeStatusOperation(std::unique_ptr<RegisteredStatusBroker
   auto owner = std::shared_ptr<RegisteredStatusBroker>(std::move(broker));
   if (!owner->start(std::move(grant), std::move(profileId), std::move(image), std::move(dataPipe), launchStatus))
     return InstallerFrameStatus::Refused;
-  LocalFrameResponder responder{kStatusControlLimit,
+  LocalFrameResponder responder{kStatusControlFrameMax,
       [owner](const std::vector<uint8_t>& input) {
         const std::string frame(input.begin(), input.end());
         const auto response = owner->retire(frame);

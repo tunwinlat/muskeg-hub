@@ -5,6 +5,8 @@
 #include <utility>
 
 namespace muskeg::windows {
+constexpr size_t kStatusControlFrameMax = 4096;
+
 // Values come exclusively from the authenticated host's reservation, not wire input.
 struct StatusControlBinding {
   std::string peer, provider, workspace, profile, attachment, operation;
@@ -41,12 +43,12 @@ inline std::string statusControlFrame(const StatusControlBinding& b, const char*
       ",\"provider\":" + statusControlQuote(b.provider) + ",\"workspace\":" + statusControlQuote(b.workspace) +
       ",\"profile\":" + statusControlQuote(b.profile) + ",\"attachment\":" + statusControlQuote(b.attachment) +
       ",\"operation\":" + statusControlQuote(b.operation) + "}\n";
-  return frame.size() <= 4096 ? frame : std::string{};
+  return frame.size() <= kStatusControlFrameMax ? frame : std::string{};
 }
 
 inline bool statusControlMatches(const StatusControlBinding& b, std::string_view input) {
   const auto expected = statusControlFrame(b, "revoke");
-  return !expected.empty() && input.size() <= 4096 && input == expected;
+  return !expected.empty() && input.size() <= kStatusControlFrameMax && input == expected;
 }
 
 // Worker owns the operation. Call exactly once after authenticating the host

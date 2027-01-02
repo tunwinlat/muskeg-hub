@@ -3,6 +3,7 @@
 #include "../installer-framing.h"
 #include "../status-forwarding.h"
 #include "../status-job.h"
+#include "../status-host-connection.h"
 #include <bcrypt.h>
 #include <array>
 #include <cstdio>
@@ -166,33 +167,31 @@ bool hostRoundtrip(HANDLE pipe) {
 
 int host(const wchar_t* name, DWORD brokerPid, std::wstring_view mode, HANDLE ready, HANDLE proceed, HANDLE returned) {
   const Handle broker(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, brokerPid));
-  const Handle data(OpenStatusRendezvous(name, GetCurrentProcess(), broker.value, kTimeout, nullptr, RendezvousKind::StatusData));
-  const auto control = OpenStatusRendezvous(name, GetCurrentProcess(), broker.value, kTimeout, nullptr);
-  if (data.value == INVALID_HANDLE_VALUE || control == INVALID_HANDLE_VALUE) ExitProcess(1);
+  auto connection = StatusHostConnection::Open(name, broker.value, kTimeout, nullptr);
+  if (!connection) return fail("matched status channels");
+  const auto data = connection->data();
   if (mode == L"echo") {
-    if (!hostRoundtrip(data.value)) ExitProcess(2);
+    if (!hostRoundtrip(data)) ExitProcess(2);
   } else {
     std::vector<BYTE> bytes(1024 * 1024, 0x41);
     const Handle event(CreateEventW(nullptr, TRUE, FALSE, nullptr));
     OVERLAPPED operation{};
     operation.hEvent = event.value;
     DWORD count = 0;
-    if (!event.value || WriteFile(data.value, bytes.data(), static_cast<DWORD>(bytes.size()), &count, &operation) ||
+    if (!event.value || WriteFile(data, bytes.data(), static_cast<DWORD>(bytes.size()), &count, &operation) ||
         GetLastError() != ERROR_IO_PENDING || WaitForSingleObject(event.value, 200) != WAIT_TIMEOUT ||
         !SetEvent(ready) || WaitForSingleObject(proceed, kTimeout) != WAIT_OBJECT_0) ExitProcess(3);
     if (mode == L"lost") ExitProcess(79);  // Outstanding host I/O dies with the process.
-    const auto reply = ExchangeInstallerFrames(control, broker.value, nullptr, kTimeout,
-        InstallerFrameOrder::SendThenReceive, {'r'});
+    const auto reply = connection->retire({'r'}, kTimeout, nullptr);
     // The broker must close the relay before returning retirement.
     const auto closed = WaitForSingleObject(event.value, kTimeout) == WAIT_OBJECT_0 &&
-        !GetOverlappedResult(data.value, &operation, &count, FALSE);
+        !GetOverlappedResult(data, &operation, &count, FALSE);
     if (reply.status != InstallerFrameStatus::Complete || reply.received != std::vector<uint8_t>{'d'} ||
         !closed || WaitForSingleObject(returned, kTimeout) != WAIT_OBJECT_0) ExitProcess(4);
     return 0;
   }
 
-  const auto reply = ExchangeInstallerFrames(control, broker.value, nullptr, kTimeout,
-      InstallerFrameOrder::SendThenReceive, {'r'});
+  const auto reply = connection->retire({'r'}, kTimeout, nullptr);
   return reply.status == InstallerFrameStatus::Complete && reply.received == std::vector<uint8_t>{'d'} &&
       WaitForSingleObject(returned, kTimeout) == WAIT_OBJECT_0 ? 0 : fail("host retirement");
 }

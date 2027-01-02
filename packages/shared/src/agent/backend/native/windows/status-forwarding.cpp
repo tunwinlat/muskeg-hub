@@ -21,7 +21,8 @@ struct StatusForwarding::State {
 
     static DWORD WINAPI Run(void* argument) noexcept {
       auto& pump = *static_cast<Pump*>(argument);
-      pump.copy();
+      HANDLE waits[] = {pump.owner->stop.value, pump.owner->ready.value};
+      if (WaitForMultipleObjects(2, waits, FALSE, INFINITE) == WAIT_OBJECT_0 + 1) pump.copy();
       return 0;
     }
 
@@ -72,7 +73,7 @@ struct StatusForwarding::State {
   };
   std::unique_ptr<StatusServerPipe> data;
   HANDLE dataHandle, host, input, output, error;
-  Handle stop;
+  Handle stop, ready;
   std::array<Pump, 3> pumps{};
 
   bool active() const {
@@ -90,13 +91,14 @@ std::unique_ptr<StatusForwarding> StatusForwarding::Start(std::unique_ptr<Status
       !providerInput || !providerOutput || !providerError) return {};
   const auto pipe = data->value_;
   auto state = std::unique_ptr<State>(new (std::nothrow) State{
-      std::move(data), pipe, host, providerInput, providerOutput, providerError, {}, {}});
+      std::move(data), pipe, host, providerInput, providerOutput, providerError, {}, {}, {}});
   if (!state) return {};
   auto forwarding = std::unique_ptr<StatusForwarding>(new (std::nothrow) StatusForwarding(std::move(state)));
   if (!forwarding) return {};
   auto& x = *forwarding->state_;
   x.stop.value = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-  if (!x.stop.value || !x.active()) return {};
+  x.ready.value = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  if (!x.stop.value || !x.ready.value || !x.active()) return {};
   x.pumps[0].direction = State::Direction::Input;
   x.pumps[1].direction = State::Direction::Output;
   x.pumps[2].direction = State::Direction::Diagnostics;
@@ -109,6 +111,7 @@ std::unique_ptr<StatusForwarding> StatusForwarding::Start(std::unique_ptr<Status
     pump.thread.value = CreateThread(nullptr, 0, State::Pump::Run, &pump, 0, nullptr);
     if (!pump.thread.value) return {};
   }
+  if (!x.active() || !SetEvent(x.ready.value)) return {};
   return forwarding;
 }
 

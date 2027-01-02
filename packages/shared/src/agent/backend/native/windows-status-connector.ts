@@ -15,8 +15,7 @@ export interface VerifiedWindowsStatusConnection {
   readonly provider: NativeProtocolConnection
   /** Stop local forwarding immediately. The native worker joins forwarding before retiring its job. */
   stopForwarding(): void
-  writeControl(bytes: Uint8Array, signal: AbortSignal): Promise<void>
-  readControl(signal: AbortSignal): AsyncIterable<Uint8Array>
+  exchangeControl(bytes: Uint8Array, signal: AbortSignal): Promise<Uint8Array>
   /** Disconnect must revoke the worker even if the control exchange failed. */
   close(): void
 }
@@ -62,23 +61,10 @@ export function createVerifiedWindowsStatusCapability(broker: VerifiedWindowsSta
   }
 }
 
-/** Read the one terminal control frame without touching vendor stdout. */
-async function readRetirementFrame(chunks: AsyncIterable<Uint8Array>, signal: AbortSignal): Promise<string> {
-  const bytes = new Uint8Array(MAX_STATUS_CONTROL_FRAME_BYTES)
-  let size = 0
-  for await (const chunk of chunks) {
-    signal.throwIfAborted()
-    if (!(chunk instanceof Uint8Array) || !chunk.byteLength || chunk.byteLength > bytes.length - size) {
-      throw new Error('Invalid native control bytes')
-    }
-    bytes.set(chunk, size)
-    size += chunk.byteLength
-    const newline = chunk.indexOf(10)
-    if (newline < 0) continue
-    if (newline !== chunk.byteLength - 1) throw new Error('Unexpected native control bytes')
-    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, size))
-  }
-  throw new Error('Native control disconnected before retirement')
+function decodeRetirement(bytes: Uint8Array): string {
+  if (!(bytes instanceof Uint8Array) || !bytes.byteLength || bytes.byteLength > MAX_STATUS_CONTROL_FRAME_BYTES ||
+      bytes.indexOf(10) !== bytes.byteLength - 1) throw new Error('Invalid native retirement frame')
+  return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
 }
 
 /** Connect the status-only native transport to the existing Windows owner contract.
@@ -143,9 +129,9 @@ export async function launchVerifiedWindowsStatus(
         revoke()
         if (forwardingStopped) {
           const exchange = async () => {
-            await connection.writeControl(new TextEncoder().encode(control.revokeFrame()), deadline.signal)
+            const reply = await connection.exchangeControl(new TextEncoder().encode(control.revokeFrame()), deadline.signal)
             deadline.signal.throwIfAborted()
-            const receipt = control.acceptRetirement(await readRetirementFrame(connection.readControl(deadline.signal), deadline.signal))
+            const receipt = control.acceptRetirement(decodeRetirement(reply))
             return receipt.kind === 'Drained'
           }
           if (await Promise.race([exchange(), interruption.promise])) kindOfRetirement = 'Drained'

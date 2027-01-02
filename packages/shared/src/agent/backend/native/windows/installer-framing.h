@@ -20,7 +20,8 @@ struct InstallerFrameResult {
   std::vector<uint8_t> received;
 };
 InstallerFrameResult ExchangeInstallerFrames(HANDLE pipe, HANDLE expectedPeer, HANDLE abortEvent,
-    DWORD timeoutMs, InstallerFrameOrder order, const std::vector<uint8_t>& send);
+    DWORD timeoutMs, InstallerFrameOrder order, const std::vector<uint8_t>& send,
+    size_t maximum = kInstallerFrameMax);
 
 // A verified overlapped server pipe, consumed on entry. Callbacks and their
 // ownership are retained by the worker. The interruption callback runs before

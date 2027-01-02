@@ -129,6 +129,9 @@ and reciprocal verification against the retained host and broker process
 handles. The broker requires the control role at open and the matching data
 role, nonce and live peer before reserving a scope. The host must open and
 verify both endpoints before forwarding any application data.
+`StatusHostConnection` opens both with one deadline and pins the admitted
+broker. It exposes the duplex data endpoint to the host bridge and consumes
+its separate control endpoint in one bounded retirement exchange.
 
 `ServeStatusOperation` launches the admitted fixed status command and owns its
 forwarding. The child inherits exactly the launcher-selected stdin, stdout and
