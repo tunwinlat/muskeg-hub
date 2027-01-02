@@ -49,6 +49,8 @@ export interface NativeTurn {
   authority?: NativeWorkspaceAuthority
   cwd: string
   model: string
+  /** Internal direct-host requirement; never derived from renderer input. */
+  requireConfirmedModel?: boolean
   prompt: string
   privateFolders?: readonly string[]
   sessionId?: string

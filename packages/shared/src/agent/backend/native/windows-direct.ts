@@ -68,7 +68,7 @@ function bindTurn(turn: NativeTurn, grant: WindowsDirectRuntimeGrant, cwd: strin
     safeApprovalPath(input, cwd, turn.privateFolders) }
   if (grant.privacy === 'standard-private') {
     if (turn.sessionId || previous) throw new WindowsVendorResumeUnavailable()
-    return { ...scoped, onSession: providerSessionCallback(grant, turn) }
+    return { ...scoped, requireConfirmedModel: grant.provider === 'antigravity', onSession: providerSessionCallback(grant, turn) }
   }
   if (turn.sessionId ? previous?.reference !== turn.sessionId || previous.context !== context : previous !== undefined) {
     throw new WindowsVendorResumeUnavailable()

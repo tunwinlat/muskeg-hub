@@ -167,6 +167,34 @@ describe('Antigravity ACP turns', () => {
     ])
   })
 
+  test('requires a confirmed effective model for Standard while retaining Public legacy behavior', async () => {
+    const legacy = (currentModelId = 'model-a') => ({ models: { currentModelId, availableModels: [
+      { modelId: 'model-a', name: 'Model A' }, { modelId: 'model-b', name: 'Model B' },
+    ] } })
+    for (const scenario of [
+      { name: 'same model', session: legacy('model-b'), response: {}, model: 'model-b', standard: true, accepted: true },
+      { name: 'modern confirmed', session: models(), response: models('model-b'), model: 'model-b', standard: true, accepted: true },
+      { name: 'modern mismatch', session: models(), response: models('model-a'), model: 'model-b', standard: true, accepted: false },
+      { name: 'legacy unconfirmed', session: legacy(), response: {}, model: 'model-b', standard: true, accepted: false },
+      { name: 'legacy mismatch', session: legacy(), response: legacy('model-a'), model: 'model-b', standard: true, accepted: false },
+      { name: 'legacy confirmed', session: legacy(), response: legacy('model-b'), model: 'model-b', standard: true, accepted: true },
+      { name: 'missing selected model', session: legacy(), response: {}, model: '', standard: true, accepted: false },
+      { name: 'public legacy unchanged', session: legacy(), response: {}, model: 'model-b', standard: false, accepted: true },
+    ]) {
+      const connection = mockRpc(method => {
+        if (method === 'initialize') return { protocolVersion: 1 }
+        if (method === 'session/new') return { sessionId: 's', ...scenario.session }
+        if (method === 'session/set_model' || method === 'session/set_config_option') return scenario.response
+        if (method === 'session/prompt') return { stopReason: 'end_turn' }
+        throw new Error('Unexpected request: ' + method)
+      })
+      const request = antigravity.turn(connection.rpc, basicTurn({ model: scenario.model, requireConfirmedModel: scenario.standard }))
+      if (scenario.accepted) await request
+      else await expect(request).rejects.toThrow()
+      expect(connection.calls.some(([method]) => method === 'session/prompt')).toBe(scenario.accepted)
+    }
+  })
+
   test('uses resume or load and never silently creates a replacement session', async () => {
     for (const [capabilities, method] of [
       [{ sessionCapabilities: { resume: {} } }, 'session/resume'],

@@ -188,6 +188,22 @@ test('Standard Antigravity rejects malformed or Public-bound native IDs before a
   } finally { writeFileSync(override, '') }
 })
 
+test('Standard refuses an unconfirmed legacy model switch before the prompt', async () => {
+  const flag = join(root, 'legacy-model-switch')
+  writeFileSync(flag, 'enabled')
+  const provider = 'antigravity'
+  const owner = authority(provider, 'turn', { sessionId: 'legacy-switch', privacy: 'standard-private',
+    claimStandardFirstStart: async () => true })
+  const prior = trace(provider)
+  try {
+    await expect(nativeTurn(provider, turn(owner))).rejects.toThrow()
+    const observed = trace(provider).slice(prior.length)
+    expect(observed).toContain('session/new')
+    expect(observed).toContain('session/set_model')
+    expect(observed).not.toContain('session/prompt')
+  } finally { writeFileSync(flag, 'disabled') }
+})
+
 test('same executable reapproval during preparation cannot launch under the captured approval', async () => {
   const owner = authority('muse', 'status')
   const before = launches
