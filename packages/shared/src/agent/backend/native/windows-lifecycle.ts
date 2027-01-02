@@ -45,7 +45,8 @@ export async function guardedNativeApproval(live: () => boolean, approve: () => 
 /** Internal lifecycle. No capability is constructed from paths or protocol data. */
 export async function runWindowsNative<T>(capability: WindowsNativeLaunchCapability, provider: NativeProvider,
   kind: WindowsNativeKind, authority: NativeWorkspaceAuthority, signal: AbortSignal,
-  action: (rpc: NativeRpc) => Promise<T>, privateFolders: readonly string[] = [], requestedCwd = authority.workspaceRoot): Promise<T> {
+  action: (rpc: NativeRpc) => Promise<T>, privateFolders: readonly string[] = [], requestedCwd = authority.workspaceRoot,
+  onQuarantine?: () => void): Promise<T> {
   if (!capability.permits(provider, kind) || !authority.workspaceId || !authority.workspaceRoot || !authority.attachmentId ||
       authority.signal.aborted || signal.aborted || !authority.isCurrent()) throw new Error('Native capability unavailable')
   const authorityRoot = authority.workspaceRoot, attachmentSignal = authority.signal, policyGeneration = authority.policyGeneration
@@ -96,6 +97,7 @@ export async function runWindowsNative<T>(capability: WindowsNativeLaunchCapabil
     }
     // A response can arrive after cancellation. Retire it without taking any
     // protocol authority. The uncertain reservation stays fenced.
+    onQuarantine?.()
     void launch.then(async late => {
       try { late.revoke() } finally { await late.retire() }
     }).catch(() => {})
@@ -150,7 +152,7 @@ export async function runWindowsNative<T>(capability: WindowsNativeLaunchCapabil
       if (bound && revokedOk && proof.kindOfRetirement === 'Drained' && sameWindowsNativeBinding(grant, proof)) { release(); held.delete(key); drained = true }
     } catch { /* retain admission on uncertain retirement */ }
     finally { clearInterval(checkAuthority); clearTimeout(graceTimer); clearTimeout(timeout); signal.removeEventListener('abort', cancel); attachmentSignal.removeEventListener('abort', authorityLost) }
-    if (!drained) throw new Error('Native operation quarantined')
+    if (!drained) { onQuarantine?.(); throw new Error('Native operation quarantined') }
   }
   if (!current()) throw new Error('Native authority expired')
   return result

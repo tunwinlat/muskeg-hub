@@ -217,7 +217,7 @@ test('accepted direct login rotates once and remains busy through cancellation a
     let changes = 0
     prepareGate = resume.promise
     prepareEntered = entered.resolve
-    const hooks = { onWindowsDirectLoginAccepted(p: NativeProvider) { expect(p).toBe(provider); expect(isWindowsDirectLoginBusy(p)).toBe(true); changes++ } }
+    const hooks = { onWindowsNativeLoginAccepted(p: NativeProvider) { expect(p).toBe(provider); expect(isWindowsDirectLoginBusy(p)).toBe(true); changes++ } }
     try {
       const mode = { loginMode: provider === 'muse' ? 'device' as const : 'interactive' as const }
       expect((await nativeSetup(provider, 'login', 'owner', mode, login)).state).toBe('unsupported')
