@@ -1,16 +1,20 @@
-import { describe, expect, it } from 'bun:test'
+import { describe, expect, it, mock } from 'bun:test'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import { RENDERER_RPC, type RendererRpcReply, type RendererTransportInit } from '../../../shared/renderer-transport'
 import { RPC_INVOKE_CHANNELS, RPC_LISTEN_CHANNELS } from '../channel-allowlist'
 import { isRendererAppUrl } from '../../renderer-url'
-import { RendererTransportManager } from '../manager'
+import { RendererTransportManager, type RendererTransportManagerDeps } from '../manager'
 import { validateRendererSender } from '../sender-validation'
 import { FakeClient, FakeIpcMain, FakeWebContents, connectedState, eventFrom, fakeHandle, isTestAppUrl, silentLog } from './fakes'
 
 const INVOKE = RPC_CHANNELS.sessions.GET
 const LISTEN = '__transport:reconnected'
 
-function setup(opts: { owned?: number[]; failCreate?: (wc: FakeWebContents) => Error | null } = {}) {
+function setup(opts: {
+  owned?: number[]
+  failCreate?: (wc: FakeWebContents) => Error | null
+  windowsDirectTrust?: RendererTransportManagerDeps['windowsDirectTrust']
+} = {}) {
   const ipcMain = new FakeIpcMain()
   const log = silentLog()
   const owned = new Set(opts.owned ?? [1, 2])
@@ -27,6 +31,7 @@ function setup(opts: { owned?: number[]; failCreate?: (wc: FakeWebContents) => E
     isOwnedWebContents: (id) => owned.has(id),
     isLinkGrantWebContents: (id) => id === 1,
     linkGrantStore: store,
+    windowsDirectTrust: opts.windowsDirectTrust,
     isAppUrl: isTestAppUrl,
     createTransport: (wc) => {
       const failure = opts.failCreate?.(wc as FakeWebContents)
@@ -52,6 +57,33 @@ function mustInit(env: ReturnType<typeof setup>, wc: FakeWebContents): RendererT
   if (!result.ok) throw new Error(`init failed: ${result.error}`)
   return result
 }
+
+it('limits Windows provider approval to the current embedded workspace attachment', async () => {
+  const invoke = mock(async (_id: number, _current: () => boolean) => [])
+  const env = setup({ windowsDirectTrust: { invoke } })
+  const wc = new FakeWebContents(1)
+  const host = mustInit(env, wc)
+  const handle = env.handles.get(wc.id)![0]
+  let baseline = 'local-attachment'
+  Object.assign(handle, { localInstallerWorkspace: (value: string) => value === baseline ? 'workspace' : undefined })
+  const call = (attachment: string, event = eventFrom(wc), hostId = host.hostId) =>
+    env.ipcMain.invoke(RENDERER_RPC.WINDOWS_DIRECT_TRUST, event, hostId, attachment, 'select', 'codex')
+
+  expect(await call('remote-attachment')).toMatchObject({ ok: false })
+  expect(await call('local-attachment', eventFrom(wc, { subFrame: true }))).toMatchObject({ ok: false })
+  expect(invoke).not.toHaveBeenCalled()
+  expect(await call('local-attachment')).toMatchObject({ ok: true })
+  const current = invoke.mock.calls[0]![1]
+  expect(current()).toBe(true)
+  baseline = 'reconnected'
+  expect(current()).toBe(false)
+  expect(await call('local-attachment')).toMatchObject({ ok: false })
+  expect(await call('reconnected')).toMatchObject({ ok: true })
+  const next = invoke.mock.calls[1]![1]
+  mustInit(env, wc)
+  expect(next()).toBe(false)
+  expect(await call('reconnected')).toMatchObject({ ok: false })
+})
 
 it('retires the initiating host when the main document begins navigation', () => {
   const env = setup()

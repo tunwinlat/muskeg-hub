@@ -262,6 +262,8 @@ win:
     # vendor executable and helpers relative to app/dist/main.cjs.
     - from: ../../node_modules/@openai/codex-win32-x64
       to: app/node_modules/@openai/codex-win32-x64
+    - from: vendor/native-agent/muskeg-direct-provider.exe
+      to: native-agent/muskeg-direct-provider.exe
     - from: node_modules/@vscode/ripgrep
       to: app/node_modules/@vscode/ripgrep
     - from: resources/bin/win32-x64

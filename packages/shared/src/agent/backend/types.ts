@@ -1,4 +1,6 @@
 import type { ProviderUsage } from '../provider-usage.ts';
+import type { NativeWorkspaceAuthority } from './native/types.ts';
+import type { WindowsDirectRuntimeGrant } from './windows-direct/contract.ts';
 /**
  * Backend Abstraction Types
  *
@@ -151,7 +153,21 @@ export interface BackendHostRuntimeContext {
  * Provider-agnostic backend configuration used by the session layer.
  * Provider-specific runtime details are resolved by backend drivers internally.
  */
+export interface PrivateCodexFirstStart {
+  /** The host still owns the exact admitted turn. */
+  isCurrent(): boolean;
+  /** Take the live dispatch permit from a host-committed first-start claim. */
+  take(): boolean;
+}
+
 export interface CoreBackendConfig {
+  /** Host-only pinned provider lane for an admitted Standard Private Pi session. */
+  privatePiModelPin?: string;
+  /** Revision of the server-managed key approved for this Pi child. */
+  privatePiCredentialRevision?: number;
+  getPrivateCodexFirstStart?: () => PrivateCodexFirstStart | undefined;
+  /** Server-owned session binding for a native Windows turn. */
+  getNativeTurnAuthority?: (signal: AbortSignal, privateFolders: readonly string[]) => NativeWorkspaceAuthority | undefined;
   /** Live, server-owned file deny list for this session. Independent of any window's PIN unlock. */
   getPrivateToolFolders?: () => Promise<readonly string[]>;
   /** Workspace configuration */
@@ -301,6 +317,14 @@ export interface CoreBackendConfig {
  * Options for the chat method.
  */
 export interface ChatOptions {
+  /** Server-selected direct route; remains true even when the transient proof is unavailable. */
+  windowsDirectSelected?: boolean;
+  /** Transient server authorization for a direct Windows provider turn. */
+  windowsDirect?: WindowsDirectRuntimeGrant;
+  /** Host-owned recheck, invoked after Pi startup immediately before prompt publication. */
+  privatePiAuthorize?: () => void;
+  /** Nonpersistent and valid only for the approved first turn of a new isolated Codex thread. */
+  privateCodexContinuation?: { text: string; isCurrent(): boolean };
   /** Retry flag (internal use for session recovery) */
   isRetry?: boolean;
   /** Override thinking level for this message only */

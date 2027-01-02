@@ -12,6 +12,18 @@ import type { SessionConfig as Session } from '../../sessions/storage.ts';
 import type { LoadedSource } from '../../sources/types.ts';
 import { BaseAgent } from '../base-agent.ts';
 
+export function mockPrivateCodexStart(current = () => true): NonNullable<BackendConfig['getPrivateCodexFirstStart']> {
+  let taken = false;
+  return () => taken ? undefined : {
+    isCurrent: current,
+    take() {
+      if (taken || !current()) return false;
+      taken = true;
+      return true;
+    },
+  };
+}
+
 // ============================================================
 // Mock Workspace Factory
 // ============================================================

@@ -21,6 +21,7 @@ import type { MediaModelChoice, MediaRole, MediaSelection } from '../media/types
 import type { SessionDelegation, SessionTeamBinding } from '../teams/types'
 import type { BoundPr, PrMonitorState } from './pr-watch'
 import type { FailedStatusDismissal } from '../sessions/failed-dismissal'
+import type { WindowsDirectRoute } from '../sessions/types'
 import type { CustomEndpointConfig } from '../config/llm-connections'
 import type {
   AuthRequest as SharedAuthRequest,
@@ -50,6 +51,8 @@ export type BuiltInStatusId = 'todo' | 'in-progress' | 'needs-review' | 'done' |
  */
 export interface Session {
   isRecovered?: boolean
+  /** The host can offer a new, isolated Codex session with reviewed conversation excerpts. */
+  supportsCodexContinuation?: boolean
   id: string
   workspaceId: string
   workspaceName: string
@@ -79,11 +82,14 @@ export interface Session {
   sharedId?: string
   model?: string
   llmConnection?: string
+  windowsDirectRoute?: WindowsDirectRoute
   thinkingLevel?: ThinkingLevel
   /** Media models picked in the chat's media picker, per role */
   mediaSelection?: MediaSelection
   /** In the workspace's Private list (hidden elsewhere; needs the PIN to view) */
   isPrivate?: boolean
+  /** Absent for legacy Private sessions. */
+  privacyMode?: 'standard' | 'strict'
   /**
    * Set by the server only on a redacted private session: this connection has not unlocked Private
    * for the session's workspace, so the name, preview and every other content-derived field were
@@ -165,9 +171,12 @@ export interface Session {
 }
 
 export interface CreateSessionOptions {
+  /** Explicit foreground Windows direct route; the server resolves and authorizes it. */
+  windowsDirect?: { provider: 'codex' | 'muse' | 'antigravity'; consentReceiptId?: string }
   name?: string
   /** Create the session in Private before it is persisted or announced. */
   isPrivate?: boolean
+  privacyMode?: 'standard' | 'strict'
   permissionMode?: PermissionMode
   /**
    * Reasoning/thinking level override. When set, takes precedence over workspace
@@ -522,7 +531,7 @@ export type SessionEvent =
   | { type: 'name_changed'; sessionId: string; name?: string }
   | { type: 'session_model_changed'; sessionId: string; model: string | null }
   | { type: 'session_status_changed'; sessionId: string; sessionStatus: SessionStatus }
-  | { type: 'session_metadata_changed'; sessionId: string; changes: Partial<Pick<Session, 'taskNodeCount' | 'kanbanColumn' | 'taskDraft' | 'taskSlug' | 'projectId' | 'parentSessionId' | 'isPrivate' | 'team' | 'delegation' | 'llmConnection' | 'model' | 'thinkingLevel' | 'enabledSourceSlugs' | 'failedDismissal' | 'lastErrorMessageId'>> }
+  | { type: 'session_metadata_changed'; sessionId: string; changes: Partial<Pick<Session, 'taskNodeCount' | 'kanbanColumn' | 'taskDraft' | 'taskSlug' | 'projectId' | 'parentSessionId' | 'isPrivate' | 'privacyMode' | 'team' | 'delegation' | 'llmConnection' | 'model' | 'thinkingLevel' | 'enabledSourceSlugs' | 'failedDismissal' | 'lastErrorMessageId'>> }
   | { type: 'session_deleted'; sessionId: string }
   | { type: 'session_created'; sessionId: string }
   | { type: 'session_shared'; sessionId: string; sharedUrl: string }
@@ -593,10 +602,12 @@ export type SessionCommand =
    */
   | { type: 'setTeam'; teamSlug: string | null }
   /** Move the session into the workspace's Private list, or back. Moving in needs Private enabled; no PIN either way. */
-  | { type: 'setPrivate'; isPrivate: boolean }
+  | { type: 'setPrivate'; isPrivate: boolean; privacyMode?: 'standard' | 'strict' }
   | { type: 'setCodingMode'; enabled: boolean }
   /** Coding mode is fixed once a session has messages: continue in a new session with it switched. Returns `{ sessionId }`. */
   | { type: 'continueInNewSession'; codingMode: boolean }
+  | { type: 'previewCodexContinuation' }
+  | { type: 'confirmCodexContinuation'; offerId: string; selected: number[]; prompt: string }
   | { type: 'updateWorkingDirectory'; dir: string }
   | { type: 'setSources'; sourceSlugs: string[] }
   | { type: 'setLabels'; labels: string[] }
@@ -627,6 +638,16 @@ export type SessionCommand =
 
 /** Most chats one `setProjectId` or `restoreProjectIds` command names; clients split a bigger selection. */
 export const MAX_PROJECT_MOVE_SESSIONS = 500
+
+export interface CodexContinuationPreview {
+  offerId: string
+  excerpts: Array<{ role: 'user' | 'assistant'; text: string }>
+}
+
+export interface CodexContinuationResult {
+  sessionId: string
+  accepted: boolean
+}
 
 /** A chat's project binding: `projectOverride` = it keeps that project when its parent moves. */
 export interface SessionProjectState {
@@ -1004,6 +1025,46 @@ export type PrivatePinErrorCode = 'invalid_format' | 'already_enabled' | 'not_en
 export type PrivatePinResult =
   | { ok: true }
   | { ok: false; error: string; code?: PrivatePinErrorCode; attemptsLeft?: number; retryAfterMs?: number }
+
+export type PrivateMode = 'standard' | 'strict'
+export interface WorkspacePrivacyPolicy {
+  windowsDirect?: Array<{
+    connectionSlug: string
+    provider: 'codex' | 'muse' | 'antigravity'
+    model: string
+    availability: 'unsupported' | 'limited'
+    providerHistory: true
+    outsideWorkspace: true
+    canCreatePublic: boolean
+    canCreateStandard: boolean
+    acknowledged?: boolean
+    acknowledgementToken?: string
+    consentReceiptId?: string
+    /** Version of the disclosure offered for this direct provider row. */
+    policyVersion?: string
+    reason?: string
+  }>
+  defaultPrivateMode: PrivateMode
+  /** Older Boolean clients may create Legacy Private only when this is true. */
+  legacyPrivateFallbackAvailable?: boolean
+  /** Admission is unavailable until authoritative runtime capability integration is ready. */
+  admissionAvailable: boolean
+  /** Managed Pi host qualification; absent on older servers. */
+  managedPiHost?: { support: 'supported' | 'unsupported'; releaseQualified: boolean }
+  consentScope: 'attachment'
+  policyVersion: 'private-policy-v1'
+  strictAvailable: false
+  providers: Array<{
+    connectionSlug: string
+    name: string
+    availability: 'unsupported' | 'limited'
+    providerHistory: boolean
+    outsideWorkspace: boolean
+    acknowledged: boolean
+    model?: string
+    acknowledgementToken?: string
+  }>
+}
 
 // ---------------------------------------------------------------------------
 // Auth result types

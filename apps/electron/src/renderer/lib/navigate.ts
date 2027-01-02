@@ -22,6 +22,8 @@ export type { Route }
 export const NAVIGATE_EVENT = 'craft-agent-navigate'
 
 export interface NavigateOptions {
+  /** Ephemeral physical attachment for a policy-protected Private creation; never encoded in a URL. */
+  privacyAttachment?: string
   /** Open the target in a new panel instead of navigating the current one */
   newPanel?: boolean
   /**

@@ -41,7 +41,7 @@ import type { Plan } from '../agent/plan-types.ts';
 import { validateSessionStatus } from '../statuses/validation.ts';
 import { debug } from '../utils/debug.ts';
 import { getStatusCategory } from '../statuses/storage.ts';
-import { readSessionHeader, readSessionHeaderAsync, readSessionJsonl } from './jsonl.ts';
+import { readSessionHeader, readSessionHeaderAsync, readSessionJsonl, writeSessionJsonl } from './jsonl.ts';
 import { mapWithConcurrency } from '../utils/async.ts';
 import { sessionPersistenceQueue } from './persistence-queue.ts';
 import { recoverSessionFolder, recoverSessionFolderAsync } from './recovery.ts';
@@ -186,8 +186,10 @@ export async function createSession(
     enabledSourceSlugs?: string[];
     model?: string;
     llmConnection?: string;
+    windowsDirectRoute?: SessionConfig['windowsDirectRoute'];
     hidden?: boolean;
     isPrivate?: boolean;
+    privacyMode?: SessionConfig['privacyMode'];
     sessionStatus?: SessionConfig['sessionStatus'];
     labels?: string[];
     isFlagged?: boolean;
@@ -198,12 +200,34 @@ export async function createSession(
     taskRunId?: string;
     taskNodeId?: string;
     taskDraft?: boolean;
+    /** Host-only provenance written with the initial session header. */
+    privateCodexBirthId?: string;
+    privateMuseBirthId?: string;
+    /** Host-only enrollment before the first header is published. */
+    beforeFirstPublish?: (sessionId: string) => Promise<void>;
+    /** Recheck live host authority synchronously at the first header rename. */
+    beforeFirstCommit?: () => void;
   }
 ): Promise<SessionConfig> {
   ensureSessionsDir(workspaceRootPath);
 
   const now = Date.now();
-  const sessionId = generateSessionId(workspaceRootPath);
+  let sessionId = generateSessionId(workspaceRootPath);
+
+  // Reserve the directory exclusively while the host commits first-start provenance.
+  // On an uncertain failure retain the empty reservation and any durable floor.
+  if (options?.beforeFirstPublish) {
+    let reserved = false;
+    for (let attempt = 0; attempt < 8; attempt++) {
+      try { mkdirSync(getSessionPath(workspaceRootPath, sessionId)); reserved = true; break }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        sessionId = generateSessionId(workspaceRootPath);
+      }
+    }
+    if (!reserved) throw new Error('Session reservation unavailable');
+    await options.beforeFirstPublish(sessionId);
+  }
 
   // Create session directory with all subdirectories (plans, attachments)
   ensureSessionDir(workspaceRootPath, sessionId);
@@ -225,8 +249,10 @@ export async function createSession(
     enabledSourceSlugs: options?.enabledSourceSlugs,
     model: options?.model,
     llmConnection: options?.llmConnection,
+    windowsDirectRoute: options?.windowsDirectRoute,
     hidden: options?.hidden,
     isPrivate: options?.isPrivate,
+    privacyMode: options?.privacyMode,
     sessionStatus: options?.sessionStatus,
     labels: options?.labels,
     isFlagged: options?.isFlagged,
@@ -237,6 +263,8 @@ export async function createSession(
     taskRunId: options?.taskRunId,
     taskNodeId: options?.taskNodeId,
     taskDraft: options?.taskDraft,
+    privateCodexBirthId: options?.privateCodexBirthId,
+    privateMuseBirthId: options?.privateMuseBirthId,
   };
 
   // Save empty session
@@ -251,7 +279,16 @@ export async function createSession(
       costUsd: 0,
     },
   };
-  await saveSession(storedSession);
+  if (options?.beforeFirstCommit) {
+    if (!options.beforeFirstPublish) throw new Error('Initial publication requires a reservation');
+    writeSessionJsonl(getSessionFilePath(workspaceRootPath, sessionId), {
+      ...storedSession,
+      workspaceRootPath: toPortablePath(storedSession.workspaceRootPath),
+      workingDirectory: storedSession.workingDirectory ? toPortablePath(storedSession.workingDirectory) : undefined,
+      sdkCwd: storedSession.sdkCwd ? toPortablePath(storedSession.sdkCwd) : undefined,
+      lastUsedAt: Date.now(),
+    }, options.beforeFirstCommit);
+  } else await saveSession(storedSession);
 
   return session;
 }

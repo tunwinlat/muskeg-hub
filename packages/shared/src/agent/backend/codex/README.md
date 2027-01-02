@@ -4,9 +4,47 @@ The production Codex provider uses the bundled app-server runtime and a Craft-ow
 
 Native Codex thread and turn operations are unavailable on macOS in all permission modes while Private session isolation is being verified. This includes resumed sessions, compaction, and auxiliary completions. The transport allows only explicitly listed setup, account, model and cleanup RPCs; unknown RPCs are refused. A server or desktop restart is required when installing this guard so that previously running turns are stopped.
 
+The private dynamic-tool transport is qualification-only and its production binding is off. Codex 0.180.0 requires an ephemeral thread with explicit trusted base and developer instructions for isolated dynamic tools. The qualification thread requests `isolatedDynamicTools` with no environments and refuses to start a turn unless the app-server confirms isolation. The host retains the thread ID only while the process lives. This mode may suppress Codex built-ins, including shell tools. Resume and fork remain unavailable until the restored tool registration can be verified.
+
+The [pinned contract](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server/README.md#isolated-dynamic-tools-experimental) restricts this catalog to a fresh ephemeral thread. The qualification probe generates the protocol schema from the packaged executable and attempts persistent isolated start plus live and cold resume. In 0.180.0 the resume request cannot supply an isolated catalog, and the response cannot confirm its effective registration. A future upgrade must qualify the exact pin and compare the actual model-facing schemas after a process restart before enabling resume.
+
+On a host with the private binding qualified, **Continue in a new session** opens a separate session in Explore mode. The owning desktop workspace must preview public conversation excerpts, select the intended text, and write a new message before confirming. The preview excludes non-conversation records, tool-associated text, attached messages, hidden text, and recognizable credential patterns. Review is required because arbitrary plaintext can still contain confidential information. The original transcript and SDK state stay in place. Only the new user message is persisted in the new session. The approved excerpts are process-local, are passed as quoted reference text only after a fresh isolated catalog acknowledgement, and are discarded when the offer expires or is used. Attachment, workspace, sign-in, or Private policy changes invalidate the approval. Restart does not recover an offer or carry its excerpts into a retry.
+
+Private session admission runs before starting the app-server: any saved provider ID, including malformed IDs, or branch metadata is refused rather than silently replaced. A private thread whose client has retired is also refused on retry. Explicitly clearing the session ID permits a fresh, unbranched session. The existing Windows transport guard remains authoritative; the qualification binding does not prove strict MXC isolation or admit Windows execution.
+
+In a build using the private binding, the host enrolls a newly created local Codex session. Its internal birth reference matches a record in the protected profile ledger for that session and workspace registration. Legacy, copied, imported, and forked sessions have no fresh admission. The host commits a one-way SQLite claim before dispatch and grants a one-use permit only to the current eligible first turn. Missing or uncertain records refuse admission. A crash after the claim can spend an unused start. Clearing history, retrying authentication, and restarting cannot recover the permit. The same live qualified thread can continue. This proof depends on the intact host profile. Windows still requires positive strict MXC evidence before admission.
+
+Private call IDs are reserved once per live app-server turn, before authorization. The reservation is retained for that turn even if a call is refused; after 1,024 distinct IDs the turn refuses further calls. A duplicate is not replayed. A call already dispatched when its owner or source retires may have completed even when its result is discarded.
+
+The discovery response is limited to 512 KiB; individual definitions and call arguments to 64 KiB. Traversal is limited to 4,096 nodes and depth 24. The dispatcher validates source schemas with strict AJV draft-07 support and a per-agent cache of at most 32 validators; unknown formats, unsupported schema keywords, external references, oversized inputs, and invalid schemas fail closed. Argument validation is repeated after authorization transforms the arguments. Schema compilation and validation are synchronous, so these bounds do not establish a hard execution-time limit for all schemas. No credentials or private profile content belong in the catalog.
+
+## Direct Windows desktop
+
+A non-elevated embedded desktop can open a public Execute conversation after the
+user approves its bundled executable and the server issues a live session and
+attachment grant. The app-server runs in a Windows job owned by the launcher.
+Codex chooses its native sandbox and approval policy. Muskeg Hub requires the
+user as the approval reviewer and forwards only explicit, turn-scoped command
+and file approval requests that the user can inspect. Auxiliary completions,
+forks, restricted modes, team sessions and Private sessions remain unavailable
+through this route.
+
+Direct input contains the user's text. The host skips its prompt builders, MCP
+bridge, attachment forwarding and dynamic tool registration. Codex's native
+configuration and managed rules apply. A command permitted by the provider can
+access files available to the Windows user, including unencrypted Muskeg Hub
+session files. This route supplies process ownership and consent with
+provider-managed permissions. The protected isolated path remains separate.
+
+A first start is claimed in the Codex profile before thread creation. Resume
+requires the exact stored thread identity, Hub workspace and session, account,
+working directory and admitted executable. Missing or conflicting startup
+records require a new session. The runner drains its process after each turn
+and uses the vendor's interrupt request before retirement on Stop.
+
 ## Permission modes
 
-Every thread start, resume, fork and turn start explicitly selects `approvalsReviewer: "user"`, so Codex 0.180.0's eligible automatic-review default cannot bypass Muskeg Hub's approval handling. Thread responses must report that reviewer or the backend refuses to start a turn. Utility completion threads use the same reviewer and refuse all server requests.
+Every thread start, resume, fork and turn start explicitly selects `approvalsReviewer: "user"`, so Codex 0.180.0's eligible automatic-review default cannot bypass Muskeg Hub's approval handling. Thread responses must report that reviewer or the backend refuses to start a turn. Utility completion threads use the same reviewer and refuse all server requests. The permission profiles below apply outside the direct Windows route.
 
 `codexPolicy` (in `native-codex-agent.ts`) maps Craft's modes to Codex 0.177.1 **permission profiles**. `codexPermissionProfiles` defines them on every `thread/start` / `resume` / `fork` (`config.permissions`, `config.default_permissions`, and the `permissions` field). Each `turn/start` selects one:
 
@@ -79,8 +117,7 @@ The ChatGPT credential lives in the Codex profile (`auth.json`, file storage), n
 - **`CODEX_HOME` is not in command envs.** Every `thread/start` / `resume` / `fork` (and the ephemeral completion thread) passes `config.shell_environment_policy.exclude = ["CODEX_HOME"]` (`NATIVE_CODEX_THREAD_CONFIG`). The app-server itself keeps `CODEX_HOME`. Checked by hand against 0.177.1 with a temp profile: `thread/shellCommand` running `env` shows `CODEX_HOME` without the policy and not with it, after `thread/start` and after `thread/resume`.
 - **Scope: Native Codex commands only.** The OS-sandbox protection below (deny-read permission profiles, enforced by Codex's sandbox) applies only to commands the Native Codex backend runs. The Claude and Pi backends don't run commands in an OS sandbox: they rely on Craft's command-pattern checks (`pre-tool-use.ts`, the protected-read check in `core/protected-reads.ts`) with network on.
 - **Platforms:** checked live on Linux (bubblewrap; `credential-sandbox.test.ts`, locally and on GitHub's ubuntu-latest). macOS: not verified.
-- **Windows: execution unavailable.** The transport refuses all operational and unknown requests before dispatch, including resumed threads and Execute mode. Reviewed account setup, status and cleanup calls remain available. Linux-specific service and X11 socket paths are omitted on other platforms; protected credential denies are retained.
-  - A synthetic Windows experiment with Codex 0.177.1 still refused `thread/start` without Linux paths because the unelevated sandbox cannot enforce deny-read; an unsandboxed `command/exec` could read the test credential. The elevated Windows sandbox remains unverified. Do not enable execution until deny-read is verified (#95).
+- **Windows:** Operational requests require the explicit public Execute grant described above. Reviewed account setup, status and cleanup have their own allowlist. Windows qualification for the protected isolation path remains open.
 - **Commands can't read Craft's secrets (Explore, Ask, Guarded).** Both profiles deny reads and writes of `getProtectedReadPaths()` (`agent/core/protected-paths.ts`, shared with Craft's own read-only check):
   - The Codex profile (`CODEX_HOME`, wherever `CRAFT_CODEX_HOME` puts it).
   - systemd's `$CREDENTIALS_DIRECTORY`.

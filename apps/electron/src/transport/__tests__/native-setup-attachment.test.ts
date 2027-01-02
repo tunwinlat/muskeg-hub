@@ -3,9 +3,26 @@ import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import { WsRpcServer } from '@craft-agent/server-core/transport'
 import { WsRpcClient, type TransportConnectionState } from '../client'
 import { invokeAttachedNativeSetup } from '../native-setup-attachment'
+import { PRIVACY_CHANNELS } from '../../shared/privacy-policy'
 import { RendererTransportHost } from '../../main/renderer-transport/host'
 import { RoutedClient } from '../routed-client'
 
+test('direct account selection is forwarded only with a valid attachment and action', async () => {
+  const calls: unknown[][] = []
+  const client = { invokeInNativeSetupAttachment: async (...args: unknown[]) => { calls.push(args); return 'ok' } }
+  const channel = RPC_CHANNELS.nativeAgent.SETUP
+  await invokeAttachedNativeSetup(client, channel, ['muse', 'status', 'attachment', 'direct'])
+  await invokeAttachedNativeSetup(client, channel, ['muse', 'poll', 'attachment', 'login-id', 'direct'])
+  await invokeAttachedNativeSetup(client, channel, ['antigravity', 'submitLoginCode', 'attachment', 'login-id', 'code', 'direct'])
+  expect(calls).toEqual([
+    ['attachment', channel, 'muse', 'status', 'direct'],
+    ['attachment', channel, 'muse', 'poll', 'login-id', 'direct'],
+    ['attachment', channel, 'antigravity', 'submitLoginCode', 'login-id', 'code', 'direct'],
+  ])
+  await expect(invokeAttachedNativeSetup(client, channel, ['muse', 'status', '', 'direct'])).rejects.toBeDefined()
+  await expect(invokeAttachedNativeSetup(client, channel, ['muse', 'update', 'attachment', 'direct'])).rejects.toBeDefined()
+  await expect(invokeAttachedNativeSetup(client, channel, ['muse', 'status', 'attachment', 'other'])).rejects.toBeDefined()
+})
 const setupChannel = RPC_CHANNELS.nativeAgent.SETUP
 const saveChannel = RPC_CHANNELS.llmConnections.SAVE
 const switchChannel = RPC_CHANNELS.window.SWITCH_WORKSPACE
@@ -142,6 +159,8 @@ test('desktop routing never forwards stale native setup or save to a replacement
     endpoint.server.handle(setupChannel, (ctx, ...args) => { received.push([name, ctx.workspaceId, ...args]) })
     endpoint.server.handle(saveChannel, (ctx, ...args) => { received.push([name, ctx.workspaceId, ...args]) })
     endpoint.server.handle(RPC_CHANNELS.system.VERSIONS, (_ctx, ...args) => ({ host: name, args }))
+    endpoint.server.handle(PRIVACY_CHANNELS.get, (ctx, workspaceId) => ({ host: name, attached: ctx.workspaceId, workspaceId }))
+    endpoint.server.handle(RPC_CHANNELS.sessions.CREATE, (ctx, workspaceId, options) => ({ host: name, attached: ctx.workspaceId, workspaceId, options }))
   }
   local.server.handle(switchChannel, (ctx, workspaceId: string) => {
     local.server.updateClientWorkspace(ctx.clientId, workspaceId)
@@ -160,6 +179,11 @@ test('desktop routing never forwards stale native setup or save to a replacement
     // The original API remains local; the attachment-bearing alias reaches the workspace host.
     await expect(host.invoke(RPC_CHANNELS.system.VERSIONS, [])).resolves.toEqual({ ok: true, value: { host: 'local', args: [] } })
     await expect(host.invoke(RPC_CHANNELS.system.VERSIONS, [mirror.attachment])).resolves.toEqual({ ok: true, value: { host: 'remote', args: [] } })
+    await expect(host.invoke(PRIVACY_CHANNELS.get, [mirror.attachment, 'mirror'])).resolves.toEqual({ ok: true, value: { host: 'remote', attached: 'server-workspace', workspaceId: 'server-workspace' } })
+    await expect(host.invoke(PRIVACY_CHANNELS.get, [mirror.attachment, 'another-workspace'])).resolves.toMatchObject(staleReply)
+    await expect(host.invoke(PRIVACY_CHANNELS.get, [initial.attachment, 'mirror'])).resolves.toMatchObject(staleReply)
+    await expect(host.invoke(RPC_CHANNELS.sessions.CREATE, [mirror.attachment, 'mirror', { isPrivate: true, privacyMode: 'standard' }])).resolves.toEqual({ ok: true, value: { host: 'remote', attached: 'server-workspace', workspaceId: 'server-workspace', options: { isPrivate: true, privacyMode: 'standard' } } })
+    await expect(host.invoke(RPC_CHANNELS.sessions.CREATE, [initial.attachment, 'mirror', { isPrivate: true }])).resolves.toMatchObject(staleReply)
     await expect(host.invoke(RPC_CHANNELS.system.VERSIONS, [initial.attachment])).resolves.toMatchObject(staleReply)
     await expect(host.invoke(setupChannel, ['muse', 'poll', initial.attachment, loginId])).resolves.toMatchObject(staleReply)
     await expect(host.invoke(setupChannel, ['muse', 'cancel', initial.attachment, loginId])).resolves.toMatchObject(staleReply)

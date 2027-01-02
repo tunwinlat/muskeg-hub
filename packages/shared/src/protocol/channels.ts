@@ -321,6 +321,11 @@ export const RPC_CHANNELS = {
     PRIVATE_LOCK: 'workspacePrivate:lock',
     PRIVATE_CHANGE_PIN: 'workspacePrivate:changePin',
   },
+  privacy: {
+    GET_WORKSPACE_POLICY: 'privacy:getWorkspacePolicy',
+    SET_DEFAULT_PRIVATE_MODE: 'privacy:setDefaultPrivateMode',
+    ACKNOWLEDGE_PROVIDER: 'privacy:acknowledgeProvider',
+  },
   permissions: {
     GET_DEFAULTS: 'permissions:getDefaults',
     DEFAULTS_CHANGED: 'permissions:defaultsChanged',

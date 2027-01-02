@@ -55,7 +55,7 @@ import { loadProjectById, getProjectAssetsPath, listProjectAssets, getProjectMem
 import type { ProjectPromptContext } from '../projects/types.ts';
 
 // Credential manager for token storage
-import { getCredentialManager } from '../credentials/manager.ts';
+import { getCredentialManager, getLlmCredentialRevision } from '../credentials/manager.ts';
 
 // ChatGPT OAuth token refresh (used when Pi routes ChatGPT auth)
 import { refreshChatGptTokens } from '../auth/chatgpt-oauth.ts';
@@ -242,6 +242,9 @@ export class PiAgent extends BaseAgent {
   private subprocessStarting: Promise<void> | null = null;
   private subprocessStopping: Promise<void> | null = null;
   private destroyed = false;
+  private isolatedSummaryStarted = false;
+  private isolatedSummaryFenced = false;
+  private isolatedChildClosed: Promise<void> | null = null;
 
   private static readonly MAX_IDLE_SUBPROCESSES = 8;
   private static readonly idleAgents = new Set<PiAgent>();
@@ -724,7 +727,14 @@ export class PiAgent extends BaseAgent {
     // Custom endpoint mode must NOT fall back to global API keys — keyless local endpoints
     // are valid, and non-local endpoints should fail explicitly instead of using unrelated creds.
     // Neither may a connection of another provider: the legacy key is an Anthropic key.
+    const privateRevision = this.config.privatePiCredentialRevision;
+    const privateSlug = this.config.connectionSlug;
+    if (this.config.privatePiModelPin && (!privateSlug || privateRevision === undefined || privateRevision < 0 ||
+        getLlmCredentialRevision(privateSlug) !== privateRevision)) throw new Error('Private Pi credential changed');
     const piAuth = await this.getPiAuth();
+    if (this.config.privatePiModelPin && (!privateSlug || privateRevision === undefined ||
+        getLlmCredentialRevision(privateSlug) !== privateRevision || piAuth?.provider !== 'openai' ||
+        piAuth.credential.type !== 'api_key')) throw new Error('Private Pi credential changed');
     const isCustomEndpointMode = !!runtime.customEndpoint;
     const mayUseLegacyKey = !runtime.piAuthProvider || runtime.piAuthProvider === 'anthropic';
     const legacyApiKey = (!piAuth && !isCustomEndpointMode && mayUseLegacyKey) ? await this.getApiKey() : undefined;
@@ -741,10 +751,14 @@ export class PiAgent extends BaseAgent {
     const child = spawn(nodePath, args, {
       cwd,
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: buildPiSubprocessEnv({ envOverrides: this.config.envOverrides, awsEnv, sessionDir }),
+      env: { ...buildPiSubprocessEnv({ envOverrides: this.config.envOverrides, awsEnv, sessionDir }),
+        CRAFT_PRIVATE_PI: this.config.privatePiModelPin ? '1' : undefined },
     });
 
     this.subprocess = child;
+    if (this.isolatedSummaryStarted) {
+      this.isolatedChildClosed = new Promise<void>((resolve) => child.once('close', () => resolve()));
+    }
     this.supportsIdleShutdown = false;
     this.subprocessStartupError = null;
     this.subprocessReady = new Promise<void>((resolve) => {
@@ -766,6 +780,7 @@ export class PiAgent extends BaseAgent {
     // Keep the CRAFT_DEBUG-gated log for interactive dev work.
     child.stderr?.on('data', (data: Buffer) => {
       if (this.subprocess !== child) return;
+      if (this.config.privatePiModelPin) return;
       const text = data.toString();
       this.recordStderr(text);
       const trimmed = text.trim();
@@ -804,6 +819,7 @@ export class PiAgent extends BaseAgent {
     // Send init command (flat structure matching subprocess InboundMessage type)
     this.send({
       type: 'init',
+      privatePiModelPin: this.config.privatePiModelPin,
       apiKey: legacyApiKey || '',
       model: this._model,
       cwd,
@@ -844,7 +860,7 @@ export class PiAgent extends BaseAgent {
     // Ensure auto-compaction is explicitly enabled for embedded sessions.
     // PI defaults this to enabled, but we set it proactively for clarity and resilience.
     try {
-      const enabled = await this.requestSetAutoCompaction(true);
+      const enabled = await this.requestSetAutoCompaction(!this.config.privatePiModelPin);
       this.debug(`PI auto-compaction enabled: ${enabled}`);
     } catch (error) {
       this.debug(`Failed to configure PI auto-compaction (continuing): ${error instanceof Error ? error.message : String(error)}`);
@@ -1165,6 +1181,7 @@ export class PiAgent extends BaseAgent {
    * Send a JSONL command to the subprocess stdin.
    */
   private send(cmd: Record<string, unknown>): void {
+    if (this.isolatedSummaryFenced) return;
     if (this.subprocessStopping && cmd.type !== 'shutdown') return;
     const shutdown = this.idleShutdown;
     if (shutdown && ['set_model', 'set_thinking_level', 'register_tools', 'token_update', 'abort'].includes(cmd.type as string)) {
@@ -1193,7 +1210,7 @@ export class PiAgent extends BaseAgent {
     try {
       msg = JSON.parse(line);
     } catch {
-      this.debug(`Invalid JSONL from subprocess: ${line.slice(0, 200)}`);
+      this.debug(this.config.privatePiModelPin ? 'Invalid JSONL from private Pi subprocess' : `Invalid JSONL from subprocess: ${line.slice(0, 200)}`);
       return;
     }
 
@@ -1329,7 +1346,7 @@ export class PiAgent extends BaseAgent {
 
       case 'error': {
         const errorCode = typeof msg.code === 'string' ? msg.code : undefined;
-        const rawMessage = String(msg.message || 'Unknown subprocess error');
+        const rawMessage = this.config.privatePiModelPin ? 'Private Pi request failed' : String(msg.message || 'Unknown subprocess error');
         if (this.subprocessReadyResolve) this.subprocessStartupError = new Error(rawMessage);
 
         this.debug(`Subprocess error${errorCode ? ` (${errorCode})` : ''}: ${rawMessage}`);
@@ -2450,8 +2467,11 @@ export class PiAgent extends BaseAgent {
     attachments?: FileAttachment[],
     options?: ChatOptions
   ): AsyncGenerator<AgentEvent> {
+    if (this.config.privatePiModelPin && !options?.privatePiAuthorize) throw new Error('Private Pi authority unavailable');
     let message = messageParam;
-    const compactMatch = message.trim().match(/^\/compact(?:\s+([\s\S]+))?$/i);
+    const trimmedMessage = message.trim();
+    const compactMatch = trimmedMessage.slice(0, 8).toLowerCase() === '/compact'
+      && (trimmedMessage.length === 8 || /\s/.test(trimmedMessage[8]!));
     const compactEpoch = this.compactionEpoch;
     const release = this.holdSubprocess();
     // Reset state for new turn
@@ -2466,9 +2486,8 @@ export class PiAgent extends BaseAgent {
     this.adapter.startTurn();
 
     // Fire UserPromptSubmit hook event (fire-and-forget)
-    this.emitAutomationEvent('UserPromptSubmit', {
-      hook_event_name: 'UserPromptSubmit',
-      prompt: message,
+    if (!this.config.privatePiModelPin) this.emitAutomationEvent('UserPromptSubmit', {
+      hook_event_name: 'UserPromptSubmit', prompt: message,
     });
 
     // Refresh session-scoped tool callbacks (for SubmitPlan, source auth, etc.)
@@ -2491,6 +2510,7 @@ export class PiAgent extends BaseAgent {
       try {
         await this.ensureSubprocess();
       } catch (subprocessError) {
+        if (this.config.privatePiModelPin) throw new Error('Private Pi startup failed');
         if (subprocessError instanceof PiSubprocessStartupCancelled || this.idleShutdown || turnSignal.aborted) {
           throw subprocessError;
         }
@@ -2519,7 +2539,7 @@ export class PiAgent extends BaseAgent {
       if (turnSignal.aborted) return;
       if (compactMatch) {
         if (compactEpoch !== this.compactionEpoch) throw new Error('Compaction aborted');
-        const customInstructions = compactMatch[1]?.trim() || undefined;
+        const customInstructions = trimmedMessage.slice(8).trim() || undefined;
         const compactResult = await this.requestCompact(customInstructions);
         if (compactEpoch !== this.compactionEpoch) throw new Error('Compaction aborted');
         this.resetPrerequisiteState();
@@ -2646,6 +2666,7 @@ export class PiAgent extends BaseAgent {
 
       // Send prompt to subprocess
       if (turnSignal.aborted) return;
+      options?.privatePiAuthorize?.();
       const turnId = `turn-${++this.rpcIdCounter}`;
       this.send({
         type: 'prompt',
@@ -2706,7 +2727,7 @@ export class PiAgent extends BaseAgent {
         return;
       }
 
-      const errorObj = error instanceof Error ? error : new Error(String(error));
+      const errorObj = this.config.privatePiModelPin ? new Error('Private Pi request failed') : error instanceof Error ? error : new Error(String(error));
       const typedError = this.parsePiError(errorObj);
 
       if (typedError.code !== 'unknown_error') {
@@ -3065,9 +3086,56 @@ export class PiAgent extends BaseAgent {
     return this.withSubprocessWork(() => this.requestMiniCompletion(prompt));
   }
 
-  private async requestMiniCompletion(prompt: string): Promise<string | null> {
+  /** One-use operation for a fresh throwaway agent. A result is not a drain witness. */
+  startIsolatedSummary(prompt: string, options: { deadlineMs: number; beforeSend: () => void }): {
+    result: Promise<string | null>; drained: Promise<void>; cancel: () => void;
+  } {
+    if (this.isolatedSummaryStarted || this.destroyed || this.subprocess || this.subprocessStarting ||
+        !Number.isFinite(options.deadlineMs) || options.deadlineMs <= 0) {
+      throw new Error('Isolated summary requires a fresh Pi agent and a positive deadline');
+    }
+    this.isolatedSummaryStarted = true;
+    let resolveDrain!: () => void;
+    const drained = new Promise<void>(resolve => { resolveDrain = resolve; });
+    let rejectCancelled!: (error: Error) => void;
+    const cancelled = new Promise<never>((_, reject) => { rejectCancelled = reject; });
+    let stopped = false;
+    const stop = (reason: string) => {
+      if (stopped) return;
+      stopped = true;
+      // Fence synchronously, before a caller can observe cancellation or drain.
+      this.isolatedSummaryFenced = true;
+      this.destroyed = true;
+      this.subprocessGeneration++;
+      const closed = this.isolatedChildClosed;
+      this.destroy(); // Bounded kill runs independently; close remains the drain witness.
+      rejectCancelled(new Error(reason));
+      if (closed) void closed.then(resolveDrain);
+      else resolveDrain(); // Generation and destroyed fence prevent any pending startup from spawning.
+    };
+    const timer = setTimeout(() => stop('Isolated summary deadline exceeded'), options.deadlineMs);
+    const work = (async () => {
+      const auth = await this.postInit();
+      if (!auth.authInjected) throw new Error(auth.authWarning ?? 'Summary credentials unavailable');
+      if (this.isolatedSummaryFenced) throw new Error('Isolated summary cancelled');
+      return this.withSubprocessWork(() => this.requestMiniCompletion(prompt, () => {
+        if (this.isolatedSummaryFenced) throw new Error('Isolated summary cancelled');
+        options.beforeSend();
+        if (this.isolatedSummaryFenced) throw new Error('Isolated summary cancelled');
+      }));
+    })();
+    const result = Promise.race([work, cancelled]).finally(() => {
+      clearTimeout(timer);
+      stop('Isolated summary finished');
+    });
+    return { result, drained, cancel: () => stop('Isolated summary cancelled') };
+  }
+
+  private async requestMiniCompletion(prompt: string, beforeSend?: () => void): Promise<string | null> {
     // If subprocess isn't running, spawn it
     await this.ensureSubprocess();
+
+    beforeSend?.();
 
     const id = `mini-${++this.rpcIdCounter}`;
     const resultPromise = new Promise<string | null>((resolve, reject) => {

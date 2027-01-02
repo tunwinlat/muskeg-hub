@@ -273,9 +273,9 @@ export async function createAtomicTempFile(target: string, mode = 0o600) {
   }
 }
 
-function createAtomicTempFileSync(target: string, mode: number) {
+function createAtomicTempFileSync(target: string, mode: number, label?: 'unpublished') {
   for (;;) {
-    const path = uniqueTmpPath(target);
+    const path = label ? `${target}.${label}-${process.pid}-${randomBytes(6).toString('hex')}.tmp` : uniqueTmpPath(target);
     try { return { path, fd: openSync(path, 'wx', mode) }; }
     catch (error) { if (errorCode(error) !== 'EEXIST') throw error; }
   }
@@ -319,13 +319,17 @@ export async function atomicWriteFile(
 export function atomicWriteFileSyncDurable(
   target: string,
   data: string | Uint8Array,
-  options: AtomicWriteOptions & { publish?: (replace: () => void) => void } = {},
+  options: AtomicWriteOptions & {
+    /** A first-publication candidate that recovery must never promote. */
+    tempLabel?: 'unpublished';
+    publish?: (replace: () => void) => void;
+  } = {},
 ): void {
   const end = beginAtomicWrite(target);
   let tmpFile: string | undefined;
   try {
     const exists = (() => { try { return lstatSync(target).isFile(); } catch { return false; } })();
-    const { path, fd } = createAtomicTempFileSync(target, exists ? 0o600 : (options.mode ?? 0o666));
+    const { path, fd } = createAtomicTempFileSync(target, exists ? 0o600 : (options.mode ?? 0o666), options.tempLabel);
     tmpFile = path;
     try {
       const bytes = typeof data === 'string' ? Buffer.from(data, 'utf-8') : data;

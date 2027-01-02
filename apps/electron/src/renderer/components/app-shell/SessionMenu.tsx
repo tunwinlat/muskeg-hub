@@ -283,6 +283,10 @@ export function SessionMenu({
           <span className="flex-1">{privateMove.isPrivate ? t("sessionMenu.moveOutOfPrivate", "Move out of Private") : t("sessionMenu.moveToPrivate", "Move to Private")}</span>
         </MenuItem>
       )}
+      {privateMove.canMove && privateMove.modesAvailable && <>
+        <MenuItem onClick={() => void privateMove.move('standard')}><Lock className="h-3.5 w-3.5" /><span>{t('settings.privacy.moveStandard')}</span></MenuItem>
+        <MenuItem disabled={!privateMove.strictAvailable} onClick={() => void privateMove.move('strict')}><Lock className="h-3.5 w-3.5" /><span>{t('settings.privacy.moveStrict')}</span></MenuItem>
+      </>}
 
       {/* Mark as Unread - only show if session has been read */}
       {!_hasUnread && _hasMessages && (

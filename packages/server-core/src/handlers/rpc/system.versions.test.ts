@@ -8,12 +8,14 @@ test('versions reports native Codex availability from the workspace host', async
   const versions = handlers.get(RPC_CHANNELS.system.VERSIONS)!
   const original = Object.getOwnPropertyDescriptor(process, 'platform')!
   try {
-    for (const platform of ['win32', 'linux', 'darwin'] as const) {
+    for (const [platform, expected] of [
+      ['win32', 'unavailable-windows'], ['linux', 'available'],
+      ['darwin', 'unavailable-macos'], ['freebsd', 'unknown'],
+    ] as const) {
       Object.defineProperty(process, 'platform', { value: platform, configurable: true })
       const result = await versions({ workspaceId: 'test' })
       expect(result.node).toBe(process.versions.node)
-      if (platform === 'win32') expect(result.nativeCodexExecution).toBe('unavailable-windows')
-      else expect('nativeCodexExecution' in result).toBe(false)
+      expect(result.nativeCodexExecution).toBe(expected)
     }
   } finally {
     Object.defineProperty(process, 'platform', original)

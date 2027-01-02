@@ -15,6 +15,8 @@ import { getNativeCodexHost } from '../backend/codex/session-runtime.ts';
 import { CodexTurnEventMapper } from '../backend/codex/event-mapper.ts';
 import { assertWindowsCodexExecutionAvailable, CodexExecutionUnavailableError } from '../backend/codex/app-server-client.ts';
 import { EventQueue } from '../backend/event-queue.ts';
+import { McpClientPool } from '../../mcp/mcp-pool.ts';
+import type { PoolClient } from '../../mcp/client.ts';
 import { hasMediaModels } from '../../media/service.ts';
 import { getSessionDataPath, getSessionPath, getSessionPlansPath } from '../../sessions/storage.ts';
 import { collectEvents, createMockBackendConfig, createMockSession, createMockWorkspace } from './test-utils.ts';
@@ -272,6 +274,21 @@ afterEach(async () => {
   else process.env.CRAFT_CONFIG_DIR = originalConfigDir;
   permissionsConfigCache.clear();
   rmSync(dir, { recursive: true, force: true });
+});
+
+test('selected direct Codex without proof never starts an alternate backend', async () => {
+  const platform = process.platform;
+  try {
+    for (const target of [platform, 'win32']) {
+      Object.defineProperty(process, 'platform', { value: target, configurable: true });
+      const agent = agentFor();
+      agent.setPermissionMode('allow-all');
+      const events = await collectEvents(agent.chat('plain text', undefined, { windowsDirectSelected: true }));
+      expect(events.some(event => event.type === 'error')).toBe(true);
+      expect(existsSync(join(profile, 'log.jsonl'))).toBe(false);
+      agent.destroy();
+    }
+  } finally { Object.defineProperty(process, 'platform', { value: platform, configurable: true }); }
 });
 
 test('maps Craft modes to Codex permission profiles: untrusted approvals outside Execute, yolo for Execute', () => {
@@ -1677,6 +1694,25 @@ test('#18 M2: a Stop while Craft decides an approval declines it', async () => {
   }
 });
 
+test('an approval cannot transfer to a replacement turn with the same IDs', async () => {
+  const agent = agentFor();
+  liveTurn(agent);
+  agent.setPermissionMode('ask');
+  let requested!: () => void;
+  const prompted = new Promise<void>(resolve => { requested = resolve; });
+  let requestId = '';
+  agent.onPermissionRequest = req => { requestId = req.requestId; requested(); };
+  try {
+    const pending = serverRequest(agent, 'item/commandExecution/requestApproval', { kind: 'command', command: shellWrap('git push origin main') });
+    await prompted;
+    liveTurn(agent);
+    agent.respondToPermission(requestId, true);
+    expect(await pending).toEqual({ decision: 'decline' });
+  } finally {
+    agent.destroy();
+  }
+});
+
 test('#18 review: Craft tool calls and MCP elicitations run only for the live, unstopped turn', async () => {
   const agent = agentFor();
   agent.setPermissionMode('allow-all'); // Execute would run or accept anything that got through
@@ -1722,6 +1758,300 @@ test('#18 review: Craft tool calls and MCP elicitations run only for the live, u
     expect(await elicit()).toEqual(declined);
     expect(await bridge('session__create_task')).toMatchObject({ isError: true });
     expect(ran).toHaveLength(2);
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('dynamic call refuses a replaced stdio origin during authorization', async () => {
+  let release!: (folders: string[]) => void;
+  let entered!: () => void;
+  const waiting = new Promise<void>(resolve => { entered = resolve; });
+  const agent = agentFor({ getPrivateToolFolders: () => new Promise<string[]>(resolve => { release = resolve; entered(); }) });
+  agent.setPermissionMode('allow-all');
+  let runs = 0;
+  (agent as any).executeSessionTool = async () => { runs++; return { content: 'ran', isError: false }; };
+  let current = true;
+  try {
+    liveTurn(agent);
+    const pending = (agent as any).handleServerRequest('item/tool/call', { threadId: THREAD, turnId: TURN, callId: 'c', tool: 'craft_call_tool', arguments: { tool: 'mcp__session__generate_video', arguments: { prompt: 'fixture' } } }, () => current);
+    await waiting;
+    current = false;
+    release([]);
+    expect(await pending).toMatchObject({ success: false });
+    expect(runs).toBe(0);
+  } finally { agent.destroy(); }
+});
+
+test('legacy dynamic calls recheck their original turn after async authorization', async () => {
+  let release!: (folders: string[]) => void;
+  let entered!: () => void;
+  let waiting = new Promise<void>(resolve => { entered = resolve; });
+  const agent = agentFor({ getPrivateToolFolders: () => new Promise<string[]>(resolve => { release = resolve; entered(); }) });
+  agent.setPermissionMode('allow-all');
+  let runs = 0;
+  (agent as any).executeSessionTool = async () => { runs++; return { content: 'ran', isError: false }; };
+  const call = () => serverRequest(agent, 'item/tool/call', {
+    callId: 'c', tool: 'craft_call_tool', arguments: { tool: 'mcp__session__generate_video', arguments: { prompt: 'fixture' } },
+  });
+  const refused = { success: false, contentItems: [{ type: 'inputText', text: 'No matching live turn; tool not run.' }] };
+  try {
+    liveTurn(agent);
+    const ok = call();
+    await waiting;
+    release([]);
+    expect(await ok).toEqual({ success: true, contentItems: [{ type: 'inputText', text: 'ran' }] });
+    expect(runs).toBe(1);
+
+    waiting = new Promise<void>(resolve => { entered = resolve; });
+    const stopped = call();
+    await waiting;
+    agent.stopTurn();
+    release([]);
+    expect(await stopped).toEqual(refused);
+    expect(runs).toBe(1);
+
+    liveTurn(agent);
+    waiting = new Promise<void>(resolve => { entered = resolve; });
+    const replaced = call();
+    await waiting;
+    // Even a replacement reusing the same thread and turn IDs is a different owner.
+    liveTurn(agent);
+    release([]);
+    expect(await replaced).toEqual(refused);
+    expect(runs).toBe(1);
+  } finally {
+    agent.destroy();
+  }
+});
+
+test.each(['stopped', 'replaced'] as const)('a %s turn during the first ownership wait never enters authorization', async (change) => {
+  const agent = agentFor();
+  agent.setPermissionMode('allow-all');
+  liveTurn(agent);
+  const internals = agent as any;
+  const owns = internals.ownsLiveTurn.bind(agent);
+  let release!: () => void;
+  let entered!: () => void;
+  const waiting = new Promise<void>(resolve => { entered = resolve; });
+  internals.ownsLiveTurn = async (...args: unknown[]) => {
+    const owned = await owns(...args);
+    entered();
+    await new Promise<void>(resolve => { release = resolve; });
+    return owned;
+  };
+  let authorizations = 0;
+  internals.authorize = async () => { authorizations++; return { ok: true, input: {} }; };
+  try {
+    const pending = serverRequest(agent, 'item/tool/call', {
+      callId: 'c', tool: 'craft_call_tool', arguments: { tool: 'mcp__session__generate_video', arguments: {} },
+    });
+    await waiting;
+    if (change === 'stopped') agent.stopTurn();
+    else liveTurn(agent); // Same IDs, different turn object.
+    release();
+    expect(await pending).toEqual({ success: false, contentItems: [{ type: 'inputText', text: 'No matching live turn; tool not run.' }] });
+    expect(authorizations).toBe(0);
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('a stale legacy call cannot open a prompt after the private-path check', async () => {
+  let release!: (folders: string[]) => void;
+  let entered!: () => void;
+  const waiting = new Promise<void>(resolve => { entered = resolve; });
+  const agent = agentFor({ getPrivateToolFolders: () => new Promise<string[]>(resolve => { release = resolve; entered(); }) });
+  agent.setPermissionMode('ask');
+  liveTurn(agent);
+  let prompts = 0;
+  agent.onPermissionRequest = () => { prompts++; };
+  try {
+    const pending = serverRequest(agent, 'item/tool/call', {
+      callId: 'c', tool: 'craft_call_tool', arguments: { tool: 'mcp__session__generate_video', arguments: { prompt: 'fixture' } },
+    });
+    await waiting;
+    liveTurn(agent);
+    release([]);
+    expect(await pending).toEqual({ success: false, contentItems: [{ type: 'inputText', text: 'No matching live turn; tool not run.' }] });
+    expect(prompts).toBe(0);
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('a stale legacy permission reply cannot remember an approval', async () => {
+  const agent = agentFor();
+  agent.setPermissionMode('ask');
+  liveTurn(agent);
+  let requested!: () => void;
+  const prompted = new Promise<void>(resolve => { requested = resolve; });
+  let requestId = '';
+  let canRemember = false;
+  let remembered = 0;
+  (agent as any).permissionManager.remember = () => { remembered++; };
+  agent.onPermissionRequest = req => { requestId = req.requestId; canRemember = !!req.canRemember; requested(); };
+  try {
+    const pending = serverRequest(agent, 'item/tool/call', {
+      callId: 'c', tool: 'craft_call_tool', arguments: { tool: 'mcp__session__generate_image', arguments: { prompt: 'fixture', model: 'z-image-turbo' } },
+    });
+    await prompted;
+    expect(canRemember).toBe(true);
+    liveTurn(agent);
+    agent.respondToPermission(requestId, true, true);
+    expect(await pending).toEqual({ success: false, contentItems: [{ type: 'inputText', text: 'No matching live turn; tool not run.' }] });
+    expect(remembered).toBe(0);
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('a replaced source cannot receive or remember a legacy tool approval', async () => {
+  let identity = Symbol();
+  let calls = 0;
+  let remembered = 0;
+  const pool = {
+    proxyToolIdentity: () => identity,
+    isProxyTool: () => true,
+    callTool: async () => { calls++; return { content: 'ran', isError: false }; },
+    disconnectAll: async () => {},
+  };
+  const agent = agentFor({ mcpPool: pool });
+  agent.setPermissionMode('ask');
+  liveTurn(agent);
+  const internals = agent as any;
+  internals.sourceManager.getActiveSlugs = () => new Set(['fixture']);
+  internals.sourceManager.getAllSources = () => [{ config: { slug: 'fixture' } }];
+  internals.permissionManager.remember = () => { remembered++; };
+  let requested!: () => void;
+  let prompted = new Promise<void>(resolve => { requested = resolve; });
+  let requestId = '';
+  let canRemember = false;
+  agent.onPermissionRequest = req => { requestId = req.requestId; canRemember = !!req.canRemember; requested(); };
+  try {
+    const pending = serverRequest(agent, 'item/tool/call', {
+      callId: 'c', tool: 'craft_call_tool', arguments: { tool: 'mcp__fixture__createIssue', arguments: {} },
+    });
+    await prompted;
+    expect(canRemember).toBe(true);
+    identity = Symbol();
+    agent.respondToPermission(requestId, true, true);
+    expect(await pending).toMatchObject({ success: false, contentItems: [{ text: expect.stringContaining('source changed') }] });
+    expect(remembered).toBe(0);
+    expect(calls).toBe(0);
+    prompted = new Promise<void>(resolve => { requested = resolve; });
+    const fresh = serverRequest(agent, 'item/tool/call', {
+      callId: 'new', tool: 'craft_call_tool', arguments: { tool: 'mcp__fixture__createIssue', arguments: {} },
+    });
+    await prompted;
+    agent.respondToPermission(requestId, true, true);
+    expect(await fresh).toEqual({ success: true, contentItems: [{ type: 'inputText', text: 'ran' }] });
+    expect(remembered).toBe(1);
+    expect(calls).toBe(1);
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('a pending legacy source call cannot cross a disconnect and same-name replacement', async () => {
+  class TestPool extends McpClientPool {
+    add(client: PoolClient) { return this.registerClient('docs', client); }
+  }
+  const pool = new TestPool();
+  let closeOld!: () => void;
+  let calls = 0;
+  const client = (close: () => Promise<void>): PoolClient => ({
+    listTools: async () => [{ name: 'search', inputSchema: { type: 'object' } }],
+    callTool: async () => { calls++; return { content: [{ type: 'text', text: 'ran' }] }; },
+    close,
+  });
+  await pool.add(client(() => new Promise<void>(resolve => { closeOld = resolve; })));
+  const agent = agentFor({ mcpPool: pool });
+  agent.setPermissionMode('allow-all');
+  liveTurn(agent);
+  let entered!: () => void;
+  let release!: () => void;
+  const waiting = new Promise<void>(resolve => { entered = resolve; });
+  (agent as any).authorize = async (_tool: string, input: object) => {
+    entered();
+    await new Promise<void>(resolve => { release = resolve; });
+    return { ok: true, input };
+  };
+  try {
+    const pending = serverRequest(agent, 'item/tool/call', {
+      callId: 'c', tool: 'craft_call_tool', arguments: { tool: 'mcp__docs__search', arguments: {} },
+    });
+    await waiting;
+    const retiring = pool.disconnect('docs');
+    await pool.add(client(async () => {}));
+    release();
+    expect(await pending).toMatchObject({ success: false, contentItems: [{ text: expect.stringContaining('source changed') }] });
+    expect(calls).toBe(0);
+    closeOld();
+    await retiring;
+    expect((await pool.callTool('mcp__docs__search', {})).content).toBe('ran');
+    expect(calls).toBe(1);
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('legacy dynamic source call checks the current catalog after authorization', async () => {
+  let enabled = true;
+  let identity = Symbol();
+  let calls = 0;
+  let release!: () => void;
+  let entered!: () => void;
+  let waiting = new Promise<void>(resolve => { entered = resolve; });
+  const pool = {
+    isProxyTool: (name: string) => enabled && name === 'mcp__fixture__read',
+    proxyToolIdentity: (name: string) => enabled && name === 'mcp__fixture__read' ? identity : undefined,
+    callTool: async () => { calls++; return { content: 'ran', isError: false }; },
+    disconnectAll: async () => {},
+  };
+  const agent = agentFor({ mcpPool: pool });
+  agent.setPermissionMode('allow-all');
+  liveTurn(agent);
+  // Hold an already successful authorization to model a source changing before dispatch.
+  (agent as any).authorize = async (_tool: string, input: object) => {
+    entered();
+    await new Promise<void>(resolve => { release = resolve; });
+    return { ok: true, input };
+  };
+  const call = () => serverRequest(agent, 'item/tool/call', {
+    callId: 'c', tool: 'craft_call_tool', arguments: { tool: 'mcp__fixture__read', arguments: {} },
+  });
+  try {
+    const ok = call();
+    await waiting;
+    release();
+    expect(await ok).toEqual({ success: true, contentItems: [{ type: 'inputText', text: 'ran' }] });
+    waiting = new Promise<void>(resolve => { entered = resolve; });
+    const removed = call();
+    await waiting;
+    enabled = false;
+    release();
+    expect(await removed).toMatchObject({ success: false, contentItems: [{ text: expect.stringContaining('source changed') }] });
+    expect(calls).toBe(1);
+
+    enabled = true;
+    waiting = new Promise<void>(resolve => { entered = resolve; });
+    const reconnected = call();
+    await waiting;
+    identity = Symbol();
+    release();
+    expect(await reconnected).toMatchObject({ success: false, contentItems: [{ text: expect.stringContaining('source changed') }] });
+    expect(calls).toBe(1);
+
+    // Authorization may deliberately activate a previously unavailable source.
+    enabled = false;
+    waiting = new Promise<void>(resolve => { entered = resolve; });
+    const activated = call();
+    await waiting;
+    enabled = true;
+    release();
+    expect(await activated).toEqual({ success: true, contentItems: [{ type: 'inputText', text: 'ran' }] });
+    expect(calls).toBe(2);
   } finally {
     agent.destroy();
   }

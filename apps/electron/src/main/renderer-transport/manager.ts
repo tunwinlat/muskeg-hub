@@ -15,6 +15,7 @@ import { RENDERER_RPC, type RendererRpcReply, type RendererTransportInit, type R
 import { RendererTransportHost } from './host'
 import { validateRendererSender } from './sender-validation'
 import type { LinkGrant } from './link-grants'
+import type { DesktopWindowsDirectTrust } from './windows-direct-trust'
 import type { IpcEventLike, IpcMainLike, TransportHandle, TransportLogger, WebContentsLike } from './types'
 
 export interface RendererTransportManagerDeps {
@@ -24,6 +25,7 @@ export interface RendererTransportManagerDeps {
   /** Only ordinary main windows may manage device-wide link grants. */
   isLinkGrantWebContents?(webContentsId: number): boolean
   linkGrantStore?: { list(): LinkGrant[]; revoke(key: string, scheme: string): LinkGrant[]; clear(): LinkGrant[] }
+  windowsDirectTrust?: Pick<DesktopWindowsDirectTrust, 'invoke'>
   /** True for the app's own renderer pages (see `main/renderer-url.ts`). */
   isAppUrl(url: string): boolean
   /** Build the connection for a window. May throw (bad configuration, no local server). */
@@ -104,6 +106,15 @@ export class RendererTransportManager {
       }))
     ipcMain.handle(RENDERER_RPC.LINK_GRANTS_CLEAR, (event: IpcEventLike, hostId: unknown) =>
       this.runLinkGrants(event, hostId, () => grants.clear()))
+
+    ipcMain.handle(RENDERER_RPC.WINDOWS_DIRECT_TRUST,
+      (event: IpcEventLike, hostId: unknown, attachment: unknown, action: unknown, provider: unknown) =>
+        this.runOAuth(event, hostId, host => {
+          const current = host.localProviderTrustScope(attachment)
+          const trust = this.deps.windowsDirectTrust
+          if (!trust || !current) throw new Error('Windows provider approval unavailable')
+          return trust.invoke(host.webContentsId, current, action, provider)
+        }))
   }
 
   /** Close every host (app quit). Resolves once their connections are closed. */

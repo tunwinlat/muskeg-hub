@@ -51,7 +51,9 @@ describe('sessions:create', () => {
     expect(calls).toEqual([
       { method: 'createSession', args: ['ws', { labels: ['crafty'] }, {
         emitCreatedEvent: false,
+        wireRequest: true,
         authorizeBranchSource: expect.any(Function),
+        authorizePrivatePolicy: expect.any(Function),
       }] },
       { method: 'notifySessionCreated', args: ['ws', 'new-session', { exclude: 'crafty' }] },
     ])

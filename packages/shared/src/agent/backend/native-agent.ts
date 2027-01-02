@@ -4,9 +4,10 @@ import type { LLMQueryRequest, LLMQueryResult } from '../llm-tool.ts';
 import type { PermissionMode } from '../mode-manager.ts';
 import { BaseAgent } from '../base-agent.ts';
 import { EventQueue } from './event-queue.ts';
-import type { AbortReason, BackendConfig } from './types.ts';
+import type { AbortReason, BackendConfig, ChatOptions } from './types.ts';
 import { nativeTurn } from './native/service.ts';
-import type { NativeProvider } from './native/types.ts';
+import type { NativeProvider, NativeWorkspaceAuthority } from './native/types.ts';
+import { WindowsVendorResumeUnavailable } from './native/windows-direct.ts';
 
 /** Host-managed provider. IDs are namespaced because the session header is shared by backends. */
 export class NativeAgent extends BaseAgent {
@@ -25,25 +26,88 @@ export class NativeAgent extends BaseAgent {
     if (stored?.startsWith(prefix)) this.nativeSessionId = stored.slice(prefix.length) || undefined;
   }
 
+  override async *chat(message: string, attachments?: FileAttachment[], options?: ChatOptions): AsyncGenerator<AgentEvent> {
+    if (options?.windowsDirectSelected) {
+      // Direct provider input deliberately skips BaseAgent's branch, transfer,
+      // skill file and session context injection.
+      const controller = new AbortController();
+      if (process.platform !== 'win32' || this.closed || this.controller || this.getPermissionMode() !== 'allow-all' || !this.config.getNativeTurnAuthority) {
+        yield { type: 'error', message: 'Direct Windows provider authority is unavailable.' };
+        yield { type: 'complete' };
+        return;
+      }
+      this.controller = controller;
+      try {
+        const privateFolders = await this.config.getPrivateToolFolders?.() ?? [];
+        controller.signal.throwIfAborted();
+        const authority = this.config.getNativeTurnAuthority(controller.signal, privateFolders);
+        if (authority?.windowsDirect && !authority.signal.aborted && !authority.windowsDirect.signal.aborted && authority.isCurrent() && authority.windowsDirect.isCurrent()) {
+          if (options?.isRetry || this.config.session?.branchFromMessageId) {
+            yield { type: 'error', message: 'Direct Windows providers require a new authorized turn.' };
+            yield { type: 'complete' };
+            return;
+          }
+          yield* this.chatVendor(message, attachments, { controller, privateFolders, authority });
+          return;
+        }
+        yield { type: 'error', message: 'Direct Windows provider authority is unavailable.' };
+        yield { type: 'complete' };
+        return;
+      } catch {
+        yield { type: 'error', message: 'Direct Windows provider authority is unavailable.' };
+        yield { type: 'complete' };
+        return;
+      } finally { controller.abort(); if (this.controller === controller) this.controller = null; }
+    }
+    yield* super.chat(message, attachments, options);
+  }
+
   protected async *chatImpl(message: string, attachments?: FileAttachment[]): AsyncGenerator<AgentEvent> {
-    if (this.closed || this.controller || this.getPermissionMode() !== 'allow-all' || attachments?.length) {
+    yield* this.chatVendor(message, attachments);
+  }
+
+  private async *chatVendor(message: string, attachments?: FileAttachment[], direct?: {
+    controller: AbortController;
+    privateFolders: readonly string[];
+    authority: NativeWorkspaceAuthority;
+  }): AsyncGenerator<AgentEvent> {
+    if (this.closed || (this.controller && this.controller !== direct?.controller) || this.getPermissionMode() !== 'allow-all' || attachments?.length) {
       yield { type: 'error', message: 'Native agent requires Execute mode and does not support attachments.' };
       yield { type: 'complete' };
       return;
     }
-    const controller = new AbortController();
+    const controller = direct?.controller ?? new AbortController();
     this.controller = controller;
+    const directGrant = direct?.authority.windowsDirect;
+    const directIdentity = directGrant?.approvalIdentity;
+    const directSignal = directGrant?.signal;
+    const authoritySignal = direct?.authority.signal;
+    const live = () => {
+      try { return !controller.signal.aborted && this.getPermissionMode() === 'allow-all' && (!direct ||
+        (!!directGrant && direct.authority.windowsDirect === directGrant && direct.authority.signal === authoritySignal &&
+         directGrant.signal === directSignal && directGrant.approvalIdentity === directIdentity &&
+         !authoritySignal?.aborted && !directSignal?.aborted && direct.authority.isCurrent() && directGrant.isCurrent())); }
+      catch { return false; }
+    };
+    const revoke = () => controller.abort();
+    authoritySignal?.addEventListener('abort', revoke, { once: true });
+    directSignal?.addEventListener('abort', revoke, { once: true });
     const queue = new EventQueue();
     const launch = async () => {
-      const privateFolders = await this.config.getPrivateToolFolders?.();
+      const privateFolders = direct?.privateFolders ?? await this.config.getPrivateToolFolders?.();
       controller.signal.throwIfAborted();
+      if (!live()) throw new Error('Direct authority expired');
+      const authority = direct?.authority ?? (process.platform === 'win32'
+        ? this.config.getNativeTurnAuthority?.(controller.signal, privateFolders ?? []) : undefined);
+      if (!direct && authority?.windowsDirect) throw new Error('Direct Windows provider requires raw user input');
       return this.turn(this.nativeProvider, {
         privateFolders,
+        authority,
         cwd: this.workingDirectory, model: this._model, prompt: message,
         sessionId: this.nativeSessionId, signal: controller.signal, permissionMode: 'allow-all',
         approve: async (tool, input) => {
           const prompt = this.onPermissionRequest;
-          if (!prompt || controller.signal.aborted || this.pending.size > 0 || !tool || !Object.keys(input).length) return false;
+          if (!prompt || !live() || this.pending.size > 0 || !tool || !Object.keys(input).length) return false;
           const details = JSON.stringify(input);
           if (details.length > 4096) return false;
           const requestId = crypto.randomUUID();
@@ -52,7 +116,7 @@ export class NativeAgent extends BaseAgent {
             const finish = (allowed: boolean) => {
               this.pending.delete(requestId);
               controller.signal.removeEventListener('abort', deny);
-              resolve(allowed && !controller.signal.aborted && this.getPermissionMode() === 'allow-all');
+              resolve(allowed && live());
             };
             controller.signal.addEventListener('abort', deny, { once: true });
             this.pending.set(requestId, finish);
@@ -62,20 +126,30 @@ export class NativeAgent extends BaseAgent {
           });
         },
         onSession: id => {
-          if (!id || controller.signal.aborted) return;
+          if (!id || !live()) return;
           this.nativeSessionId = id;
           this.config.onSdkSessionIdUpdate?.(`${this.nativeProvider}:${id}`);
         },
-        onEvent: event => { if (!controller.signal.aborted) queue.enqueue(event); },
+        onEvent: event => { if (live()) queue.enqueue(event); },
       });
     };
-    void launch().catch(() => {
-      if (!controller.signal.aborted) queue.enqueue({ type: 'error', message: 'Native agent failed. Check host setup and sign-in.' });
+    void launch().catch(error => {
+      if (!controller.signal.aborted) queue.enqueue({ type: 'error', message:
+        error instanceof WindowsVendorResumeUnavailable ? error.message : 'Native agent failed. Check host setup and sign-in.' });
     }).finally(() => {
       queue.enqueue({ type: 'complete' });
       queue.complete();
     });
-    try { yield* queue.drain(); } finally { controller.abort(); this.controller = null; }
+    try {
+      for await (const event of queue.drain()) {
+        if (event.type === 'complete' || event.type === 'error' || live()) yield event;
+      }
+    } finally {
+      controller.abort();
+      authoritySignal?.removeEventListener('abort', revoke);
+      directSignal?.removeEventListener('abort', revoke);
+      if (this.controller === controller) this.controller = null;
+    }
   }
 
   setPermissionMode(mode: PermissionMode): void {

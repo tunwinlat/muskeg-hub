@@ -131,6 +131,7 @@ export function serializeSession(
   }
 
   delete header.recoveredFrom
+  delete header.privateCodexBirthId
 
   return {
     version: 1,

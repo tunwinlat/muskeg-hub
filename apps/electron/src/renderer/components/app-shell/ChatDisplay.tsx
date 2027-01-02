@@ -69,6 +69,7 @@ import { navigate, routes } from "@/lib/navigate"
 import { CHAT_LAYOUT } from "@/config/layout"
 import { collectFileChangesFromActivities, getFirstFileChangeIdForActivity } from "@/lib/file-changes"
 import { resolveBranchNewPanelOption, canBranchSession } from "./branching"
+import { CodexContinuationAction } from "./CodexContinuationAction"
 import { projectsAtom } from "@/atoms/projects"
 import { MemoizedMessageBubble } from "./chat-display/MessageBubble"
 import { ProcessingIndicator } from "./chat-display/ProcessingIndicator"
@@ -76,6 +77,7 @@ import { deriveLiveProgress, isOlderProgressFragment, progressScope } from "./ch
 import { ScrollOnMount } from "./chat-display/ScrollOnMount"
 import { TurnFrame } from "./chat-display/TurnFrame"
 import { canRetryError, isTeamReport } from "./chat-display/team-report"
+import { cancelSessionProcessing, isDirectSession } from '@/lib/direct-session-transport'
 import { NewChatSuggestions } from "./chat-display/NewChatSuggestions"
 import { TaskBriefState } from "./chat-display/TaskBrief"
 import { newChatSuggestionMentions, newChatSuggestionMessage, pickNewChatSuggestions, pickCustomSuggestions, type NewChatSuggestion } from "./chat-display/new-chat-suggestions"
@@ -1301,8 +1303,9 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
       }
     }
 
-    window.electronAPI.cancelProcessing(session.id, silent).catch(error => {
+    cancelSessionProcessing(session, silent).catch(error => {
       console.error('[ChatDisplay] Failed to cancel processing:', error)
+      if (isDirectSession(session)) toast.error(t('windowsDirectChat.controlFailed'))
     })
   }
 
@@ -1502,6 +1505,8 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   // A task's orchestrator has no messages until a run, so it shows the task instead (subtask
   // sessions get their prompt when they start)
   const briefTaskSlug = session && !session.parentSessionId ? session.taskSlug : undefined
+  const directRoute = (session as (typeof session & { windowsDirectRoute?: { provider?: unknown; connectionSlug?: unknown; model?: unknown } }))?.windowsDirectRoute
+  const showDirectRoute = !session?.privateLocked && directRoute && ['codex', 'muse', 'antigravity'].includes(directRoute.provider as string) && typeof directRoute.connectionSlug === 'string' && !!directRoute.connectionSlug && typeof directRoute.model === 'string' && !!directRoute.model
 
   return (
     <RunCommandProvider value={session ? handleRunCommand : null}>
@@ -1509,6 +1514,12 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
       {session ? (
         <div className="flex flex-1 flex-col min-h-0 min-w-0 relative">
           {session.isRecovered && <p className="shrink-0 border-b border-subtle px-4 py-2 text-label-sm text-secondary">{t("sdkRecovery.banner")}</p>}
+          {showDirectRoute && <p className="shrink-0 border-b border-subtle px-4 py-2 text-label-sm text-secondary">{t('windowsDirectChat.route', { provider: directRoute.provider, connection: directRoute.connectionSlug, model: directRoute.model })}</p>}
+          {!compactMode && session.supportsCodexContinuation && !session.isPrivate && !session.privateLocked &&
+            !session.isProcessing && (session.messageCount ?? session.messages.length) > 0 &&
+            <div className="shrink-0 border-b border-subtle px-4 py-2">
+              <CodexContinuationAction key={`${session.id}:${reconnectGeneration}`} sessionId={session.id} />
+            </div>}
           {/* Content layer */}
           <div className="flex flex-1 flex-col min-h-0 min-w-0 relative z-10">
           {/* === MESSAGES AREA: Scrollable list of message bubbles === */}

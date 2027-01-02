@@ -11,7 +11,7 @@ Muskeg Hub is a community fork of [Craft Agents](https://github.com/craft-ai-age
 
 The name comes from muskeg, the northern Canadian peatland of black spruce, moss and open water. A few internal names still carry the upstream name, such as the `~/.craft-agent` data folder and the `CRAFT_*` environment variables (`MUSKEG_*` works as an alias). See [Names kept from upstream](#names-kept-from-upstream).
 
-The source version is 1.0.5. Muskeg Hub includes changes through Craft Agents 0.16.4 and uses its own version numbers. See the [1.0.5 release notes](apps/electron/resources/release-notes/1.0.5.md) for changes and [GitHub Releases](https://github.com/tunwinlat/muskeg-hub/releases) for published downloads.
+The source version is 1.0.6. Muskeg Hub includes changes through Craft Agents 0.16.4 and uses its own version numbers. See the [1.0.6 release notes](apps/electron/resources/release-notes/1.0.6.md) for changes and [GitHub Releases](https://github.com/tunwinlat/muskeg-hub/releases) for published downloads.
 
 ![A chat session with the session list on the left and the conversation and tool activity on the right](docs/images/chat-session.png)
 
@@ -39,7 +39,7 @@ The source version is 1.0.5. Muskeg Hub includes changes through Craft Agents 0.
 
 ## What's different from upstream
 
-The [1.0.5 release notes](apps/electron/resources/release-notes/1.0.5.md) cover changes since [v1.0.4](https://github.com/tunwinlat/muskeg-hub/releases/tag/v1.0.4).
+The [1.0.6 release notes](apps/electron/resources/release-notes/1.0.6.md) cover changes since [v1.0.5](https://github.com/tunwinlat/muskeg-hub/releases/tag/v1.0.5).
 
 To see the fork’s full history against upstream, run `git log --oneline --no-merges upstream/main..origin/main` after you [add the upstream remote](#syncing-with-upstream).
 
@@ -63,14 +63,22 @@ To see the fork’s full history against upstream, run `git log --oneline --no-m
 
 ### Desktop installers and updates
 
-The v1.0.5 release has six assets, including the Windows x64 NSIS installer and the Linux x64 AppImage. Look for your installer in [GitHub Releases](https://github.com/tunwinlat/muskeg-hub/releases) after publication.
+The 1.0.6 desktop build targets Windows x64 and Linux x64. The published v1.0.5 release uses the same installer names. Check which versions are available in [GitHub Releases](https://github.com/tunwinlat/muskeg-hub/releases).
 
 | Platform | Installer | Updates |
 |---|---|---|
-| Windows, x64 | `Muskeg-Hub-x64.exe` | In-app for NSIS installs |
+| Windows, x64 | `Muskeg-Hub-x64.exe`, per-user NSIS | In-app for NSIS installs |
 | Linux, x64 | `Muskeg-Hub-x86_64.AppImage` | In-app when running from the mounted AppImage |
 
-The Windows installer is unsigned, so SmartScreen may warn on first launch. macOS distribution is deferred for v1.0.5. If a later release publishes signed and notarized Mac assets, download the DMG for Apple Silicon (`Muskeg-Hub-arm64.dmg`) or Intel (`Muskeg-Hub-x64.dmg`) and install each version manually.
+The Windows installer is unsigned, so SmartScreen or your organization's policy may require review or block launch. macOS distribution is deferred for v1.0.5 and v1.0.6. See [release verification](docs/releasing.md#9-verifying-a-release) for checksums and provenance.
+
+**Before downloading for standalone Windows use:** the per-user app opens local workspaces without a remote server. Local Claude chat needs a configured connection and Git Bash. Pi text chat needs a configured Pi connection and can be set up without Git Bash. Pi shell tools need Bash on the workspace host's PATH, independently of Claude's configured Bash path.
+
+**Windows direct providers in the 1.0.6 candidate.** For an available provider, open **Windows provider trust** and choose the executable you installed. Review the path and SHA-256 before selecting **Trust executable**. If the executable changes, review it again. You can use **Revoke approval** to withdraw trust.
+
+In **New direct provider chat**, choose a saved connection and model. Direct chats use Execute mode without attached sources. The provider can access files under your Windows account and may retain its own logs. Only approve software you trust with that access. Private sessions have separate consent requirements.
+
+A Windows desktop can attach to a supported Linux workspace host to use the providers and tools that host enables. Accounts, files and shell tools follow the attached host. See the [1.0.6 capability matrix](docs/design/1.0.6-platform-parity.md#what-106-ships).
 
 > The one-line installers hosted on `thecraftagents.com` install the upstream Craft Agents app. This repo's `scripts/install-app.sh` and `scripts/install-app.ps1` download from Muskeg Hub's GitHub Releases. If your platform has no published installer, see the source build instructions below.
 
@@ -426,7 +434,13 @@ The server enforces the PIN:
 - Unlock is held in memory only, so a server restart locks Private again.
 - Locked clients get redacted metadata.
 
-Private hides sessions and stores their files unencrypted. An agent in a regular session cannot use built-in file tools to read, list or edit private session files, even when a window has unlocked Private. Searches that could include private files may ask you to narrow the search to a public folder. Agents in private sessions can use file tools on other private sessions in the same workspace.
+**Standard Private on Windows.** For Native Codex, Muse Code or Antigravity, unlock Private in **Settings → Privacy** and review the warning for your connection and model. Choose a specific Codex model instead of Auto. Use **New Standard Private direct chat** to send a fresh prompt. Muskeg Hub does not carry over earlier chats. The provider can still use its profile, history, hooks and plugins, and may keep a copy of your prompt.
+
+**Choosing a Private mode.** Open **Settings → Privacy** to choose a default for new Private chats. In Standard, unlock Private and review the provider’s access before acknowledging the warning. Strict requires a provider that meets the stronger isolation requirements. If none qualifies, new Strict chats stay unavailable. Saving a preference does not change existing chats.
+
+**What the PIN protects.** The PIN controls who can open Private in Muskeg Hub. Session files remain on disk unencrypted. A provider running under your account may be able to read files outside the workspace, including other sessions. The provider may also keep its own history or logs. Moving a chat to Private does not remove copies the provider already holds.
+
+**File access.** An agent in a regular session cannot use built-in file tools to read, list or edit private session files, even when a window has unlocked Private. Searches that could include private files may ask you to narrow the search to a public folder. Agents in private sessions can use file tools on other private sessions in the same workspace.
 
 Shell commands run with the agent process's filesystem access. Muskeg Hub blocks direct references it recognizes in Explore, Ask to Edit and Guarded. A shell or script can compute paths at runtime, and Execute permits unsandboxed commands, so shell access can still reach private files. Native Codex uses shell commands for file reads and searches. Its sandbox blocks private folders in Explore, Ask to Edit and Guarded using the session list at the start of the turn. Treat Private as a visibility control for shared app use. Anyone with filesystem access can read the stored files, and copies outside the protected folders remain accessible.
 

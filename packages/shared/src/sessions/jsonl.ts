@@ -5,7 +5,7 @@
  * Format: Line 1 = SessionHeader, Lines 2+ = StoredMessage (one per line)
  */
 
-import { constants, openSync, readSync, closeSync, statSync, readFileSync } from 'fs';
+import { constants, openSync, readSync, closeSync, statSync, readFileSync, existsSync } from 'fs';
 import type { BigIntStats, Stats } from 'fs';
 import { lstat, open, stat, unlink } from 'fs/promises';
 import type { FileHandle } from 'fs/promises';
@@ -243,7 +243,7 @@ export function readSessionJsonl(sessionFile: string): StoredSession | null {
  * Line 1: Header with pre-computed metadata
  * Lines 2+: Messages (one per line)
  */
-export function writeSessionJsonl(sessionFile: string, session: StoredSession): void {
+export function writeSessionJsonl(sessionFile: string, session: StoredSession, beforeInitialReplace?: () => void): void {
   const header = createSessionHeader(session);
   const sessionDir = dirname(sessionFile);
 
@@ -256,13 +256,27 @@ export function writeSessionJsonl(sessionFile: string, session: StoredSession): 
   atomicWriteFileSyncDurable(sessionFile, lines.join('\n') + '\n', {
     mode: 0o600,
     modeMask: 0o600,
+    ...(beforeInitialReplace && { uniqueTmp: true, tempLabel: 'unpublished' as const }),
     publish: replace => publishSessionFileSync(sessionFile, () => {
-      if (!header.isPrivate && readSessionHeader(sessionFile)?.isPrivate === true) {
+      if (privacyPublicationConflicts(header, readSessionHeader(sessionFile))) {
         throw new SessionPublicationBusy('Session became Private before publication');
+      }
+      if (beforeInitialReplace) {
+        if (existsSync(sessionFile)) throw new SessionPublicationBusy('Initial session already exists');
+        if ((beforeInitialReplace as () => unknown)() !== undefined) throw new Error('Initial publication guard must be synchronous');
       }
       replace();
     }),
   });
+}
+
+/** Full transcript writes may not change a policy-managed privacy pair; use an explicit patch. */
+export function privacyPublicationConflicts(next: SessionHeader, previous: SessionHeader | null): boolean {
+  if (next.privacyMode !== undefined && next.isPrivate !== true) return true;
+  if (!previous) return false;
+  if (!next.isPrivate && previous.isPrivate === true) return true;
+  return (previous.privacyMode !== undefined || next.privacyMode !== undefined) &&
+    (previous.isPrivate !== next.isPrivate || previous.privacyMode !== next.privacyMode);
 }
 
 /**
@@ -463,23 +477,39 @@ function extractLastErrorMessageId(messages: StoredMessage[]): string | undefine
   return undefined;
 }
 
-/**
- * Extract preview from first user message.
- * Sanitizes by stripping special blocks and normalizing whitespace.
- * Returns first 150 chars.
- */
+// Search each remaining suffix at most once when a closing delimiter is absent.
+function stripDelimited(text: string, open: string, close: string, requireContent = false): string {
+  const parts: string[] = [];
+  let position = 0;
+  while (position < text.length) {
+    const start = text.indexOf(open, position);
+    if (start === -1) break;
+    const end = text.indexOf(close, start + open.length);
+    if (end === -1) break;
+    if (requireContent && end === start + open.length) {
+      parts.push(text.slice(position, end + close.length));
+    } else {
+      parts.push(text.slice(position, start));
+    }
+    position = end + close.length;
+  }
+  parts.push(text.slice(position));
+  return parts.join('');
+}
+
+/** Extract a normalized plain-text preview from the first user message, up to 150 characters. */
 function extractPreview(messages: StoredMessage[]): string | undefined {
   const firstUserMessage = messages.find(m => m.type === 'user');
   if (!firstUserMessage?.content) return undefined;
 
   // Sanitize: strip special blocks, tags, and bracket mentions, normalize whitespace
-  const sanitized = firstUserMessage.content
-    .replace(/<edit_request>[\s\S]*?<\/edit_request>/g, '') // Strip entire edit_request blocks
-    .replace(/<[^>]+>/g, '')     // Strip remaining XML/HTML tags
+  const withoutEdits = stripDelimited(firstUserMessage.content, '<edit_request>', '</edit_request>');
+  const withoutTags = stripDelimited(withoutEdits, '<', '>', true).replace(/[<>]/g, '');
+  const withoutNamedMentions = withoutTags
     .replace(/\[skill:(?:[\w-]+:)?[\w-]+\]/g, '')   // Strip [skill:...] mentions
-    .replace(/\[source:[\w-]+\]/g, '')              // Strip [source:...] mentions
-    .replace(/\[file:[^\]]+\]/g, '')                // Strip [file:...] mentions
-    .replace(/\[folder:[^\]]+\]/g, '')              // Strip [folder:...] mentions
+    .replace(/\[source:[\w-]+\]/g, '');             // Strip [source:...] mentions
+  const withoutFileMentions = stripDelimited(stripDelimited(withoutNamedMentions, '[file:', ']', true), '[folder:', ']', true);
+  const sanitized = withoutFileMentions
     .replace(/\s+/g, ' ')        // Collapse whitespace (including newlines)
     .trim();
 

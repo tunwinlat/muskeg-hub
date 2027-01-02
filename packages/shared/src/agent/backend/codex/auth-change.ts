@@ -29,6 +29,12 @@ const liveClients = new Map<CodexAppServerClient, symbol | undefined>();
 const changeTokens = new Set<symbol>();
 /** Resolves once every change queued so far has ended. */
 let changesDone: Promise<void> = Promise.resolve();
+let authGeneration = Symbol('native-codex-auth-generation');
+
+/** A host-local identity pin. Refreshes within a sign-in do not change it. */
+export function nativeCodexAuthGeneration(): symbol | undefined {
+  return changeTokens.size ? undefined : authGeneration;
+}
 
 export interface NativeCodexAuthChange {
   /** Pass as `authChange` to `startCodexSessionClient` for the change's own app-servers. */
@@ -44,6 +50,7 @@ export interface NativeCodexAuthChange {
  * resolves once earlier ones have ended. Always `end()` the change (finally).
  */
 export async function beginNativeCodexAuthChange(): Promise<NativeCodexAuthChange> {
+  authGeneration = Symbol('native-codex-auth-generation');
   const token = Symbol('native-codex-auth-change');
   changeTokens.add(token);
   let release!: () => void;

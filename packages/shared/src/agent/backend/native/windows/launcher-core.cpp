@@ -3,6 +3,7 @@
 #include "launcher-core.h"
 #include "scope-admission.h"
 #include "scope-token-policy.h"
+#include "status-job.h"
 #include <algorithm>
 #include <cstdio>
 #include <iterator>
@@ -71,11 +72,6 @@ bool environment(const PreparedScope& scope, std::vector<wchar_t>& out) {
   for (const auto& entry : entries) { out.insert(out.end(), entry.begin(), entry.end()); out.push_back(0); }
   out.push_back(0); return true;
 }
-bool jobEmpty(HANDLE job) {
-  JOBOBJECT_BASIC_ACCOUNTING_INFORMATION info{};
-  return QueryInformationJobObject(job, JobObjectBasicAccountingInformation, &info, sizeof(info), nullptr) && !info.ActiveProcesses;
-}
-
 std::wstring systemDirectory() {
   wchar_t path[MAX_PATH]{};
   const auto length = GetSystemDirectoryW(path, static_cast<UINT>(std::size(path)));
@@ -113,6 +109,18 @@ bool LaunchedProcess::running() const {
 HANDLE LaunchedProcess::input() const { return state_ ? state_->parentInput.value : nullptr; }
 HANDLE LaunchedProcess::output() const { return state_ ? state_->parentOutput.value : nullptr; }
 HANDLE LaunchedProcess::error() const { return state_ ? state_->parentError.value : nullptr; }
+const std::wstring& LaunchedProcess::protocolCwd() const { return state_->scope->workspace(); }
+bool LaunchedProcess::revokeProtocol() {
+  if (!state_) return false;
+  bool ok = true;
+  for (auto* pipe : {&state_->parentInput, &state_->parentOutput, &state_->parentError}) {
+    if (pipe->value && pipe->value != INVALID_HANDLE_VALUE) {
+      if (CloseHandle(pipe->value)) pipe->value = nullptr;
+      else ok = false;  // Retain ownership for the handle destructor to retry.
+    }
+  }
+  return ok;
+}
 bool LaunchedProcess::cancelAndDrain(DWORD timeoutMs) {
   if (!state_) return false;
   if (state_->profileDeleted) return true;
@@ -135,14 +143,8 @@ bool LaunchedProcess::cancelAndDrain(DWORD timeoutMs) {
     if (state_->process.value && (!IsProcessInJob(state_->process.value, state_->job.value, &member) || !member)) {
       if (WaitForSingleObject(state_->process.value, 0) == WAIT_TIMEOUT && !TerminateProcess(state_->process.value, 1)) return false;
     }
-    for (;;) {
-      if (jobEmpty(state_->job.value) && (!state_->process.value || WaitForSingleObject(state_->process.value, 0) == WAIT_OBJECT_0)) {
-        state_->drained = true; break;
-      }
-      const ULONGLONG now = GetTickCount64();
-      if (now >= end) return false;
-      Sleep(static_cast<DWORD>(std::min<ULONGLONG>(10, end - now)));
-    }
+    if (!WaitForHeldJobDrain(state_->job.value, state_->process.value, end)) return false;
+    state_->drained = true;
   } else if (!state_->job.value) state_->drained = true;
   // Active-zero is not a descendant handle barrier. Only the attested
   // single-process policy permits cleanup after the held leader signals.
@@ -160,6 +162,11 @@ std::unique_ptr<LaunchedProcess> LaunchPrepared(std::unique_ptr<AdmittedImage> i
     return nullptr;
   }
   if (!image) {
+    status = scope->deleteProfileAfterDrain() ? LaunchStatus::FailedCleanupComplete : LaunchStatus::FailedCleanupIncomplete;
+    return nullptr;
+  }
+  const auto protocolCommand = protocolCommandFor(image->vendor());
+  if (!protocolCommand) {
     status = scope->deleteProfileAfterDrain() ? LaunchStatus::FailedCleanupComplete : LaunchStatus::FailedCleanupIncomplete;
     return nullptr;
   }
@@ -191,13 +198,7 @@ std::unique_ptr<LaunchedProcess> LaunchPrepared(std::unique_ptr<AdmittedImage> i
   if (launchDirectory.empty() || !environment(*s.scope, env) || !makePipe(in, s.parentInput, false) ||
       !makePipe(s.parentOutput, out, true) || !makePipe(s.parentError, err, true)) return fail();
   s.job.value = CreateJobObjectW(nullptr, nullptr);
-  JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
-  limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-  if (processPolicy == ProcessPolicy::SingleProcess) {
-    limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
-    limits.BasicLimitInformation.ActiveProcessLimit = 1;
-  }
-  if (!s.job.value || !SetInformationJobObject(s.job.value, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) return fail();
+  if (!ConfigureOwnedJob(s.job.value, processPolicy == ProcessPolicy::SingleProcess)) return fail();
   HANDLE jobs[] = {s.job.value}; HANDLE inherited[] = {in.value, out.value, err.value};
   SECURITY_CAPABILITIES caps{}; caps.AppContainerSid = s.scope->packageSid();
   DWORD policy = PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT;
@@ -223,7 +224,7 @@ std::unique_ptr<LaunchedProcess> LaunchPrepared(std::unique_ptr<AdmittedImage> i
   startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
   startup.StartupInfo.hStdInput = in.value; startup.StartupInfo.hStdOutput = out.value; startup.StartupInfo.hStdError = err.value;
   startup.lpAttributeList = attrs.value;
-  std::wstring command = L"\"" + s.image->path() + L"\"";
+  std::wstring command = L"\"" + s.image->path() + L"\" " + protocolCommand;
   PROCESS_INFORMATION process{};
   // Single-process launches use detached console mode with the same inherited stdio pipes.
   const DWORD consoleFlags = processPolicy == ProcessPolicy::SingleProcess ? DETACHED_PROCESS : CREATE_NO_WINDOW;
@@ -243,15 +244,7 @@ std::unique_ptr<LaunchedProcess> LaunchPrepared(std::unique_ptr<AdmittedImage> i
     return fail();
   }
   if (processPolicy == ProcessPolicy::SingleProcess) {
-    PROCESS_MITIGATION_CHILD_PROCESS_POLICY child{};
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION observed{};
-    if (!GetProcessMitigationPolicy(s.process.value, ProcessChildProcessPolicy, &child, sizeof(child)) ||
-        !child.NoChildProcessCreation || child.AllowSecureProcessCreation ||
-        !QueryInformationJobObject(s.job.value, JobObjectExtendedLimitInformation, &observed, sizeof(observed), nullptr) ||
-        (observed.BasicLimitInformation.LimitFlags & (JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)) !=
-            (JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE) ||
-        (observed.BasicLimitInformation.LimitFlags & (JOB_OBJECT_LIMIT_BREAKAWAY_OK | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK)) ||
-        observed.BasicLimitInformation.ActiveProcessLimit != 1) {
+    if (!AttestSingleStatusProcess(s.job.value, s.process.value)) {
       FixtureDiagnostic("single-process attestation failed");
       return fail();
     }
@@ -264,5 +257,70 @@ std::unique_ptr<LaunchedProcess> LaunchPrepared(std::unique_ptr<AdmittedImage> i
   if (ResumeThread(s.thread.value) != 1) return fail();
   status = LaunchStatus::Started;
   return result;
+}
+
+StatusOperation::StatusOperation(std::unique_ptr<LaunchedProcess> process) : process_(std::move(process)) {}
+StatusOperation::~StatusOperation() { revoke(); drain(); }
+HANDLE StatusOperation::input() const { return state_ == StatusRetirement::Active ? process_->input() : nullptr; }
+HANDLE StatusOperation::output() const { return state_ == StatusRetirement::Active ? process_->output() : nullptr; }
+HANDLE StatusOperation::error() const { return state_ == StatusRetirement::Active ? process_->error() : nullptr; }
+const std::wstring& StatusOperation::protocolCwd() const { return process_->protocolCwd(); }
+void StatusOperation::revoke() {
+  if (state_ != StatusRetirement::Active) return;
+  state_ = process_->revokeProtocol() ? StatusRetirement::Revoked : StatusRetirement::Quarantined;
+}
+StatusRetirement StatusOperation::drain() {
+  if (state_ == StatusRetirement::Active) revoke();
+  if (!retirementAttempted_) {
+    retirementAttempted_ = true;
+    const bool retired = process_->cancelAndDrain(10000);
+    // A failed revocation stays quarantined even if the job later drains.
+    if (state_ == StatusRetirement::Revoked)
+      state_ = retired ? StatusRetirement::Drained : StatusRetirement::Quarantined;
+  }
+  return state_;
+}
+std::unique_ptr<StatusOperation> StartStatusOperation(std::unique_ptr<AdmittedImage> image,
+    std::unique_ptr<PreparedScope> scope, LaunchStatus& status) {
+  auto process = LaunchPrepared(std::move(image), std::move(scope), status, ProcessPolicy::SingleProcess);
+  if (!process) return nullptr;
+  return std::unique_ptr<StatusOperation>(new StatusOperation(std::move(process)));
+}
+std::string BoundStatusOperation::handle(std::string_view frame) {
+  struct Owner {
+    StatusOperation& operation;
+    void revoke() { operation.revoke(); }
+    bool drain() { return operation.drain() == StatusRetirement::Drained; }
+  } owner{*operation_};
+  return handler_.handle(owner, frame);
+}
+
+static std::string strictUtf8(const std::wstring& value) {
+  if (value.empty() || value.size() > 32767) return {};
+  const int length = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value.data(),
+      static_cast<int>(value.size()), nullptr, 0, nullptr, nullptr);
+  if (!length) return {};
+  std::string result(static_cast<size_t>(length), '\0');
+  if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value.data(), static_cast<int>(value.size()),
+      result.data(), length, nullptr, nullptr) != length) return {};
+  return result;
+}
+
+std::unique_ptr<BoundStatusOperation> StartBoundStatusOperation(const HostStatusGrant& grant,
+    std::unique_ptr<AdmittedImage> image, std::unique_ptr<PreparedScope> scope, LaunchStatus& status) {
+  status = LaunchStatus::InvalidInput;
+  if (!scope) return nullptr;
+  auto refuse = [&]() -> std::unique_ptr<BoundStatusOperation> {
+    status = scope->deleteProfileAfterDrain() ? LaunchStatus::FailedCleanupComplete : LaunchStatus::FailedCleanupIncomplete;
+    return nullptr;
+  };
+  if (!image || image->vendor() != grant.provider || scope->workspaceId() != grant.workspaceId ||
+      scope->launchId() != grant.launchId) return refuse();
+  StatusControlBinding binding{grant.peerInstance, grant.provider == Vendor::Muse ? "muse" : "antigravity",
+      strictUtf8(scope->workspace()), strictUtf8(scope->providerProfile()), grant.attachment, strictUtf8(scope->launchId())};
+  if (statusControlFrame(binding, "revoke").empty()) return refuse();
+  auto operation = StartStatusOperation(std::move(image), std::move(scope), status);
+  if (!operation) return nullptr;
+  return std::unique_ptr<BoundStatusOperation>(new BoundStatusOperation(std::move(operation), std::move(binding)));
 }
 }  // namespace muskeg::windows

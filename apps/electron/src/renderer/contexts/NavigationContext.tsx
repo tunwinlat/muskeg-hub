@@ -146,7 +146,7 @@ interface NavigationProviderProps {
   /** Switch to a workspace by slug (called on popstate when ?ws= changes) */
   onSwitchWorkspaceBySlug?: (slug: string) => void
   /** Session creation handler */
-  onCreateSession: (workspaceId: string, options?: import('../../shared/types').CreateSessionOptions) => Promise<Session>
+  onCreateSession: (workspaceId: string, options?: import('../../shared/types').CreateSessionOptions, privacyAttachment?: string) => Promise<Session>
   /** Input change handler for pre-filling chat input */
   onInputChange?: (sessionId: string, value: string) => void
   /** Get draft input text for a session (reads from ref, no re-render) */
@@ -761,13 +761,16 @@ export function NavigationProvider({
   // =========================================================================
 
   const handleActionNavigation = useCallback(
-    async (parsed: ParsedRoute, options?: { newPanel?: boolean; targetLaneId?: 'main' }) => {
+    async (parsed: ParsedRoute, options?: NavigateOptions) => {
       if (!workspaceId) return
 
       switch (parsed.name) {
         case 'new-session': {
           const isPrivate = parsed.params.private === 'true'
+          if ((parsed.params.policyProtected === 'true' || parsed.params.privacyMode) && (!isPrivate || !options?.privacyAttachment)) return
+          if (parsed.params.privacyMode && parsed.params.privacyMode !== 'standard' && parsed.params.privacyMode !== 'strict') return
           const createOptions: import('../../shared/types').CreateSessionOptions = isPrivate ? { isPrivate } : {}
+          if (isPrivate && (parsed.params.privacyMode === 'standard' || parsed.params.privacyMode === 'strict')) createOptions.privacyMode = parsed.params.privacyMode
           if (parsed.params.mode) {
             const parsedMode = parsePermissionMode(parsed.params.mode)
             if (parsedMode) {
@@ -792,7 +795,7 @@ export function NavigationProvider({
           if (parsed.params.project) {
             createOptions.projectId = parsed.params.project
           }
-          const session = await onCreateSession(workspaceId, createOptions)
+          const session = await onCreateSession(workspaceId, createOptions, isPrivate ? options?.privacyAttachment : undefined)
 
           if (parsed.params.name) {
             await window.electronAPI.sessionCommand(session.id, { type: 'rename', name: parsed.params.name })
@@ -975,6 +978,7 @@ export function NavigationProvider({
       }
 
       if (!isReady) {
+        if (options?.privacyAttachment) return
         pendingNavigationRef.current = parsed
         return
       }
@@ -1277,10 +1281,10 @@ export function NavigationProvider({
 
   useEffect(() => {
     const handleNavigateEvent = (event: Event) => {
-      const customEvent = event as CustomEvent<{ route: Route; newPanel?: boolean; targetLaneId?: 'main'; replaceHistory?: boolean }>
+      const customEvent = event as CustomEvent<{ route: Route; newPanel?: boolean; targetLaneId?: 'main'; replaceHistory?: boolean; privacyAttachment?: string }>
       if (customEvent.detail?.route) {
-        const { route: r, newPanel, targetLaneId, replaceHistory } = customEvent.detail
-        navigate(r, newPanel ? { newPanel, targetLaneId } : replaceHistory ? { replaceHistory } : undefined)
+        const { route: r, newPanel, targetLaneId, replaceHistory, privacyAttachment } = customEvent.detail
+        navigate(r, { ...(newPanel ? { newPanel, targetLaneId } : {}), ...(replaceHistory ? { replaceHistory } : {}), ...(privacyAttachment ? { privacyAttachment } : {}) })
       }
     }
 

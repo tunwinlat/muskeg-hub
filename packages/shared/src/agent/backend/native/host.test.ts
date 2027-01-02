@@ -3,7 +3,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, realpathSync, mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { NativeTransport } from './transport.ts'
+import { childProtocolConnection, NativeTransport } from './transport.ts'
 import { findRuntime, nativeEnvironment, sandboxArgs, retire } from './process.ts'
 
 test('host environment strips credentials and executable overrides', () => {
@@ -47,7 +47,7 @@ test('stdio handles split frames and overlapping bidirectional ids and hides err
       }
     })
   `], { stdio: 'pipe', env: nativeEnvironment(), cwd: tmpdir() })
-  const rpc = new NativeTransport(child, tmpdir())
+  const rpc = new NativeTransport(childProtocolConnection(child), tmpdir())
   try {
     rpc.onRequest(async () => false)
     const err = await rpc.request('hello', {}, 2000).catch(e => e)

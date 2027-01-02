@@ -250,6 +250,9 @@ const EXPECTED_CHANNELS: string[] = [
   'prWatch:unsubscribe',
   'preferences:read',
   'preferences:write',
+  'privacy:acknowledgeProvider',
+  'privacy:getWorkspacePolicy',
+  'privacy:setDefaultPrivateMode',
   'projects:adoptRecoveredOrchestrator',
   'projects:changed',
   'projects:coordination:approveContract',
@@ -456,7 +459,7 @@ const EXPECTED_CHANNELS: string[] = [
   'workspaces:updateRemote',
 ]
 
-const EXPECTED_COUNT = EXPECTED_CHANNELS.length
+const EXPECTED_COUNT = 446
 // End auto-generated
 
 describe('RPC_CHANNELS wire-format stability', () => {

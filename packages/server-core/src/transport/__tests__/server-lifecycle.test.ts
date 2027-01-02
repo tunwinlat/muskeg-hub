@@ -8,6 +8,7 @@
 import { describe, it, expect, afterEach } from 'bun:test'
 import WebSocket from 'ws'
 import { WsRpcServer } from '../server'
+import type { RequestWorkspaceAttachment } from '../types'
 import { PROTOCOL_VERSION, runtimeMaxMessageBytes } from '@craft-agent/shared/protocol'
 
 const TEST_TOKEN = 'test-token-with-enough-entropy-to-pass'
@@ -27,7 +28,8 @@ function createServer(opts?: {
   })
 }
 
-function handshake(url: string, token: string): Promise<{ ws: WebSocket; clientId: string; ack: Record<string, unknown> }> {
+function handshake(url: string, token: string, resume?: { workspaceId: string; reconnectClientId: string }):
+  Promise<{ ws: WebSocket; clientId: string; ack: Record<string, unknown> }> {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(url)
     const timeout = setTimeout(() => {
@@ -41,6 +43,7 @@ function handshake(url: string, token: string): Promise<{ ws: WebSocket; clientI
         type: 'handshake',
         protocolVersion: PROTOCOL_VERSION,
         token,
+        ...(resume && { ...resume, lastSeq: 0 }),
       }))
     })
     ws.on('message', (data) => {
@@ -175,6 +178,39 @@ describe('WsRpcServer lifecycle', () => {
     const { ws: ws2 } = await handshake(url, TEST_TOKEN)
     openSockets.push(ws2)
     expect(server!.getConnectedClientCount()).toBe(1)
+  })
+
+  it('revokes server workspace attachment authority on switches and reconnects', async () => {
+    server = createServer()
+    await server.listen()
+    const url = `ws://127.0.0.1:${server.port}`
+    let capture!: (attachment: RequestWorkspaceAttachment | undefined) => void
+    server.handle('test:workspace-attachment', ctx => capture(ctx.workspaceAttachment))
+    const requestAttachment = (ws: WebSocket) => new Promise<RequestWorkspaceAttachment | undefined>(resolve => {
+      capture = resolve
+      ws.send(JSON.stringify({ id: crypto.randomUUID(), type: 'request', channel: 'test:workspace-attachment' }))
+    })
+    const first = await handshake(url, TEST_TOKEN)
+    openSockets.push(first.ws)
+    expect(await requestAttachment(first.ws)).toBeUndefined()
+    server.updateClientWorkspace(first.clientId, 'local-workspace')
+    const beforeSwitch = (await requestAttachment(first.ws))!
+    expect(beforeSwitch.signal.aborted).toBe(false)
+    server.updateClientWorkspace(first.clientId, 'other-workspace')
+    expect(beforeSwitch.signal.aborted).toBe(true)
+    server.updateClientWorkspace(first.clientId, 'local-workspace')
+    const beforeReconnect = (await requestAttachment(first.ws))!
+    expect(beforeReconnect.id).not.toBe(beforeSwitch.id)
+    const disconnected = new Promise<void>(resolve => beforeReconnect.signal.addEventListener('abort', () => resolve(), { once: true }))
+    first.ws.close()
+    await disconnected
+    const reconnected = await handshake(url, TEST_TOKEN, { workspaceId: 'local-workspace', reconnectClientId: first.clientId })
+    openSockets.push(reconnected.ws)
+    expect(reconnected.clientId).toBe(first.clientId)
+    const current = (await requestAttachment(reconnected.ws))!
+    expect(current.id).not.toBe(beforeReconnect.id)
+    expect(current.signal.aborted).toBe(false)
+    expect(beforeReconnect.signal.aborted).toBe(true)
   })
 
   // -- Handler timeout test --

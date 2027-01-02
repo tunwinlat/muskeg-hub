@@ -1,4 +1,5 @@
 import { describe, expect, it, mock, spyOn } from 'bun:test'
+import { resolve } from 'node:path'
 import * as config from '@craft-agent/shared/config'
 import * as native from '@craft-agent/shared/agent/native'
 import * as connectionDomain from '@craft-agent/server-core/domain'
@@ -6,18 +7,83 @@ import * as modelFetchers from '@craft-agent/server-core/model-fetchers'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import type { HandlerFn, RequestContext, RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handler-deps'
-import { registerLlmConnectionsHandlers } from './llm-connections'
+import { registerLlmConnectionsHandlers, selectWindowsSetupLane } from './llm-connections'
 import { createNativeSetupHandler } from './native-agent-setup'
+import { bindLocalNativeWorkspace } from '../../domain/native-workspace-authority'
 
 const loginId = '10000000-0000-4000-8000-000000000001'
 
 describe('native setup request boundary', () => {
+  it('refuses unavailable direct setup without trying isolated and discards revoked results', async () => {
+    let current = true
+    const available = mock(async () => false)
+    const run = mock(async (lane: 'direct' | 'isolated') => lane)
+    const refuse = 'unsupported'
+    expect(await selectWindowsSetupLane('direct', () => current, available, run, refuse)).toBe(refuse)
+    expect(run).not.toHaveBeenCalled()
+    expect(await selectWindowsSetupLane('isolated', () => current, available, run, refuse)).toBe('isolated')
+    expect(available).toHaveBeenCalledTimes(1)
+    available.mockResolvedValue(true)
+    expect(await selectWindowsSetupLane('direct', () => current, available, run, refuse)).toBe('direct')
+    const pending = Promise.withResolvers<string>()
+    const started = Promise.withResolvers<void>()
+    const operation = selectWindowsSetupLane('direct', () => current, available, async () => {
+      started.resolve()
+      return pending.promise
+    }, refuse)
+    await started.promise
+    current = false
+    pending.resolve('sensitive result')
+    expect(await operation).toBe(refuse)
+  })
+  it('passes only an explicit execution choice and preserves it for login controls', async () => {
+    const setup = mock(async (..._args: unknown[]) => ({ state: 'pending' as const }))
+    const handler = createNativeSetupHandler({ workspaceExists: () => true, canLogin: () => true, setup })
+    const ctx = { clientId: 'client', workspaceId: 'ws', webContentsId: null }
+    await handler(ctx, 'muse', 'status', 'direct')
+    expect(setup).toHaveBeenLastCalledWith('muse', 'status', { clientId: 'client', workspaceId: 'ws' }, undefined, ctx, 'direct')
+    await handler(ctx, 'muse', 'poll', loginId, 'direct')
+    expect(setup).toHaveBeenLastCalledWith('muse', 'poll', { clientId: 'client', workspaceId: 'ws' },
+      { loginMode: undefined, loginId, authorizationCode: undefined }, ctx, 'direct')
+    await handler(ctx, 'muse', 'status', 'isolated')
+    expect(setup).toHaveBeenLastCalledWith('muse', 'status', { clientId: 'client', workspaceId: 'ws' }, undefined, ctx, 'isolated')
+    await expect(handler(ctx, 'muse', 'status', 'other')).rejects.toThrow('Invalid native setup request')
+    await expect(handler(ctx, 'muse', 'install', 'direct')).rejects.toThrow('Invalid native setup request')
+  })
   it('derives the owner from the attached client and workspace', async () => {
     const setup = mock(async (..._args: unknown[]) => ({ state: 'pending' as const }))
     const handler = createNativeSetupHandler({ workspaceExists: id => id === 'ws', canLogin: () => true, setup })
-    expect(await handler({ clientId: 'client', workspaceId: 'ws', webContentsId: null }, 'muse', 'login')).toEqual({ state: 'pending' })
+    const ctx = { clientId: 'client', workspaceId: 'ws', webContentsId: null }
+    expect(await handler(ctx, 'muse', 'login')).toEqual({ state: 'pending' })
     expect(setup).toHaveBeenCalledWith('muse', 'login', { clientId: 'client', workspaceId: 'ws' },
-      { loginMode: 'device', loginId: undefined, authorizationCode: undefined })
+      { loginMode: 'device', loginId: undefined, authorizationCode: undefined }, ctx)
+  })
+
+  it('binds native workspace authority to a genuine local connection and its registration', () => {
+    const revocation = new AbortController()
+    const ctx: RequestContext = { clientId: 'window-client', workspaceId: 'ws', webContentsId: 12,
+      workspaceAttachment: { id: 'authenticated-attachment', signal: revocation.signal } }
+    const workspaceRoot = resolve('fixture-workspace')
+    let registration = { rootPath: workspaceRoot, epoch: 'registration-1' }
+    let active = true
+    const ownsLocal = (request: RequestContext) => active && !request.authenticatedByCookie &&
+      request.clientId === 'window-client' && request.webContentsId === 12
+    const read = (id: string) => id === 'ws' ? registration : undefined
+    expect(bindLocalNativeWorkspace({ ...ctx, workspaceAttachment: undefined }, ownsLocal, read)).toBeUndefined()
+    expect(bindLocalNativeWorkspace({ ...ctx, clientId: 'claimed-window' }, ownsLocal, read)).toBeUndefined()
+    expect(bindLocalNativeWorkspace({ ...ctx, authenticatedByCookie: true }, ownsLocal, read)).toBeUndefined()
+    expect(bindLocalNativeWorkspace(ctx, ownsLocal, () => { throw new Error('unavailable') })).toBeUndefined()
+    const scope = bindLocalNativeWorkspace(ctx, ownsLocal, read)!
+    expect(scope).toMatchObject({ workspaceId: 'ws', workspaceRoot, attachmentId: 'authenticated-attachment' })
+    expect(scope.isCurrent()).toBe(true)
+    registration = { ...registration, epoch: 'registration-2' }
+    expect(scope.isCurrent()).toBe(false)
+    const replacement = bindLocalNativeWorkspace(ctx, ownsLocal, read)!
+    active = false
+    expect(replacement.isCurrent()).toBe(false)
+    active = true
+    revocation.abort()
+    expect(replacement.isCurrent()).toBe(false)
   })
 
   it('rejects missing workspaces, invalid actions, and extra caller-supplied arguments', async () => {
@@ -45,7 +111,7 @@ describe('native setup request boundary', () => {
     const handler = createNativeSetupHandler({ workspaceExists: () => true, setup })
     expect(await handler(ctx, 'muse', 'poll', loginId)).toEqual(challenge)
     expect(await handler(ctx, 'antigravity', 'poll', loginId)).toEqual({ state: 'signed-out', terminalLogin: true })
-    expect(setup).toHaveBeenCalledWith('antigravity', 'cancel', { clientId: 'client', workspaceId: 'ws' }, { loginId })
+    expect(setup).toHaveBeenCalledWith('antigravity', 'cancel', { clientId: 'client', workspaceId: 'ws' }, { loginId }, ctx)
     for (const url of ['http://auth.meta.com', 'https://auth.meta.com.example.org', 'https://user@auth.meta.com', 'https://auth.meta.com:8443']) {
       challenge.url = url
       expect(await handler(ctx, 'muse', 'poll', loginId)).toEqual({ state: 'signed-out', terminalLogin: true })
@@ -78,7 +144,7 @@ describe('native setup request boundary', () => {
     expect(setup).not.toHaveBeenCalled()
     await handler(ctx, 'antigravity', 'submitLoginCode', loginId, 'synthetic-code')
     expect(setup).toHaveBeenCalledWith('antigravity', 'submitLoginCode', { clientId: 'requester', workspaceId: 'authorized' },
-      { loginMode: 'remote-antigravity', loginId, authorizationCode: 'synthetic-code' })
+      { loginMode: 'remote-antigravity', loginId, authorizationCode: 'synthetic-code' }, ctx)
   })
 
   it('requires a trusted local connection or the designated headless workspace for runtime mutation', async () => {

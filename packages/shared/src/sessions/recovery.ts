@@ -17,6 +17,7 @@ export const SESSION_CORRUPT_INFIX = '.corrupt-';
 
 const LEGACY_TEMPS = new Set([SESSION_FILE_NAME + SESSION_TMP_SUFFIX, SESSION_FILE_NAME + SESSION_HEADER_TMP_SUFFIX]);
 const UNIQUE_TEMP = /^session\.jsonl(?:\.header)?\.([1-9]\d{0,9})\.[a-f0-9]{12}\.tmp$/;
+const UNPUBLISHED_TEMP = /^session\.jsonl\.unpublished-[1-9]\d*-[a-f0-9]{12}\.tmp$/;
 export const LEGACY_TEMP_GRACE_MS = 60_000;
 // Limit exceptional recovery reads. A candidate beyond these limits is retained, not promoted.
 const MAX_MESSAGE_BYTES = 32 * 1024 * 1024;
@@ -45,6 +46,7 @@ export function isSessionTeamWaitSidecar(name: string): boolean {
 
 export function isSessionRecoverySidecar(name: string): boolean {
   return isSessionTempName(name) || isSessionQuarantineName(name)
+    || UNPUBLISHED_TEMP.test(name)
     || /^\.recovery-[a-f0-9-]{36}\.tmp$/.test(name);
 }
 

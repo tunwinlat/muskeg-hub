@@ -43,6 +43,7 @@ jobs:
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
       version: ${{ steps.tag.outputs.version }}
+      commit: ${{ steps.commit.outputs.sha }}
       include_macos: ${{ steps.inventory.outputs.include_macos }}
       asset_inventory: ${{ steps.inventory.outputs.asset_inventory }}
     steps:
@@ -97,6 +98,14 @@ jobs:
             echo "::error::$GITHUB_SHA (the tagged commit) is not in $DEFAULT_BRANCH's history. Release from $DEFAULT_BRANCH only."
             exit 1
           fi
+
+      - name: Record the checked-out release commit
+        id: commit
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse HEAD)
+          test "$sha" = "$GITHUB_SHA"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
       - name: release:check (tag, package versions, release notes)
         env:
@@ -316,6 +325,52 @@ jobs:
         with:
           name: windows-codex-runtime
           path: ${{ runner.temp }}/windows-codex-runtime/*.log
+          if-no-files-found: warn
+          retention-days: 14
+
+  windows-standalone-dry-run:
+    name: Rehearse standalone Windows Pi
+    needs: [gate, build]
+    if: github.event_name == 'workflow_dispatch' && needs.gate.outputs.tag == 'v1.0.6'
+    runs-on: windows-2025
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - name: Download the Windows build from this run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: build-windows-x64
+          path: assets
+      - name: Verify an installed local Pi turn and restart
+        shell: pwsh
+        env:
+          GATE_COMMIT: ${{ needs.gate.outputs.commit }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GATE_COMMIT -cne $env:GITHUB_SHA -or (git rev-parse HEAD) -cne $env:GATE_COMMIT) {
+            throw 'The standalone rehearsal must use the gated source commit.'
+          }
+          $installer = 'assets/Muskeg-Hub-x64.exe'
+          $sha = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash
+          ./scripts/release/verify/windows-standalone-provider-smoke.ps1 `
+            -Installer $installer -ExpectedSha256 $sha -SourceSha $env:GATE_COMMIT `
+            -EvidenceDir (Join-Path $env:RUNNER_TEMP 'windows-standalone-pi')
+      - name: Upload the synthetic Pi summary
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-standalone-pi
+          path: ${{ runner.temp }}/windows-standalone-pi/result.json
           if-no-files-found: warn
           retention-days: 14
 
@@ -629,6 +684,10 @@ jobs:
           retention-days: 14
           compression-level: 0
 
+      - name: Report Windows 1.0.6 distribution scope
+        if: github.event_name == 'workflow_dispatch' && env.TAG == 'v1.0.6'
+        run: echo "::notice::v1.0.6 rehearses unsigned Windows and Linux distribution. Manual Windows workstation acceptance and vendor qualification are optional post-release diagnostics."
+
   publish:
     name: Publish GitHub release
     needs: [gate, assemble]
@@ -653,6 +712,7 @@ jobs:
       ASSET_INVENTORY: ${{ needs.gate.outputs.asset_inventory }}
       SUMS_SHA256: ${{ needs.assemble.outputs.sums_sha256 }}
       GH_REPO: ${{ github.repository }}
+      GATE_COMMIT: ${{ needs.gate.outputs.commit }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -706,12 +766,12 @@ jobs:
             exit 1
           fi
           tag_sha="$obj_sha"
-          if [ "$tag_sha" != "$GITHUB_SHA" ]; then
-            echo "::error::$TAG resolves to $tag_sha, but this run built $GITHUB_SHA"
+          if [[ "$tag_sha" != "$GATE_COMMIT" || "$tag_sha" != "$GITHUB_SHA" || "$tag_sha" != "$(git rev-parse HEAD)" ]]; then
+            echo "::error::$TAG does not resolve to the commit checked by the gate and used by this run"
             exit 1
           fi
 
-      # §6 step 3.2: provenance for all release assets. Only here, so dry runs create no attestations.
+      # Provenance for all release assets. Only here, so dry runs create no attestations.
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:

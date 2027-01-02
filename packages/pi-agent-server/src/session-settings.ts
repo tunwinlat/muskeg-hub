@@ -138,6 +138,7 @@ export function compactionReserveFor(
 export interface CraftSettingsManagerOptions {
   /** Compact once context reaches this many tokens (config.json `autoCompactWindow`). */
   autoCompactWindow?: number;
+  privatePolicy?: boolean;
 }
 
 /**
@@ -147,9 +148,16 @@ export interface CraftSettingsManagerOptions {
  */
 export function createCraftSettingsManager(
   purpose: CraftPiSessionPurpose = 'main',
-  { autoCompactWindow }: CraftSettingsManagerOptions = {},
+  { autoCompactWindow, privatePolicy }: CraftSettingsManagerOptions = {},
 ): SettingsManager {
-  const manager = SettingsManager.inMemory(buildCraftPiSettings(purpose), { projectTrusted: false });
+  const settings = buildCraftPiSettings(purpose);
+  if (privatePolicy) {
+    settings.retry = { ...settings.retry, enabled: false, maxRetries: 0,
+      provider: { ...settings.retry?.provider, maxRetries: 0 } };
+    settings.compaction = { ...settings.compaction, enabled: false };
+    settings.cacheWarming = 'off';
+  }
+  const manager = SettingsManager.inMemory(settings, { projectTrusted: false });
   if (!isPositiveInt(autoCompactWindow)) return manager;
 
   // The reserve depends on the active model's window, which can change mid-session.

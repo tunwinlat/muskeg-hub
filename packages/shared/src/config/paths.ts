@@ -24,6 +24,8 @@ import { join } from 'path';
 
 /** Reserved profile child for Chromium's deferred upload reads. */
 export const BROWSER_UPLOAD_STAGING_DIRECTORY = '.browser-upload-staging';
+/** Reserved profile child for host-owned private Codex admission. */
+export const PRIVATE_CODEX_ADMISSION_DIRECTORY = '.private-codex-admission';
 /** Reserved before creation for server-owned delegation recovery authority. */
 export const DELEGATION_RECOVERY_DIRECTORY = '.delegation-recovery';
 /** Independent startup fence for a deliberately provisioned recovery profile. */

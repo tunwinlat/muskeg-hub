@@ -12,6 +12,11 @@ const unlocked = new Set(['ws-1'])
 const none = new Set<string>()
 
 describe('canMovePrivateSession (#13)', () => {
+  it('does not offer moves for direct routes in either privacy state', () => {
+    const route = { provider: 'muse' }
+    expect(canMovePrivateSession({ id: 's', workspaceId: 'ws-1', windowsDirectRoute: route }, enabled, unlocked)).toBe(false)
+    expect(canMovePrivateSession({ id: 's', workspaceId: 'ws-1', isPrivate: true, windowsDirectRoute: route }, enabled, unlocked)).toBe(false)
+  })
   it('does not offer "Move out of Private" while Private is locked', () => {
     expect(canMovePrivateSession({ id: 's', workspaceId: 'ws-1', isPrivate: true }, enabled, none)).toBe(false)
   })
@@ -45,11 +50,28 @@ describe('runPrivateMove', () => {
 
   it('moves out of Private with setPrivate:false', async () => {
     const calls: unknown[][] = []
-    const api = { sessionCommand: async (...args: unknown[]) => { calls.push(args) } } as never
+    const api = { sessionCommand: async (...args: unknown[]) => { calls.push(args) }, sessionCommandPrivateMode: async (...args: unknown[]) => { calls.push(args) } } as never
     const { notify, toasts } = recorder()
     expect(await runPrivateMove({ id: 's', workspaceId: 'ws-1', isPrivate: true }, api, notify)).toBe('moved')
     expect(calls).toEqual([['s', { type: 'setPrivate', isPrivate: false }]])
     expect(toasts).toEqual(['ok:Moved out of Private'])
+  })
+
+  it('passes an explicitly selected mode only when moving into Private', async () => {
+    const calls: unknown[][] = []
+    const api = { sessionCommand: async (...args: unknown[]) => { calls.push(args) }, sessionCommandPrivateMode: async (...args: unknown[]) => { calls.push(args) } } as never
+    const { notify } = recorder()
+    await runPrivateMove({ id: 's', workspaceId: 'ws-1' }, api, notify, 'standard', 'attachment')
+    await runPrivateMove({ id: 's', workspaceId: 'ws-1', isPrivate: true }, api, notify, 'strict')
+    expect(calls).toEqual([['attachment', 's', { type: 'setPrivate', isPrivate: true, privacyMode: 'standard' }], ['s', { type: 'setPrivate', isPrivate: false }]])
+  })
+
+  it('sends a policy-managed default move on its attached transport without choosing a mode', async () => {
+    const calls: unknown[][] = []
+    const api = { sessionCommandPrivateMode: async (...args: unknown[]) => { calls.push(args) } } as never
+    const { notify } = recorder()
+    expect(await runPrivateMove({ id: 's', workspaceId: 'ws-1' }, api, notify, undefined, 'attachment')).toBe('moved')
+    expect(calls).toEqual([['attachment', 's', { type: 'setPrivate', isPrivate: true }]])
   })
 
   it('reports PRIVATE_LOCKED (by code) as locked, without an error toast', async () => {
@@ -57,6 +79,21 @@ describe('runPrivateMove', () => {
     const { notify, toasts } = recorder()
     expect(await runPrivateMove({ id: 's', workspaceId: 'ws-1', isPrivate: true }, api, notify)).toBe('locked')
     expect(toasts).toEqual([])
+  })
+
+  it('prompts again when an explicit move in needs the PIN', async () => {
+    const api = { sessionCommandPrivateMode: async () => { throw Object.assign(new Error('locked'), { code: 'PRIVATE_LOCKED' }) } } as never
+    const { notify, toasts } = recorder()
+    expect(await runPrivateMove({ id: 's', workspaceId: 'ws-1' }, api, notify, 'strict', 'attachment')).toBe('locked')
+    expect(toasts).toEqual([])
+  })
+
+  it('does not send an explicit move without an attachment', async () => {
+    const calls: unknown[] = []
+    const api = { sessionCommand: async (...args: unknown[]) => { calls.push(args) } } as never
+    const { notify } = recorder()
+    expect(await runPrivateMove({ id: 's', workspaceId: 'ws-1' }, api, notify, 'standard')).toBe('failed')
+    expect(calls).toEqual([])
   })
 
   it('reports PRIVATE_LOCKED that crossed the Electron contextBridge (message only) as locked', async () => {

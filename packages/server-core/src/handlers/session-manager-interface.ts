@@ -32,6 +32,7 @@ import type {
 } from '@craft-agent/shared/protocol'
 import type { SessionBundle, DispatchMode } from '@craft-agent/shared/sessions'
 import type { EventSink } from '../transport'
+import type { LocalNativeWorkspaceAuthority } from '../domain/native-workspace-authority'
 
 /**
  * How a session took a message: it `started` a turn (the session was idle), was `queued`
@@ -42,6 +43,18 @@ export type MessageAdmission = 'started' | 'queued' | 'steered'
 export interface AdmittedMessage {
   messageId: string
   outcome: MessageAdmission
+}
+
+export interface SendMessageAuthority {
+  callerClientId?: string
+  authorizeAdmission?: () => void
+  authorizeDispatch?: () => void
+  authorizePrivatePolicy?: (workspaceId: string, connectionSlug: string, model: string) => void
+  authorizeMusePolicy?: (workspaceId: string, connectionSlug: string, model: string) => void
+  authorizeProtectedContext?: () => void
+  nativeWorkspaceAuthority?: LocalNativeWorkspaceAuthority
+  /** Host-only context approved for this exact private Codex first turn. */
+  codexContinuation?: { text: string; isCurrent(): boolean }
 }
 
 export interface ISessionManager {
@@ -87,7 +100,12 @@ export interface ISessionManager {
       emitCreatedEvent?: boolean
       privacySourceSessionId?: string
       preparePublication?: (isPrivate: boolean) => void
+      wireRequest?: boolean
       authorizeBranchSource?: (sessionId: string) => void
+      authorizePrivatePolicy?: (workspaceId: string, connectionSlug: string, model: string) => void
+      nativeWorkspaceAuthority?: LocalNativeWorkspaceAuthority
+      authorizeMusePolicy?: (workspaceId: string, connectionSlug: string, model: string) => void
+      directAccountSnapshot?: import('../domain/native-account-revision').NativeAccountSnapshot
     },
   ): Promise<Session>
   /** Announce a session to the workspace's clients (`session_created`), except `exclude` (a client id). */
@@ -130,12 +148,19 @@ export interface ISessionManager {
   setSessionThinkingLevel(sessionId: string, level: ThinkingLevel): void
   setSessionCodingMode(sessionId: string, enabled: boolean): void
   setSessionPrivate(sessionId: string, isPrivate: boolean, authorizeRelease?: (id: string) => void): Promise<void>
+  setSessionPrivateStandard(sessionId: string, authorize: (workspaceId: string, connectionSlug: string, model: string) => void, explicitMode?: 'standard'): Promise<void>
   /** Agent Teams: bind the session to a team's lead (null = chief). Before the first message only. */
   setSessionTeam(sessionId: string, teamSlug: string | null): Promise<import('@craft-agent/shared/protocol').Session>
   clearPrivateSessions(workspaceId: string): Promise<number>
+  /** Hold off new handoffs while the PIN is being removed and sessions are released. */
+  beginPrivateDisable?(workspaceId: string): () => void
+  assertPrivateDisableAvailable?(workspaceId: string): void
   getSessionMediaChoices(sessionId: string): import('@craft-agent/shared/media').MediaRoleChoices[]
   setSessionMediaModel(sessionId: string, role: import('@craft-agent/shared/media').MediaRole, choice: import('@craft-agent/shared/media').MediaModelChoice | null): import('@craft-agent/shared/media').MediaRoleChoices[]
-  continueSessionInNewSession(sessionId: string, codingMode: boolean): Promise<{ sessionId: string }>
+  continueSessionInNewSession(sessionId: string, codingMode: boolean, authorize?: (targetId?: string) => void, attachmentSignal?: AbortSignal): Promise<{ sessionId: string }>
+  previewCodexContinuation(sessionId: string, owner: string, authority: LocalNativeWorkspaceAuthority): Promise<import('@craft-agent/shared/protocol').CodexContinuationPreview>
+  confirmCodexContinuation(sessionId: string, owner: string, authority: LocalNativeWorkspaceAuthority,
+    offerId: unknown, selected: unknown, prompt: unknown): Promise<import('@craft-agent/shared/protocol').CodexContinuationResult>
   /** Coding mode: PRs pinned to a session (chat-header PR carousel, in addedAt order). */
   getSessionBoundPrs(sessionId: string): BoundPr[]
   /** Pin a PR to a session (deduped by host/owner/repo#number); persists and returns the new list. */
@@ -194,7 +219,7 @@ export interface ISessionManager {
     existingMessageId?: string,
     _isAuthRetry?: boolean,
     onAck?: (messageId: string, outcome: MessageAdmission) => void,
-    rpcContext?: { callerClientId?: string; authorizeAdmission?: () => void; authorizeProtectedContext?: () => void },
+    rpcContext?: SendMessageAuthority,
   ): Promise<void>
   /**
    * Hand a message to a session without waiting for its turn. Resolves once the message is on
@@ -210,7 +235,8 @@ export interface ISessionManager {
     options?: SendMessageOptions,
     authorizeAdmission?: () => void,
   ): Promise<AdmittedMessage>
-  cancelProcessing(sessionId: string, silent?: boolean): Promise<void>
+  cancelProcessing(sessionId: string, silent?: boolean, origin?: 'user' | 'cascade', nativeAuthority?: LocalNativeWorkspaceAuthority): Promise<void>
+  canControlNativeTurn?(sessionId: string, authority: LocalNativeWorkspaceAuthority | undefined, action?: 'stop' | 'approve'): boolean
   /** Agent Teams: a team was deleted; stop its sessions still working and what they delegated. Returns how many it stopped. */
   stopTeamSessions(workspaceId: string, teamSlug: string): number
   /** Team workers: running worker tasks of a team, optionally of one member or one worker. */
@@ -262,6 +288,7 @@ export interface ISessionManager {
     allowed: boolean,
     alwaysAllow: boolean,
     options?: PermissionResponseOptions,
+    nativeAuthority?: LocalNativeWorkspaceAuthority,
   ): boolean
   respondToCredential(sessionId: string, requestId: string, response: CredentialResponse): Promise<boolean>
   getSessionPermissionModeState(sessionId: string): PermissionModeState | null
@@ -314,6 +341,8 @@ export interface ISessionManager {
   exportRemoteSessionTransfer(
     sessionId: string,
     workspaceId: string,
+    authorize?: () => void,
+    attachmentSignal?: AbortSignal,
   ): Promise<import('@craft-agent/shared/protocol').RemoteSessionTransferPayload | null>
 
   /**

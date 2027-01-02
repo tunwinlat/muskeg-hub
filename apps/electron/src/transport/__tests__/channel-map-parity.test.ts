@@ -37,6 +37,7 @@ type ApiToChannelMapKeys = Exclude<
   | 'listAllowedLinkSchemes' // host-bound IPC to main; never forwarded to a server
   | 'revokeAllowedLinkScheme'
   | 'clearAllowedLinkSchemes'
+  | 'windowsDirectTrust' // host-bound local picker and approval, never forwarded to a server
   | 'transferSessionToWorkspace' // direct IPC to main process — orchestrated remote transfer
   | 'onTransferProgress' // direct IPC listener — chunk upload progress
   | 'changeLanguage' // direct IPC to main process — syncs i18n language

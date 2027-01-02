@@ -4,6 +4,12 @@
 
 import type { PushTarget } from '@craft-agent/shared/protocol'
 
+/** Server-owned lifetime of one workspace attachment on one authenticated socket. */
+export interface RequestWorkspaceAttachment {
+  readonly id: string
+  readonly signal: AbortSignal
+}
+
 export interface RequestContext {
   clientId: string
   workspaceId: string | null
@@ -12,6 +18,8 @@ export interface RequestContext {
   authenticatedByCookie?: boolean
   /** TLS on this socket or a loopback peer. No forwarded header grants this. */
   tlsOrLoopback?: boolean
+  /** Internal authority, independent of client-supplied attachment tokens. */
+  workspaceAttachment?: RequestWorkspaceAttachment
 }
 
 export type HandlerFn = (ctx: RequestContext, ...args: any[]) => Promise<any> | any

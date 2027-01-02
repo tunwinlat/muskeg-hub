@@ -23,13 +23,15 @@ mock.module('@craft-agent/shared/agent/backend', () => ({
   }),
 }))
 
-const { addWorkspace, saveConfig } = await import('@craft-agent/shared/config')
+const { addWorkspace, addLlmConnection, saveConfig } = await import('@craft-agent/shared/config')
+const { loadWorkspaceConfig, saveWorkspaceConfig } = await import('@craft-agent/shared/workspaces')
 const { RPC_CHANNELS } = await import('@craft-agent/shared/protocol')
 const { loadLabelConfig } = await import('@craft-agent/shared/labels/storage')
-const { loadSession, sessionPersistenceQueue } = await import('@craft-agent/shared/sessions')
+const { loadSession, sessionPersistenceQueue, writeSessionJsonl, getSessionFilePath } = await import('@craft-agent/shared/sessions')
 const { isTaskPrivate, setTaskPrivate, taskDir, taskYamlPath } = await import('@craft-agent/shared/tasks')
 const { getSessionScopedToolCallbacks } = await import('../../../shared/src/agent/session-scoped-tool-callback-registry')
 const { SessionManager, createManagedSession, setSessionPlatform } = await import('./SessionManager')
+const { withPrivateDefaultPublication } = await import('./private-policy/default-publication')
 const { assertPathReadable, PrivateUnlockStore } = await import('./private-access')
 const { createPrivatePushFilter } = await import('./private-events')
 const { registerFilesHandlers } = await import('../handlers/rpc/files')
@@ -72,7 +74,10 @@ function harness(name: string) {
   const move = (client: string, id: string, isPrivate: boolean) =>
     call(client, RPC_CHANNELS.sessions.COMMAND, id, { type: 'setPrivate', isPrivate })
   const get = (client: string, id: string) => call(client, RPC_CHANNELS.sessions.GET_MESSAGES, id)
-  return { workspace, manager, store, announcements, pushFilter, call, create, move, get }
+  const setDefault = (mode: 'standard' | 'strict') => handlers.get(RPC_CHANNELS.privacy.SET_DEFAULT_PRIVATE_MODE)!(
+    { clientId: unlocked, workspaceId: workspace.id, webContentsId: null,
+      workspaceAttachment: { id: 'fixture', signal: new AbortController().signal } }, workspace.id, mode)
+  return { workspace, manager, store, announcements, pushFilter, call, create, move, get, setDefault }
 }
 
 function startAgent(manager: InstanceType<typeof SessionManager>, sessionId: string) {
@@ -88,6 +93,237 @@ function startAgent(manager: InstanceType<typeof SessionManager>, sessionId: str
 const locked = 'locked'
 const unlocked = 'unlocked'
 const { sessions, workspace: privateSettings, tasks } = RPC_CHANNELS
+
+it('refuses another remote transfer if the workspace default changes during a held Pi handoff', async () => {
+  const { workspace, manager, create } = harness('handoff-provider-drift')
+  addLlmConnection({ slug: 'drift-pi', name: 'Fixture Pi', providerType: 'pi', piAuthProvider: 'openai', authType: 'api_key', defaultModel: 'gpt-4.1', createdAt: 1 })
+  addLlmConnection({ slug: 'drift-anthropic', name: 'Fixture Anthropic', providerType: 'anthropic', authType: 'api_key', defaultModel: 'fixture', createdAt: 1 })
+  const config = loadWorkspaceConfig(workspace.rootPath)!
+  config.defaults = { ...config.defaults, defaultLlmConnection: 'drift-pi' }
+  saveWorkspaceConfig(workspace.rootPath, config)
+  const source = await create(unlocked)
+  const managed = (manager as any).sessions.get(source.id)
+  expect(managed.llmConnection).toBeUndefined()
+  managed.messages = [{ id: 'sent', role: 'user', content: 'synthetic', timestamp: 1 }]
+  const entered = Promise.withResolvers<void>()
+  const result = Promise.withResolvers<string | null>()
+  const drained = Promise.withResolvers<void>()
+  let starts = 0
+  ;(manager as any).createUtilityAgent = () => ({ destroy() {}, startIsolatedSummary(_prompt: string, opts: { beforeSend: () => void }) {
+    starts++
+    opts.beforeSend()
+    entered.resolve()
+    return { result: result.promise, drained: drained.promise, cancel() {} }
+  } })
+  const first = manager.exportRemoteSessionTransfer(source.id, workspace.id)
+  const firstResult = first.then(value => ({ value }), error => ({ error }))
+  try {
+    await entered.promise
+    const changed = loadWorkspaceConfig(workspace.rootPath)!
+    changed.defaults = { ...changed.defaults, defaultLlmConnection: 'drift-anthropic' }
+    saveWorkspaceConfig(workspace.rootPath, changed)
+    await expect(manager.exportRemoteSessionTransfer(source.id, workspace.id)).rejects.toMatchObject({ code: 'HANDOFF_DRAIN_PENDING' })
+    expect(starts).toBe(1)
+  } finally {
+    result.resolve('synthetic')
+    drained.resolve()
+  }
+  expect(await firstResult).toHaveProperty('error')
+  ;(manager as any).createUtilityAgent = () => ({
+    postInit: async () => ({ authInjected: true }),
+    runMiniCompletion: async () => 'after drain',
+    destroy() {},
+  })
+  expect((await manager.exportRemoteSessionTransfer(source.id, workspace.id))?.summary).toBe('after drain')
+  await manager.flushAllSessions()
+})
+
+it('honors a saved default for new Boolean requests without changing Legacy inheritance', async () => {
+  const { workspace, manager, announcements, call, create, move } = harness('saved-default')
+  expect(await call(unlocked, privateSettings.PRIVATE_ENABLE, workspace.id, '123456')).toEqual({ ok: true })
+  expect(await call(unlocked, privateSettings.PRIVATE_UNLOCK, workspace.id, '123456')).toEqual({ ok: true })
+  const legacy = await create(unlocked, { isPrivate: true })
+  const publicSession = await create(unlocked)
+  for (const mode of ['strict', 'standard'] as const) {
+    const config = loadWorkspaceConfig(workspace.rootPath)!
+    config.defaultPrivateMode = mode
+    saveWorkspaceConfig(workspace.rootPath, config)
+    const count = announcements.size
+    await expect(create(unlocked, { isPrivate: true })).rejects.toThrow('unavailable')
+    await expect(create(unlocked, { isPrivate: true, parentSessionId: publicSession.id })).rejects.toThrow('unavailable')
+    await expect(create(unlocked, { isPrivate: true, parentSessionId: legacy.id })).rejects.toThrow('unavailable')
+    expect(announcements.size).toBe(count)
+    await expect(move(unlocked, publicSession.id, true)).rejects.toThrow('unavailable')
+    expect(manager.getSessionSnapshot(publicSession.id)?.isPrivate).toBeFalsy()
+    const child = await create(unlocked, { parentSessionId: legacy.id })
+    expect(child.isPrivate).toBe(true)
+    expect(child.privacyMode).toBeUndefined()
+    expect((await create(unlocked)).isPrivate).toBeFalsy()
+  }
+  await move(unlocked, legacy.id, false)
+  expect(manager.getSessionSnapshot(legacy.id)?.isPrivate).toBeFalsy()
+  await manager.flushAllSessions()
+})
+
+it('refuses a Boolean move if a saved preference changes while recovery ownership is pending', async () => {
+  const { workspace, manager, call, create, move } = harness('default-move-race')
+  expect(await call(unlocked, privateSettings.PRIVATE_ENABLE, workspace.id, '123456')).toEqual({ ok: true })
+  expect(await call(unlocked, privateSettings.PRIVATE_UNLOCK, workspace.id, '123456')).toEqual({ ok: true })
+  const session = await create(unlocked)
+  let release!: () => void
+  const barrier = new Promise<void>(resolve => { release = resolve })
+  ;(manager as any).recoveryOwnershipWrites.set(session.id, barrier)
+  const moving = move(unlocked, session.id, true)
+  await Promise.resolve()
+  const config = loadWorkspaceConfig(workspace.rootPath)!
+  config.defaultPrivateMode = 'standard'
+  saveWorkspaceConfig(workspace.rootPath, config)
+  release()
+  await expect(moving).rejects.toThrow('Private policy transition is unavailable')
+  expect(manager.getSessionSnapshot(session.id)?.isPrivate).toBeFalsy()
+  expect(loadSession(workspace.rootPath, session.id)?.isPrivate).toBeFalsy()
+  await manager.flushAllSessions()
+})
+
+it('orders a saved preference before a queued default-based session publication', async () => {
+  const { workspace, manager, call, create, setDefault, announcements } = harness('default-publication-race')
+  expect(await call(unlocked, privateSettings.PRIVATE_ENABLE, workspace.id, '123456')).toEqual({ ok: true })
+  expect(await call(unlocked, privateSettings.PRIVATE_UNLOCK, workspace.id, '123456')).toEqual({ ok: true })
+  let release!: () => void
+  let entered!: () => void
+  const enteredPromise = new Promise<void>(resolve => { entered = resolve })
+  const barrier = new Promise<void>(resolve => { release = resolve })
+  const holding = withPrivateDefaultPublication(workspace.id, async () => { entered(); await barrier })
+  await enteredPromise
+  const saving = setDefault('strict')
+  // The handler imports the workspace module before entering the queue.
+  await new Promise(resolve => setTimeout(resolve, 0))
+  const creating = create(unlocked, { isPrivate: true })
+  release()
+  await holding
+  await saving
+  await expect(creating).rejects.toThrow('Strict Private is unavailable')
+  expect(announcements.size).toBe(0)
+  await manager.flushAllSessions()
+})
+
+it('holds a preference write until an in-flight default-based header is published', async () => {
+  const { workspace, manager, call, create, setDefault } = harness('default-header-race')
+  expect(await call(unlocked, privateSettings.PRIVATE_ENABLE, workspace.id, '123456')).toEqual({ ok: true })
+  expect(await call(unlocked, privateSettings.PRIVATE_UNLOCK, workspace.id, '123456')).toEqual({ ok: true })
+  const reachedSave = Promise.withResolvers<void>()
+  const resume = Promise.withResolvers<void>()
+  const flush = sessionPersistenceQueue.flush.bind(sessionPersistenceQueue)
+  const spy = spyOn(sessionPersistenceQueue, 'flush').mockImplementationOnce(async id => {
+    await flush(id)
+    reachedSave.resolve()
+    await resume.promise
+  })
+  const creating = create(unlocked, { isPrivate: true })
+  let saved = false
+  let saving: Promise<unknown> | undefined
+  try {
+    await reachedSave.promise
+    saving = setDefault('strict').then((result: unknown) => { saved = true; return result })
+    await new Promise(resolve => setTimeout(resolve, 10))
+    expect(saved).toBe(false)
+    resume.resolve()
+    const created = await creating
+    await saving
+    expect(loadSession(workspace.rootPath, created.id)?.isPrivate).toBe(true)
+    expect(loadWorkspaceConfig(workspace.rootPath)?.defaultPrivateMode).toBe('strict')
+  } finally {
+    resume.resolve()
+    await creating.catch(() => {})
+    await saving?.catch(() => {})
+    spy.mockRestore()
+  }
+  await manager.flushAllSessions()
+})
+
+it('keeps the PIN and Legacy visibility until an active handoff has drained', async () => {
+  const { workspace, manager, call, create } = harness('disable-handoff')
+  expect(await call(unlocked, privateSettings.PRIVATE_ENABLE, workspace.id, '123456')).toEqual({ ok: true })
+  expect(await call(unlocked, privateSettings.PRIVATE_UNLOCK, workspace.id, '123456')).toEqual({ ok: true })
+  const source = await create(unlocked, { isPrivate: true })
+  const managed = (manager as any).sessions.get(source.id)
+  const release = (manager as any).beginPiHandoff(managed)
+  const pinHash = loadWorkspaceConfig(workspace.rootPath)?.privateSessions?.pinHash
+  expect(pinHash).toBeDefined()
+  const availability = spyOn(manager, 'assertPrivateDisableAvailable')
+  try {
+    expect(await call(unlocked, privateSettings.PRIVATE_DISABLE, workspace.id, '000000')).toMatchObject({ ok: false, code: 'wrong_pin' })
+    expect(availability).not.toHaveBeenCalled()
+    expect(loadWorkspaceConfig(workspace.rootPath)?.privateSessions?.pinHash).toBe(pinHash)
+    expect(manager.getSessionSnapshot(source.id)?.isPrivate).toBe(true)
+    await expect(call(unlocked, privateSettings.PRIVATE_DISABLE, workspace.id, '123456')).rejects.toMatchObject({ code: 'HANDOFF_DRAIN_PENDING' })
+    expect(availability).toHaveBeenCalledTimes(1)
+    expect(loadWorkspaceConfig(workspace.rootPath)?.privateSessions?.pinHash).toBe(pinHash)
+    expect(manager.getSessionSnapshot(source.id)?.isPrivate).toBe(true)
+  } finally {
+    availability.mockRestore()
+    release()
+  }
+  expect(await call(unlocked, privateSettings.PRIVATE_DISABLE, workspace.id, '123456')).toMatchObject({ ok: true, moved: 1 })
+  expect(loadWorkspaceConfig(workspace.rootPath)?.privateSessions).toBeUndefined()
+  await manager.flushAllSessions()
+})
+
+it('holds new handoffs out until PIN disable finishes moving Legacy sessions', async () => {
+  const { workspace, manager, call, create } = harness('disable-publication')
+  expect(await call(unlocked, privateSettings.PRIVATE_ENABLE, workspace.id, '123456')).toEqual({ ok: true })
+  expect(await call(unlocked, privateSettings.PRIVATE_UNLOCK, workspace.id, '123456')).toEqual({ ok: true })
+  const source = await create(unlocked, { isPrivate: true })
+  const managed = (manager as any).sessions.get(source.id)
+  const entered = Promise.withResolvers<void>()
+  const resume = Promise.withResolvers<void>()
+  const clear = manager.clearPrivateSessions.bind(manager)
+  manager.clearPrivateSessions = async id => { entered.resolve(); await resume.promise; return clear(id) }
+  const disabling = call(unlocked, privateSettings.PRIVATE_DISABLE, workspace.id, '123456')
+  try {
+    await entered.promise
+    expect(() => (manager as any).beginPiHandoff(managed)).toThrow('handoff')
+  } finally {
+    resume.resolve()
+  }
+  expect(await disabling).toMatchObject({ ok: true, moved: 1 })
+  await manager.flushAllSessions()
+})
+
+it('keeps cold queued cards out of a real continued-session publication and does not replay them', async () => {
+  const { workspace, manager, create } = harness('cold-continuation')
+  const source = await create(unlocked)
+  const stored = loadSession(workspace.rootPath, source.id)!
+  stored.messages = [
+    { id: 'sent', type: 'user', content: 'sent-marker', timestamp: 1 },
+    { id: 'queued', type: 'user', content: 'queued-secret-marker', timestamp: 2, isQueued: true },
+  ] as never
+  writeSessionJsonl(getSessionFilePath(workspace.rootPath, source.id), stored)
+  const managed = (manager as any).sessions.get(source.id)
+  managed.messagesLoaded = false
+  managed.messages = []
+  let replayCount = 0
+  let prompt = ''
+  ;(manager as any).handoffBackendContext = () => ({ provider: 'pi', connection: { slug: 'synthetic-pi' }, resolvedModel: 'fixture' })
+  ;(manager as any).processNextQueuedMessage = (_id: string, release?: () => void) => { replayCount++; release?.() }
+  ;(manager as any).createUtilityAgent = () => ({ destroy() {}, startIsolatedSummary(input: string, options: { beforeSend: () => void }) {
+    options.beforeSend()
+    prompt = input
+    return { result: Promise.resolve('synthetic summary'), drained: Promise.resolve(), cancel() {} }
+  } })
+  const result = await manager.continueSessionInNewSession(source.id, true)
+  const target = (manager as any).sessions.get(result.sessionId)
+  await target.pendingHandoffSummary
+  expect(prompt).toContain('sent-marker')
+  expect(prompt).not.toContain('queued-secret-marker')
+  expect(managed.messagesLoaded).toBe(false)
+  expect(replayCount).toBe(0)
+  await manager.getSession(source.id)
+  await new Promise(resolve => setImmediate(resolve))
+  expect(replayCount).toBe(1)
+  expect(managed.messageQueue).toHaveLength(1)
+  await manager.flushAllSessions()
+})
 
 it('registers browser callbacks before a branch candidate is published', async () => {
   const workspace = addWorkspace({ name: 'Browser candidate', rootPath: join(configDir, 'browser-candidate') })

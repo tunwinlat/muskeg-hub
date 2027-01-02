@@ -38,6 +38,40 @@ function setup(flows: (deps: Parameters<NonNullable<HostOptions['createOAuth']>>
 const tick = (ms = 0) => new Promise(r => setTimeout(r, ms))
 const abortion = (signal: AbortSignal) => new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))
 
+it('allows direct creation only through a current embedded attachment', async () => {
+  const handle = fakeHandle()
+  const calls: unknown[][] = []
+  handle.localInstallerWorkspace = attachment => attachment === 'local' ? 'workspace' : undefined
+  handle.client.invokeInNativeSetupAttachment = async (...args) => { calls.push(args); return { id: 'session' } }
+  const host = new RendererTransportHost({ webContents: new FakeWebContents(1), handle, openExternal: async () => {}, vcredist: () => ({ missing: false }), log: silentLog() })
+  const options = { windowsDirect: { provider: 'muse' }, llmConnection: 'connection', model: 'model', permissionMode: 'allow-all', enabledSourceSlugs: [] }
+  try {
+    expect((await host.invoke(RPC_CHANNELS.sessions.CREATE, ['local', 'workspace', options])).ok).toBe(true)
+    expect(calls).toEqual([['local', RPC_CHANNELS.sessions.CREATE, 'workspace', options]])
+    expect((await host.invoke(RPC_CHANNELS.sessions.CREATE, ['remote', 'workspace', options])).ok).toBe(false)
+    expect((await host.invoke(RPC_CHANNELS.sessions.CREATE, ['local', 'workspace', { ...options, enabledSourceSlugs: ['source'] }])).ok).toBe(false)
+    expect((await host.invoke(RPC_CHANNELS.sessions.CREATE, ['local', 'workspace', { ...options, isPrivate: true, privacyMode: 'strict' }])).ok).toBe(false)
+    expect((await host.invoke(RPC_CHANNELS.sessions.SEND_MESSAGE, ['local', 'session', 'hello', undefined, undefined, {}])).ok).toBe(true)
+    expect((await host.invoke(RPC_CHANNELS.sessions.CANCEL, ['local', 'session', false])).ok).toBe(true)
+    expect((await host.invoke(RPC_CHANNELS.sessions.RESPOND_TO_PERMISSION, ['local', 'session', 'request', true, false, undefined])).ok).toBe(true)
+    expect((await host.invoke(RPC_CHANNELS.sessions.SEND_MESSAGE, ['remote', 'session', 'hello', undefined, undefined, {}])).ok).toBe(false)
+    expect(calls.slice(1)).toEqual([
+      ['local', RPC_CHANNELS.sessions.SEND_MESSAGE, 'session', 'hello', undefined, undefined, {}],
+      ['local', RPC_CHANNELS.sessions.CANCEL, 'session', false],
+      ['local', RPC_CHANNELS.sessions.RESPOND_TO_PERMISSION, 'session', 'request', true, false, undefined],
+    ])
+    expect((await host.invoke(RPC_CHANNELS.sessions.CREATE, ['local', 'workspace', { ...options, isPrivate: true, privacyMode: 'standard' }])).ok).toBe(false)
+    const standard = { ...options, windowsDirect: { provider: 'muse', consentReceiptId: 'receipt' }, isPrivate: true, privacyMode: 'standard' }
+    expect((await host.invoke(RPC_CHANNELS.sessions.CREATE, ['local', 'workspace', standard])).ok).toBe(true)
+    expect(calls.at(-1)).toEqual(['local', RPC_CHANNELS.sessions.CREATE, 'workspace', standard])
+    for (const provider of ['codex', 'antigravity']) {
+      const direct = { ...standard, windowsDirect: { provider, consentReceiptId: 'receipt' } }
+      expect((await host.invoke(RPC_CHANNELS.sessions.CREATE, ['local', 'workspace', direct])).ok).toBe(true)
+      expect(calls.at(-1)).toEqual(['local', RPC_CHANNELS.sessions.CREATE, 'workspace', direct])
+    }
+  } finally { await host.dispose() }
+})
+
 it('removes remote URL secrets and peer-supplied error text from renderer state and logs', async () => {
   const client = new FakeClient()
   client.state = connectedState({ mode: 'remote', url: 'wss://user:synthetic-secret@example.test/?token=synthetic-secret', lastError: { kind: 'network', message: 'synthetic-secret' }, lastClose: { code: 1006, reason: 'synthetic-secret' } })
@@ -54,6 +88,55 @@ it('removes remote URL secrets and peer-supplied error text from renderer state 
 })
 
 describe('Windows installer attachment', () => {
+  it('preserves the attached account and models with or without installer metadata', async () => {
+    const handle = fakeHandle()
+    const account = { state: 'connected', models: [{ id: 'fixture-model', name: 'Fixture' }] }
+    handle.client.invokeInNativeSetupAttachment = async () => account
+    handle.localInstallerWorkspace = attachment => attachment === 'local-attachment' ? 'local-workspace' : undefined
+    let provisioned = false
+    let updating = false
+    const windowsInstaller = new WindowsLocalInstallerClient(async () => provisioned ? {
+      attest: () => true,
+      exchange: async request => ({ ...request, kind: 'managed', installedVersion: 'fixture-1',
+        ...(updating && { phase: 'checking' as const }) }),
+      close: () => {},
+    } : undefined)
+    const host = new RendererTransportHost({
+      webContents: new FakeWebContents(1), handle, windowsInstaller,
+      openExternal: async () => {}, vcredist: () => ({ missing: false }), log: silentLog(),
+    })
+    const read = () => host.invoke(RPC_CHANNELS.nativeAgent.SETUP, ['muse', 'status', 'local-attachment'])
+    try {
+      expect(await read()).toEqual({ ok: true, value: account })
+      provisioned = true
+      expect(await read()).toEqual({ ok: true, value: { ...account, runtime: expect.objectContaining({
+        kind: 'managed', installedVersion: 'fixture-1',
+      }) } })
+      updating = true
+      expect(await host.invoke(RPC_CHANNELS.nativeAgent.SETUP, ['muse', 'update', 'local-attachment'])).toMatchObject({ ok: true })
+      expect(await read()).toMatchObject({ ok: true, value: { ...account, runtime: { operation: { phase: 'checking' } } } })
+    } finally { await host.dispose() }
+  })
+
+  it('suppresses local Windows status after its workspace attachment changes', async () => {
+    const handle = fakeHandle()
+    let active = true
+    handle.localInstallerWorkspace = () => active ? 'local-workspace' : undefined
+    handle.client.invokeInNativeSetupAttachment = async () => {
+      active = false
+      return { state: 'connected' }
+    }
+    const host = new RendererTransportHost({
+      webContents: new FakeWebContents(1), handle,
+      windowsInstaller: new WindowsLocalInstallerClient(async () => { throw new Error('stale installer read') }),
+      openExternal: async () => {}, vcredist: () => ({ missing: false }), log: silentLog(),
+    })
+    try {
+      expect(await host.invoke(RPC_CHANNELS.nativeAgent.SETUP, ['muse', 'status', 'local-attachment']))
+        .toMatchObject({ ok: false, error: { code: 'STALE_WORKSPACE_ATTACHMENT' } })
+    } finally { await host.dispose() }
+  })
+
   it('derives the owner in main and revokes it when the managed local workspace changes', async () => {
     const handle = fakeHandle()
     const calls: InstallerRequest[] = []

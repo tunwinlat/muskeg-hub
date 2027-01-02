@@ -253,7 +253,17 @@ import type {
 export type WindowVibrancy = 'under-window' | 'mica'
 
 export interface ElectronAPI {
+  getWorkspacePrivacyPolicy(attachment: string, workspaceId: string): Promise<unknown>
+  setDefaultPrivateMode(attachment: string, workspaceId: string, mode: import('./privacy-policy').PrivateMode): Promise<unknown>
+  acknowledgePrivateProvider(attachment: string, workspaceId: string, connectionSlug: string, policyVersion: string, acknowledgementToken: string): Promise<unknown>
+  sessionCommandPrivateMode(attachment: string, sessionId: string, command: Extract<SessionCommand, { type: 'setPrivate' }>): Promise<unknown>
+  createSessionPrivateMode(attachment: string, workspaceId: string, options: CreateSessionOptions): Promise<Session>
   listAllowedLinkSchemes?(): Promise<Array<{ serverKey: string; serverLabel: string | null; scheme: string }>>
+  windowsDirectTrust?(
+    attachment: string,
+    action: import('./renderer-transport').WindowsDirectTrustAction,
+    provider?: import('@craft-agent/shared/agent/windows-direct-trust').WindowsDirectProvider,
+  ): Promise<import('./renderer-transport').WindowsDirectTrustStatus[]>
   revokeAllowedLinkScheme?(serverKey: string, scheme: string): Promise<Array<{ serverKey: string; serverLabel: string | null; scheme: string }>>
   clearAllowedLinkSchemes?(): Promise<Array<{ serverKey: string; serverLabel: string | null; scheme: string }>>
   // Session management
@@ -274,7 +284,9 @@ export interface ElectronAPI {
   createSession(workspaceId: string, options?: CreateSessionOptions): Promise<Session>
   deleteSession(sessionId: string): Promise<void>
   sendMessage(sessionId: string, message: string, attachments?: FileAttachment[], storedAttachments?: StoredAttachmentType[], options?: SendMessageOptions): Promise<void>
+  sendMessageDirect(attachment: string, sessionId: string, message: string, attachments?: FileAttachment[], storedAttachments?: StoredAttachmentType[], options?: SendMessageOptions): Promise<void>
   cancelProcessing(sessionId: string, silent?: boolean): Promise<void>
+  cancelProcessingDirect(attachment: string, sessionId: string, silent?: boolean): Promise<void>
   /** A background task's output so far (shell tail, or an agent's latest message + steps); null when there is none */
   getBackgroundTaskOutput(sessionId: string, taskId: string, kind?: 'agent' | 'shell' | 'workflow'): Promise<BackgroundTaskOutput | null>
   /** Stop one background task (shell, agent or workflow); the stopped status arrives as a task_completed event */
@@ -295,6 +307,7 @@ export interface ElectronAPI {
   getTaskResults(workspaceId: string, slug: string, runId?: string): Promise<TaskResultsDto>
 
   respondToPermission(sessionId: string, requestId: string, allowed: boolean, alwaysAllow: boolean, options?: PermissionResponseOptions): Promise<boolean>
+  respondToPermissionDirect(attachment: string, sessionId: string, requestId: string, allowed: boolean, alwaysAllow: boolean, options?: PermissionResponseOptions): Promise<boolean>
   /** Permission prompts still pending in this window's workspace (a server older than #23 has no such channel and rejects). */
   getPendingPermissions(): Promise<PermissionRequest[]>
   respondToCredential(sessionId: string, requestId: string, response: CredentialResponse): Promise<boolean>
@@ -302,11 +315,13 @@ export interface ElectronAPI {
   // Consolidated session command handler
   sessionCommand(sessionId: string, command: Extract<SessionCommand, { type: 'markPendingPlanExecutionDispatched' }>): Promise<boolean>
   sessionCommand(sessionId: string, command: Extract<SessionCommand, { type: 'continueInNewSession' }>): Promise<{ sessionId: string }>
+  sessionCommand(sessionId: string, command: Extract<SessionCommand, { type: 'previewCodexContinuation' }>): Promise<import('@craft-agent/shared/protocol').CodexContinuationPreview>
+  sessionCommand(sessionId: string, command: Extract<SessionCommand, { type: 'confirmCodexContinuation' }>): Promise<import('@craft-agent/shared/protocol').CodexContinuationResult>
   /** `undefined` from a server older than project families (it moved only `sessionId`). */
   sessionCommand(sessionId: string, command: Extract<SessionCommand, { type: 'setProjectId' | 'restoreProjectIds' }>): Promise<ProjectMoveResult | undefined>
   sessionCommand(sessionId: string, command: Extract<SessionCommand, { type: 'getMediaChoices' | 'setMediaModel' }>): Promise<MediaRoleChoices[]>
   sessionCommand(sessionId: string, command: Extract<SessionCommand, { type: 'setTeam' }>): Promise<Session>
-  sessionCommand(sessionId: string, command: Exclude<SessionCommand, { type: 'markPendingPlanExecutionDispatched' | 'continueInNewSession' | 'setProjectId' | 'restoreProjectIds' | 'getMediaChoices' | 'setMediaModel' | 'setTeam' }>): Promise<void | ShareResult | RefreshTitleResult | { count: number }>
+  sessionCommand(sessionId: string, command: Exclude<SessionCommand, { type: 'markPendingPlanExecutionDispatched' | 'continueInNewSession' | 'previewCodexContinuation' | 'confirmCodexContinuation' | 'setProjectId' | 'restoreProjectIds' | 'getMediaChoices' | 'setMediaModel' | 'setTeam' }>): Promise<void | ShareResult | RefreshTitleResult | { count: number }>
 
   // Server info (REMOTE_ELIGIBLE — returns data from whichever server owns the workspace)
   getServerHomeDir(): Promise<string>
@@ -450,9 +465,9 @@ export interface ElectronAPI {
   // System
   getVersions(): { node: string; chrome: string; electron: string }
   /** Versions reported by the host of the specified workspace attachment. */
-  getWorkspaceHostVersions(attachment: string): Promise<{ node: string; chrome?: string; electron?: string; nativeCodexExecution?: 'unavailable-windows' }>
+  getWorkspaceHostVersions(attachment: string): Promise<{ node: string; chrome?: string; electron?: string; nativeCodexExecution?: 'available' | 'unavailable-windows' | 'unavailable-macos' | 'unknown' }>
   /** Host versions before a workspace has been selected. */
-  getInitialHostVersions(): Promise<{ node: string; chrome?: string; electron?: string; nativeCodexExecution?: 'unavailable-windows' }>
+  getInitialHostVersions(): Promise<{ node: string; chrome?: string; electron?: string; nativeCodexExecution?: 'available' | 'unavailable-windows' | 'unavailable-macos' | 'unknown' }>
   /** Returns the renderer host environment without going through RPC. */
   getRuntimeEnvironment(): 'electron' | 'web'
   getHomeDir(): Promise<string>
@@ -548,14 +563,13 @@ export interface ElectronAPI {
   copilotLogout(connectionSlug: string): Promise<{ success: boolean }>
   onCopilotDeviceCode(callback: (data: { userCode: string; verificationUri: string }) => void): () => void
   // Native Codex (ChatGPT sign-in for the bundled Codex runtime)
-  startCodexOAuth(): Promise<{ success: boolean; error?: string; connectionSlug?: string }>
-  cancelCodexOAuth(): Promise<{ success: boolean }>
+  startCodexOAuth(attachment?: string): Promise<{ success: boolean; error?: string; connectionSlug?: string }>
+  cancelCodexOAuth(attachment?: string): Promise<{ success: boolean }>
   setupNativeAgent(
     provider: import('@craft-agent/shared/agent/native').NativeProvider,
     action: import('@craft-agent/shared/agent/native').NativeAccountAction | import('@craft-agent/shared/agent/native').NativeManagementAction,
     attachment: string,
-    loginId?: string,
-    authorizationCode?: string,
+    ...args: string[]
   ): Promise<import('@craft-agent/shared/agent/native').NativeStatus>
   logoutCodex(): Promise<{ success: boolean; error?: string }>
   onCodexDeviceCode(callback: (data: { userCode: string; verificationUri: string }) => void): () => void
@@ -846,7 +860,7 @@ export interface ElectronAPI {
   saveNativeAgentConnection(connection: LlmConnection, attachment: string): Promise<{ success: boolean; error?: string }>
   saveLlmConnection(connection: LlmConnection): Promise<{ success: boolean; error?: string }>
   deleteLlmConnection(slug: string): Promise<{ success: boolean; error?: string }>
-  testLlmConnection(slug: string): Promise<{ success: boolean; error?: string }>
+  testLlmConnection(slug: string, attachment?: string): Promise<{ success: boolean; error?: string }>
   refreshLlmConnectionModels(slug: string): Promise<LlmModelRefreshResult>
   setDefaultLlmConnection(slug: string): Promise<{ success: boolean; error?: string }>
   // Image/video models on a connection

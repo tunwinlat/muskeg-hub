@@ -20,8 +20,15 @@ import { CLIENT_OPEN_EXTERNAL } from '@craft-agent/server-core/transport'
 import { loadStoredConfig, saveConfig, MediaApiSchema } from '@craft-agent/shared/config'
 import { discoverMediaModels, invalidateMediaToolCaches, mediaApiFor, mediaPathOverrideError, MEDIA_ROLES, type MediaApiConfig, type MediaModelDefinition } from '@craft-agent/shared/media'
 import { NATIVE_CODEX_CONNECTION_SLUG, prepareNativeCodexConnection } from '../../domain/native-codex-connection'
-import { nativeSetup, nativeSetupRuntime, supportsRemoteAntigravityLogin, type NativeProvider } from '@craft-agent/shared/agent/native'
+import { nativeSetup, nativeSetupRuntime, supportsRemoteAntigravityLogin, type NativeAccountAction, type NativeProvider, type NativeSetupOptions, type NativeStatus } from '@craft-agent/shared/agent/native'
 import { createNativeSetupHandler } from './native-agent-setup'
+import { bindLocalNativeWorkspace } from '../../domain/native-workspace-authority'
+import { beginNativeAccountMutation, nativeAccountBusy, nativeAccountRevision } from '../../domain/native-account-revision'
+import { prepareWindowsDirectRuntime, windowsDirectProviderReport,
+  type PreparedWindowsDirectRuntime, type WindowsDirectRuntimeGrant } from '@craft-agent/shared/agent/windows-direct'
+import { readWindowsDirectApproval, isWindowsDirectApprovalIdentityCurrent, isWindowsDirectTrustCurrent } from '@craft-agent/shared/agent/windows-direct-trust'
+import { getNativeCodexHost, listNativeCodexModels, tryBeginWindowsDirectCodexAccountOperation,
+  endWindowsDirectCodexAccountOperation } from '@craft-agent/shared/agent/codex'
 import {
   cancelNativeCodexSignIn, getCachedNativeCodexAccountStatus, getNativeCodexAccountStatus, signInNativeCodex, signOutNativeCodex,
   type NativeCodexAccountStatus,
@@ -96,6 +103,16 @@ export const HANDLED_CHANNELS = [
 /** `MediaApiSchema` without unknown keys (stored configs keep the lenient schema). */
 const StrictMediaApiSchema = MediaApiSchema.extend({ paths: MediaApiSchema.shape.paths.unwrap().strict().optional() }).strict()
 
+/** Select one Windows setup lane; a failed direct preflight must never invoke the isolated lane. */
+export async function selectWindowsSetupLane<T>(execution: 'direct' | 'isolated' | undefined,
+  isCurrent: () => boolean, directAvailable: () => Promise<boolean>,
+  run: (lane: 'direct' | 'isolated') => Promise<T>, unsupported: T): Promise<T> {
+  if (!isCurrent()) return unsupported
+  if (execution === 'direct' && (!(await directAvailable()) || !isCurrent())) return unsupported
+  const result = await run(execution === 'direct' ? 'direct' : 'isolated')
+  return isCurrent() ? result : unsupported
+}
+
 /**
  * Validate a connection's `mediaApi` (#31): the schema (known style, known keys, string paths),
  * and path overrides, which receive the API key: relative, or an absolute URL on exactly the base
@@ -118,10 +135,52 @@ export function parseMediaApi(value: unknown, baseUrl: string | undefined): { me
 
 export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerDeps): void {
   const { sessionManager } = deps
+  const windowsProviderHost = process.platform === 'win32'
   const setupOwner = (clientId: string, workspaceId: string) => JSON.stringify([clientId, workspaceId])
   const localNativeSetupConnection = (ctx: RequestContext, workspaceId: string) =>
     !ctx.authenticatedByCookie && ctx.webContentsId !== null &&
     deps.ownsLocalNativeSetupConnection?.(ctx.webContentsId, ctx.clientId, workspaceId) === true
+  const windowsNativeScope = (ctx: RequestContext) => bindLocalNativeWorkspace(ctx, localNativeSetupConnection)
+  let windowsCodexLogin: { clientId: string; attachmentId: string; signal: AbortSignal; cancel: AbortController } | undefined
+  const nativeSetupForRequest = async (ctx: RequestContext, provider: NativeProvider, action: NativeAccountAction,
+    owner: string, options?: NativeSetupOptions, execution?: 'direct' | 'isolated'): Promise<NativeStatus> => {
+    if (!windowsProviderHost) {
+      if (execution === 'direct') return { state: 'unsupported' }
+      return options ? nativeSetup(provider, action, owner, options) : nativeSetup(provider, action, owner)
+    }
+    const authority = windowsNativeScope(ctx)
+    if (!authority) return { state: 'unsupported' }
+    if (action === 'login' && nativeAccountBusy(provider)) return { state: 'error' }
+    let accountRevision = nativeAccountRevision(provider)
+    const currentAuthority = () => authority.isCurrent() && nativeAccountRevision(provider) === accountRevision
+    const attachedOwner = JSON.stringify([ctx.clientId, authority.workspaceId, authority.attachmentId, authority.registrationEpoch])
+    let approved: ReturnType<typeof readWindowsDirectApproval>
+    let approvalIdentity: string | undefined
+    return selectWindowsSetupLane<NativeStatus>(execution, currentAuthority,
+      async () => {
+        const report = await windowsDirectProviderReport(provider)
+        approved = readWindowsDirectApproval(provider)
+        approvalIdentity = report.availability === 'limited' ? report.providerIdentity : undefined
+        return !!approved && !!approvalIdentity && approvalIdentity === `${provider}:${approved.approvalId}` &&
+          isWindowsDirectApprovalIdentityCurrent(provider, approvalIdentity) && isWindowsDirectTrustCurrent(provider, approved)
+      },
+      async lane => {
+        const windowsDirect: WindowsDirectRuntimeGrant | undefined = lane === 'direct'
+          ? Object.freeze({ ...authority, provider, operation: action === 'status' ? 'status' : 'login', privacy: 'public',
+            approvalIdentity, isCurrent: () => currentAuthority() && !!approved &&
+              approvalIdentity === `${provider}:${approved.approvalId}` && isWindowsDirectApprovalIdentityCurrent(provider, approvalIdentity) &&
+              isWindowsDirectTrustCurrent(provider, approved) })
+          : undefined
+        const selectedAuthority = windowsDirect
+          ? Object.freeze({ ...authority, isCurrent: windowsDirect.isCurrent, windowsDirect }) : Object.freeze({ ...authority, isCurrent: currentAuthority })
+        const status = await nativeSetup(provider, action, attachedOwner, options, selectedAuthority,
+          action === 'login' ? { onWindowsNativeLoginAccepted: accepted => {
+            beginNativeAccountMutation(accepted)
+            accountRevision = nativeAccountRevision(accepted)
+          } } : undefined)
+        return selectedAuthority.isCurrent() ? status : { state: 'unsupported' }
+      }, { state: 'unsupported' })
+  }
   const authorizedNativeSetupWorkspace = (ctx: RequestContext, workspaceId: string) => {
     // Headless RPC authentication grants workspace access. Host mutation also
     // needs the operator to designate the management workspace.
@@ -135,14 +194,15 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
     },
     runtime: (provider, action, ctx, owner) => nativeSetupRuntime(provider, action,
       setupOwner(owner.clientId, owner.workspaceId), authorizedNativeSetupWorkspace(ctx, owner.workspaceId)),
+    canAccessAccount: (ctx, owner) => !windowsProviderHost ||
+      (!!ctx.workspaceAttachment && !ctx.workspaceAttachment.signal.aborted && localNativeSetupConnection(ctx, owner.workspaceId)),
     canLogin: (provider, ctx, owner) => provider === 'antigravity'
       ? localNativeSetupConnection(ctx, owner.workspaceId)
       : authorizedNativeSetupWorkspace(ctx, owner.workspaceId),
-    remoteAntigravity: (ctx, owner) => ctx.tlsOrLoopback === true && !localNativeSetupConnection(ctx, owner.workspaceId) &&
+    remoteAntigravity: (ctx, owner) => !windowsProviderHost && ctx.tlsOrLoopback === true && !localNativeSetupConnection(ctx, owner.workspaceId) &&
       authorizedNativeSetupWorkspace(ctx, owner.workspaceId) && supportsRemoteAntigravityLogin(),
-    setup: (provider, action, owner, options) => options
-      ? nativeSetup(provider, action, setupOwner(owner.clientId, owner.workspaceId), options)
-      : nativeSetup(provider, action, setupOwner(owner.clientId, owner.workspaceId)),
+    setup: (provider, action, owner, options, ctx, execution) =>
+      nativeSetupForRequest(ctx, provider, action, setupOwner(owner.clientId, owner.workspaceId), options, execution),
   }))
 
   // The RPC can ship separately from the discovery service. Older service
@@ -574,14 +634,14 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
   })
 
   // List all LLM connections with authentication status
-  server.handle(RPC_CHANNELS.llmConnections.LIST_WITH_STATUS, async (): Promise<LlmConnectionWithStatus[]> => {
+  server.handle(RPC_CHANNELS.llmConnections.LIST_WITH_STATUS, async (ctx): Promise<LlmConnectionWithStatus[]> => {
     const connections = getLlmConnections()
     const credentialManager = getCredentialManager()
     const defaultSlug = getDefaultLlmConnection()
 
     return Promise.all(connections.map(async (conn): Promise<LlmConnectionWithStatus> => {
       if (isNativeHostProvider(conn.providerType)) {
-        const result = await nativeSetup(conn.providerType, 'status', 'connection-list')
+        const result = await nativeSetupForRequest(ctx, conn.providerType, 'status', 'connection-list')
         return { ...conn, isAuthenticated: result.state === 'connected', isDefault: conn.slug === defaultSlug }
       }
       if (conn.providerType === 'codex') {
@@ -622,7 +682,9 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
       // Check if this is an update or create
       const existing = getLlmConnection(connection.slug)
       if (isNativeHostProvider(connection.providerType)) {
+        const windowsAuthority = windowsProviderHost ? windowsNativeScope(ctx) : undefined
         if (!ctx.workspaceId || getWorkspaceOrThrow(ctx.workspaceId).id !== ctx.workspaceId ||
+          (windowsProviderHost && !windowsAuthority) ||
           connection.authType !== 'none' || connection.baseUrl !== undefined ||
           connection.customEndpoint !== undefined || connection.piAuthProvider !== undefined ||
           (existing && existing.providerType !== connection.providerType)) {
@@ -632,10 +694,10 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
         const selected = modelIds(connection.models)
         if (!existing || existing.defaultModel !== connection.defaultModel ||
           JSON.stringify(selected) !== JSON.stringify(modelIds(existing.models))) {
-          const status = await nativeSetup(connection.providerType, 'status', setupOwner(ctx.clientId, ctx.workspaceId))
+          const status = await nativeSetupForRequest(ctx, connection.providerType, 'status', setupOwner(ctx.clientId, ctx.workspaceId))
           const available = new Set(status.models?.map(model => model.id))
           if (status.state !== 'connected' || !connection.defaultModel || !selected.includes(connection.defaultModel) ||
-            selected.some(model => !available.has(model))) {
+            selected.some(model => !available.has(model)) || (windowsAuthority && !windowsAuthority.isCurrent())) {
             return { success: false, error: 'Verify the native account and select an available model.' }
           }
         }
@@ -717,11 +779,41 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
   })
 
   // Test an LLM connection (validate credentials and connectivity with actual API call)
-  server.handle(RPC_CHANNELS.llmConnections.TEST, async (ctx, slug: string): Promise<{ success: boolean; error?: string }> => {
+  server.handle(RPC_CHANNELS.llmConnections.TEST, async (ctx, slug: string, execution?: unknown): Promise<{ success: boolean; error?: string }> => {
     try {
       const provider = getLlmConnection(slug)?.providerType
+      if (execution !== undefined) {
+        if (execution !== 'windows-direct' || !windowsProviderHost || provider !== 'codex') {
+          return { success: false, error: 'Direct Codex validation is unavailable.' }
+        }
+        const authority = windowsNativeScope(ctx)
+        if (!authority) return { success: false, error: 'Direct Codex validation requires the local Desktop workspace.' }
+        const operation = tryBeginWindowsDirectCodexAccountOperation()
+        if (!operation) return { success: false, error: 'The Windows Codex account or a direct turn is active.' }
+        let direct: PreparedWindowsDirectRuntime | undefined
+        try {
+          const revision = nativeAccountRevision('codex')
+          const report = await windowsDirectProviderReport('codex')
+          const approved = readWindowsDirectApproval('codex')
+          const approvalIdentity = report.availability === 'limited' ? report.providerIdentity : undefined
+          if (!authority.isCurrent() || !approved || !approvalIdentity || approvalIdentity !== `codex:${approved.approvalId}` ||
+              nativeAccountRevision('codex') !== revision || !isWindowsDirectApprovalIdentityCurrent('codex', approvalIdentity) ||
+              !isWindowsDirectTrustCurrent('codex', approved)) throw new Error('Windows Codex approval is unavailable.')
+          direct = await prepareWindowsDirectRuntime(Object.freeze({
+            ...authority, provider: 'codex', operation: 'account', privacy: 'public', approvalIdentity,
+            isCurrent: () => authority.isCurrent() && nativeAccountRevision('codex') === revision &&
+              isWindowsDirectApprovalIdentityCurrent('codex', approvalIdentity) && isWindowsDirectTrustCurrent('codex', approved),
+          }), 'codex', 'account')
+          const status = await getNativeCodexAccountStatus({ windowsDirect: direct, accountOperation: operation })
+          if (!direct.isCurrent()) throw new Error('The Windows Codex account authority expired.')
+          return status.available && status.signedIn ? { success: true }
+            : { success: false, error: 'Check the local Codex sign-in and provider approval.' }
+        } finally {
+          try { await direct?.dispose() } finally { endWindowsDirectCodexAccountOperation(operation) }
+        }
+      }
       if (isNativeHostProvider(provider)) {
-        const status = await nativeSetup(provider, 'status', setupOwner(ctx.clientId, ctx.workspaceId ?? ''))
+        const status = await nativeSetupForRequest(ctx, provider, 'status', setupOwner(ctx.clientId, ctx.workspaceId ?? ''))
         return status.state === 'connected'
           ? { success: true }
           : { success: false, error: 'Check the native agent sign-in and requirements on the workspace host.' }
@@ -1107,43 +1199,131 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
   // Native Codex: ChatGPT device sign-in for the bundled Codex runtime. Creates (or reconnects)
   // the "ChatGPT / Codex (native)" connection; it becomes the default only if it is the first one.
   server.handle(RPC_CHANNELS.codex.START_OAUTH, async (ctx): Promise<{ success: boolean; error?: string; connectionSlug?: string }> => {
+    let windowsDirect: PreparedWindowsDirectRuntime | undefined
+    const authority = windowsProviderHost ? windowsNativeScope(ctx) : undefined
+    if (windowsProviderHost && (!authority || windowsCodexLogin)) {
+      return { success: false, error: 'Windows Codex sign-in requires the current local Desktop workspace.' }
+    }
+    const accountOperation = authority ? tryBeginWindowsDirectCodexAccountOperation() : undefined
+    if (authority && !accountOperation) return { success: false, error: 'The Windows Codex account or a direct turn is active.' }
+    const owner = authority && { clientId: ctx.clientId, attachmentId: authority.attachmentId,
+      signal: authority.signal, cancel: new AbortController() }
+    if (owner) windowsCodexLogin = owner
     try {
-      const status = await getNativeCodexAccountStatus()
+      let prepareAccount: ((revision: string) => Promise<PreparedWindowsDirectRuntime>) | undefined
+      if (authority) {
+        const report = await windowsDirectProviderReport('codex')
+        const approved = readWindowsDirectApproval('codex')
+        const approvalIdentity = report.availability === 'limited' ? report.providerIdentity : undefined
+        if (!authority.isCurrent() || !approved || !approvalIdentity || approvalIdentity !== `codex:${approved.approvalId}` ||
+            !isWindowsDirectApprovalIdentityCurrent('codex', approvalIdentity) || !isWindowsDirectTrustCurrent('codex', approved)) {
+          throw new Error('Windows Codex approval is unavailable.')
+        }
+        prepareAccount = revision => prepareWindowsDirectRuntime(Object.freeze({
+          ...authority, provider: 'codex', operation: 'account', privacy: 'public', approvalIdentity,
+          isCurrent: () => authority.isCurrent() && nativeAccountRevision('codex') === revision && isWindowsDirectApprovalIdentityCurrent('codex', approvalIdentity) &&
+            isWindowsDirectTrustCurrent('codex', approved),
+        }), 'codex', 'account', undefined, owner!.cancel.signal)
+        windowsDirect = await prepareAccount(nativeAccountRevision('codex'))
+      }
+      const status = windowsDirect ? await getNativeCodexAccountStatus({ windowsDirect, accountOperation }) : await getNativeCodexAccountStatus()
+      if (windowsDirect && !windowsDirect.isCurrent()) throw new Error('The Windows Codex account authority expired.')
       if (!status.available) return { success: false, error: 'The Codex runtime is not available on this server.' }
       if (!status.signedIn) {
+        if (windowsDirect && prepareAccount) {
+          beginNativeAccountMutation('codex')
+          await windowsDirect.dispose()
+          windowsDirect = await prepareAccount(nativeAccountRevision('codex'))
+        }
         await signInNativeCodex(({ userCode, verificationUri }) => {
+          if (windowsDirect && !windowsDirect.isCurrent()) return
           pushTyped(server, RPC_CHANNELS.codex.DEVICE_CODE, { to: 'client', clientId: ctx.clientId }, { userCode, verificationUri })
           server.invokeClient(ctx.clientId, CLIENT_OPEN_EXTERNAL, verificationUri).catch(err => {
             deps.platform.logger?.warn(`Failed to open browser for Codex sign-in: ${err}`)
           })
-        }, { releaseSessions: () => sessionManager.releaseNativeCodexClients() })
+        }, { windowsDirect, accountOperation, releaseSessions: () => sessionManager.releaseNativeCodexClients() })
+      }
+      let windowsModels: ModelDefinition[] = []
+      if (windowsDirect) {
+        const host = getNativeCodexHost()
+        if (host) {
+          try { windowsModels = (await listNativeCodexModels(host, windowsDirect, accountOperation)).map(model => model.definition) }
+          catch { /* Keep the built-in model choice when authenticated discovery is unavailable. */ }
+        }
+        if (!windowsDirect.isCurrent()) throw new Error('The Windows Codex account authority expired.')
       }
       const current = loadStoredConfig()
       if (!current) return { success: false, error: 'Muskeg Hub configuration is unavailable.' }
       saveConfig(prepareNativeCodexConnection(current, {
         makeDefault: !(current.llmConnections?.length), now: Date.now(),
       }))
-      refreshModelsInBackground(NATIVE_CODEX_CONNECTION_SLUG, 'Codex sign-in')
+      if (windowsDirect) {
+        if (windowsModels.length) {
+          const previous = getLlmConnection(NATIVE_CODEX_CONNECTION_SLUG)?.defaultModel
+          updateLlmConnection(NATIVE_CODEX_CONNECTION_SLUG, { models: windowsModels,
+            defaultModel: windowsModels.some(model => model.id === previous) ? previous : windowsModels[0]!.id })
+        }
+      } else refreshModelsInBackground(NATIVE_CODEX_CONNECTION_SLUG, 'Codex sign-in')
       return { success: true, connectionSlug: NATIVE_CODEX_CONNECTION_SLUG }
     } catch (error) {
-      deps.platform.logger?.error('Codex sign-in failed:', error)
-      return { success: false, error: error instanceof Error ? error.message : 'Codex sign-in failed' }
+      if (!windowsProviderHost) deps.platform.logger?.error('Codex sign-in failed:', error)
+      return { success: false, error: windowsProviderHost && windowsDirect
+        ? 'Windows Codex sign-in failed or expired.'
+        : error instanceof Error ? error.message : 'Codex sign-in failed' }
+    } finally {
+      if (owner && windowsCodexLogin === owner) windowsCodexLogin = undefined
+      try { await windowsDirect?.dispose() } finally { if (accountOperation) endWindowsDirectCodexAccountOperation(accountOperation) }
     }
   })
 
-  server.handle(RPC_CHANNELS.codex.CANCEL_OAUTH, async (): Promise<{ success: boolean }> => {
+  server.handle(RPC_CHANNELS.codex.CANCEL_OAUTH, async (ctx): Promise<{ success: boolean }> => {
+    if (windowsProviderHost) {
+      const authority = windowsNativeScope(ctx)
+      if (!authority || !windowsCodexLogin || windowsCodexLogin.clientId !== ctx.clientId ||
+          windowsCodexLogin.attachmentId !== authority.attachmentId || windowsCodexLogin.signal !== authority.signal) return { success: false }
+      windowsCodexLogin.cancel.abort()
+    }
     await cancelNativeCodexSignIn()
     return { success: true }
   })
 
-  server.handle(RPC_CHANNELS.codex.LOGOUT, async (): Promise<{ success: boolean; error?: string }> => {
+  server.handle(RPC_CHANNELS.codex.LOGOUT, async (ctx): Promise<{ success: boolean; error?: string }> => {
+    let windowsDirect: PreparedWindowsDirectRuntime | undefined
+    let accountOperation: ReturnType<typeof tryBeginWindowsDirectCodexAccountOperation>
     try {
-      await signOutNativeCodex({ releaseSessions: () => sessionManager.releaseNativeCodexClients() })
+      const authority = windowsProviderHost ? windowsNativeScope(ctx) : undefined
+      if (windowsProviderHost && (!authority || windowsCodexLogin)) {
+        return { success: false, error: 'Windows Codex sign-out requires an idle local Desktop workspace.' }
+      }
+      if (authority) {
+        accountOperation = tryBeginWindowsDirectCodexAccountOperation()
+        if (!accountOperation) throw new Error('The Windows Codex account or a direct turn is active.')
+        const report = await windowsDirectProviderReport('codex')
+        const approved = readWindowsDirectApproval('codex')
+        const approvalIdentity = report.availability === 'limited' ? report.providerIdentity : undefined
+        if (!authority.isCurrent() || !approved || !approvalIdentity || approvalIdentity !== `codex:${approved.approvalId}` ||
+            !isWindowsDirectApprovalIdentityCurrent('codex', approvalIdentity) || !isWindowsDirectTrustCurrent('codex', approved)) {
+          throw new Error('Windows Codex approval is unavailable.')
+        }
+        const prepareAccount = (accountRevision: string) => prepareWindowsDirectRuntime(Object.freeze({
+          ...authority, provider: 'codex', operation: 'account', privacy: 'public', approvalIdentity,
+          isCurrent: () => authority.isCurrent() && nativeAccountRevision('codex') === accountRevision &&
+            isWindowsDirectApprovalIdentityCurrent('codex', approvalIdentity) && isWindowsDirectTrustCurrent('codex', approved),
+        }), 'codex', 'account')
+        windowsDirect = await prepareAccount(nativeAccountRevision('codex'))
+        if (!windowsDirect.isCurrent()) throw new Error('The Windows Codex account authority expired.')
+        beginNativeAccountMutation('codex')
+        await windowsDirect.dispose()
+        windowsDirect = await prepareAccount(nativeAccountRevision('codex'))
+      }
+      await signOutNativeCodex({ windowsDirect, accountOperation, releaseSessions: () => sessionManager.releaseNativeCodexClients() })
+      if (windowsDirect && !windowsDirect.isCurrent()) throw new Error('The Windows Codex account authority expired.')
       deps.platform.logger?.info('Signed out of ChatGPT (Native Codex); live Codex sessions released')
       return { success: true }
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : 'Sign-out failed' }
     } finally {
+      try { await windowsDirect?.dispose() } finally { if (accountOperation) endWindowsDirectCodexAccountOperation(accountOperation) }
       // The sign-in is not in config.json, so nothing else tells clients to re-read the status.
       pushTyped(server, RPC_CHANNELS.llmConnections.CHANGED, { to: 'all' })
     }

@@ -62,6 +62,7 @@ interface ClientConnection {
   id: string
   ws: WebSocket
   workspaceId: string | null
+  workspaceAttachment?: { id: string; controller: AbortController }
   webContentsId: number | null
   /** Authenticated by the Web UI session cookie (a browser), not the bearer token. */
   authenticatedByCookie: boolean
@@ -427,6 +428,7 @@ export class WsRpcServer implements RpcServer {
       this.pendingInvokes.delete(id)
     }
     for (const client of this.clients.values()) {
+      client.workspaceAttachment?.controller.abort()
       client.ws.terminate()
     }
     this.clients.clear()
@@ -572,6 +574,7 @@ export class WsRpcServer implements RpcServer {
               prevClient.ws = ws
               prevClient.alive = true
               prevClient.missedPongs = 0
+              prevClient.workspaceAttachment = this.createWorkspaceAttachment(prevClient.workspaceId)
               handshakeCompleted = true
 
               // Determine replay vs stale using the per-client delivery sequence.
@@ -665,6 +668,7 @@ export class WsRpcServer implements RpcServer {
           id: clientId,
           ws,
           workspaceId: envelope.workspaceId ?? null,
+          workspaceAttachment: this.createWorkspaceAttachment(envelope.workspaceId),
           webContentsId: envelope.webContentsId ?? null,
           authenticatedByCookie,
           tlsOrLoopback: upgradeRequest.encrypted || upgradeRequest.loopbackPeer === true,
@@ -761,12 +765,14 @@ export class WsRpcServer implements RpcServer {
       return
     }
 
+    const attachment = client.workspaceAttachment
     const ctx: RequestContext = {
       clientId: client.id,
       workspaceId: client.workspaceId,
       webContentsId: client.webContentsId,
       authenticatedByCookie: client.authenticatedByCookie,
       tlsOrLoopback: client.tlsOrLoopback,
+      ...(attachment && { workspaceAttachment: { id: attachment.id, signal: attachment.controller.signal } }),
     }
 
     try {
@@ -826,6 +832,7 @@ export class WsRpcServer implements RpcServer {
     ws.on('close', () => {
       transportLog.info('Client disconnected', { clientId: client.id })
       this.clients.delete(client.id)
+      client.workspaceAttachment?.controller.abort()
 
       // Retain buffer for potential reconnect
       const timer = setTimeout(() => {
@@ -967,9 +974,16 @@ export class WsRpcServer implements RpcServer {
   /** Update a client's workspaceId (called after SWITCH_WORKSPACE so push routing stays correct). */
   updateClientWorkspace(clientId: string, workspaceId: string): void {
     const client = this.clients.get(clientId)
-    if (client) {
+    if (client && client.workspaceId !== workspaceId) {
+      const previous = client.workspaceAttachment
       client.workspaceId = workspaceId
+      client.workspaceAttachment = this.createWorkspaceAttachment(workspaceId)
+      previous?.controller.abort()
     }
+  }
+
+  private createWorkspaceAttachment(workspaceId?: string | null): ClientConnection['workspaceAttachment'] {
+    return workspaceId ? { id: randomUUID(), controller: new AbortController() } : undefined
   }
 
   private findClientByWs(ws: WebSocket): ClientConnection | undefined {

@@ -35,9 +35,9 @@ function cli(...args: string[]) {
 }
 
 describe('release inventory', () => {
-  it('selects the exact documented inventories and only excludes Mac for v1.0.5', () => {
+  it('selects the exact documented inventories and excludes Mac only for v1.0.5 and v1.0.6', () => {
     for (const [tag, names, mac] of [
-      ['v1.0.5', windowsLinux, false], ['v1.0.4', full, true], ['v1.0.6', full, true],
+      ['v1.0.5', windowsLinux, false], ['v1.0.4', full, true], ['v1.0.6', windowsLinux, false], ['v1.0.7', full, true],
       ['v2.0.0', full, true],
     ] as const) {
       const plan = releasePlan(tag)
@@ -68,7 +68,7 @@ describe('release inventory', () => {
     const extra = fixture(windowsLinux)
     writeFileSync(join(extra, 'Muskeg-Hub-arm64.dmg'), 'payload')
     expect(() => checkInventory('v1.0.5', extra)).toThrow('extra: Muskeg-Hub-arm64.dmg')
-    expect(() => checkInventory('v1.0.6', fixture(windowsLinux))).toThrow('missing:')
+    expect(() => checkInventory('v1.0.7', fixture(windowsLinux))).toThrow('missing:')
   })
 
   it('requires regular nonempty files and refuses directories', () => {

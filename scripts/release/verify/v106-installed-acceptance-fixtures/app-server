@@ -1,0 +1,47 @@
+// Offline synthetic Codex app-server peer. No commands or provider traffic are executed.
+import readline from 'node:readline';
+const send = value => process.stdout.write(JSON.stringify(value) + '\n');
+const event = (type, extra = {}) => process.stderr.write(JSON.stringify({ schema: 'muskeg-v106-fixture-event/v1', provider: 'codex', type, ...extra }) + '\n');
+const threadId = 'fixture-thread', turnId = 'fixture-turn', approvalId = 'fixture-approval';
+let initialized = false, active = false, pending = false, started = false, issued = false, completeAfterApproval = false;
+const fail = id => send({ id, error: { code: -32600, message: 'fixture request rejected' } });
+readline.createInterface({ input: process.stdin, crlfDelay: Infinity }).on('line', line => {
+  let m;
+  try { m = JSON.parse(line); } catch { process.exitCode = 2; process.stdin.destroy(); return; }
+  if (!m || typeof m !== 'object' || Array.isArray(m)) { process.exitCode = 2; process.stdin.destroy(); return; }
+  if (m.method === 'initialize' && m.id !== undefined && !initialized) { initialized = true; return send({ id: m.id, result: {} }); }
+  if (m.method === 'initialized' && initialized) return;
+  if (!initialized) return fail(m.id ?? null);
+  if (m.method === 'thread/start' && m.id !== undefined && !started) {
+    started = true;
+    return send({ id: m.id, result: { thread: { id: threadId }, approvalsReviewer: 'user', activePermissionProfile: m.params?.permissions ? { id: m.params.permissions, extends: null } : null, isolatedDynamicTools: m.params?.isolatedDynamicTools } });
+  }
+  if (m.method === 'turn/start' && m.id !== undefined && started && !issued && m.params?.threadId === threadId) {
+    active = pending = issued = true;
+    completeAfterApproval = m.params?.input?.[0]?.text === 'fixture-complete';
+    event('turn-started', { turnId });
+    send({ id: m.id, result: { turn: { id: turnId, status: 'inProgress' } } });
+    send({ method: 'turn/started', params: { threadId, turn: { id: turnId, status: 'inProgress' } } });
+    return send({ id: approvalId, method: 'item/commandExecution/requestApproval', params: { threadId, turnId, itemId: 'fixture-item', startedAtMs: 1, kind: 'command', environmentId: null, command: 'synthetic-noop' } });
+  }
+  if (m.id === approvalId && !m.method && active && pending) {
+    pending = false;
+    const decision = ['accept', 'decline', 'cancel'].includes(m.result?.decision) ? m.result.decision : 'refused';
+    event('permission-response', { turnId, decision });
+    if (completeAfterApproval) {
+      active = false;
+      send({ method: 'item/completed', params: { threadId, turnId, item: { type: 'agentMessage', id: 'fixture-message', phase: 'final_answer', text: 'Synthetic response' } } });
+      event('turn-completed', { turnId });
+      return send({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed' } } });
+    }
+    return;
+  }
+  if (m.method === 'turn/interrupt' && m.id !== undefined && active && m.params?.threadId === threadId && m.params?.turnId === turnId) {
+    active = false; pending = false;
+    event('turn-interrupted', { turnId });
+    send({ id: m.id, result: {} });
+    return send({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'interrupted' } } });
+  }
+  if (m.id !== undefined) return fail(m.id);
+});
+process.stdin.on('end', () => event('stdin-closed', active ? { turnId } : {}));

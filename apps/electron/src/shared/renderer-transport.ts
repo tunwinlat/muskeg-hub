@@ -13,6 +13,7 @@
  */
 
 import type { TransportConnectionState } from '@craft-agent/server-core/transport'
+import type { WindowsDirectProvider } from '@craft-agent/shared/agent/windows-direct-trust'
 
 export const RENDERER_RPC = {
   /** sendSync, preload → main: create (or replace) this webContents' transport host. */
@@ -38,7 +39,11 @@ export const RENDERER_RPC = {
   LINK_GRANTS_LIST: '__rpc:link-grants:list',
   LINK_GRANTS_REVOKE: '__rpc:link-grants:revoke',
   LINK_GRANTS_CLEAR: '__rpc:link-grants:clear',
+  WINDOWS_DIRECT_TRUST: '__rpc:windows-direct:trust',
 } as const
+
+export type WindowsDirectTrustAction = 'list' | 'select' | 'revoke'
+export type WindowsDirectTrustStatus = { provider: WindowsDirectProvider; executable?: string }
 
 /** What the preload learns when its transport host is created. Never contains a token. */
 export interface RendererTransportInit {

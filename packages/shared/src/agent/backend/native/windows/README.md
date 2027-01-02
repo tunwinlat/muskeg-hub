@@ -1,5 +1,222 @@
 # Windows synthetic broker contract
 
+## Reserved empty-scope status operation
+
+`StartStatusOperation` accepts an already admitted image and prepared scope.
+It selects the fixed command from the image's admitted vendor, and uses the
+single-process policy. It does not provide parent authentication or IPC, and
+does not enable product use. The trusted broker must supply a fresh scope that
+has not been handed to any other process; the wrapper does not recheck that
+its directories remain empty. The broker must serialize all access, stop and
+join its pipe forwarding operations before `revoke`, and never duplicate or
+retain the borrowed handles. On cancellation or parent disconnect it revokes
+before scheduling `drain` on its own worker. The bounded drain result is
+`Drained` only when the launcher's single-process attestation, job and process
+drain, and profile deletion succeed. Any failure is `Quarantined`; stream EOF
+or a vendor response is not drain evidence. The scope directories remain
+quarantined even after profile deletion. No caller may derive runtime release
+authority from the protocol stream.
+
+The candidate's Antigravity status adapter initializes ACP version 1 and asks
+`session/new` with the scoped cwd and no MCP servers; error -32000 is treated
+as signed out. Muse initializes MSP experimental capabilities, sends
+`initialized`, and calls `account/read`; `loggedOut` with
+`credentialRequired: true` is signed out. These describe the existing adapter
+and synthetic fixture, not confirmation of the pinned Windows vendors. Their
+network, credential-store and child-process requirements remain unqualified.
+The caller must supply no user credentials and must not expose a login or turn.
+Actual use still requires an independently trusted signed broker, authenticated
+host handles and operation grant, vendor fingerprint and Windows qualification.
+
+The internal TypeScript `StatusControlExchange` specifies bounded one-use
+control lines and checks the host-supplied peer instance and operation binding.
+It is not an authenticator: the native connector must verify the actual held
+peer process and channel, validate canonical scope identities and frame UTF-8,
+and implement the matching protocol before invoking it. Provider stdio must
+never supply a control line. The process-local reservation does not survive
+restart; routing must stay closed until the trusted host checks outstanding
+scope receipts and handles unknown or quarantined scopes.
+The in-memory status reservation keys on separate stable host-authorized
+workspace and provider-profile identities, not the per-launch paths in the
+control frame. Those stable IDs must come from the trusted host; the in-memory
+fence does not authenticate them or persist them across a restart.
+The unrouted `StatusRecoveryGate` requires a complete authenticated registry
+snapshot, bounds it to 256 unresolved operations, and serially inspects each
+exact workspace and launch ID. Active, Quarantined and Unknown all remain held;
+malformed records, unavailable inspection or a 20-second deadline close the
+gate. A verified empty snapshot can allow a fresh reservation. The native
+`InspectStatusRecoveryRecord` calls the existing receipt inspector; the
+receipt itself does not authenticate the provider/profile mapping. This gate
+does not implement registry storage, single-broker locking, durable new-operation
+commit, IPC, or an authenticated adapter. All are required before routing.
+`DurableStatusRegistry` is an unrouted transaction coordinator over a future
+trusted store capability. It bounds unresolved and used IDs, serializes calls,
+requires a committed reservation before returning success, and closes on an
+ambiguous commit. It consumes drain evidence only through that store's native
+verification capability. The test filesystem store is synthetic: it does not
+provide Windows authentication, protected-directory pinning or broker locking.
+The real store must hold its cross-process lock for the registry lifetime and
+atomically flush the authenticated snapshot before acknowledging a commit.
+The unrouted `PreparedScope::readPrivateStatusSnapshot` is a narrower candidate:
+it reads only a fixed file inside a live pinned scope while that scope's lease
+is held, checking file identity, owner, a protected user/SYSTEM-only DACL and a
+1 MiB bound. It returns raw bytes which require complete schema validation. The
+existing same-user trust boundary still applies; these checks are not a signed
+store or proof of provenance. This per-scope reader is not a shared registry,
+provides no write/atomic replacement, and does not provide restart access.
+`OpenStatusRegistryAnchor` is a separate unrouted candidate under the admitted
+user's fixed LocalAppData location. It pins the NTFS directory chain, checks
+owner and protected user/SYSTEM-only ACLs, and retains an exclusive fixed lock
+handle. Snapshot reads are bounded and identity checked while the lock is held.
+Missing data, lock conflicts, unsupported ACLs or identity failures refuse.
+The existing interactive-token admission currently also refuses filtered
+administrator tokens. Same-user unrestricted processes remain outside the
+boundary; the anchor does not authenticate snapshot provenance or implement
+publication through this legacy snapshot reader, schema validation, or production routing. The standalone
+anchor fixture is only for a fresh disposable Windows profile and creates a
+new synthetic file without deleting or overwriting existing content.
+The TypeScript snapshot codec produces deterministic, bounded UTF-8 and rejects
+malformed or noncanonical input. It supplies neither authenticity nor rollback
+protection. The existing directory pins deny delete sharing; the receipt code
+already avoids rename through such pins. A qualified publication protocol must
+reconcile that lifetime pin with atomic replacement and crash durability before
+the store can acknowledge a write.
+
+The disposable `status-native-rename-fixture.cpp` calls `NtSetInformationFile`
+using a fixed same-directory name and a null root. It retains the source and
+directory handles with the anchor's share modes and verifies the target file ID
+and bytes after the rename. A second case holds the target open and expects
+refusal. The fixture resolves the native export only in its own test process.
+Windows Server CI exercises ordinary NTFS files. Authenticated snapshot
+publication, recovery across interruption and installed admission remain
+separate qualification gates for snapshot replacement.
+
+`RegisteredStatusBroker` instead owns an append-only status journal under the
+existing NTFS anchor. Separate provisioning creates a versioned journal only
+in a new anchor. Normal startup opens the existing lock and journal with
+exclusive sharing, verifies ownership and file identity, and rejects missing
+or invalid data. No registry replacement or truncation is used. Each bounded
+record has a sequence number and SHA-256 integrity check. The journal checks
+matching stable provider/workspace/profile identities and a never-reused
+launch ID. Stable IDs are host-assigned ASCII identifiers. The journal holds at
+most 256 unresolved scopes and 4,096 total transitions, reserving capacity for
+each outstanding retirement. It has no online compaction.
+
+The broker flushes a complete reservation before creating a scope or starting
+the admitted image. A failed or ambiguous write closes admission for that
+owner. Replay accepts complete valid records and refuses malformed or torn
+tails. Unresolved records are inspected using the existing native scope
+inspector. All observations keep the stable scope held, including when a
+crashed owner's job has already exited. A matching retirement is written only
+after the bound status operation revoked protocol access, observed its attested
+single-process job empty and the held leader signaled, and deleted the profile.
+The broker flushes that retirement before exposing `Drained`. Process exit
+without a committed retirement supplies no recovery authority.
+
+The journal targets process interruption on local NTFS. Power-loss behavior,
+backups restoring older contents, and unrestricted same-user writers are
+outside the qualified boundary. The checksum detects damaged records and does
+not authenticate a different host. The installed route requires a signed, authenticated bootstrap and an installed
+standard-user host. The host binds the grant to the authenticated process,
+active attachment, policy revision, stable scope and fresh launch identity.
+The native broker is the sole journal writer. The TypeScript connector accepts
+retirement only on the authenticated control channel for its exact grant.
+It does not open a second journal or attempt a second settlement.
+
+The control and data endpoints use distinct local pipe names tied to the same
+fresh nonce. Both use a first-instance account ACL, identification-only SQOS,
+and reciprocal verification against the retained host and broker process
+handles. The broker requires the control role at open and the matching data
+role, nonce and live peer before reserving a scope. The host must open and
+verify both endpoints before forwarding any application data.
+`StatusHostConnection` opens both with one deadline and pins the admitted
+broker. It exposes the duplex data endpoint to the host bridge and consumes
+its separate control endpoint in one bounded retirement exchange.
+
+`ServeStatusOperation` launches the admitted fixed status command and owns its
+forwarding. The child inherits exactly the launcher-selected stdin, stdout and
+stderr ends. Host endpoints, worker events and the parent provider ends are
+non-inheritable. Two workers relay raw protocol bytes in opposite directions,
+with one 4 KiB buffer each. A third drains stderr into a 4 KiB discard buffer.
+The data pipe carries no control or raw diagnostics. An individual EOF ends
+its worker without settling the journal. The host requests retirement over
+the separate bounded control exchange.
+
+Retirement and disconnect latch forwarding stop, cancel blocked synchronous
+provider I/O on the owning threads, and cancel host pipe I/O by its individual
+overlapped operation. The wait includes worker exit and kernel completion
+before closing the data endpoint. A failed data-end close withholds the
+retirement receipt and holds the scope even if the job later drains. Native revoke closes the provider
+ends, drains the owned job, and deletes the staged profile. Only a matching
+control request and successful durable settlement can produce `Drained`.
+The control caller can time out while the worker retains the journal lock
+and handles through cleanup. EOF, host loss and uncertain cleanup preserve
+the hold.
+
+Hosted Windows tests exercise binary forwarding, diagnostic separation, blocked
+writes in both directions, normal control retirement and actual host process
+exit. The test child is inert and inherits only explicitly listed handles.
+Installed qualification still needs all of the following.
+
+- The authenticated launcher and desktop transport must pin the signed host and
+  broker images, deliver held process handles, the matched nonce and the
+  one-use status grant, and map the duplex data and framed control channels to
+  the exact verified connection.
+- Provision `%LOCALAPPDATA%\MuskegHubStatusRegistry` on local NTFS with its
+  protected `registry.lock` and `status.journal`. Install each pinned vendor
+  image in its protected single-file runtime directory. The normal desktop and
+  broker must run under the same interactive standard-user logon on supported
+  Windows 11 builds.
+- The installed test must exercise actual provider startup in the isolated
+  scope, status interoperability, host and attachment loss, process and
+  profile cleanup, and durable retirement and restart. Login, model, and
+  turn operations require their own grants and containment proof.
+
+### Registry recovery
+
+Keep the broker closed if the journal is missing, torn, corrupt, unexpectedly
+older than a trusted receipt, or at capacity. Preserve the directory, lock,
+journal and all staged scopes. Record the last known journal sequence and
+digest, workspace/profile bindings and all outstanding launch IDs from the
+trusted broker and host records. Do not delete, truncate or recreate the
+journal to resolve a hold. A readable journal at capacity still has reserved
+space to record the proven drain of each outstanding operation.
+
+Any repair or migration requires a separately authorized offline procedure
+under exclusive broker ownership. Preserve every used launch ID and every
+outstanding scope from both the journal and independently verified records.
+A missing process or lease, provider EOF, or an older backup does not release
+a scope. If the newest committed frontier cannot be established, retain the
+uncertain scopes and leave admission closed. A replacement must be qualified
+for authenticated provenance and rollback detection before it can become an
+admission source. The implementation never selects a backup or runs an
+automatic repair.
+
+`StartBoundStatusOperation` creates the candidate native worker and its control
+handler together, checking the grant against the admitted vendor, workspace ID
+and launch ID. Workspace and profile paths are derived from the pinned scope;
+the fresh scope launch ID is the control operation ID. The separately trusted
+host remains responsible for authorizing the grant and attachment. The handler
+compares one bounded frame to the exact encoding of a host-owned binding,
+revokes and drains even on malformed input, and derives a reply only from the
+native operation's terminal state. The caller must authenticate and pin the
+peer, stop pipe forwarders, and schedule the call on an owned worker. This handler supplies no
+transport, peer authentication, persistent reservation, or production route.
+
+The host-side `createVerifiedWindowsStatusCapability` adapter connects an
+authenticated status worker to the existing Windows lifecycle. Its launch
+ticket is one-use. It commits the exact durable
+reservation before launch, checks the returned binding, stops forwarding, and
+reads one bounded, strict UTF-8 retirement frame on a separate control
+channel. The registry releases only the expected scope and launch after its
+native verifier consumes matching drain evidence. Disconnect or uncertain
+retirement leaves the reservation held. This adapter accepts only empty-scope
+status. The packaged factory still requires the owner-approved helper and
+dependency pins, authenticated inherited channels, a protected durable registry
+with cross-process recovery, and native evidence from the exact Windows 11
+worker. Login and turns also require a separately qualified credential profile,
+workspace staging and revocation that ends access to the staged files.
+
 This describes a test-only helper; it does not enable Windows provider setup or turns.
 The helper is a standalone executable built from broker.cpp and linked against userenv
 and advapi32. The installed test invokes its absolute packaged path with no arguments.
@@ -212,6 +429,76 @@ process handle through an explicit inheritance list, tests both directions and
 rejects a different live process as either expected endpoint. This fixture
 incurs no elevation and the separate Settings fixture exercises the
 operation protocol. Neither fixture implements the UAC rendezvous.
+
+The separate, currently unrouted split-token verifier is a candidate for a
+same-account UAC rendezvous. It binds both trusted live process handles to the
+pipe roles and requires primary, non-AppContainer tokens with matching user and
+session, limited host and elevated full helper roles, and reciprocal linked-token
+logon observations. Unknown or inaccessible metadata is refused. These checks
+are peer identity evidence, not proof of consent, image trust or authorization;
+they do not cover another administrator account. The pure policy fixture uses
+synthetic facts and does not qualify Windows UAC behavior. The installed factory
+remains closed pending trusted bootstrap, signer policy, one-use grants and
+real Windows qualification.
+
+`installer-rendezvous.h` adds an unrouted private named-pipe component. A
+trusted bootstrap supplies a random, unguessable nonce and both already-admitted
+live process handles. The host creates a first-instance local-only pipe with an
+explicit account-wide ACL limited to the individual data and metadata rights
+needed by the client; it
+does not identify a particular process. The host waits with a deadline or abort
+event. The client
+uses identification-only SQOS; each side verifies its own role before the handle
+is returned or accepted. The bootstrap must coordinate both checks before any
+application data and supply its own one-use grant. Accept consumes the server
+instance exactly once and closes it on failure. Returned handles use blocking
+I/O; no grant or handshake is routed. Future integration must first provide
+bounded, cancellable I/O. Same-account processes can still cause denial of service by racing the
+pipe, but cannot pass the expected-process checks. The component neither launches
+nor elevates a process and does not establish signer or consent authority.
+
+`installer-framing.h` supplies an unrouted, single-exchange framing primitive
+for a future bootstrap-provided, exclusively owned overlapped pipe. It sends and
+receives four-byte big-endian lengths with a 65536-byte maximum. A worker owns
+the pipe and outstanding operation storage until completion. Cancellation,
+peer exit or deadline releases the caller; a worker whose kernel request does
+not drain remains quarantined and counts toward a process-wide limit of 16.
+Exhaustion refuses new exchanges. The separate overlapped rendezvous supplies compatible handles; the existing
+synchronous variant remains available. A trusted bootstrap must establish that
+both peer verifications have finished before calling framing; the framing primitive does not establish peer trust or grant
+an operation. The joined same-logon fixture uses a fixture-only peer verifier and inherited
+events for the bilateral barrier; it does not qualify split-token or UAC behavior.
+
+The unrouted `WindowsInstallerOperationGrants` candidate is an in-memory,
+single-process operation owner, not a consent or activation receipt. Trusted
+bootstrap alone resolves the canonical workspace ID, attachment generation,
+operation ID, provider, action, catalog revision and expected activation
+generation and supplies the opaque peer capability retaining the authenticated
+process handle. Before dispatch it revalidates that complete snapshot and peer,
+checks cancellation and a monotonic deadline, then consumes the grant before the
+trusted synchronous dispatch callback. A repeated operation ID is refused for
+the lifetime of the owner, including after cancellation or an uncertain outcome.
+
+Bootstrap must revoke stale attachments, peers and catalog/generation bindings
+and signal cancellation on channel loss. A dispatched operation whose result is
+lost remains uncertain; it must never be retried based on this memory alone.
+The owner retains at most 128 records and fails closed on exhaustion. It does not
+survive a restart: durable deduplication, status and reconciliation remain
+required before any product routing. It does not accept a path, command, URL,
+digest or machine policy, and it does not establish image trust or OS consent.
+
+`GrantInstallerPeer` is an unrouted main-process wrapper for the existing
+installer client interface. Trusted bootstrap supplies an authenticated native
+channel, canonical host-state resolver and an atomic reservation authority. The
+reservation authority must persist unresolved starts across channel replacement
+and restart and release them only after trusted durable reconciliation; no such
+authority is supplied here. The wrapper sends an internal activation envelope
+with the resolved catalog revision and expected activation generation only after
+consuming a grant. It forwards ordinary status and cancellation requests, bounds
+reply size and wait time, and refuses another start on its channel after a
+possible dispatch. The client factory remains closed. Native envelope parsing,
+identity binding, protected activation and durable commit/recovery remain
+separate and are not validated by this wrapper or synthetic fixtures.
 
 The owner must select the protected signing and update chain for both binaries,
 approve signer rotation and revocation, and define whether the supported UAC

@@ -17,6 +17,7 @@ import { debug } from '../utils/debug.ts';
 import { atomicWriteFileSync, readJsonFileSync } from '../utils/files.ts';
 import { CONFIG_DIR } from './paths.ts';
 import { validateRemoteWorkspaceConfig } from './remote-workspace.ts';
+import { beginWindowsNativeScopeChange } from './windows-native-scope.ts';
 import type { StoredAttachment, StoredMessage } from '@craft-agent/core/types';
 import type { Plan } from '../agent/plan-types.ts';
 import type { PermissionMode } from '../agent/mode-manager.ts';
@@ -34,6 +35,7 @@ import {
 
 // Re-export CONFIG_DIR for convenience (centralized in paths.ts)
 export { CONFIG_DIR } from './paths.ts';
+export { beginWindowsNativeScopeChange, getWindowsNativeScopePolicy, getNativeScopePolicy } from './windows-native-scope.ts';
 
 // Re-export base types from core (single source of truth)
 export type {
@@ -330,13 +332,53 @@ export function loadStoredConfig(): StoredConfig | null {
 // - getAnthropicApiKey() → credentialManager.getLlmApiKey(connectionSlug)
 // - getClaudeOAuthToken() → credentialManager.getLlmOAuth(connectionSlug)
 
+// Receipts are process-local. A managed change followed by a revert must not revive one,
+// while an unrelated workspace or preference save must not revoke another provider's receipt.
+let managedConfigRepairEpoch = 0;
+const managedConnectionEpochs = new Map<string, number>();
+export function getManagedConnectionEpoch(slug: string): string {
+  return `${managedConfigRepairEpoch}:${managedConnectionEpochs.get(slug) ?? 0}`;
+}
+
+/** Excludes usage bookkeeping, which does not change the provider or its account. */
+export function managedConnectionAuthorityFingerprint(connection: LlmConnection): string {
+  const { lastUsedAt: _lastUsedAt, ...authority } = connection;
+  return JSON.stringify(authority, (_key, value) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+    return Object.fromEntries(Object.entries(value).sort(([left], [right]) => left.localeCompare(right)));
+  });
+}
+
+function connectionFingerprints(value: unknown): Map<string, string> | undefined {
+  if (value === undefined) return new Map();
+  if (!Array.isArray(value)) return undefined;
+  const result = new Map<string, string>();
+  for (const item of value) {
+    if (!item || typeof item !== 'object' || typeof item.slug !== 'string' || !item.slug || result.has(item.slug)) return undefined;
+    result.set(item.slug, managedConnectionAuthorityFingerprint(item as LlmConnection));
+  }
+  return result;
+}
+
 export function saveConfig(config: StoredConfig): void {
   ensureConfigDir();
   let previous: StoredConfig | undefined;
+  let previousReadable = true;
   try {
     if (existsSync(CONFIG_FILE)) previous = readJsonFileSync<StoredConfig>(CONFIG_FILE);
   } catch {
     // A repaired config must get new registration lifetimes.
+    previousReadable = false;
+  }
+
+  const before = previousReadable ? connectionFingerprints(previous?.llmConnections) : undefined;
+  const after = connectionFingerprints(config.llmConnections);
+  if (!before || !after) {
+    managedConfigRepairEpoch++;
+  } else {
+    for (const slug of new Set([...before.keys(), ...after.keys()])) {
+      if (before.get(slug) !== after.get(slug)) managedConnectionEpochs.set(slug, (managedConnectionEpochs.get(slug) ?? 0) + 1);
+    }
   }
 
   // Convert paths to portable form (~ prefix) for cross-machine compatibility
@@ -355,7 +397,14 @@ export function saveConfig(config: StoredConfig): void {
     return [id, previousRoots.get(id) === root && isWorkspaceRegistrationEpoch(epoch) ? epoch : randomUUID()];
   }));
 
-  atomicWriteFileSync(CONFIG_FILE, JSON.stringify(storageConfig, null, 2), { mode: 0o600 });
+  const changesRegistration = process.platform === 'win32' && (previousRoots.size !== nextRoots.size ||
+    Object.entries(storageConfig.workspaceRegistrationEpochs).some(([id, epoch]) => previous?.workspaceRegistrationEpochs?.[id] !== epoch));
+  const finishScopeChange = changesRegistration ? beginWindowsNativeScopeChange() : undefined;
+  try {
+    atomicWriteFileSync(CONFIG_FILE, JSON.stringify(storageConfig, null, 2), { mode: 0o600 });
+  } finally {
+    finishScopeChange?.();
+  }
 }
 
 function isWorkspaceRegistrationEpoch(value: unknown): value is string {

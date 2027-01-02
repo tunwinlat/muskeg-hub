@@ -17,6 +17,13 @@ import type { PreTeamSettings, SessionDelegation, SessionTeamBinding } from '../
 import type { FailedStatusDismissal } from './failed-dismissal.ts';
 import type { StoredAttachment, MessageRole, ToolStatus, AuthRequestType, AuthStatus, CredentialInputMode, StoredMessage, ContextUsageSnapshot } from '@craft-agent/core/types';
 
+/** A user-selected route, never a runtime authority or an executable approval. */
+export type WindowsDirectRoute = Readonly<{
+  provider: 'codex' | 'muse' | 'antigravity';
+  connectionSlug: string;
+  model: string;
+}>;
+
 /**
  * Session fields that persist to disk.
  * Add new fields here - they automatically propagate to JSONL read/write
@@ -29,7 +36,7 @@ import type { StoredAttachment, MessageRole, ToolStatus, AuthRequestType, AuthSt
  */
 export const SESSION_PERSISTENT_FIELDS = [
   // Identity
-  'id', 'workspaceRootPath', 'sdkSessionId', 'sdkCwd', 'recoveredFrom',
+  'id', 'workspaceRootPath', 'sdkSessionId', 'sdkCwd', 'recoveredFrom', 'privateCodexBirthId', 'privateMuseBirthId',
   // Timestamps
   'createdAt', 'lastUsedAt', 'lastMessageAt',
   // Display
@@ -39,11 +46,11 @@ export const SESSION_PERSISTENT_FIELDS = [
   // Config
   'enabledSourceSlugs', 'permissionMode', 'previousPermissionMode', 'workingDirectory',
   // Model/Connection
-  'model', 'llmConnection', 'nativeProvider', 'connectionLocked', 'thinkingLevel',
+  'model', 'llmConnection', 'nativeProvider', 'windowsDirectRoute', 'connectionLocked', 'thinkingLevel',
   // Media models picked in the chat's media picker, per role
   'mediaSelection',
   // In the workspace's Private list
-  'isPrivate',
+  'isPrivate', 'privacyMode',
   // Agent Teams: profile binding and delegation state
   'team', 'delegation', 'teamContextFingerprint', 'preTeamSettings', 'stoppedByUser',
   // The user dismissed the session's "failed" status (keyed to the error/delegation failure it covered)
@@ -137,6 +144,8 @@ export type { StoredMessage } from '@craft-agent/core/types';
  */
 export interface SessionConfig {
   id: string;
+  /** Host-only enrollment reference. It is never admission proof on its own. */
+  privateCodexBirthId?: string;
   /** Provenance only; never used to resume the original SDK session. */
   recoveredFrom?: { sessionId: string; sdkSessionId: string; sdkCwd: string; recoveryNonce?: string };
   /** SDK session ID (captured after first message) */
@@ -186,6 +195,8 @@ export interface SessionConfig {
   llmConnection?: string;
   /** Host provider selected for this chat, even before a provider session ID exists. */
   nativeProvider?: 'antigravity' | 'muse';
+  windowsDirectRoute?: WindowsDirectRoute;
+  privateMuseBirthId?: string;
   /** Whether the connection is locked (cannot be changed after first agent creation) */
   connectionLocked?: boolean;
   /** Thinking level for this session ('off', 'think', 'max') */
@@ -194,6 +205,8 @@ export interface SessionConfig {
   mediaSelection?: MediaSelection;
   /** In the workspace's Private list: hidden elsewhere, opened with the workspace PIN. */
   isPrivate?: boolean;
+  /** Absent on legacy Private sessions. */
+  privacyMode?: 'standard' | 'strict';
   /** Agent Teams: the profile this session acts as. */
   team?: SessionTeamBinding;
   /** Agent Teams: set on a session started by another one through the team tools. */
@@ -315,6 +328,7 @@ export interface StoredSession extends SessionConfig {
  */
 export interface SessionHeader {
   id: string;
+  privateCodexBirthId?: string;
   /** Provenance only; never used to resume the original SDK session. */
   recoveredFrom?: { sessionId: string; sdkSessionId: string; sdkCwd: string; recoveryNonce?: string };
   /** SDK session ID (captured after first message) */
@@ -362,6 +376,8 @@ export interface SessionHeader {
   /** LLM connection slug for this session (locked after first message) */
   llmConnection?: string;
   nativeProvider?: 'antigravity' | 'muse';
+  windowsDirectRoute?: WindowsDirectRoute;
+  privateMuseBirthId?: string;
   /** Whether the connection is locked (cannot be changed after first agent creation) */
   connectionLocked?: boolean;
   /** Thinking level for this session ('off', 'think', 'max') */
@@ -370,6 +386,7 @@ export interface SessionHeader {
   mediaSelection?: MediaSelection;
   /** In the workspace's Private list: hidden elsewhere, opened with the workspace PIN. */
   isPrivate?: boolean;
+  privacyMode?: 'standard' | 'strict';
   /** Agent Teams: the profile this session acts as. */
   team?: SessionTeamBinding;
   /** Agent Teams: set on a session started by another one through the team tools. */
@@ -468,6 +485,7 @@ export interface SessionHeader {
  */
 export interface SessionMetadata {
   id: string;
+  privateCodexBirthId?: string;
   workspaceRootPath: string;
   name?: string;
   createdAt: number;
@@ -509,6 +527,8 @@ export interface SessionMetadata {
   /** LLM connection slug for this session (locked after first message) */
   llmConnection?: string;
   nativeProvider?: 'antigravity' | 'muse';
+  windowsDirectRoute?: WindowsDirectRoute;
+  privateMuseBirthId?: string;
   /** Whether the connection is locked (cannot be changed after first agent creation) */
   connectionLocked?: boolean;
   /** Thinking level for this session ('off', 'think', 'max') */
@@ -517,6 +537,7 @@ export interface SessionMetadata {
   mediaSelection?: MediaSelection;
   /** In the workspace's Private list: hidden elsewhere, opened with the workspace PIN. */
   isPrivate?: boolean;
+  privacyMode?: 'standard' | 'strict';
   /** Agent Teams: the profile this session acts as. */
   team?: SessionTeamBinding;
   /** Agent Teams: set on a session started by another one through the team tools. */
