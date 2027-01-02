@@ -5,12 +5,37 @@ const original = process.platform
 Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
 const executable = realpathSync(process.execPath)
 let held = false, starts = 0, failClose = false
+const states = new WeakMap<object, { ended: boolean; refs: number }>()
 const usedRuntimes: unknown[] = []
 let closed = Promise.withResolvers<void>()
 let flow = Promise.withResolvers<'connected' | 'canceled'>()
 const entering = Promise.withResolvers<void>()
 mock.module('@craft-agent/shared/agent/codex', () => ({
   getNativeCodexHost: () => ({ executable, profileDir: '/fixture', pathDirs: [], disabledFeatures: [] }),
+  tryBeginWindowsDirectCodexAccountOperation: () => {
+    if (held) return undefined
+    held = true
+    const operation = {}
+    states.set(operation, { ended: false, refs: 0 })
+    return operation
+  },
+  endWindowsDirectCodexAccountOperation: (operation: object) => {
+    const state = states.get(operation)!
+    state.ended = true
+    if (!state.refs) held = false
+  },
+  borrowWindowsDirectCodexAccountOperation: (operation: object) => {
+    const state = states.get(operation)
+    if (!state || state.ended) throw new Error('Invalid operation')
+    state.refs++
+    return {
+      retainUntilExit(exited: Promise<void>) {
+        state.refs++
+        void exited.then(() => { if (--state.refs === 0 && state.ended) held = false })
+      },
+      end() { if (--state.refs === 0 && state.ended) held = false },
+    }
+  },
   tryAcquireWindowsDirectCodexLease: () => {
     if (held) return undefined
     held = true
@@ -27,7 +52,8 @@ mock.module('@craft-agent/shared/agent/codex', () => ({
     completion: flow.promise, async cancel() { flow.resolve('canceled') } }),
   beginNativeCodexAuthChange: async () => ({ token: Symbol(), async closeOtherClients() {}, end() {} }),
 }))
-const { signInNativeCodex, signOutNativeCodex, cancelNativeCodexSignIn } = await import('./native-codex-account.ts')
+const { signInNativeCodex, signOutNativeCodex, cancelNativeCodexSignIn, getNativeCodexAccountStatus } = await import('./native-codex-account.ts')
+const { tryBeginWindowsDirectCodexAccountOperation, endWindowsDirectCodexAccountOperation } = await import('@craft-agent/shared/agent/codex')
 const runtime = { operation: 'account' as const, executable, cwd: '/fixture', signal: new AbortController().signal, isCurrent: () => true } as any
 afterAll(() => { Object.defineProperty(process, 'platform', { value: original, configurable: true }) })
 
@@ -74,5 +100,25 @@ test('authorized logout retains the lease through the logout and verification cl
   await logout
   expect(starts).toBe(before + 2)
   expect(usedRuntimes.slice(before)).toEqual([runtime, runtime])
+  expect(held).toBe(false)
+})
+
+test('outer operation remains exclusive across status and borrowed login', async () => {
+  const operation = tryBeginWindowsDirectCodexAccountOperation()!
+  failClose = false
+  closed = Promise.withResolvers<void>()
+  closed.resolve()
+  flow = Promise.withResolvers<'connected' | 'canceled'>()
+  try {
+    expect(await getNativeCodexAccountStatus({ windowsDirect: runtime, accountOperation: operation })).toMatchObject({ signedIn: false })
+    expect(held).toBe(true)
+    const code = Promise.withResolvers<void>()
+    const login = signInNativeCodex(() => code.resolve(), { windowsDirect: runtime, accountOperation: operation })
+    await code.promise
+    flow.resolve('connected')
+    await login
+    expect(held).toBe(true)
+    await expect(signOutNativeCodex({ windowsDirect: runtime })).rejects.toThrow('active')
+  } finally { endWindowsDirectCodexAccountOperation(operation) }
   expect(held).toBe(false)
 })
