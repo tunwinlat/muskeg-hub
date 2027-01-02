@@ -3,7 +3,6 @@ import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import vm from 'node:vm'
 import { baselineCriteria, candidateCriteria, checkLocal, exitCode, makeResults, parseArgs } from './v106-installed-acceptance.mjs'
 
 test('baseline reports each unavailable candidate assertion as blocked', () => {
@@ -63,21 +62,37 @@ test('local API checks canonical workspace, session notes, and remote state befo
   try {
     const root = path.join(home, 'workspace')
     await mkdir(root)
-    const seed = { marker: 'marker', workspace: { id: 'ws', rootPath: root }, session: { id: 'session', workspaceId: 'ws', name: 'Session marker' } }
+    const workspaceId = 'workspace "quoted"'
+    const sessionId = "session 'quoted' \\ café"
+    const seed = { marker: 'marker', workspace: { id: workspaceId, rootPath: root }, session: { id: sessionId, workspaceId, name: 'Session marker' } }
     const seedFile = path.join(home, 'seed.json')
     await writeFile(seedFile, JSON.stringify(seed))
     const run = async ({ wrongRoot = false, remoteAt = 0, badNotes = false, failRead = false, failDisclosure = false } = {}) => {
       let reads = 0
-      const api = {
-        async getWorkspaces() { reads++; return [{ id: 'ws', rootPath: wrongRoot ? home : root, ...(reads === remoteAt ? { remoteServer: {} } : {}) }] },
-        async switchWorkspace() { return { workspaceId: 'ws', remoteServer: null } },
-        async getSessionMetadata() { if (failRead) throw new Error('read failed'); return { ...seed.session } },
-        async getSessionNotes() { return badNotes ? 'wrong' : 'notes marker' },
+      const call = async (command, ...args) => {
+        switch (command) {
+          case 'local-attachment':
+            assert.deepEqual(args, [workspaceId])
+            reads++
+            return {
+              workspaces: [{ id: workspaceId, rootPath: wrongRoot ? home : root, ...(reads === remoteAt ? { remoteServer: {} } : {}) }],
+              selected: { workspaceId, remoteServer: null },
+            }
+          case 'session-evidence':
+            assert.deepEqual(args, [sessionId])
+            if (failRead) throw new Error('read failed')
+            return { metadata: { ...seed.session }, notes: badNotes ? 'wrong' : 'notes marker' }
+          case 'eval':
+            assert.equal(args.length, 1)
+            assert.ok(args[0].includes("openUrl('muskeghub://settings/privacy')"))
+            assert.ok(!args[0].includes(workspaceId) && !args[0].includes(sessionId))
+            if (failDisclosure) throw new Error('disclosure probe failed')
+            return { 'private.cli-file-disclosure': false, 'private.unencrypted-session-disclosure': false }
+          default:
+            assert.fail(`Unexpected CDP command ${command}`)
+        }
       }
-      const evaluate = expression => expression.includes("openUrl('muskeghub://settings/privacy')")
-        ? (failDisclosure ? Promise.reject(new Error('disclosure probe failed')) : { 'private.cli-file-disclosure': false, 'private.unencrypted-session-disclosure': false })
-        : vm.runInNewContext(expression, { window: { electronAPI: api } })
-      try { return await checkLocal(9222, home, seedFile, evaluate) } finally { assert.equal(reads, wrongRoot || remoteAt === 1 ? 1 : 2) }
+      try { return await checkLocal(9222, home, seedFile, call) } finally { assert.equal(reads, wrongRoot || remoteAt === 1 ? 1 : 2) }
     }
     await run()
     const unavailable = await run({ failDisclosure: true })
