@@ -88,7 +88,7 @@ $result = [ordered]@{
         operatingSystemSku = [int]$osInfo.OperatingSystemSKU; productType = [int]$osInfo.ProductType; architecture = 'x64'
         tokenElevated = $elevated; tokenElevationType = $elevationType; administratorsRoleEnabled = $adminEnabled
     }
-    launch = [ordered]@{ mode = 'silent-nsis'; installedExeSha256 = $null }
+    launch = [ordered]@{ mode = 'silent-nsis'; installerExitCode = $null; installedExeSha256 = $null }
     providerAcceptance = 'not exercised'; version = $null
 }
 $environment = @{}
@@ -151,21 +151,38 @@ try {
     $result.observedSha256 = (Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash.ToLowerInvariant()
     if ($result.observedSha256 -ne $result.expectedSha256) { throw 'Installer SHA-256 mismatch.' }
 
-    $result.phase = 'owned-local-launch'
+    $result.phase = 'loopback-preflight'
     if (Get-Listener) { throw 'CDP port already occupied.' }
+    $result.phase = 'nsis-install'
     $setupStarted = $true
-    Invoke-BoundedProcess $staged "/S /currentuser /D=$install" 300 'setup-private'
-    if (-not (Test-Path -LiteralPath $exe -PathType Leaf) -or -not (Test-Path -LiteralPath $uninstaller -PathType Leaf)) {
-        throw 'Expected the owned NSIS installation and uninstaller.'
+    # Use the same one-click invocation as the Release installed smoke. The package
+    # defaults to per-user and the registration below must independently confirm it.
+    $setup = Start-Process -FilePath $staged -ArgumentList "/S /D=$install" -PassThru
+    try {
+        if (-not $setup.WaitForExit(300000)) { throw 'NSIS installation timed out.' }
+        $result.launch.installerExitCode = $setup.ExitCode
+        if ($setup.ExitCode -ne 0) { throw 'NSIS installation failed.' }
+    } finally {
+        Stop-OwnedProcess $setup
+        $setup.Dispose()
     }
+    $result.phase = 'nsis-installed-executable'
+    if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Expected the owned installed executable.' }
+    $result.launch.installedExeSha256 = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+    $result.phase = 'nsis-installed-uninstaller'
+    if (-not (Test-Path -LiteralPath $uninstaller -PathType Leaf)) { throw 'Expected the owned installed uninstaller.' }
+    $result.phase = 'nsis-registration-count'
     $registration = @(Get-InstallEntries)
-    if ($registration.Count -ne 1 -or $registration[0].PSPath -notlike '*HKEY_CURRENT_USER*' -or
-        $registration[0].UninstallString -ne "`"$uninstaller`" /currentuser") {
-        throw 'Expected one per-user NSIS registration for the owned installation.'
+    if ($registration.Count -ne 1) { throw 'Expected one NSIS uninstall registration.' }
+    $result.phase = 'nsis-registration-scope'
+    if ($registration[0].PSPath -notlike '*HKEY_CURRENT_USER*') { throw 'Expected per-user NSIS registration.' }
+    $result.phase = 'nsis-registration-command'
+    if ($registration[0].UninstallString -ne "`"$uninstaller`" /currentuser") {
+        throw 'Expected the per-user uninstall command for the owned installation.'
     }
     $result.launch.registration = 'per-user'
-    $result.launch.installedExeSha256 = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
 
+    $result.phase = 'owned-local-launch'
     $env:USERPROFILE = $isolatedHome
     $env:HOMEDRIVE = [IO.Path]::GetPathRoot($isolatedHome).TrimEnd('\')
     $env:HOMEPATH = $isolatedHome.Substring($env:HOMEDRIVE.Length)
