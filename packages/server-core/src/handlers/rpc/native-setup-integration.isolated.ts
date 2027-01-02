@@ -16,6 +16,7 @@ let childCount = 0
 let launches = 0
 let waiting = 0
 let directAvailable = true
+const approvalIdentity = 'muse:synthetic-approval'
 const children = new Set<ReturnType<typeof spawn>>()
 const startChild = () => {
   const child = spawn(process.execPath, [fixture, 'msp', 'delayed-login'], { cwd: root, env: {}, stdio: 'pipe' })
@@ -28,7 +29,8 @@ class UnsupportedHost extends Error {}
 class MissingRuntime extends Error {}
 Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
 mock.module('@craft-agent/shared/agent/windows-direct', () => ({
-  windowsDirectProviderReport: async () => ({ availability: directAvailable ? 'limited' : 'unsupported' }),
+  windowsDirectProviderReport: async () => ({ availability: directAvailable ? 'limited' : 'unsupported',
+    ...(directAvailable ? { providerIdentity: approvalIdentity } : {}) }),
   prepareWindowsDirectRuntime: async (_grant: unknown, _provider: unknown, _operation: unknown, _cwd: unknown, signal: AbortSignal) => ({
     cwd: root, runtimeIdentity: 'synthetic', env: {}, isCurrent: () => !signal.aborted,
     dispose: async () => {},
