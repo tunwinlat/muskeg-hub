@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, symlink } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { runInNewContext } from 'node:vm'
@@ -15,8 +15,9 @@ test('all nine provider rows remain blocked without installed observations', () 
   assert.notEqual(rows[0].evidence, rows[3].evidence)
 })
 
-test('profile staging is fresh, loopback-only and refuses escape or overwrite', async () => {
+test('profile staging is fresh, loopback-only and refuses escape or overwrite', async t => {
   const root = await mkdtemp(path.join(tmpdir(), 'v106-provider-test-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
   const home = path.join(root, 'home'), parent = path.join(home, 'profiles')
   await mkdir(parent, { recursive: true })
   const profile = path.join(parent, 'codex')
