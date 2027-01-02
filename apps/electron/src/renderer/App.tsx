@@ -1510,8 +1510,11 @@ export default function App() {
     }
   }, [])
 
-  const handleCreateSession = useCallback(async (workspaceId: string, options?: import('../shared/types').CreateSessionOptions): Promise<Session> => {
-    const session = await window.electronAPI.createSession(workspaceId, options)
+  const handleCreateSession = useCallback(async (workspaceId: string, options?: import('../shared/types').CreateSessionOptions, privacyAttachment?: string): Promise<Session> => {
+    if (privacyAttachment && options?.isPrivate !== true) throw new Error('Private creation attachment requires a Private session')
+    const session = privacyAttachment
+      ? await window.electronAPI.createSessionPrivateMode(privacyAttachment, workspaceId, options!)
+      : await window.electronAPI.createSession(workspaceId, options)
     // Add to per-session atom and metadata map (no sessionsAtom)
     addSession(session)
     syncSessionOptionsFromSession(session)

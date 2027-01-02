@@ -9,6 +9,7 @@
 import {
   Building2,
   Keyboard,
+  LockKeyhole,
   MessageSquare,
   Palette,
   Server,
@@ -46,6 +47,7 @@ export const SETTINGS_ICONS: Record<SettingsSubpage, React.ComponentType<IconPro
   appearance: AppearanceIcon,
   input: InputIcon,
   workspace: WorkspaceIcon,
+  privacy: LockKeyhole,
   teams: AgentTeamsIcon,
   permissions: PermissionsIcon,
   labels: LabelsIcon,

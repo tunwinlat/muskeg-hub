@@ -281,7 +281,7 @@ export function CompactSessionMenu({
               onUnflag={closeAfter(onUnflag)}
               onArchive={closeAfter(onArchive)}
               onUnarchive={closeAfter(onUnarchive)}
-              privateMove={privateMove.canMove ? { isPrivate: privateMove.isPrivate, onMove: closeAfter(() => void privateMove.move()) } : undefined}
+              privateMove={privateMove.canMove ? { isPrivate: privateMove.isPrivate, onMove: closeAfter(() => void privateMove.move()), onStandard: privateMove.modesAvailable ? closeAfter(() => void privateMove.move('standard')) : undefined, onStrict: privateMove.modesAvailable && privateMove.strictAvailable ? closeAfter(() => void privateMove.move('strict')) : undefined } : undefined}
               onMarkUnread={closeAfter(onMarkUnread)}
               onDismissFailed={onDismissFailed && canDismissFailedStatus(item) ? closeAfter(onDismissFailed) : undefined}
               onRename={titleLocked ? undefined : closeAfter(onRename)}
@@ -359,7 +359,7 @@ interface RootPaneProps {
   onArchive?: () => void
   onUnarchive?: () => void
   /** Move to Private / out of Private (absent when Private sessions are off) */
-  privateMove?: { isPrivate: boolean; onMove?: () => void }
+  privateMove?: { isPrivate: boolean; onMove?: () => void; onStandard?: () => void; onStrict?: () => void }
   onMarkUnread?: () => void
   /** Set only while the session is failed and not yet dismissed */
   onDismissFailed?: () => void
@@ -480,6 +480,8 @@ function RootPane({
           onTap={privateMove.onMove}
         />
       )}
+      {privateMove?.onStandard && <Row icon={<Lock className="h-4 w-4" />} label={t('settings.privacy.moveStandard')} onTap={privateMove.onStandard} />}
+      {privateMove?.onStrict && <Row icon={<Lock className="h-4 w-4" />} label={t('settings.privacy.moveStrict')} onTap={privateMove.onStrict} />}
 
       {!hasUnread && hasMessages && (
         <Row icon={<MailOpen className="h-4 w-4" />} label={t('sessionMenu.markAsUnread')} onTap={onMarkUnread} />

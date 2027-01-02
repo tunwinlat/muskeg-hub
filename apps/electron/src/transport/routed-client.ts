@@ -15,6 +15,7 @@ import { staleWorkspaceAttachment, type WsRpcClient, type TransportConnectionSta
 import type { RpcClient } from '@craft-agent/server-core/transport'
 import type { PublicRemoteServerConfig } from '@craft-agent/core/types'
 import { isLocalOnly, RPC_CHANNELS } from '@craft-agent/shared/protocol'
+import { PRIVACY_CHANNELS } from '../shared/privacy-policy'
 
 // ---------------------------------------------------------------------------
 // Types
@@ -276,6 +277,11 @@ export class RoutedClient implements RpcClient {
     const client = this.workspaceClient
     const socketAttachment = client.getConnectionState().nativeSetupAttachment
     if (!socketAttachment) throw staleWorkspaceAttachment()
+    if (Object.values(PRIVACY_CHANNELS).some(value => value === channel) || channel === RPC_CHANNELS.sessions.CREATE) {
+      const visibleWorkspace = this.getConnectionState().nativeSetupWorkspaceId
+      if (!visibleWorkspace || args[0] !== visibleWorkspace) throw staleWorkspaceAttachment()
+      if (this.workspaceIdMapping) args[0] = this.workspaceIdMapping.remoteId
+    }
     try {
       return await client.invokeInNativeSetupAttachment(socketAttachment, channel, ...args)
     } finally {

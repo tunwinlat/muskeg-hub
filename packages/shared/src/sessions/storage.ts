@@ -188,6 +188,7 @@ export async function createSession(
     llmConnection?: string;
     hidden?: boolean;
     isPrivate?: boolean;
+    privacyMode?: SessionConfig['privacyMode'];
     sessionStatus?: SessionConfig['sessionStatus'];
     labels?: string[];
     isFlagged?: boolean;
@@ -229,6 +230,7 @@ export async function createSession(
     llmConnection: options?.llmConnection,
     hidden: options?.hidden,
     isPrivate: options?.isPrivate,
+    privacyMode: options?.privacyMode,
     sessionStatus: options?.sessionStatus,
     labels: options?.labels,
     isFlagged: options?.isFlagged,

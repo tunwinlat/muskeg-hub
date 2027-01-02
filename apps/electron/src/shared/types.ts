@@ -253,6 +253,11 @@ import type {
 export type WindowVibrancy = 'under-window' | 'mica'
 
 export interface ElectronAPI {
+  getWorkspacePrivacyPolicy(attachment: string, workspaceId: string): Promise<unknown>
+  setDefaultPrivateMode(attachment: string, workspaceId: string, mode: import('./privacy-policy').PrivateMode): Promise<unknown>
+  acknowledgePrivateProvider(attachment: string, workspaceId: string, connectionSlug: string, policyVersion: string, acknowledgementToken: string): Promise<unknown>
+  sessionCommandPrivateMode(attachment: string, sessionId: string, command: Extract<SessionCommand, { type: 'setPrivate' }>): Promise<unknown>
+  createSessionPrivateMode(attachment: string, workspaceId: string, options: CreateSessionOptions): Promise<Session>
   listAllowedLinkSchemes?(): Promise<Array<{ serverKey: string; serverLabel: string | null; scheme: string }>>
   revokeAllowedLinkScheme?(serverKey: string, scheme: string): Promise<Array<{ serverKey: string; serverLabel: string | null; scheme: string }>>
   clearAllowedLinkSchemes?(): Promise<Array<{ serverKey: string; serverLabel: string | null; scheme: string }>>

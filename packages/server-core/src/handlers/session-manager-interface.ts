@@ -49,6 +49,7 @@ export interface SendMessageAuthority {
   callerClientId?: string
   authorizeAdmission?: () => void
   authorizeDispatch?: () => void
+  authorizePrivatePolicy?: (workspaceId: string, connectionSlug: string, model: string) => void
   authorizeProtectedContext?: () => void
   nativeWorkspaceAuthority?: LocalNativeWorkspaceAuthority
   /** Host-only context approved for this exact private Codex first turn. */
@@ -99,6 +100,7 @@ export interface ISessionManager {
       privacySourceSessionId?: string
       preparePublication?: (isPrivate: boolean) => void
       authorizeBranchSource?: (sessionId: string) => void
+      authorizePrivatePolicy?: (workspaceId: string, connectionSlug: string, model: string) => void
     },
   ): Promise<Session>
   /** Announce a session to the workspace's clients (`session_created`), except `exclude` (a client id). */
@@ -141,6 +143,7 @@ export interface ISessionManager {
   setSessionThinkingLevel(sessionId: string, level: ThinkingLevel): void
   setSessionCodingMode(sessionId: string, enabled: boolean): void
   setSessionPrivate(sessionId: string, isPrivate: boolean, authorizeRelease?: (id: string) => void): Promise<void>
+  setSessionPrivateStandard(sessionId: string, authorize: (workspaceId: string, connectionSlug: string, model: string) => void, explicitMode?: 'standard'): Promise<void>
   /** Agent Teams: bind the session to a team's lead (null = chief). Before the first message only. */
   setSessionTeam(sessionId: string, teamSlug: string | null): Promise<import('@craft-agent/shared/protocol').Session>
   clearPrivateSessions(workspaceId: string): Promise<number>

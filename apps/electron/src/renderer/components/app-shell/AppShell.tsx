@@ -101,6 +101,12 @@ import { retryPrivateLock } from "@/lib/private-lock-retry"
 import { privateArrivalAction, privateEnabledFor, shouldRelockPrivate, type LoadedPrivateEnabled } from "@/lib/private-navigation"
 import { compactLayoutAtom } from "@/atoms/layout"
 import { PrivatePinDialog } from "@/components/private/PrivatePinDialog"
+import { PrivateModeChoices } from '@/components/private/PrivateModeChoices'
+import { usePrivacyPolicy } from '@/pages/settings/usePrivacyPolicy'
+import { privacyPolicySnapshotAtom } from '@/atoms/privacy-policy'
+import { nativeSetupAttachment } from '@/components/settings/native-setup-target'
+import { parsePrivacyPolicy } from '@/pages/settings/privacy-policy-client'
+import { mayChoosePrivateMode } from '@/lib/private-policy-actions'
 import { inPrimaryFilter, isPrivateSession, isAutomationRun, partitionSessions, withPrivateOff } from "@/utils/session-buckets"
 import { usePrivateRelock } from "@/hooks/usePrivateRelock"
 import { nextRovingIndex } from "@/lib/roving-focus"
@@ -1244,6 +1250,12 @@ function AppShellContent({
   const acceptPrivateUnlock = useSetAtom(acceptPrivateUnlockAtom)
   const [privatePinPrompt, setPrivatePinPrompt] = useAtom(privatePinPromptAtom)
   const isPrivateUnlocked = !!activeWorkspaceId && privateUnlocked.has(activeWorkspaceId)
+  const privacyPolicy = usePrivacyPolicy(activeWorkspaceId, isPrivateUnlocked)
+  const setPrivacyPolicySnapshot = useSetAtom(privacyPolicySnapshotAtom)
+  useEffect(() => {
+    setPrivacyPolicySnapshot(activeWorkspaceId && privacyPolicy.policy && privacyPolicy.attachment ? { workspaceId: activeWorkspaceId, attachment: privacyPolicy.attachment, policy: privacyPolicy.policy } : null)
+    return () => setPrivacyPolicySnapshot(null)
+  }, [activeWorkspaceId, privacyPolicy.policy, privacyPolicy.attachment, setPrivacyPolicySnapshot])
   const privateSessionMetas = useMemo(
     () => (isPrivateUnlocked ? sessionPartition.private : []),
     [sessionPartition, isPrivateUnlocked],
@@ -1963,6 +1975,12 @@ function AppShellContent({
     [listFilter, labelFilter]
   )
 
+  const [privateCreateChoice, setPrivateCreateChoice] = useState<{ workspaceId: string; attachment: string; newPanel: boolean; inherited?: ReturnType<typeof resolveInheritedNewSessionParams> } | null>(null)
+  const privateCreateChoiceRef = useRef(privateCreateChoice)
+  privateCreateChoiceRef.current = privateCreateChoice
+  const [privateCreateBusy, setPrivateCreateBusy] = useState(false)
+  const privateCreateBusyRef = useRef(false)
+
   // Create a new chat and select it
   const handleNewChat = useCallback((newPanel: boolean = false) => {
     if (!activeWorkspace) return
@@ -1985,6 +2003,24 @@ function AppShellContent({
       : resolveInheritedNewSessionParams()
     // A new chat started in the unlocked Private list is private too
     const inPrivate = sessionFilter?.kind === 'private' && isPrivateUnlocked
+    if (inPrivate && privacyPolicy.policy?.admissionAvailable && activeWorkspaceId && privacyPolicy.attachment) {
+      setPrivateCreateChoice({ workspaceId: activeWorkspaceId, attachment: privacyPolicy.attachment, newPanel, inherited })
+      return
+    }
+    if (inPrivate && activeWorkspaceId) {
+      // Even an older server accepts the ordinary create wire call on this captured socket.
+      // Refuse while disconnected rather than queuing a Private action onto a later attachment.
+      void window.electronAPI.getTransportConnectionState().then(state => {
+        const attachment = nativeSetupAttachment(activeWorkspaceId, state)
+        if (!attachment || !store.get(privateUnlockedWorkspacesAtom).has(activeWorkspaceId)) {
+          toast.error(t('settings.privacy.unavailable'), { description: t('settings.privacy.unavailableDescription') })
+          return
+        }
+        navigate(routes.action.newSession({ ...(inherited ?? {}), private: true, policyProtected: true }), { privacyAttachment: attachment, ...(newPanel ? { newPanel: true, targetLaneId: 'main' } : {}) })
+        setTimeout(() => focusZone('chat', { intent: 'programmatic' }), 50)
+      }).catch(() => toast.error(t('settings.privacy.unavailable'), { description: t('settings.privacy.unavailableDescription') }))
+      return
+    }
 
     // Delegate to NavigationContext which handles session creation
     navigate(
@@ -1994,7 +2030,7 @@ function AppShellContent({
 
     // Focus the chat input after navigation completes
     setTimeout(() => focusZone('chat', { intent: 'programmatic' }), 50)
-  }, [activeWorkspace, focusZone, navigate, resolveInheritedNewSessionParams, sessionFilter?.kind, isPrivateUnlocked, projectSpaceConfig])
+  }, [activeWorkspace, activeWorkspaceId, focusZone, navigate, resolveInheritedNewSessionParams, sessionFilter?.kind, isPrivateUnlocked, projectSpaceConfig, privacyPolicy.policy, privacyPolicy.attachment, store, t])
 
   // Create a brand new dedicated browser window and focus it.
   // Intentionally unbound: this action should always create a NEW window.
@@ -3302,6 +3338,31 @@ function AppShellContent({
       )}
 
       {/* Private sessions PIN prompt (sidebar Private item, locked private session) */}
+      <Dialog open={!!privateCreateChoice} onOpenChange={open => { if (!open) { privateCreateChoiceRef.current = null; setPrivateCreateChoice(null) } }}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>{t('settings.privacy.chooseCreate')}</DialogTitle><DialogDescription>{t('settings.privacy.chooseCreateDescription')}</DialogDescription></DialogHeader>
+          <PrivateModeChoices policy={privacyPolicy.policy} disabled={privateCreateBusy || !isPrivateUnlocked || privateCreateChoice?.workspaceId !== activeWorkspaceId || privateCreateChoice?.attachment !== privacyPolicy.attachment} onChoose={async mode => {
+              if (privateCreateBusyRef.current || !privateCreateChoice || privateCreateChoice.workspaceId !== activeWorkspaceId || privateCreateChoice.attachment !== privacyPolicy.attachment || !privacyPolicy.policy?.admissionAvailable || !isPrivateUnlocked || (mode === 'strict' && !privacyPolicy.policy.strictAvailable)) return
+              const choice = privateCreateChoice
+              privateCreateBusyRef.current = true
+              setPrivateCreateBusy(true)
+              try {
+                const fresh = parsePrivacyPolicy(await window.electronAPI.getWorkspacePrivacyPolicy(choice.attachment, choice.workspaceId))
+                const transport = await window.electronAPI.getTransportConnectionState()
+                if (privateCreateChoiceRef.current !== choice) return
+                if (!mayChoosePrivateMode(fresh, mode === 'default' ? fresh?.defaultPrivateMode : mode) || nativeSetupAttachment(choice.workspaceId, transport) !== choice.attachment || !store.get(privateUnlockedWorkspacesAtom).has(choice.workspaceId)) {
+                  toast.error(t('settings.privacy.unavailable'), { description: t('settings.privacy.transitionFailedDescription') })
+                  return
+                }
+                privateCreateChoiceRef.current = null
+                setPrivateCreateChoice(null)
+                navigate(routes.action.newSession({ ...(choice.inherited ?? {}), private: true, policyProtected: true, ...(mode === 'default' ? {} : { privacyMode: mode }) }), { privacyAttachment: choice.attachment, ...(choice.newPanel ? { newPanel: true, targetLaneId: 'main' } : {}) })
+                setTimeout(() => focusZone('chat', { intent: 'programmatic' }), 50)
+              } catch { if (privateCreateChoiceRef.current === choice) toast.error(t('settings.privacy.unavailable'), { description: t('settings.privacy.transitionFailedDescription') }) }
+              finally { privateCreateBusyRef.current = false; setPrivateCreateBusy(false) }
+            }} />
+        </DialogContent>
+      </Dialog>
       {privatePinPrompt && (
         <PrivatePinDialog
           open

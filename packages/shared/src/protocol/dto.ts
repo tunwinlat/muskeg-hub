@@ -86,6 +86,8 @@ export interface Session {
   mediaSelection?: MediaSelection
   /** In the workspace's Private list (hidden elsewhere; needs the PIN to view) */
   isPrivate?: boolean
+  /** Absent for legacy Private sessions. */
+  privacyMode?: 'standard' | 'strict'
   /**
    * Set by the server only on a redacted private session: this connection has not unlocked Private
    * for the session's workspace, so the name, preview and every other content-derived field were
@@ -170,6 +172,7 @@ export interface CreateSessionOptions {
   name?: string
   /** Create the session in Private before it is persisted or announced. */
   isPrivate?: boolean
+  privacyMode?: 'standard' | 'strict'
   permissionMode?: PermissionMode
   /**
    * Reasoning/thinking level override. When set, takes precedence over workspace
@@ -524,7 +527,7 @@ export type SessionEvent =
   | { type: 'name_changed'; sessionId: string; name?: string }
   | { type: 'session_model_changed'; sessionId: string; model: string | null }
   | { type: 'session_status_changed'; sessionId: string; sessionStatus: SessionStatus }
-  | { type: 'session_metadata_changed'; sessionId: string; changes: Partial<Pick<Session, 'taskNodeCount' | 'kanbanColumn' | 'taskDraft' | 'taskSlug' | 'projectId' | 'parentSessionId' | 'isPrivate' | 'team' | 'delegation' | 'llmConnection' | 'model' | 'thinkingLevel' | 'enabledSourceSlugs' | 'failedDismissal' | 'lastErrorMessageId'>> }
+  | { type: 'session_metadata_changed'; sessionId: string; changes: Partial<Pick<Session, 'taskNodeCount' | 'kanbanColumn' | 'taskDraft' | 'taskSlug' | 'projectId' | 'parentSessionId' | 'isPrivate' | 'privacyMode' | 'team' | 'delegation' | 'llmConnection' | 'model' | 'thinkingLevel' | 'enabledSourceSlugs' | 'failedDismissal' | 'lastErrorMessageId'>> }
   | { type: 'session_deleted'; sessionId: string }
   | { type: 'session_created'; sessionId: string }
   | { type: 'session_shared'; sessionId: string; sharedUrl: string }
@@ -595,7 +598,7 @@ export type SessionCommand =
    */
   | { type: 'setTeam'; teamSlug: string | null }
   /** Move the session into the workspace's Private list, or back. Moving in needs Private enabled; no PIN either way. */
-  | { type: 'setPrivate'; isPrivate: boolean }
+  | { type: 'setPrivate'; isPrivate: boolean; privacyMode?: 'standard' | 'strict' }
   | { type: 'setCodingMode'; enabled: boolean }
   /** Coding mode is fixed once a session has messages: continue in a new session with it switched. Returns `{ sessionId }`. */
   | { type: 'continueInNewSession'; codingMode: boolean }
@@ -1018,6 +1021,26 @@ export type PrivatePinErrorCode = 'invalid_format' | 'already_enabled' | 'not_en
 export type PrivatePinResult =
   | { ok: true }
   | { ok: false; error: string; code?: PrivatePinErrorCode; attemptsLeft?: number; retryAfterMs?: number }
+
+export type PrivateMode = 'standard' | 'strict'
+export interface WorkspacePrivacyPolicy {
+  defaultPrivateMode: PrivateMode
+  /** Admission is unavailable until authoritative runtime capability integration is ready. */
+  admissionAvailable: boolean
+  consentScope: 'attachment'
+  policyVersion: 'private-policy-v1'
+  strictAvailable: false
+  providers: Array<{
+    connectionSlug: string
+    name: string
+    availability: 'unsupported' | 'limited'
+    providerHistory: boolean
+    outsideWorkspace: boolean
+    acknowledged: boolean
+    model?: string
+    acknowledgementToken?: string
+  }>
+}
 
 // ---------------------------------------------------------------------------
 // Auth result types

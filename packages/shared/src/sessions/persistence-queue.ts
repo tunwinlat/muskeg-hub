@@ -2,7 +2,7 @@ import { dirname } from 'path'
 import type { StoredSession, SessionHeader } from './types.js'
 import { getSessionFilePath, ensureSessionsDir, ensureSessionDir } from './storage.js'
 import { toPortablePath } from '../utils/paths.js'
-import { createSessionHeader, makeSessionPathPortable, readSessionHeader, rewriteSessionHeader } from './jsonl.js'
+import { createSessionHeader, makeSessionPathPortable, readSessionHeader, rewriteSessionHeader, privacyPublicationConflicts } from './jsonl.js'
 import { debug } from '../utils/debug.js'
 import { atomicWriteFile } from '../utils/atomic-replace.js'
 import { publishSessionFile, SessionPublicationBusy } from './session-publication.ts'
@@ -20,6 +20,8 @@ interface HeaderMetadataSignature {
   permissionMode?: string
   hasUnread?: boolean
   lastReadMessageId?: string
+  isPrivate?: boolean
+  privacyMode?: 'standard' | 'strict'
 }
 
 function getHeaderMetadataSignature(header: SessionHeader): string {
@@ -31,6 +33,8 @@ function getHeaderMetadataSignature(header: SessionHeader): string {
     permissionMode: header.permissionMode,
     hasUnread: header.hasUnread,
     lastReadMessageId: header.lastReadMessageId,
+    isPrivate: header.isPrivate,
+    privacyMode: header.privacyMode,
   }
   return JSON.stringify(signature)
 }
@@ -179,7 +183,7 @@ class SessionPersistenceQueue {
         mode: 0o600,
         modeMask: 0o600,
         publish: replace => publishSessionFile(filePath, async () => {
-          if (!header.isPrivate && readSessionHeader(filePath)?.isPrivate === true) {
+          if (privacyPublicationConflicts(header, readSessionHeader(filePath))) {
             throw new SessionPublicationBusy('Session became Private before publication')
           }
           await replace()

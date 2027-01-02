@@ -55,7 +55,7 @@ import { loadProjectById, getProjectAssetsPath, listProjectAssets, getProjectMem
 import type { ProjectPromptContext } from '../projects/types.ts';
 
 // Credential manager for token storage
-import { getCredentialManager } from '../credentials/manager.ts';
+import { getCredentialManager, getLlmCredentialRevision } from '../credentials/manager.ts';
 
 // ChatGPT OAuth token refresh (used when Pi routes ChatGPT auth)
 import { refreshChatGptTokens } from '../auth/chatgpt-oauth.ts';
@@ -724,7 +724,14 @@ export class PiAgent extends BaseAgent {
     // Custom endpoint mode must NOT fall back to global API keys — keyless local endpoints
     // are valid, and non-local endpoints should fail explicitly instead of using unrelated creds.
     // Neither may a connection of another provider: the legacy key is an Anthropic key.
+    const privateRevision = this.config.privatePiCredentialRevision;
+    const privateSlug = this.config.connectionSlug;
+    if (this.config.privatePiModelPin && (!privateSlug || privateRevision === undefined || privateRevision < 0 ||
+        getLlmCredentialRevision(privateSlug) !== privateRevision)) throw new Error('Private Pi credential changed');
     const piAuth = await this.getPiAuth();
+    if (this.config.privatePiModelPin && (!privateSlug || privateRevision === undefined ||
+        getLlmCredentialRevision(privateSlug) !== privateRevision || piAuth?.provider !== 'openai' ||
+        piAuth.credential.type !== 'api_key')) throw new Error('Private Pi credential changed');
     const isCustomEndpointMode = !!runtime.customEndpoint;
     const mayUseLegacyKey = !runtime.piAuthProvider || runtime.piAuthProvider === 'anthropic';
     const legacyApiKey = (!piAuth && !isCustomEndpointMode && mayUseLegacyKey) ? await this.getApiKey() : undefined;
@@ -741,7 +748,8 @@ export class PiAgent extends BaseAgent {
     const child = spawn(nodePath, args, {
       cwd,
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: buildPiSubprocessEnv({ envOverrides: this.config.envOverrides, awsEnv, sessionDir }),
+      env: { ...buildPiSubprocessEnv({ envOverrides: this.config.envOverrides, awsEnv, sessionDir }),
+        CRAFT_PRIVATE_PI: this.config.privatePiModelPin ? '1' : undefined },
     });
 
     this.subprocess = child;
@@ -766,6 +774,7 @@ export class PiAgent extends BaseAgent {
     // Keep the CRAFT_DEBUG-gated log for interactive dev work.
     child.stderr?.on('data', (data: Buffer) => {
       if (this.subprocess !== child) return;
+      if (this.config.privatePiModelPin) return;
       const text = data.toString();
       this.recordStderr(text);
       const trimmed = text.trim();
@@ -804,6 +813,7 @@ export class PiAgent extends BaseAgent {
     // Send init command (flat structure matching subprocess InboundMessage type)
     this.send({
       type: 'init',
+      privatePiModelPin: this.config.privatePiModelPin,
       apiKey: legacyApiKey || '',
       model: this._model,
       cwd,
@@ -844,7 +854,7 @@ export class PiAgent extends BaseAgent {
     // Ensure auto-compaction is explicitly enabled for embedded sessions.
     // PI defaults this to enabled, but we set it proactively for clarity and resilience.
     try {
-      const enabled = await this.requestSetAutoCompaction(true);
+      const enabled = await this.requestSetAutoCompaction(!this.config.privatePiModelPin);
       this.debug(`PI auto-compaction enabled: ${enabled}`);
     } catch (error) {
       this.debug(`Failed to configure PI auto-compaction (continuing): ${error instanceof Error ? error.message : String(error)}`);
@@ -1193,7 +1203,7 @@ export class PiAgent extends BaseAgent {
     try {
       msg = JSON.parse(line);
     } catch {
-      this.debug(`Invalid JSONL from subprocess: ${line.slice(0, 200)}`);
+      this.debug(this.config.privatePiModelPin ? 'Invalid JSONL from private Pi subprocess' : `Invalid JSONL from subprocess: ${line.slice(0, 200)}`);
       return;
     }
 
@@ -1329,7 +1339,7 @@ export class PiAgent extends BaseAgent {
 
       case 'error': {
         const errorCode = typeof msg.code === 'string' ? msg.code : undefined;
-        const rawMessage = String(msg.message || 'Unknown subprocess error');
+        const rawMessage = this.config.privatePiModelPin ? 'Private Pi request failed' : String(msg.message || 'Unknown subprocess error');
         if (this.subprocessReadyResolve) this.subprocessStartupError = new Error(rawMessage);
 
         this.debug(`Subprocess error${errorCode ? ` (${errorCode})` : ''}: ${rawMessage}`);
@@ -2450,6 +2460,7 @@ export class PiAgent extends BaseAgent {
     attachments?: FileAttachment[],
     options?: ChatOptions
   ): AsyncGenerator<AgentEvent> {
+    if (this.config.privatePiModelPin && !options?.privatePiAuthorize) throw new Error('Private Pi authority unavailable');
     let message = messageParam;
     const compactMatch = message.trim().match(/^\/compact(?:\s+([\s\S]+))?$/i);
     const compactEpoch = this.compactionEpoch;
@@ -2466,9 +2477,8 @@ export class PiAgent extends BaseAgent {
     this.adapter.startTurn();
 
     // Fire UserPromptSubmit hook event (fire-and-forget)
-    this.emitAutomationEvent('UserPromptSubmit', {
-      hook_event_name: 'UserPromptSubmit',
-      prompt: message,
+    if (!this.config.privatePiModelPin) this.emitAutomationEvent('UserPromptSubmit', {
+      hook_event_name: 'UserPromptSubmit', prompt: message,
     });
 
     // Refresh session-scoped tool callbacks (for SubmitPlan, source auth, etc.)
@@ -2491,6 +2501,7 @@ export class PiAgent extends BaseAgent {
       try {
         await this.ensureSubprocess();
       } catch (subprocessError) {
+        if (this.config.privatePiModelPin) throw new Error('Private Pi startup failed');
         if (subprocessError instanceof PiSubprocessStartupCancelled || this.idleShutdown || turnSignal.aborted) {
           throw subprocessError;
         }
@@ -2646,6 +2657,7 @@ export class PiAgent extends BaseAgent {
 
       // Send prompt to subprocess
       if (turnSignal.aborted) return;
+      options?.privatePiAuthorize?.();
       const turnId = `turn-${++this.rpcIdCounter}`;
       this.send({
         type: 'prompt',
@@ -2706,7 +2718,7 @@ export class PiAgent extends BaseAgent {
         return;
       }
 
-      const errorObj = error instanceof Error ? error : new Error(String(error));
+      const errorObj = this.config.privatePiModelPin ? new Error('Private Pi request failed') : error instanceof Error ? error : new Error(String(error));
       const typedError = this.parsePiError(errorObj);
 
       if (typedError.code !== 'unknown_error') {

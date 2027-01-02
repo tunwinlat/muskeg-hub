@@ -1,0 +1,25 @@
+/** Candidate wire boundary; the server remains authoritative for every decision. */
+export const PRIVACY_CHANNELS = {
+  get: 'privacy:getWorkspacePolicy',
+  setDefault: 'privacy:setDefaultPrivateMode',
+  acknowledge: 'privacy:acknowledgeProvider',
+} as const
+
+export type PrivateMode = 'standard' | 'strict'
+export interface PrivacyProvider {
+  connectionSlug: string
+  name: string
+  model?: string
+  availability: 'unsupported' | 'limited' | 'verified'
+  providerHistory: boolean
+  outsideWorkspace: boolean
+  acknowledged: boolean
+  acknowledgementToken?: string
+}
+export interface WorkspacePrivacyPolicy {
+  admissionAvailable: boolean
+  policyVersion: string
+  defaultPrivateMode: PrivateMode
+  strictAvailable: boolean
+  providers: PrivacyProvider[]
+}

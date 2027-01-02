@@ -43,7 +43,7 @@ export const SESSION_PERSISTENT_FIELDS = [
   // Media models picked in the chat's media picker, per role
   'mediaSelection',
   // In the workspace's Private list
-  'isPrivate',
+  'isPrivate', 'privacyMode',
   // Agent Teams: profile binding and delegation state
   'team', 'delegation', 'teamContextFingerprint', 'preTeamSettings', 'stoppedByUser',
   // The user dismissed the session's "failed" status (keyed to the error/delegation failure it covered)
@@ -196,6 +196,8 @@ export interface SessionConfig {
   mediaSelection?: MediaSelection;
   /** In the workspace's Private list: hidden elsewhere, opened with the workspace PIN. */
   isPrivate?: boolean;
+  /** Absent on legacy Private sessions. */
+  privacyMode?: 'standard' | 'strict';
   /** Agent Teams: the profile this session acts as. */
   team?: SessionTeamBinding;
   /** Agent Teams: set on a session started by another one through the team tools. */
@@ -373,6 +375,7 @@ export interface SessionHeader {
   mediaSelection?: MediaSelection;
   /** In the workspace's Private list: hidden elsewhere, opened with the workspace PIN. */
   isPrivate?: boolean;
+  privacyMode?: 'standard' | 'strict';
   /** Agent Teams: the profile this session acts as. */
   team?: SessionTeamBinding;
   /** Agent Teams: set on a session started by another one through the team tools. */
@@ -521,6 +524,7 @@ export interface SessionMetadata {
   mediaSelection?: MediaSelection;
   /** In the workspace's Private list: hidden elsewhere, opened with the workspace PIN. */
   isPrivate?: boolean;
+  privacyMode?: 'standard' | 'strict';
   /** Agent Teams: the profile this session acts as. */
   team?: SessionTeamBinding;
   /** Agent Teams: set on a session started by another one through the team tools. */

@@ -7,6 +7,7 @@
 
 import { RPC_CHANNELS } from '../shared/types'
 import { COORDINATION_CHANNELS } from '@craft-agent/shared/projects/coordination-contract'
+import { PRIVACY_CHANNELS } from '../shared/privacy-policy'
 import type { ChannelMap } from './build-api'
 
 function invoke(channel: string, transform?: (result: any) => any) {
@@ -18,6 +19,11 @@ function listener(channel: string) {
 }
 
 export const CHANNEL_MAP = {
+  getWorkspacePrivacyPolicy: invoke(PRIVACY_CHANNELS.get),
+  setDefaultPrivateMode: invoke(PRIVACY_CHANNELS.setDefault),
+  acknowledgePrivateProvider: invoke(PRIVACY_CHANNELS.acknowledge),
+  sessionCommandPrivateMode: invoke(RPC_CHANNELS.sessions.COMMAND),
+  createSessionPrivateMode: invoke(RPC_CHANNELS.sessions.CREATE),
   // Session management
   getSessions: invoke(RPC_CHANNELS.sessions.GET),
   listSdkRecovery: invoke(RPC_CHANNELS.sessions.LIST_SDK_RECOVERY),
