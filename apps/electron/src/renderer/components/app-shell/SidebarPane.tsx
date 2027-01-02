@@ -33,6 +33,8 @@ interface SidebarPaneProps {
   onNewSession: (openInNewWindow: boolean) => void
   newSessionLabel: string
   newSessionHotkey: string | null
+  directChatLabel?: string
+  onDirectChat?: () => void
 }
 
 export function SidebarPane({
@@ -47,6 +49,8 @@ export function SidebarPane({
   onNewSession,
   newSessionLabel,
   newSessionHotkey,
+  directChatLabel,
+  onDirectChat,
 }: SidebarPaneProps) {
   return (
     <div
@@ -83,6 +87,7 @@ export function SidebarPane({
               </ContextMenuProvider>
             </StyledContextMenuContent>
           </ContextMenu>
+          {onDirectChat && <button type="button" onClick={onDirectChat} className="flex h-row-sidebar w-full items-center rounded-sm px-2 text-label text-secondary hover:bg-fill-hover focus-visible:outline focus-visible:outline-2">{directChatLabel}</button>}
         </div>
 
         {/* Navigation. pb-4 keeps the last row clear of the mask-fade-bottom gradient. */}

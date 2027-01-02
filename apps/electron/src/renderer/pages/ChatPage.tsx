@@ -20,6 +20,7 @@ import { useAppShellContext, usePendingPermission, usePendingCredential, useSess
 import { rendererPerf } from '@/lib/perf'
 import { isAbsolutePath } from '@/lib/drafts'
 import { coerceInputText } from '@/lib/input-text'
+import { isDirectSession } from '@/lib/direct-session-transport'
 import { sessionMetaMapAtom } from '@/atoms/sessions'
 import { useChatTranscript } from '@/hooks/useChatTranscript'
 import { getSessionTitle } from '@/utils/session'
@@ -203,13 +204,15 @@ const ChatPage = React.memo(function ChatPage({ sessionId, variant = 'session', 
 
   // Session model change handler - persists per-session model and connection
   const handleModelChange = React.useCallback((model: string, connection?: string) => {
+    if (isDirectSession(sessionMeta)) { toast.error(t('windowsDirectChat.immutable')); return }
     if (activeWorkspaceId) {
       window.electronAPI.setSessionModel(sessionId, activeWorkspaceId, model, connection)
     }
-  }, [sessionId, activeWorkspaceId])
+  }, [sessionId, activeWorkspaceId, sessionMeta, t])
 
   // Picks the connection of an empty session, or switches the Claude account of a started one (OSS #1155)
   const handleConnectionChange = React.useCallback(async (connectionSlug: string, switchAccount?: boolean) => {
+    if (isDirectSession(sessionMeta)) { toast.error(t('windowsDirectChat.immutable')); return }
     try {
       await window.electronAPI.sessionCommand(sessionId, { type: 'setConnection', connectionSlug, switchAccount })
     } catch (error) {
@@ -220,7 +223,7 @@ const ChatPage = React.memo(function ChatPage({ sessionId, variant = 'session', 
         })
       }
     }
-  }, [sessionId, t])
+  }, [sessionId, t, sessionMeta])
 
   // Check if session's locked connection has been removed
   const connectionUnavailable = React.useMemo(() =>

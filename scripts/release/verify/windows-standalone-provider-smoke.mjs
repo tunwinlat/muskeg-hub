@@ -33,15 +33,14 @@ async function call(port, ...args) {
 }
 
 async function assertWorkspace(port, seed, home) {
-  if (!seed.workspace?.id || !seed.workspace?.rootPath) throw new Error('Seed lacks a workspace ID or root')
+  const id = seed.workspace?.id
+  if (typeof id !== 'string' || !id || !seed.workspace.rootPath) throw new Error('Seed lacks a workspace ID or root')
   const homePath = await realpath(home)
   const workspacePath = await realpath(seed.workspace.rootPath)
   if (!(await stat(workspacePath)).isDirectory()) throw new Error('Workspace root is not a directory')
   assertChildPath(homePath, workspacePath)
-  const id = JSON.stringify(seed.workspace.id)
-  const expression = `(async () => { const a = window.electronAPI; const workspaces = await a.getWorkspaces(); const selected = await a.switchWorkspace(${id}); return {workspaces, selected}; })()`
-  const result = JSON.parse(await call(port, 'eval', expression))
-  assertLocalAttachment(result.workspaces, result.selected, seed.workspace.id)
+  const { workspaces, selected } = JSON.parse(await call(port, 'local-attachment', id))
+  assertLocalAttachment(workspaces, selected, id)
 }
 
 export async function main([portArg, phase, home, seedFile, receiptFile]) {

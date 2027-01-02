@@ -60,8 +60,8 @@ export function parseArgs(args) {
   return values
 }
 
-export async function checkLocal(port, home, seedFile, evaluate = async expression => {
-  const { stdout } = await exec(process.execPath, [cdp, String(port), 'eval', expression], { timeout: 150000, maxBuffer: 1024 * 1024 })
+export async function checkLocal(port, home, seedFile, call = async (...args) => {
+  const { stdout } = await exec(process.execPath, [cdp, String(port), ...args], { timeout: 150000, maxBuffer: 1024 * 1024 })
   return JSON.parse(stdout)
 }) {
   const seed = JSON.parse(await readFile(seedFile, 'utf8'))
@@ -70,10 +70,8 @@ export async function checkLocal(port, home, seedFile, evaluate = async expressi
   const [homePath, workspacePath] = await Promise.all([realpath(home), realpath(seed.workspace.rootPath)])
   if (!(await stat(homePath)).isDirectory() || !(await stat(workspacePath)).isDirectory()) throw new Error('home and workspace must be directories')
   assertChildPath(homePath, workspacePath)
-  const id = JSON.stringify(seed.workspace.id)
   const attachment = async () => {
-    const expression = `(async () => { const a = window.electronAPI; const workspaces = await a.getWorkspaces(); const selected = await a.switchWorkspace(${id}); return {workspaces, selected}; })()`
-    const { workspaces, selected } = await evaluate(expression)
+    const { workspaces, selected } = await call('local-attachment', seed.workspace.id)
     assertLocalAttachment(workspaces, selected, seed.workspace.id)
     const root = workspaces.find(w => w.id === seed.workspace.id).rootPath
     if (typeof root !== 'string' || await realpath(root) !== workspacePath) throw new Error('application workspace root differs from seeded root')
@@ -81,13 +79,12 @@ export async function checkLocal(port, home, seedFile, evaluate = async expressi
   await attachment()
   let disclosure
   try {
-    const sessionId = JSON.stringify(seed.session.id)
-    const { metadata, notes } = await evaluate(`(async () => { const a = window.electronAPI; return { metadata: await a.getSessionMetadata(${sessionId}), notes: await a.getSessionNotes(${sessionId}) }; })()`)
+    const { metadata, notes } = await call('session-evidence', seed.session.id)
     if (metadata?.id !== seed.session.id || metadata.workspaceId !== seed.workspace.id || metadata.name !== seed.session.name || notes !== `notes ${seed.marker}`) throw new Error('seeded session metadata or notes differ')
     // The partial UI contract defines these exact English strings. Scroll each into view
     // before checking its rendered bounds; never infer visibility from hidden DOM text.
     try {
-      disclosure = await evaluate(`(async () => {
+      disclosure = await call('eval', `(async () => {
       await window.electronAPI.openUrl('muskeghub://settings/privacy');
       const texts = {
         'private.cli-file-disclosure': 'The PIN hides Private sessions in the app. A CLI or other process running as the same user can directly access their files.',

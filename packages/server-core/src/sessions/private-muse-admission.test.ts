@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from 'bun:test'
 import { Database } from 'bun:sqlite'
 import { randomUUID } from 'node:crypto'
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -65,4 +65,43 @@ test('partial enrollment, corrupt store, and orphan sidecars fail closed', async
   expect(await store.workspaceEvidence(identity.workspaceId)).toBe('unknown')
   expect(await store.claim(identity)).toBe('unknown')
   expect(await store.enroll(identity)).toBe(false)
+})
+
+test('a sidecar beside a main database prevents the evidence read from opening it', async () => {
+  const { identity, store, path } = await fixture()
+  expect(await store.enroll(identity)).toBe(true)
+  for (const suffix of ['-journal', '-wal', '-shm']) {
+    await writeFile(path + suffix, 'uncertain')
+    expect(await store.workspaceEvidence(identity.workspaceId)).toBe('unknown')
+    expect(await readFile(path + suffix, 'utf8')).toBe('uncertain')
+    await rm(path + suffix)
+  }
+  expect(await store.workspaceEvidence(identity.workspaceId)).toBe('present')
+})
+
+test('unknown versions and compatible-looking altered schemas cannot authorize or enroll', async () => {
+  const { identity, store, path } = await fixture()
+  expect(await store.enroll(identity)).toBe(true)
+  const db = new Database(path)
+  db.exec('PRAGMA user_version = 2')
+  db.close()
+  expect(await store.claim(identity)).toBe('unknown')
+  expect(await store.matchesEnrollment(identity)).toBe(false)
+  expect(await store.workspaceEvidence(identity.workspaceId)).toBe('unknown')
+  expect(await store.enroll({ ...identity, sessionId: 'another' })).toBe(false)
+  const altered = new Database(path)
+  altered.exec(`PRAGMA user_version = 1;
+    ALTER TABLE muse_start RENAME TO old_start;
+    CREATE TABLE muse_start (
+      workspace TEXT NOT NULL, registration TEXT NOT NULL, session TEXT NOT NULL,
+      birth TEXT NOT NULL, connection TEXT NOT NULL, model TEXT NOT NULL, approval TEXT NOT NULL,
+      claimed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (workspace, session)
+    ) STRICT, WITHOUT ROWID;
+    INSERT INTO muse_start SELECT * FROM old_start;
+    DROP TABLE old_start;`)
+  altered.close()
+  expect(await store.claim(identity)).toBe('unknown')
+  expect(await store.matchesEnrollment(identity)).toBe(false)
+  expect(await store.workspaceEvidence(identity.workspaceId)).toBe('unknown')
+  expect(await store.enroll({ ...identity, sessionId: 'another' })).toBe(false)
 })

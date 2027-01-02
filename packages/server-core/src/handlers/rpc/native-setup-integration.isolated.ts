@@ -16,6 +16,10 @@ let childCount = 0
 let launches = 0
 let waiting = 0
 let directAvailable = true
+let approvalCurrent = true
+const approvalId = '10000000-0000-4000-8000-000000000001'
+const approvalIdentity = `muse:${approvalId}`
+const syntheticApproval = Object.freeze({ executable: 'C:\\fixture\\muse.exe', digest: 'a'.repeat(64), approvalId })
 const children = new Set<ReturnType<typeof spawn>>()
 const startChild = () => {
   const child = spawn(process.execPath, [fixture, 'msp', 'delayed-login'], { cwd: root, env: {}, stdio: 'pipe' })
@@ -28,20 +32,13 @@ class UnsupportedHost extends Error {}
 class MissingRuntime extends Error {}
 Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
 mock.module('@craft-agent/shared/agent/windows-direct', () => ({
-  windowsDirectProviderReport: async (provider: string) => directAvailable
-    ? { availability: 'limited', providerIdentity: `${provider}:synthetic-approval` }
-    : { availability: 'unsupported' },
+  windowsDirectProviderReport: async () => ({ availability: directAvailable ? 'limited' : 'unsupported',
+    ...(directAvailable ? { providerIdentity: approvalIdentity } : {}) }),
   prepareWindowsDirectRuntime: async (_grant: unknown, _provider: unknown, _operation: unknown, _cwd: unknown, signal: AbortSignal) => ({
     cwd: root, runtimeIdentity: 'synthetic', env: {}, isCurrent: () => !signal.aborted,
     dispose: async () => {},
     command: () => { launches++; return { executable: process.execPath, args: [fixture, 'msp', 'delayed-login'] } },
   }),
-}))
-const directTrust = await import('@craft-agent/shared/agent/windows-direct-trust')
-mock.module('@craft-agent/shared/agent/windows-direct-trust', () => ({ ...directTrust,
-  readWindowsDirectApproval: () => ({ approvalId: 'synthetic-approval', executable: 'synthetic', digest: 'synthetic' }),
-  isWindowsDirectApprovalIdentityCurrent: (provider: string, identity: string) => directAvailable && identity === `${provider}:synthetic-approval`,
-  isWindowsDirectTrustCurrent: () => directAvailable,
 }))
 const { childProtocolConnection } = await import('../../../../shared/src/agent/backend/native/transport.ts')
 mock.module('../../../../shared/src/agent/backend/native/setup-host.ts', () => ({
@@ -65,6 +62,7 @@ mock.module('../../../../shared/src/agent/backend/native/setup-host.ts', () => (
 
 const config = await import('@craft-agent/shared/config')
 const storage = await import('@craft-agent/shared/config/storage')
+const trust = await import('@craft-agent/shared/agent/windows-direct-trust')
 const { RPC_CHANNELS } = await import('@craft-agent/shared/protocol')
 const { registerLlmConnectionsHandlers } = await import('./llm-connections')
 const { nativeAccountRevision } = await import('../../domain/native-account-revision')
@@ -91,6 +89,12 @@ test('registered setup RPC binds live synthetic login controls to attachment and
   const registration = spyOn(storage, 'readWorkspaceRecoveryRegistrations').mockReturnValue([
     { id: 'workspace', rootPath: root, epoch: 'registration' },
   ])
+  const approved = spyOn(trust, 'isWindowsDirectApprovalIdentityCurrent')
+    .mockImplementation((provider, identity) => approvalCurrent && provider === 'muse' && identity === approvalIdentity)
+  const readApproval = spyOn(trust, 'readWindowsDirectApproval')
+    .mockImplementation(provider => provider === 'muse' ? syntheticApproval : undefined)
+  const currentApproval = spyOn(trust, 'isWindowsDirectTrustCurrent')
+    .mockImplementation((provider, approval) => approvalCurrent && provider === 'muse' && approval === syntheticApproval)
   const workspace = spyOn(config, 'getWorkspaceByNameOrId').mockImplementation(id => ({ id, rootPath: root } as Workspace))
   try {
     registerLlmConnectionsHandlers(server, { sessionManager: {}, platform: {},
@@ -112,6 +116,10 @@ test('registered setup RPC binds live synthetic login controls to attachment and
     directAvailable = true
     expect(await invoke(context, 'muse', 'status', 'direct')).toMatchObject({ state: 'signed-out' })
     expect(launches).toBe(1)
+    approvalCurrent = false
+    expect(await invoke(context, 'muse', 'status', 'direct')).toMatchObject({ state: 'unsupported' })
+    expect(launches).toBe(1)
+    approvalCurrent = true
 
     // The isolated lane has a deterministic held login, so the service itself enforces owner identity.
     const revision = nativeAccountRevision('muse')
@@ -151,7 +159,10 @@ test('registered setup RPC binds live synthetic login controls to attachment and
     const revocable = await invoke(context, 'muse', 'login', 'direct') as { state: string, loginId: string }
     expect(revocable.state).toBe('pending')
     await waitFor(() => launches > launchesBeforeRevoke)
-    directAvailable = false
+    approvalCurrent = false
     expect(await invoke(context, 'muse', 'poll', revocable.loginId, 'direct')).toMatchObject({ state: 'unsupported' })
-  } finally { controller.abort(); registration.mockRestore(); workspace.mockRestore() }
+  } finally {
+    controller.abort(); approved.mockRestore(); readApproval.mockRestore(); currentApproval.mockRestore()
+    registration.mockRestore(); workspace.mockRestore()
+  }
 }, 15000)
