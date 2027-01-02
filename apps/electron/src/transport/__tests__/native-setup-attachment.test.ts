@@ -7,6 +7,22 @@ import { PRIVACY_CHANNELS } from '../../shared/privacy-policy'
 import { RendererTransportHost } from '../../main/renderer-transport/host'
 import { RoutedClient } from '../routed-client'
 
+test('direct account selection is forwarded only with a valid attachment and action', async () => {
+  const calls: unknown[][] = []
+  const client = { invokeInNativeSetupAttachment: async (...args: unknown[]) => { calls.push(args); return 'ok' } }
+  const channel = RPC_CHANNELS.nativeAgent.SETUP
+  await invokeAttachedNativeSetup(client, channel, ['muse', 'status', 'attachment', 'direct'])
+  await invokeAttachedNativeSetup(client, channel, ['muse', 'poll', 'attachment', 'login-id', 'direct'])
+  await invokeAttachedNativeSetup(client, channel, ['antigravity', 'submitLoginCode', 'attachment', 'login-id', 'code', 'direct'])
+  expect(calls).toEqual([
+    ['attachment', channel, 'muse', 'status', 'direct'],
+    ['attachment', channel, 'muse', 'poll', 'login-id', 'direct'],
+    ['attachment', channel, 'antigravity', 'submitLoginCode', 'login-id', 'code', 'direct'],
+  ])
+  await expect(invokeAttachedNativeSetup(client, channel, ['muse', 'status', '', 'direct'])).rejects.toBeDefined()
+  await expect(invokeAttachedNativeSetup(client, channel, ['muse', 'update', 'attachment', 'direct'])).rejects.toBeDefined()
+  await expect(invokeAttachedNativeSetup(client, channel, ['muse', 'status', 'attachment', 'other'])).rejects.toBeDefined()
+})
 const setupChannel = RPC_CHANNELS.nativeAgent.SETUP
 const saveChannel = RPC_CHANNELS.llmConnections.SAVE
 const switchChannel = RPC_CHANNELS.window.SWITCH_WORKSPACE

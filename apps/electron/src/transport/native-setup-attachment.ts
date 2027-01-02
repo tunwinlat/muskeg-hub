@@ -46,8 +46,10 @@ export function invokeAttachedNativeSetup(client: NativeSetupTransport, channel:
   const submitting = setup && args[1] === 'submitLoginCode'
   const controlsLogin = setup && (submitting || args[1] === 'poll' || args[1] === 'cancel')
   const count = setup ? submitting ? 5 : controlsLogin ? 4 : 3 : 2
+  const account = setup && (controlsLogin || args[1] === 'status' || args[1] === 'login')
+  const selected = account && args.length === count + 1 && (args[count] === 'direct' || args[count] === 'isolated')
   const attachment = args[setup ? 2 : 1]
-  if (!client.invokeInNativeSetupAttachment || args.length !== count || typeof attachment !== 'string' || !attachment) {
+  if (!client.invokeInNativeSetupAttachment || (args.length !== count && !selected) || typeof attachment !== 'string' || !attachment) {
     return Promise.reject(staleWorkspaceAttachment())
   }
   const wireArgs = setup ? [args[0], args[1], ...args.slice(3)] : [args[0]]
