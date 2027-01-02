@@ -28,7 +28,7 @@
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import type { AgentEvent } from '@craft-agent/core/types';
+import type { AgentEvent, AgentEventUsage } from '@craft-agent/core/types';
 import {
   SESSION_TOOL_REGISTRY,
   parseSessionToolArgs,
@@ -64,6 +64,8 @@ import { CODEX_USAGE_TTL_MS, codexRateLimitsToUsage, sameProviderUsage, type Pro
 import { hasMediaModels } from '../media/service.ts';
 import { codexRuntimeStale, shouldRestartCodexRuntime, type CodexRuntimeShape } from './backend/codex/runtime-restart.ts';
 import { getNativeCodexHost, nativeCodexSessionHost } from './backend/codex/session-runtime.ts';
+import { DIRECT_CODEX_ID_PREFIX, runWindowsDirectCodex } from './backend/codex/windows-direct-turn.ts';
+import { prepareWindowsDirectRuntime, type PreparedWindowsDirectRuntime } from './backend/windows-direct/runtime.ts';
 import { getSessionToolProxyDefs, SESSION_TOOL_NAMES } from './backend/pi/session-tool-defs.ts';
 import { AbortReason, type BackendConfig, type ChatOptions, type PendingSteer, type RedirectMetadata, type SdkMcpServerConfig } from './backend/types.ts';
 import { BaseAgent } from './base-agent.ts';
@@ -744,6 +746,8 @@ export class NativeCodexAgent extends BaseAgent {
   private clientPrivateFolders: readonly string[] = [];
   private clientTmpDir?: string;
   private active?: ActiveTurn;
+  private directTurn?: { stop: AbortController; retired: Promise<void> };
+  private directSavedSessionId: string | null;
   private destroyed = false;
   /** disposeForRestart() ran: the session drops this agent; nothing may start a runtime for it again. */
   private disposed = false;
@@ -776,6 +780,7 @@ export class NativeCodexAgent extends BaseAgent {
   constructor(config: BackendConfig) {
     super(config, config.model ?? AUTO_MODEL);
     this.privateSavedSessionId = config.session?.sdkSessionId || null;
+    this.directSavedSessionId = config.session?.sdkSessionId ?? null;
     this.threadId = this.parseSdkId(config.session?.sdkSessionId);
     if (!config.isHeadless) this.startConfigWatcher();
   }
@@ -791,12 +796,14 @@ export class NativeCodexAgent extends BaseAgent {
   }
 
   override getSessionId(): string | null {
+    if (process.platform === 'win32' && this.directSavedSessionId?.startsWith(DIRECT_CODEX_ID_PREFIX)) return this.directSavedSessionId;
     return !privateToolTransport() && this.threadId ? `${SDK_ID_PREFIX}${this.threadId}` : null;
   }
 
   override setSessionId(sessionId: string | null): void {
     this.forceAbort(AbortReason.UserStop);
     this.threadEpoch++;
+    this.directSavedSessionId = sessionId;
     if (sessionId) this.privateSavedSessionId = sessionId;
     this.threadId = this.parseSdkId(sessionId);
     this.loadedThreadId = null;
@@ -987,6 +994,8 @@ export class NativeCodexAgent extends BaseAgent {
   }
 
   private async dropClientForAuthChange(): Promise<void> {
+    const direct = this.directTurn;
+    direct?.stop.abort();
     const active = this.active;
     if (active && !active.settled) {
       active.events.enqueue({
@@ -999,7 +1008,7 @@ export class NativeCodexAgent extends BaseAgent {
     // closeClient() detaches the client first (its onClose no longer settles the turn): settle here.
     this.closeClient();
     if (active && !active.settled) this.settle(active);
-    await client?.closeAndWait().catch(() => undefined);
+    await Promise.all([client?.closeAndWait().catch(() => undefined), direct?.retired]);
   }
 
   private removeClientTmpDir(): void {
@@ -1414,11 +1423,100 @@ export class NativeCodexAgent extends BaseAgent {
 
   override async *chat(message: string, attachments?: FileAttachment[], options?: ChatOptions): AsyncGenerator<AgentEvent> {
     if (process.platform === 'win32') {
-      yield { type: 'error', message: new CodexExecutionUnavailableError('win32').message };
-      yield { type: 'complete' };
+      yield* this.chatWindowsDirect(message, attachments, options);
       return;
     }
     yield* super.chat(message, attachments, options);
+  }
+
+  private async *chatWindowsDirect(message: string, attachments?: FileAttachment[], options?: ChatOptions): AsyncGenerator<AgentEvent> {
+    const grant = options?.windowsDirect;
+    const session = this.config.session;
+    const host = getNativeCodexHost();
+    if (!grant || grant.privacy !== 'public' || !session || grant.sessionId !== session.id ||
+        grant.workspaceId !== this.config.workspace.id || !host || this.destroyed || this.disposed ||
+        this.config.isHeadless || resolveSessionRole(session.id) !== 'user' ||
+        this.permissionManager.getPermissionMode() !== 'allow-all' || this.active || this.directTurn ||
+        session.branchFromMessageId || session.branchFromSdkSessionId || attachments?.length ||
+        options?.privateCodexContinuation || options?.isRetry || /^\s*\/compact\b/i.test(message) ||
+        (this.directSavedSessionId !== null && !this.directSavedSessionId.startsWith(DIRECT_CODEX_ID_PREFIX))) {
+      yield { type: 'error', message: !grant ? new CodexExecutionUnavailableError('win32').message
+        : grant.privacy === 'standard-private'
+        ? 'Native Codex needs a separately authenticated session profile before it can run this Private conversation.'
+        : 'Windows direct Codex requires a new or previously authorized public Execute session, with plain text input.' };
+      yield { type: 'complete' };
+      return;
+    }
+    const queue = new EventQueue();
+    const stop = new AbortController();
+    const retired = Promise.withResolvers<void>();
+    const direct = { stop, retired: retired.promise };
+    this.directTurn = direct;
+    const cwd = this.workingDirectory;
+    const pendingIds = new Set<string>();
+    const cancelPrompts = () => {
+      for (const id of pendingIds) this.respondToPermission(id, false);
+    };
+    stop.signal.addEventListener('abort', cancelPrompts, { once: true });
+    const current = () => this.directTurn === direct && !this.destroyed && !this.disposed &&
+      this.workingDirectory === cwd && this.permissionManager.getPermissionMode() === 'allow-all' && resolveSessionRole(session.id) === 'user';
+    void (async () => {
+      let usage: AgentEventUsage | undefined;
+      let runtime: PreparedWindowsDirectRuntime | undefined;
+      try {
+        const prepareAbort = new AbortController();
+        const cancelPreparation = () => prepareAbort.abort();
+        stop.signal.addEventListener('abort', cancelPreparation, { once: true });
+        if (stop.signal.aborted) cancelPreparation();
+        try { runtime = await prepareWindowsDirectRuntime(grant, 'codex', 'turn', cwd, prepareAbort.signal); }
+        finally { stop.signal.removeEventListener('abort', cancelPreparation); }
+        if (stop.signal.aborted || !current()) return;
+        usage = await runWindowsDirectCodex({
+          host, runtime, workspaceId: grant.workspaceId, sessionId: session.id, savedId: this.directSavedSessionId,
+          text: message, model: this.modelSlug(), stop: stop.signal, isCurrent: current,
+          onThread: id => {
+            this.directSavedSessionId = id;
+            this.config.onSdkSessionIdUpdate?.(id);
+          },
+          onEvent: event => queue.enqueue(event),
+          approve: async (request, live) => {
+            if (!live() || !this.onPermissionRequest) return false;
+            const requestId = `codex-direct-perm-${Date.now()}-${++this.permissionCounter}`;
+            pendingIds.add(requestId);
+            try {
+              return await new Promise<boolean>(resolve => {
+                this.pendingPermissions.set(requestId, { resolve, mayProceed: live });
+                this.onPermissionRequest?.({ ...request, requestId });
+              });
+            } finally {
+              pendingIds.delete(requestId);
+              this.pendingPermissions.delete(requestId);
+            }
+          },
+        });
+      } catch {
+        if (!stop.signal.aborted) queue.enqueue({ type: 'error', message: 'Windows direct Codex could not complete this turn. Check the host trust, account and saved conversation in Settings.' });
+      } finally {
+        await runtime?.dispose().catch(() => undefined);
+        cancelPrompts();
+        stop.signal.removeEventListener('abort', cancelPrompts);
+        if (this.directTurn === direct) this.directTurn = undefined;
+        queue.enqueue({ type: 'complete', ...(usage && { usage }) });
+        queue.complete();
+        retired.resolve();
+      }
+    })();
+    try {
+      for await (const event of queue.drain()) {
+        if (event.type === 'complete' || event.type === 'error') yield event;
+        else if (!stop.signal.aborted && !grant.signal.aborted) {
+          let stillGranted = false;
+          try { stillGranted = grant.isCurrent(); } catch { /* Revocation is a refusal. */ }
+          if (stillGranted) yield event;
+        }
+      }
+    }
+    finally { stop.abort(); await retired.promise; }
   }
 
   protected async *chatImpl(message: string, attachments?: FileAttachment[], options?: ChatOptions): AsyncGenerator<AgentEvent> {
@@ -1673,6 +1771,7 @@ export class NativeCodexAgent extends BaseAgent {
    * live mode, so the user is told the sandbox follows from the next message.
    */
   private reconcileTurnMode(): void {
+    if (this.directTurn && this.permissionManager.getPermissionMode() !== 'allow-all') this.directTurn.stop.abort();
     const active = this.active;
     if (!active || active.settled || active.stopped || !active.turnId || !active.mode) return;
     const mode = this.permissionManager.getPermissionMode();
@@ -1917,6 +2016,10 @@ export class NativeCodexAgent extends BaseAgent {
   }
 
   stopTurn(): boolean {
+    if (this.directTurn) {
+      this.directTurn.stop.abort();
+      return true;
+    }
     const active = this.active;
     if (!active || active.settled) return false;
     active.stopped = true;
@@ -1936,6 +2039,7 @@ export class NativeCodexAgent extends BaseAgent {
   }
 
   forceAbort(_reason?: AbortReason): void {
+    this.directTurn?.stop.abort();
     const active = this.active;
     if (!active || active.settled) return;
     active.stopped = true;
@@ -1946,7 +2050,7 @@ export class NativeCodexAgent extends BaseAgent {
   }
 
   isProcessing(): boolean {
-    return !!this.active && !this.active.settled;
+    return !!this.directTurn || (!!this.active && !this.active.settled);
   }
 
   /**
@@ -2674,6 +2778,8 @@ export class NativeCodexAgent extends BaseAgent {
     // The session drops this agent after the restart-dispose (SessionManager sets agent = null and
     // builds a new one): a runTurn still awaiting must not start an untracked runtime afterwards.
     this.disposed = true;
+    const direct = this.directTurn;
+    direct?.stop.abort();
     this.stopConfigWatcher();
     if (this.config.session?.id) unregisterSessionScopedToolCallbacks(this.config.session.id);
     this.sessionToolContext = null;
@@ -2687,7 +2793,7 @@ export class NativeCodexAgent extends BaseAgent {
     this.clientStarting = undefined;
     this.client = undefined;
     this.loadedThreadId = null;
-    await Promise.all([client?.closeAndWait().catch(() => undefined), starting?.catch(() => undefined)]);
+    await Promise.all([client?.closeAndWait().catch(() => undefined), starting?.catch(() => undefined), direct?.retired]);
     this.removeClientTmpDir();
     this.mcp?.close();
     this.mcp = undefined;

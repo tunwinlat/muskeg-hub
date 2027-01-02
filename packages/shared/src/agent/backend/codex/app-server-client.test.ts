@@ -2,7 +2,7 @@ import { afterEach, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CodexAppServerClient } from './app-server-client.ts';
+import { CodexAppServerClient, type CodexAppServerOptions } from './app-server-client.ts';
 
 let home: string | undefined;
 let client: CodexAppServerClient | undefined;
@@ -15,7 +15,8 @@ afterEach(async () => {
   home = undefined;
 });
 
-async function startFixture(disabledFeatures?: readonly string[], onServerRequest?: import("./app-server-client.ts").CodexServerRequestHandler) {
+async function startFixture(disabledFeatures?: readonly string[], onServerRequest?: import("./app-server-client.ts").CodexServerRequestHandler,
+  windowsDirect?: CodexAppServerOptions['windowsDirect']) {
   home = mkdtempSync(join(tmpdir(), 'craft-codex-rpc-test-'));
   const executable = process.execPath;
   writeFileSync(join(home, 'app-server'), String.raw`
@@ -54,7 +55,7 @@ createInterface({ input: process.stdin }).on('line', line => {
   }
 });
 `);
-  client = await CodexAppServerClient.start({ executable, cwd: home, env: { CODEX_HOME: home, ...(process.env.SystemRoot && { SystemRoot: process.env.SystemRoot }) }, disabledFeatures, onServerRequest });
+  client = await CodexAppServerClient.start({ executable, cwd: home, env: { CODEX_HOME: home, ...(process.env.SystemRoot && { SystemRoot: process.env.SystemRoot }) }, disabledFeatures, onServerRequest, windowsDirect });
   return client;
 }
 
@@ -116,6 +117,22 @@ test('macOS refuses native thread and turn work before dispatch while allowing u
 test('redacts arbitrary server error messages', async () => {
   const rpc = await startFixture();
   await expect(rpc.request('model/list', { fixture: 'fail' })).rejects.toThrow('Codex model/list failed (RPC -32602)');
+});
+
+test('the direct account grant cannot send thread requests and closes on revocation', async () => {
+  const authority = new AbortController();
+  const rpc = await startFixture(undefined, undefined, {
+    operation: 'account', signal: authority.signal,
+    isCurrent: () => !authority.signal.aborted,
+    command: args => ({ executable: process.execPath, args: [...args] }),
+  });
+  expect(await rpc.request('model/list')).toBe('model/list');
+  await expect(rpc.request('thread/start')).rejects.toThrow('outside its live grant');
+  await expect(rpc.request('turn/start')).rejects.toThrow('outside its live grant');
+  expect(await rpc.request('model/list', { fixture: 'seen' })).toEqual(['initialize', 'initialized', 'model/list', 'model/list']);
+  authority.abort();
+  await rpc.exited;
+  await expect(rpc.request('account/read')).rejects.toThrow('closed');
 });
 
 test('dispatches partial JSONL notifications and rejects responses on malformed input', async () => {

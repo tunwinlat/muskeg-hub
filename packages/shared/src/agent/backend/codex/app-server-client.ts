@@ -50,6 +50,13 @@ export interface CodexAppServerOptions {
   signal?: AbortSignal;
   /** Called synchronously right after the process is spawned, before `initialize` (live-client registry). */
   onSpawn?: (client: CodexAppServerClient) => void;
+  /** In-process desktop authority and the owned Windows process launcher. */
+  windowsDirect?: {
+    operation: 'turn' | 'account' | 'status' | 'login';
+    signal?: AbortSignal;
+    isCurrent(): boolean;
+    command(args: readonly string[]): { executable: string; args: string[] };
+  };
 }
 
 const FEATURE_NAME = /^[a-z][a-z0-9_]*$/;
@@ -58,6 +65,10 @@ const RESTRICTED_HOST_SETUP_RPC = new Set([
   'initialize', 'account/read', 'account/login/start', 'account/login/cancel',
   'account/logout', 'account/rateLimits/read', 'model/list',
   'turn/interrupt', 'thread/unsubscribe', 'thread/backgroundTerminals/clean',
+]);
+const DIRECT_SESSION_RPC = new Set([
+  'initialize', 'account/read', 'config/read', 'thread/start', 'thread/resume',
+  'turn/start', 'turn/interrupt', 'thread/unsubscribe', 'thread/backgroundTerminals/clean',
 ]);
 
 /** Platform qualification of the execution guard, not runtime or account readiness. */
@@ -100,6 +111,7 @@ export class CodexAppServerClient {
   private constructor(
     private readonly child: ChildProcessWithoutNullStreams,
     private readonly onServerRequest?: CodexServerRequestHandler,
+    private readonly windowsDirect?: CodexAppServerOptions['windowsDirect'],
   ) {
     this.processExited = new Promise(resolve => child.once('close', () => resolve()));
     child.stdout.setEncoding('utf8').on('data', (chunk: string) => this.receive(chunk));
@@ -118,18 +130,30 @@ export class CodexAppServerClient {
     const disabled = options.disabledFeatures ?? [];
     const enabled = options.enabledFeatures ?? [];
     if (![...disabled, ...enabled].every(feature => FEATURE_NAME.test(feature))) throw new Error('Invalid Codex feature name');
-    const child = spawn(options.executable, [
+    options.signal?.throwIfAborted();
+    const args = [
       'app-server',
       ...enabled.flatMap(feature => ['--enable', feature]),
       ...disabled.flatMap(feature => ['--disable', feature]),
       '--listen', 'stdio://',
-    ], {
+    ];
+    const launch = options.windowsDirect
+      ? options.windowsDirect.command(args)
+      : { executable: options.executable, args };
+    if (!isAbsolute(launch.executable) || (options.windowsDirect && !options.windowsDirect.isCurrent())) {
+      throw new Error('The Windows Codex runtime grant expired.');
+    }
+    const child = spawn(launch.executable, launch.args, {
       cwd: options.cwd,
       env: options.env,
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
     });
-    const client = new CodexAppServerClient(child, options.onServerRequest);
+    const client = new CodexAppServerClient(child, options.onServerRequest, options.windowsDirect);
+    const revokeDirect = () => client.close();
+    options.windowsDirect?.signal?.addEventListener('abort', revokeDirect, { once: true });
+    if (options.windowsDirect?.signal?.aborted) revokeDirect();
+    void client.exited.then(() => options.windowsDirect?.signal?.removeEventListener('abort', revokeDirect));
     options.onSpawn?.(client);
     const abort = () => client.close();
     if (options.signal?.aborted) abort();
@@ -138,7 +162,10 @@ export class CodexAppServerClient {
       await client.request('initialize', {
         clientInfo: { name: 'muskeg_hub', title: 'Muskeg Hub', version: '0.1.0' },
         ...(options.experimentalApi === true && {
-          capabilities: { experimentalApi: true, requestAttestation: false },
+          capabilities: {
+            experimentalApi: true, requestAttestation: false,
+            ...(options.windowsDirect?.operation === 'turn' && { requiredHumanApproval: true }),
+          },
         }),
       });
       client.write({ method: 'initialized' });
@@ -158,7 +185,12 @@ export class CodexAppServerClient {
     // Until host isolation is verified, never start or resume Codex work on these hosts.
     // Gate the transport, not a cached session setting: saved sessions, utility completions,
     // mode changes, and Private changes all share this boundary. Cleanup remains available.
-    if (!RESTRICTED_HOST_SETUP_RPC.has(method)) {
+    if (this.windowsDirect) {
+      const allowed = this.windowsDirect.operation === 'turn' ? DIRECT_SESSION_RPC : RESTRICTED_HOST_SETUP_RPC;
+      if (!allowed.has(method) || !this.windowsDirect.isCurrent()) {
+        return Promise.reject(new Error('The Windows Codex request is outside its live grant.'));
+      }
+    } else if (!RESTRICTED_HOST_SETUP_RPC.has(method)) {
       const availability = nativeCodexExecutionAvailability();
       if (availability === 'unavailable-macos') {
         return Promise.reject(new CodexExecutionUnavailableError('darwin'));
@@ -245,6 +277,7 @@ export class CodexAppServerClient {
   }
 
   private dispatch(line: string): void {
+    if (this.windowsDirect && !this.windowsDirect.isCurrent()) return this.close();
     let message: RecordValue | undefined;
     try { message = object(JSON.parse(line)); } catch { return this.close(); }
     if (!message) return this.close();
@@ -261,11 +294,12 @@ export class CodexAppServerClient {
       void (async () => {
         try {
           const result = await handler(method, params, this);
-          if (!this.closed) this.write({ id, result: result ?? null });
+          if (!this.closed && (!this.windowsDirect || this.windowsDirect.isCurrent())) this.write({ id, result: result ?? null });
         } catch (error) {
           if (!this.closed) {
             try {
-              this.write({ id, error: { code: -32603, message: error instanceof Error ? error.message : 'Request failed' } });
+              const detail = !this.windowsDirect && error instanceof Error ? error.message : 'Request failed';
+              this.write({ id, error: { code: -32603, message: detail } });
             } catch { this.close(); }
           }
         }

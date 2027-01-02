@@ -1,9 +1,12 @@
+import { realpathSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { delimiter } from 'node:path';
 import { CHILD_ENV_DENY_RULES, isDeniedEnvName } from '@craft-agent/session-tools-core/secret-env';
 import type { ModelDefinition } from '../../../config/models.ts';
-import { CodexAppServerClient, type CodexServerRequestHandler } from './app-server-client.ts';
+import { CodexAppServerClient, type CodexAppServerOptions, type CodexServerRequestHandler } from './app-server-client.ts';
 import type { NativeCodexHost } from './session-runtime.ts';
+import type { PreparedWindowsDirectRuntime } from '../windows-direct/runtime.ts';
+import { resolveCodexRuntime } from './runtime-resolver.ts';
 import { isNativeCodexAuthChangeBlocking, NATIVE_CODEX_AUTH_CHANGE_WAIT_MS, trackNativeCodexClient, waitForNativeCodexAuthChange } from './auth-change.ts';
 
 /** Craft model IDs for Native Codex are `codex/<codex model slug>`. */
@@ -67,6 +70,7 @@ export interface CodexSessionClientOptions extends CodexEnvOptions {
   signal?: AbortSignal;
   /** The account service's own app-server during a sign-in change: passes the gate (auth-change.ts). */
   authChange?: symbol;
+  windowsDirect?: NonNullable<CodexAppServerOptions['windowsDirect']> & { executable: string; env: NodeJS.ProcessEnv };
 }
 
 /**
@@ -83,11 +87,26 @@ export async function startCodexSessionClient(
   const deadline = Date.now() + NATIVE_CODEX_AUTH_CHANGE_WAIT_MS;
   // Re-checked synchronously before the spawn: no await between this check and the registration.
   while (isNativeCodexAuthChangeBlocking(opts.authChange)) await waitForNativeCodexAuthChange(deadline, opts.signal);
+  if (opts.windowsDirect) {
+    const pinned = resolveCodexRuntime({});
+    const key = (executable: string) => {
+      const canonical = realpathSync(executable);
+      return process.platform === 'win32' ? canonical.toLowerCase() : canonical;
+    };
+    if (!pinned || key(host.executable) !== key(pinned.executable) || key(opts.windowsDirect.executable) !== key(host.executable)) {
+      throw new Error('Windows direct Codex requires the approved bundled runtime.');
+    }
+  }
   return CodexAppServerClient.start({
     signal: opts.signal,
     executable: host.executable,
     cwd,
-    env: buildCodexEnv(host, process.env, opts),
+    env: opts.windowsDirect ? {
+      ...opts.windowsDirect.env,
+      CODEX_HOME: host.profileDir,
+      PATH: [...host.pathDirs, opts.windowsDirect.env.PATH].filter(Boolean).join(delimiter),
+    } : buildCodexEnv(host, process.env, opts),
+    windowsDirect: opts.windowsDirect,
     experimentalApi: true,
     disabledFeatures: host.disabledFeatures,
     enabledFeatures: host.enabledFeatures,
@@ -153,8 +172,11 @@ async function readContextWindows(profileDir: string): Promise<Record<string, nu
 }
 
 /** Ask the signed-in runtime which models this account can use. */
-export async function listNativeCodexModels(host: NativeCodexHost): Promise<NativeCodexModelInfo[]> {
-  const client = await startCodexSessionClient(host, tmpdir(), undefined, { restricted: true });
+export async function listNativeCodexModels(host: NativeCodexHost, windowsDirect?: PreparedWindowsDirectRuntime): Promise<NativeCodexModelInfo[]> {
+  if (windowsDirect && windowsDirect.operation !== 'account') throw new Error('Model discovery requires a Windows Codex account grant.');
+  const client = await startCodexSessionClient(host, windowsDirect?.cwd ?? tmpdir(), undefined, {
+    restricted: true, windowsDirect, signal: windowsDirect?.signal,
+  });
   try {
     const models: NativeCodexModelInfo[] = [];
     const windows = await readContextWindows(host.profileDir);
