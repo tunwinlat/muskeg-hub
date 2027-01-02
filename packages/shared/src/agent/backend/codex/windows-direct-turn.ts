@@ -21,6 +21,14 @@ const PRIVATE_DISABLED_FEATURES = ['hooks', 'memories', 'external_agent_memory_i
 /** Closed until installed Windows, managed policy, and consent-route binding are qualified. */
 export function windowsDirectPrivateCodexQualified(): boolean { return false; }
 
+/** Non-null requirements need separate qualification, including experimental hook fields. */
+export function assertNoManagedRequirements(reply: unknown): void {
+  const result = object(reply);
+  if (!result || !Object.hasOwn(result, 'requirements')) throw new Error('Codex managed requirements are unavailable.');
+  if (result.requirements === null) return;
+  throw new Error('Codex managed requirements are unavailable for this private turn.');
+}
+
 type RecordValue = Record<string, unknown>;
 const object = (value: unknown): RecordValue | undefined => value && typeof value === 'object' && !Array.isArray(value)
   ? value as RecordValue : undefined;
@@ -287,6 +295,8 @@ async function runOwnedWindowsDirectCodex(options: DirectTurnOptions, retainUnti
     requireLive();
 
     if (options.privateFirstStart) {
+      assertNoManagedRequirements(await client.request('configRequirements/read'));
+      requireLive();
       const provider = effectiveConfig.model_provider;
       if (typeof options.model !== 'string' || !options.model || typeof provider !== 'string' || !provider) {
         throw new Error('Private Codex requires an explicit model and provider.');

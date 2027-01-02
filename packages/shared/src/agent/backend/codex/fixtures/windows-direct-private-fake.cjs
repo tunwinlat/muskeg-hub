@@ -20,6 +20,13 @@ createInterface({ input: process.stdin }).on('line', line => {
   let result = {};
   if (request.method === 'account/read') result = { account: null, requiresOpenaiAuth: false };
   if (request.method === 'config/read') result = { config: { model_provider: 'fixture' } };
+  if (request.method === 'configRequirements/read') {
+    result = { requirements: null };
+    if (scenario === 'managed-hook') result.requirements = { hooks: { SessionStart: [{ command: 'synthetic' }] } };
+    if (scenario === 'unknown-hooks') result.requirements = { hooks: [] };
+    if (scenario === 'missing-requirements') result = {};
+    if (scenario === 'malformed-requirements') result.requirements = [];
+  }
   if (request.method === 'turn/start' && scenario === 'valid-callback') {
     waiting = { id: request.id, result: { turn: { id: 'eec07e57-f42f-4e3a-97fa-1042fc8aa206' } } };
     send({ id: 'approval', method: 'item/commandExecution/requestApproval', params: { threadId: request.params.threadId,
