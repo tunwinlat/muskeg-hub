@@ -1,6 +1,7 @@
 #pragma once
 
 #include "image-admission.h"
+#include "status-control.h"
 #include <windows.h>
 #include <memory>
 
@@ -93,4 +94,6 @@ class StatusOperation {
 
 std::unique_ptr<StatusOperation> StartStatusOperation(
     std::unique_ptr<AdmittedImage> image, std::unique_ptr<PreparedScope> scope, LaunchStatus& status);
+std::string HandleNativeStatusControl(StatusControlHandler& handler, StatusOperation& operation,
+                                      std::string_view frame);
 }  // namespace muskeg::windows

@@ -310,4 +310,13 @@ std::unique_ptr<StatusOperation> StartStatusOperation(std::unique_ptr<AdmittedIm
   if (!process) return nullptr;
   return std::unique_ptr<StatusOperation>(new StatusOperation(std::move(process)));
 }
+std::string HandleNativeStatusControl(StatusControlHandler& handler, StatusOperation& operation,
+                                     std::string_view frame) {
+  struct Owner {
+    StatusOperation& operation;
+    void revoke() { operation.revoke(); }
+    bool drain() { return operation.drain() == StatusRetirement::Drained; }
+  } owner{operation};
+  return handler.handle(owner, frame);
+}
 }  // namespace muskeg::windows
