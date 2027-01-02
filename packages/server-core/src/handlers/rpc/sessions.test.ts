@@ -52,6 +52,7 @@ describe('sessions:create', () => {
       { method: 'createSession', args: ['ws', { labels: ['crafty'] }, {
         emitCreatedEvent: false,
         authorizeBranchSource: expect.any(Function),
+        authorizePrivatePolicy: expect.any(Function),
       }] },
       { method: 'notifySessionCreated', args: ['ws', 'new-session', { exclude: 'crafty' }] },
     ])
