@@ -20,6 +20,11 @@ const object = (value: unknown): RecordValue | undefined => value && typeof valu
   ? value as RecordValue : undefined;
 const pathIdentity = (path: string) => process.platform === 'win32' ? windowsDosPath(path).toLowerCase() : path;
 
+export function isConcreteStandardCodexModel(model: unknown): model is string {
+  return typeof model === 'string' && model.length > 0 && model.trim() === model &&
+    !['auto', 'codex/auto'].includes(model.toLowerCase());
+}
+
 /** Check the pinned native reply before sending any user text. Provider history may still be durable. */
 function confirmFreshStandardThread(reply: unknown, expected: { cwd: string; model: string; provider: string }): string {
   const result = object(reply);
@@ -81,6 +86,9 @@ function profileIdentity(accountReply: RecordValue | undefined): string {
 
 /** Direct Windows owns one app-server per turn and never forwards Hub context or tool registrations. */
 export async function runWindowsDirectCodex(options: DirectTurnOptions): Promise<AgentEventUsage | undefined> {
+  if (options.privateFirstStart && !isConcreteStandardCodexModel(options.model)) {
+    throw new Error('Standard Private Codex requires a selected concrete model.');
+  }
   const release = tryAcquireWindowsDirectCodexLease();
   if (!release) throw new Error('The Windows Codex account or another direct turn is active.');
   let deferred = false;
@@ -271,10 +279,10 @@ async function runOwnedWindowsDirectCodex(options: DirectTurnOptions, retainUnti
     requireLive();
 
     if (options.privateFirstStart) {
-      const model = options.model ?? effectiveConfig.model;
+      const model = options.model;
       // Codex's native provider defaults to OpenAI when no provider is configured.
       const provider = effectiveConfig.model_provider ?? 'openai';
-      if (typeof model !== 'string' || !model || typeof provider !== 'string' || !provider) {
+      if (!isConcreteStandardCodexModel(model) || typeof provider !== 'string' || !provider) {
         throw new Error('Codex did not confirm the selected model and provider.');
       }
       const result = object(await client.request('thread/start', { ...settings, model, ephemeral: false }, 60_000));

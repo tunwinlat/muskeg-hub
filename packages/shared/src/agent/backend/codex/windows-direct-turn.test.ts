@@ -25,7 +25,7 @@ test.skipIf(!codex)('Standard claims before launch and enforces native approval 
     for (const scenario of ['missing-claim', 'revoked-claim', 'bad-reviewer', 'revoke-after-start',
       'parent', 'missing-parent', 'fork', 'attached', 'old-turns', 'old-preview', 'foreign-session', 'missing-turns', 'wrong-cwd', 'wrong-result-cwd',
       'wrong-model', 'wrong-thread-model', 'wrong-provider', 'wrong-thread-provider',
-      'valid-callback', 'retrospective', 'default-provider', 'config-model', 'missing-model']) {
+      'valid-callback', 'retrospective', 'default-provider', 'config-model', 'missing-model', 'auto-model', 'prefixed-auto']) {
       const trace = join(root, scenario + '.trace');
       const stop = new AbortController();
       let active = true, claims = 0, launches = 0, published = 0, approvals = 0;
@@ -37,30 +37,32 @@ test.skipIf(!codex)('Standard claims before launch and enforces native approval 
           signal: stop.signal, isCurrent: current,
           command: () => { launches++; return { executable: process.execPath, args: [fixture] }; }, dispose: async () => {} },
         workspaceId: 'workspace', sessionId: scenario, savedId: null, text: 'current text only',
-        model: ['config-model', 'missing-model'].includes(scenario) ? undefined : 'gpt-5.4',
+        model: ['config-model', 'missing-model'].includes(scenario) ? undefined :
+          scenario === 'auto-model' ? 'auto' : scenario === 'prefixed-auto' ? 'codex/auto' : 'gpt-5.4',
         stop: stop.signal, isCurrent: current,
         privateFirstStart: async () => { claims++; if (scenario === 'revoked-claim') active = false; return scenario !== 'missing-claim'; },
         onThread: () => { published++; }, onEvent: () => {}, approve: async () => { approvals++; return true; },
       });
-      if (['valid-callback', 'retrospective', 'default-provider', 'config-model'].includes(scenario)) await expect(operation).resolves.toBeUndefined();
+      if (['valid-callback', 'retrospective', 'default-provider'].includes(scenario)) await expect(operation).resolves.toBeUndefined();
       else await expect(operation).rejects.toThrow();
-      expect(claims).toBe(1);
       expect(published).toBe(0);
+      if (['config-model', 'missing-model', 'auto-model', 'prefixed-auto'].includes(scenario)) {
+        expect(claims).toBe(0);
+        expect(launches).toBe(0);
+        expect(existsSync(trace)).toBe(false);
+        continue;
+      }
+      expect(claims).toBe(1);
       if (scenario === 'missing-claim' || scenario === 'revoked-claim') {
         expect(launches).toBe(0);
         continue;
       }
       const frames = readFileSync(trace, 'utf8');
-      if (scenario === 'missing-model') {
-        expect(frames).not.toContain('thread/start\n');
-        expect(frames).not.toContain('turn/start\n');
-        continue;
-      }
       expect(frames).toContain('thread/start\n');
       expect(frames).toContain('model:"gpt-5.4"');
       expect(frames).not.toContain('thread/resume\n');
       expect(frames).not.toContain('thread/fork\n');
-      if (!['valid-callback', 'retrospective', 'default-provider', 'config-model'].includes(scenario)) expect(frames).not.toContain('turn/start\n');
+      if (!['valid-callback', 'retrospective', 'default-provider'].includes(scenario)) expect(frames).not.toContain('turn/start\n');
       if (scenario === 'valid-callback') {
         expect(approvals).toBe(1);
         expect(frames).toContain('approval:{"decision":"accept"}');
@@ -91,7 +93,7 @@ test.skipIf(!codex)('pinned Codex starts and restores its exact direct thread ov
     async fetch(request) {
       if (new URL(request.url).pathname !== '/v1/responses') return new Response(null, { status: 404 });
       const body = await request.json() as { input: unknown; tools?: Array<{ name?: string }> };
-      expect(body.tools?.some(tool => tool.name?.startsWith('muskeg'))).toBe(false);
+      expect(body.tools?.some(tool => tool.name?.startsWith('muskeg')) ?? false).toBe(false);
       inputs.push(JSON.stringify(body.input));
       modelRequests.push(JSON.stringify(body));
       toolLists.push(body.tools ?? []);
@@ -150,7 +152,7 @@ args = [${JSON.stringify(mcpScript)}]
   const stop = new AbortController();
   const events: AgentEvent[] = [];
   let savedId: string | null = null;
-  const run = (text: string, sessionId = 'fixture', privateFirstStart?: () => Promise<boolean>) => runWindowsDirectCodex({
+  const run = (text: string, sessionId = 'fixture', privateFirstStart?: () => Promise<boolean>, model: string | null = 'gpt-5.4') => runWindowsDirectCodex({
     host: { ...codex!, executable, profileDir, disabledFeatures: NATIVE_CODEX_SESSION_DISABLED_FEATURES },
     runtime: {
       executable, cwd, runtimeIdentity: 'pinned-fixture',
@@ -163,14 +165,14 @@ args = [${JSON.stringify(mcpScript)}]
       command: args => { launches.push([...args]); return { executable, args: [...args] }; },
       dispose: async () => {},
     },
-    workspaceId: 'workspace', sessionId, savedId, text, model: 'gpt-5.4', stop: stop.signal, privateFirstStart,
+    workspaceId: 'workspace', sessionId, savedId, text, model: model ?? undefined, stop: stop.signal, privateFirstStart,
     isCurrent: () => current && !authority.signal.aborted,
     onThread: id => { savedId = id; },
     onEvent: event => events.push(event),
     approve: async request => { approvalItems.push(request); return false; },
   });
   try {
-    await run('Prior public history sentinel.', 'prior-public');
+    await run('Prior public history sentinel.', 'prior-public', undefined, null);
     const mcpStarts = readFileSync(mcpMarker, 'utf8');
     expect(mcpStarts).toContain('start');
     const bindings = readdirSync(join(profileDir, 'muskeg-hub-direct-threads')).sort();
