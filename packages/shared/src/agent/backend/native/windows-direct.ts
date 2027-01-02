@@ -5,7 +5,7 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { currentProtectedReadPaths } from '../../core/current-protected-paths.ts'
 import { isProtectedReadPath } from '../../core/protected-paths.ts'
 import type { PreparedWindowsDirectRuntime, WindowsDirectRuntimeGrant } from '../windows-direct/runtime.ts'
-import { windowsDosPath } from '../windows-direct/trust.ts'
+import { isWindowsDirectApprovalIdentityCurrent, windowsDosPath } from '../windows-direct/trust.ts'
 import { nativeRuntimeAdmission } from './managed-runtime-lock.ts'
 import { UnsupportedHost, retire } from './process.ts'
 import { childProtocolConnection, NativeTransport } from './transport.ts'
@@ -17,7 +17,7 @@ export function windowsDirectVendorGrant(authority: NativeWorkspaceAuthority | u
   try {
     const grant = authority?.windowsDirect
     if (!grant || !authority || authority.signal.aborted || grant.signal.aborted ||
-        !authority.isCurrent() || !grant.isCurrent() || grant.provider !== provider || grant.operation !== kind ||
+        !authority.isCurrent() || !grant.isCurrent() || !isWindowsDirectApprovalIdentityCurrent(provider, grant.approvalIdentity) || grant.provider !== provider || grant.operation !== kind ||
         grant.workspaceId !== authority.workspaceId || grant.workspaceRoot !== authority.workspaceRoot ||
         grant.attachmentId !== authority.attachmentId || grant.policyGeneration !== authority.policyGeneration) return
     if (grant.privacy === 'public') return grant
@@ -152,7 +152,8 @@ export async function runWindowsDirectVendor<T>(
       void dispose().catch(() => {}).finally(() => { release(); resolve() })
     }))
     deferredRelease = true
-    const rpc = new NativeTransport(childProtocolConnection(child), cwd)
+    const rpc = new NativeTransport(childProtocolConnection(child), cwd,
+      () => !signal.aborted && current() && prepared.isCurrent(), () => revoke())
     const interruption = Promise.withResolvers<never>()
     // A grant can revoke immediately after the child exists.
     void interruption.promise.catch(() => {})
@@ -168,7 +169,7 @@ export async function runWindowsDirectVendor<T>(
     }
     const cancellation = () => {
       if (grace || authorityLost) return
-      const delay = turn ? 250 : gracefulLogin ? 2500 : 0
+      const delay = 0 // A cancelled direct grant cannot authorize graceful protocol writes.
       grace = new Promise(resolve => {
         finishGrace = resolve
         if (delay) timer = setTimeout(() => { rpc.close(); resolve() }, delay)

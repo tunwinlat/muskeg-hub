@@ -1,12 +1,32 @@
 import type { WorkspacePrivacyPolicy } from '../../../shared/privacy-policy'
 
-/** Reject incomplete or unknown server responses; absent evidence never enables a control. */
+/** Reject incomplete Private policy; discard malformed optional desktop capabilities independently. */
 export function parsePrivacyPolicy(value: unknown): WorkspacePrivacyPolicy | undefined {
   if (!value || typeof value !== 'object') return
   const p = value as Record<string, unknown>
+  const windowsDirect = (() => {
+    if (p.windowsDirect === undefined) return undefined
+    if (!Array.isArray(p.windowsDirect)) return
+    const identities = new Set<string>()
+    for (const raw of p.windowsDirect) {
+      if (!raw || typeof raw !== 'object') return
+      const row = raw as Record<string, unknown>
+      if (typeof row.connectionSlug !== 'string' || !row.connectionSlug || typeof row.model !== 'string' || !row.model ||
+          !['codex', 'muse', 'antigravity'].includes(row.provider as string) ||
+          !['unsupported', 'limited'].includes(row.availability as string) || row.providerHistory !== true || row.outsideWorkspace !== true ||
+          typeof row.canCreatePublic !== 'boolean' || typeof row.canCreateStandard !== 'boolean' ||
+          (row.availability !== 'limited' && (row.canCreatePublic || row.canCreateStandard)) ||
+          (row.provider !== 'muse' && row.canCreateStandard) ||
+          (row.reason !== undefined && typeof row.reason !== 'string')) return
+      const identity = JSON.stringify([row.connectionSlug, row.provider, row.model])
+      if (identities.has(identity)) return
+      identities.add(identity)
+    }
+    return p.windowsDirect as WorkspacePrivacyPolicy['windowsDirect']
+  })()
   if (p.admissionAvailable === false && p.consentScope === 'attachment' && !('providers' in p) &&
       (p.defaultPrivateMode === 'standard' || p.defaultPrivateMode === 'strict')) {
-    return { admissionAvailable: false, policyVersion: '', defaultPrivateMode: p.defaultPrivateMode, strictAvailable: false, providers: [] }
+    return { admissionAvailable: false, policyVersion: '', defaultPrivateMode: p.defaultPrivateMode, strictAvailable: false, providers: [], ...(windowsDirect ? { windowsDirect } : {}) }
   }
   if ((p.admissionAvailable !== true && p.admissionAvailable !== false) || p.consentScope !== 'attachment') return
   if (typeof p.policyVersion !== 'string' || !p.policyVersion ||
@@ -27,5 +47,6 @@ export function parsePrivacyPolicy(value: unknown): WorkspacePrivacyPolicy | und
     slugs.add(item.connectionSlug)
   }
   if (p.admissionAvailable === false && p.strictAvailable !== false) return
-  return value as WorkspacePrivacyPolicy
+  const { windowsDirect: _ignored, ...policy } = value as WorkspacePrivacyPolicy
+  return { ...policy, ...(windowsDirect ? { windowsDirect } : {}) }
 }

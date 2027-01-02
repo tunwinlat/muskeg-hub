@@ -10,23 +10,87 @@ const config = (sdkSessionId?: string): BackendConfig => ({
 });
 
 describe('native agent', () => {
-  it.skipIf(process.platform !== 'win32')('direct Windows prompts skip Hub history, skills and host context', async () => {
+  it('direct Windows prompts skip Hub history, skills and host context', async () => {
+    const platform = process.platform;
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    try {
+    for (const provider of ['muse', 'antigravity'] as const) {
     const prompts: string[] = [];
     const agent = new NativeAgent({ ...config(),
       getTransferredSessionSummary: () => 'synthetic unrelated history',
       getNativeTurnAuthority: signal => {
         const base = { workspaceId: 'test', workspaceRoot: 'C:\\workspace', attachmentId: 'attached',
           policyGeneration: 'test', signal, isCurrent: () => !signal.aborted };
-        return { ...base, windowsDirect: { ...base, provider: 'muse', operation: 'turn', privacy: 'public', sessionId: 'test' } };
+        return { ...base, windowsDirect: { ...base, provider, operation: 'turn', privacy: 'public', sessionId: 'test' } };
       },
-    }, 'muse', async (_, turn) => { prompts.push(turn.prompt); });
+    }, provider, async (_, turn) => { prompts.push(turn.prompt); });
     agent.setPermissionMode('allow-all');
     for await (const _ of agent.chat('user message', undefined, {
+      windowsDirectSelected: true,
       sessionContext: 'synthetic host-only context', turnContext: 'synthetic hidden instructions',
     })) { /* drain */ }
-    for await (const _ of agent.chat('retry', undefined, { isRetry: true })) { /* drain */ }
+    for await (const _ of agent.chat('retry', undefined, { windowsDirectSelected: true, isRetry: true })) { /* drain */ }
     expect(prompts).toEqual(['user message']);
     agent.destroy();
+    }
+    } finally { Object.defineProperty(process, 'platform', { value: platform, configurable: true }); }
+  });
+  it('keeps selected direct turns out of fallback when authority is absent or revoked after lookup', async () => {
+    const platform = process.platform;
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    try {
+      for (const provider of ['muse', 'antigravity'] as const) {
+        let calls = 0;
+        const folders = Promise.withResolvers<string[]>();
+        const entered = Promise.withResolvers<void>();
+        const agent = new NativeAgent({ ...config(), getPrivateToolFolders: () => { entered.resolve(); return folders.promise; },
+          getNativeTurnAuthority: () => undefined }, provider, async () => { calls++; });
+        agent.setPermissionMode('allow-all');
+        const stream = agent.chat('hello', undefined, { windowsDirectSelected: true });
+        const next = stream.next();
+        await entered.promise;
+        await agent.abort();
+        folders.resolve([]);
+        const events = [await next];
+        for await (const event of stream) events.push({ done: false, value: event });
+        expect(calls).toBe(0);
+        expect(events.some(event => event.value?.type === 'error')).toBe(true);
+        agent.destroy();
+        const missing = new NativeAgent({ ...config(), getNativeTurnAuthority: () => undefined }, provider, async () => { calls++; });
+        missing.setPermissionMode('allow-all');
+        const errors = [];
+        for await (const event of missing.chat('hello', undefined, { windowsDirectSelected: true })) errors.push(event);
+        expect(calls).toBe(0);
+        expect(errors.some(event => event.type === 'error')).toBe(true);
+        missing.destroy();
+      }
+    } finally { Object.defineProperty(process, 'platform', { value: platform, configurable: true }); }
+  });
+  it('denies an awaited direct approval when the attachment is revoked', async () => {
+    const platform = process.platform;
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    try {
+      for (const provider of ['muse', 'antigravity'] as const) {
+        const attachment = new AbortController();
+        const prompted = Promise.withResolvers<string>(), answer = Promise.withResolvers<boolean>();
+        const agent = new NativeAgent({ ...config(), getNativeTurnAuthority: () => {
+          const base = { workspaceId: 'test', workspaceRoot: 'C:\\workspace', attachmentId: 'a', policyGeneration: 'p',
+            signal: attachment.signal, isCurrent: () => !attachment.signal.aborted };
+          return { ...base, windowsDirect: { ...base, provider, operation: 'turn', privacy: 'public', sessionId: 'test', approvalIdentity: 'fixture' } };
+        } }, provider, async (_provider, turn) => { answer.resolve(await turn.approve('edit', { path: 'file' })); });
+        agent.setPermissionMode('allow-all');
+        agent.onPermissionRequest = request => prompted.resolve(request.requestId);
+        const stream = agent.chat('hello', undefined, { windowsDirectSelected: true });
+        const next = stream.next();
+        const id = await prompted.promise;
+        attachment.abort();
+        agent.respondToPermission(id, true);
+        expect(await answer.promise).toBe(false);
+        await next;
+        await stream.return(undefined);
+        agent.destroy();
+      }
+    } finally { Object.defineProperty(process, 'platform', { value: platform, configurable: true }); }
   });
   it('keeps private folders without requesting Windows authority on other platforms', async () => {
     if (process.platform === 'win32') return;

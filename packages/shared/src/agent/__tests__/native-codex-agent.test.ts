@@ -276,6 +276,21 @@ afterEach(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+test('selected direct Codex without proof never starts an alternate backend', async () => {
+  const platform = process.platform;
+  try {
+    for (const target of [platform, 'win32']) {
+      Object.defineProperty(process, 'platform', { value: target, configurable: true });
+      const agent = agentFor();
+      agent.setPermissionMode('allow-all');
+      const events = await collectEvents(agent.chat('plain text', undefined, { windowsDirectSelected: true }));
+      expect(events.some(event => event.type === 'error')).toBe(true);
+      expect(existsSync(join(profile, 'log.jsonl'))).toBe(false);
+      agent.destroy();
+    }
+  } finally { Object.defineProperty(process, 'platform', { value: platform, configurable: true }); }
+});
+
 test('maps Craft modes to Codex permission profiles: untrusted approvals outside Execute, yolo for Execute', () => {
   // Explore: Codex asks nothing but MCP elicitations, and refuses escalation, rules and permission requests itself.
   expect(codexPolicy('safe')).toEqual({ permissions: 'muskeg-explore', approvalPolicy: { granular: { sandbox_approval: false, rules: false, request_permissions: false, skill_approval: false, mcp_elicitations: true } } });
