@@ -17,6 +17,7 @@ import { validateTaskInput } from './validate.ts';
 import { SLUG_RE, TaskSpecSchema, type TaskSpec } from './schema.ts';
 import type { NodeOutput } from './refs.ts';
 import type { ValidationResult } from '../config/validators.ts';
+import { beginWindowsNativeScopeChange } from '../config/windows-native-scope.ts';
 
 const TASKS_DIR = 'tasks';
 const TASK_FILE = 'task.yaml';
@@ -91,6 +92,8 @@ export function listPrivateTaskSlugs(workspaceRoot: string): string[] {
 export function setTaskPrivate(workspaceRoot: string, slug: string, isPrivate: boolean): void {
   if (!SLUG_RE.test(slug)) throw new Error('Invalid task slug')
   const marker = taskPrivacyPath(workspaceRoot, slug)
+  using scopeChange = process.platform === 'win32' && existsSync(marker) !== isPrivate
+    ? beginWindowsNativeScopeChange() : undefined
   if (isPrivate) {
     ensureDir(taskDir(workspaceRoot, slug))
     atomicWriteFileSync(marker, '')

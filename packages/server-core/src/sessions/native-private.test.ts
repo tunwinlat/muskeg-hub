@@ -6,12 +6,13 @@ import * as backend from '../../../shared/src/agent/backend/factory.ts'
 import * as storage from '@craft-agent/shared/config/storage'
 import type { LlmConnection } from '@craft-agent/shared/config'
 import { loadSession } from '@craft-agent/shared/sessions'
+import { setTaskPrivate } from '@craft-agent/shared/tasks'
 import { SessionManager, createManagedSession } from './SessionManager.ts'
 
 afterEach(() => { mock.restore() })
 
 test.skipIf(process.platform !== 'win32')('native turn registration, attachment, and private folders stay pinned', () => {
-  const rootPath = resolve('fixture-workspace')
+  const rootPath = resolve(mkdtempSync(join(tmpdir(), 'native-private-policy-')))
   const workspace = { id: 'workspace', name: 'Fixture', rootPath, createdAt: 0 }
   const managed = createManagedSession({ id: 'session', nativeProvider: 'muse' }, workspace as never)
   managed.agent = {} as never
@@ -41,8 +42,16 @@ test.skipIf(process.platform !== 'win32')('native turn registration, attachment,
   const current = manager.nativeTurnAuthority(managed, denied)!
   expect(current.isCurrent()).toBe(true)
 
-  epoch = 'new-registration'
+  setTaskPrivate(rootPath, 'policy-fixture', true)
+  setTaskPrivate(rootPath, 'policy-fixture', false)
+  expect(current.signal.aborted).toBe(true)
   expect(current.isCurrent()).toBe(false)
+  const afterRevert = manager.nativeTurnAuthority(managed, denied)!
+  expect(afterRevert.policyGeneration).not.toBe(current.policyGeneration)
+  expect(afterRevert.isCurrent()).toBe(true)
+
+  epoch = 'new-registration'
+  expect(afterRevert.isCurrent()).toBe(false)
   expect(manager.nativeTurnAuthority(managed, denied)).toBeUndefined()
   controller.abort()
   expect(manager.canControlNativeTurn(managed.id, owner)).toBe(false)

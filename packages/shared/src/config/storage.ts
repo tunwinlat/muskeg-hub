@@ -17,6 +17,7 @@ import { debug } from '../utils/debug.ts';
 import { atomicWriteFileSync, readJsonFileSync } from '../utils/files.ts';
 import { CONFIG_DIR } from './paths.ts';
 import { validateRemoteWorkspaceConfig } from './remote-workspace.ts';
+import { beginWindowsNativeScopeChange } from './windows-native-scope.ts';
 import type { StoredAttachment, StoredMessage } from '@craft-agent/core/types';
 import type { Plan } from '../agent/plan-types.ts';
 import type { PermissionMode } from '../agent/mode-manager.ts';
@@ -34,6 +35,7 @@ import {
 
 // Re-export CONFIG_DIR for convenience (centralized in paths.ts)
 export { CONFIG_DIR } from './paths.ts';
+export { beginWindowsNativeScopeChange, getWindowsNativeScopePolicy } from './windows-native-scope.ts';
 
 // Re-export base types from core (single source of truth)
 export type {
@@ -355,6 +357,9 @@ export function saveConfig(config: StoredConfig): void {
     return [id, previousRoots.get(id) === root && isWorkspaceRegistrationEpoch(epoch) ? epoch : randomUUID()];
   }));
 
+  const changesRegistration = process.platform === 'win32' && (previousRoots.size !== nextRoots.size ||
+    Object.entries(storageConfig.workspaceRegistrationEpochs).some(([id, epoch]) => previous?.workspaceRegistrationEpochs?.[id] !== epoch));
+  using scopeChange = changesRegistration ? beginWindowsNativeScopeChange() : undefined;
   atomicWriteFileSync(CONFIG_FILE, JSON.stringify(storageConfig, null, 2), { mode: 0o600 });
 }
 

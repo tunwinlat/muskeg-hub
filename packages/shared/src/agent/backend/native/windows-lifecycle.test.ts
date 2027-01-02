@@ -5,6 +5,7 @@ import { PassThrough } from 'node:stream'
 import { antigravity } from './antigravity.ts'
 import { muse } from './muse.ts'
 import { childProtocolConnection } from './transport.ts'
+import { beginWindowsNativeScopeChange, getWindowsNativeScopePolicy } from '../../../config/windows-native-scope.ts'
 import { guardedNativeApproval, runWindowsNative, type WindowsNativeLaunchCapability, type WindowsNativeOwnedProcess } from './windows-lifecycle.ts'
 import type { NativeWorkspaceAuthority } from './types.ts'
 
@@ -129,6 +130,52 @@ test('cancelled launch retires a late process without admitting its protocol or 
   expect(ranProtocol).toBe(false)
   await expect(runWindowsNative(capability, 'muse', 'status', owner, new AbortController().signal,
     async () => {})).rejects.toThrow('scope unavailable')
+})
+
+test.skipIf(process.platform !== 'win32')('a policy change and revert revokes authority during launch and while running', async () => {
+  for (const phase of ['launch', 'protocol'] as const) {
+    const policy = getWindowsNativeScopePolicy()!
+    const owner = { ...authority(`policy-${phase}`), policyGeneration: policy.generation, signal: policy.signal }
+    const grant = { provider: 'antigravity' as const, kind: 'turn' as const, workspaceId: owner.workspaceId,
+      attachmentId: owner.attachmentId, profileId: 'profile', operationId: phase, hostSessionId: 'host',
+      requestedCwd: owner.workspaceRoot, policyGeneration: policy.generation, cwd: 'scope' }
+    const ready = Promise.withResolvers<void>()
+    const launch = Promise.withResolvers<WindowsNativeOwnedProcess>()
+    const retired = Promise.withResolvers<void>()
+    let revoked = false
+    const ownedProcess: WindowsNativeOwnedProcess = { binding: grant,
+      protocol: { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), closed: new Promise(() => {}) },
+      revoke() { revoked = true }, async retire() { retired.resolve(); return { ...grant, kindOfRetirement: 'Drained' } } }
+    const capability: WindowsNativeLaunchCapability = {
+      permits: () => true, authorize: () => grant,
+      async launch() {
+        if (phase === 'launch') { ready.resolve(); return launch.promise }
+        return ownedProcess
+      },
+    }
+    const outcome = runWindowsNative(capability, 'antigravity', 'turn', owner, new AbortController().signal, async () => {
+      ready.resolve()
+      return new Promise<never>(() => {})
+    }).then(() => 'complete', error => error.message)
+    try {
+      await ready.promise
+      {
+        using change = beginWindowsNativeScopeChange()
+        expect(getWindowsNativeScopePolicy()).toBeUndefined()
+        expect(policy.signal.aborted).toBe(true)
+      }
+      {
+        using revert = beginWindowsNativeScopeChange()
+        expect(getWindowsNativeScopePolicy()).toBeUndefined()
+      }
+      expect(getWindowsNativeScopePolicy()?.generation).not.toBe(policy.generation)
+      expect(await outcome).toBe(phase === 'launch' ? 'Native launch outcome quarantined' : 'Native authority expired')
+    } finally {
+      launch.resolve(ownedProcess)
+      await retired.promise
+    }
+    expect(revoked).toBe(true)
+  }
 })
 
 test('authority loss forces immediate revoke without login cancellation grace', async () => {

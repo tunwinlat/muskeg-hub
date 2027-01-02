@@ -53,6 +53,8 @@ import {
   migrateLegacyLlmConnectionsConfig,
   migrateOrphanedDefaultConnections,
   readWorkspaceRecoveryRegistrations,
+  beginWindowsNativeScopeChange,
+  getWindowsNativeScopePolicy,
   MODEL_REGISTRY,
   type Workspace,
   type WorkspaceInfo,
@@ -3600,6 +3602,8 @@ export class SessionManager implements ISessionManager {
    * number of sessions ingested.
    */
   private ingestWorkspaceSessions(workspace: Workspace, sessionMetadata: SessionMetadata[]): number {
+    using scopeChange = process.platform === 'win32' && sessionMetadata.some(session => session.isPrivate)
+      ? beginWindowsNativeScopeChange() : undefined
     const workspaceRootPath = workspace.rootPath
     const nativeRegistration = this.readNativeSessionRegistration(workspace)
     // Load workspace config once per workspace for default working directory
@@ -5007,6 +5011,7 @@ export class SessionManager implements ISessionManager {
     if (isPrivate && !loadWorkspaceConfig(workspaceRootPath)?.privateSessions) {
       throw new Error('Private sessions are not enabled for this workspace. Turn them on in Workspace settings.')
     }
+    using scopeChange = isPrivate || validatedBranch ? beginWindowsNativeScopeChange() : undefined
     const initialPermissionMode = defaultPermissionMode
     // Use storage layer to create and persist the session
     const storedSession = await createStoredSession(workspaceRootPath, {
@@ -5180,6 +5185,7 @@ export class SessionManager implements ISessionManager {
       // A source can move into Private while the initial save or branch copy is in flight.
       // Recheck before publishing the new session through the runtime map or the event stream.
       const inheritedDuringSave = !managed.isPrivate && inheritsPrivacy()
+      using inheritedScopeChange = inheritedDuringSave ? beginWindowsNativeScopeChange() : undefined
       try {
         if (inheritedDuringSave) {
           managed.isPrivate = true
@@ -5551,8 +5557,11 @@ export class SessionManager implements ISessionManager {
     const owner = this.nativeTurnOwners.get(managed)
     if (!registration || !agent || !owner || !managed.isProcessing || owner.generation !== managed.processingGeneration) return
     if (!this.matchesNativeRegistration(managed, owner.authority)) return
+    const policy = getWindowsNativeScopePolicy()
+    if (!policy) return
     const { workspaceId, rootPath, epoch } = registration
-    const { attachmentId, signal } = owner.authority
+    const { attachmentId } = owner.authority
+    const signal = AbortSignal.any([owner.authority.signal, policy.signal])
     const deniedAtAdmission = JSON.stringify([...privateFolders].sort())
     return captureNativeWorkspaceAuthority({ workspaceId, attachmentId, signal },
       () => this.sessions.get(managed.id) === managed && managed.isProcessing && this.nativeTurnOwners.get(managed) === owner &&
@@ -5563,7 +5572,7 @@ export class SessionManager implements ISessionManager {
       () => {
         const current = this.readNativeSessionRegistration(managed.workspace)
         return current?.epoch === epoch && current.rootPath === rootPath ? current : undefined
-      }, randomUUID())
+      }, policy.generation)
   }
 
   private async getOrCreateAgent(managed: ManagedSession): Promise<AgentInstance> {
@@ -8484,6 +8493,7 @@ export class SessionManager implements ISessionManager {
       return
     }
 
+    using scopeChange = managed.isPrivate ? beginWindowsNativeScopeChange() : undefined
     // Get workspace slug before deleting
     const workspaceRootPath = managed.workspace.rootPath
     this.protectedDelegationRecovery?.revokeSession(realpathSync(workspaceRootPath), sessionId)
@@ -11239,6 +11249,7 @@ export class SessionManager implements ISessionManager {
       }).provider
       return provider === 'antigravity' || provider === 'muse'
     })) throw new Error('Native agent sessions cannot be made Private.')
+    using scopeChange = changed.length ? beginWindowsNativeScopeChange() : undefined
     if (isPrivate && changed.length) {
       const directory = this.projectLinkDirectory(root.workspace.rootPath)
       const inbox = readProjectLinkInbox(directory)
@@ -15196,6 +15207,7 @@ export class SessionManager implements ISessionManager {
     const result = await this.readRecovery(workspaceId, id, canReadPrivate)
     const permitted = canReadPrivate()
     if (result.candidate.isPrivate && !permitted) throw new Error('Recovery is unavailable')
+    using scopeChange = result.candidate.isPrivate ? beginWindowsNativeScopeChange() : undefined
     let managed: ManagedSession | undefined
     const config = await persistSdkRecovery(result.workspace.rootPath, result.candidate, result.messages, {
       generateId: () => {
@@ -15377,6 +15389,7 @@ export class SessionManager implements ISessionManager {
     for (const m of storedSession.messages) stripResizedBase64InPlace(m)
 
     // Write JSONL file (after compatibility checks so remapped values are persisted)
+    using scopeChange = storedSession.isPrivate ? beginWindowsNativeScopeChange() : undefined
     const sessionFile = getSessionFilePath(workspaceRootPath, sessionId)
     sessionLog.info(`[import] Writing JSONL: ${sessionFile} (llmConnection=${storedSession.llmConnection ?? 'default'}, messages=${storedSession.messages.length})`)
     writeSessionJsonl(sessionFile, storedSession)
