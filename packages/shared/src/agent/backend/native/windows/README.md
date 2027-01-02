@@ -252,6 +252,24 @@ both peer verifications have finished before calling framing; the framing primit
 an operation. The joined same-logon fixture uses a fixture-only peer verifier and inherited
 events for the bilateral barrier; it does not qualify split-token or UAC behavior.
 
+The unrouted `WindowsInstallerOperationGrants` candidate is an in-memory,
+single-process operation owner, not a consent or activation receipt. Trusted
+bootstrap alone resolves the canonical workspace ID, attachment generation,
+operation ID, provider, action, catalog revision and expected activation
+generation and supplies the opaque peer capability retaining the authenticated
+process handle. Before dispatch it revalidates that complete snapshot and peer,
+checks cancellation and a monotonic deadline, then consumes the grant before the
+trusted synchronous dispatch callback. A repeated operation ID is refused for
+the lifetime of the owner, including after cancellation or an uncertain outcome.
+
+Bootstrap must revoke stale attachments, peers and catalog/generation bindings
+and signal cancellation on channel loss. A dispatched operation whose result is
+lost remains uncertain; it must never be retried based on this memory alone.
+The owner retains at most 128 records and fails closed on exhaustion. It does not
+survive a restart: durable deduplication, status and reconciliation remain
+required before any product routing. It does not accept a path, command, URL,
+digest or machine policy, and it does not establish image trust or OS consent.
+
 The owner must select the protected signing and update chain for both binaries,
 approve signer rotation and revocation, and define whether the supported UAC
 flow is same-account administrator consent or also allows another administrator
