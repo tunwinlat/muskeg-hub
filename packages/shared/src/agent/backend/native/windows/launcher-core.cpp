@@ -119,8 +119,8 @@ bool LaunchedProcess::revokeProtocol() {
   bool ok = true;
   for (auto* pipe : {&state_->parentInput, &state_->parentOutput, &state_->parentError}) {
     if (pipe->value && pipe->value != INVALID_HANDLE_VALUE) {
-      if (!CloseHandle(pipe->value)) ok = false;
-      pipe->value = nullptr;
+      if (CloseHandle(pipe->value)) pipe->value = nullptr;
+      else ok = false;  // Retain ownership for the handle destructor to retry.
     }
   }
   return ok;
@@ -295,8 +295,13 @@ void StatusOperation::revoke() {
 }
 StatusRetirement StatusOperation::drain() {
   if (state_ == StatusRetirement::Active) revoke();
-  if (state_ == StatusRetirement::Revoked)
-    state_ = process_->cancelAndDrain(10000) ? StatusRetirement::Drained : StatusRetirement::Quarantined;
+  if (!retirementAttempted_) {
+    retirementAttempted_ = true;
+    const bool retired = process_->cancelAndDrain(10000);
+    // A failed revocation stays quarantined even if the job later drains.
+    if (state_ == StatusRetirement::Revoked)
+      state_ = retired ? StatusRetirement::Drained : StatusRetirement::Quarantined;
+  }
   return state_;
 }
 std::unique_ptr<StatusOperation> StartStatusOperation(std::unique_ptr<AdmittedImage> image,
