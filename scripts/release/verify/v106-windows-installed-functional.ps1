@@ -54,7 +54,7 @@ function Read-ReleaseBinding([string]$File, [string]$Assets, [string]$InventoryF
         $build.archiveDigest -cne 'sha256:e6cb6b799ab19a88dfb5737ea0b661865a99df73930a2d8899174aa8f2b7e4ef') {
         throw 'Invalid Release binding.'
     }
-    foreach ($digest in @($build.sumsSha256, $build.windowsSha256, $build.linuxSha256)) {
+    foreach ($digest in @($build.sumsSha256, $build.windowsSha256, $build.linuxSha256, $build.webRangesSha256)) {
         if ($digest -cnotmatch '\A[a-f0-9]{64}\z') { throw 'Invalid pinned asset digest.' }
     }
     $inventory = @(Get-Content -LiteralPath (Get-PlainPath $InventoryFile) | Sort-Object -CaseSensitive)
@@ -74,7 +74,7 @@ function Read-ReleaseBinding([string]$File, [string]$Assets, [string]$InventoryF
     if ($seen.Count -ne 5 -or $seen['Muskeg-Hub-x64.exe'] -cne $build.windowsSha256 -or
         $seen['Muskeg-Hub-x86_64.AppImage'] -cne $build.linuxSha256) { throw 'Incomplete payload binding.' }
     return $build | Select-Object schema,harnessSha,releaseRunId,releaseRunAttempt,releaseSourceSha,
-        artifactId,archiveDigest,sumsSha256,windowsSha256,linuxSha256
+        artifactId,archiveDigest,sumsSha256,windowsSha256,linuxSha256,webRangesSha256
 }
 
 function Import-NativeWitness {
@@ -164,7 +164,8 @@ public static class V106Functional {
 }
 
 $script:CanaryOutcomes = @('connected','access-denied','timed-out','refused','unreachable',
-    'socket-error','unexpected-error','not-run','address-unavailable')
+    'socket-error','unexpected-error','not-run','address-unavailable','dns-timeout','dns-error','no-ipv4',
+    'outside-publisher-range','local-interface-collision','local-interface-query-error','publisher-metadata-invalid')
 
 function Test-Canary([Net.IPAddress]$Address, [int]$Port, [ref]$Outcome) {
     $Outcome.Value = 'unexpected-error'
@@ -195,25 +196,75 @@ function Test-Canary([Net.IPAddress]$Address, [int]$Port, [ref]$Outcome) {
     }
 }
 
-function Test-PublisherAddress([Net.IPAddress]$Address) {
+$script:SpecialNetworks = @('0.0.0.0/8','10.0.0.0/8','100.64.0.0/10','127.0.0.0/8',
+    '169.254.0.0/16','172.16.0.0/12','192.0.0.0/24','192.0.2.0/24','192.88.99.0/24','192.168.0.0/16',
+    '198.18.0.0/15','198.51.100.0/24','203.0.113.0/24','224.0.0.0/4','240.0.0.0/4') |
+    ForEach-Object { [Net.IPNetwork]::Parse($_) }
+
+function Test-PublicIPv4([Net.IPAddress]$Address) {
     if (-not $Address -or $Address.AddressFamily -ne 'InterNetwork') { return $false }
-    # GitHub Meta API's documented IPv4 web range. Fail closed on a DNS/range change.
-    $bytes = $Address.GetAddressBytes()
-    return $bytes[0] -eq 140 -and $bytes[1] -eq 82 -and $bytes[2] -ge 112 -and $bytes[2] -le 127
+    foreach ($special in $script:SpecialNetworks) {
+        if ($special.Contains($Address)) { return $false }
+    }
+    return $true
 }
 
-function Resolve-OffHostCanary {
-    $local = @(Get-NetIPAddress -AddressFamily IPv4 | ForEach-Object IPAddress)
-    $addresses = [Net.Dns]::GetHostAddressesAsync('github.com').WaitAsync([TimeSpan]::FromSeconds(5)).GetAwaiter().GetResult()
-    $addresses | Where-Object { (Test-PublisherAddress $_) -and $_.ToString() -notin $local } | Select-Object -First 1
+function Read-PublisherNetworks([string]$BindingPath, [string]$ExpectedHash) {
+    $file = Get-PlainPath (Join-Path (Split-Path $BindingPath -Parent) 'v106-github-web-ipv4.json')
+    if ((Get-Item -LiteralPath $file).Length -gt 16384 -or (Get-Sha256 $file) -cne $ExpectedHash) {
+        throw 'Publisher range metadata is oversized or differs from the bound snapshot.'
+    }
+    $items = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($file)) -NoEnumerate
+    if ($items -isnot [array] -or $items.Count -notin (1..256)) { throw 'Invalid publisher range count.' }
+    foreach ($item in $items) {
+        if ($item -isnot [string] -or $item -cnotmatch '\A(?:[0-9]{1,3}\.){3}[0-9]{1,3}/(?:1[6-9]|2[0-9]|3[0-2])\z') {
+            throw 'Invalid publisher IPv4 CIDR.'
+        }
+        $network = [Net.IPNetwork]::Parse($item)
+        if ($item -cne $network.ToString() -or -not (Test-PublicIPv4 $network.BaseAddress)) {
+            throw 'Noncanonical or special-use publisher CIDR.'
+        }
+        foreach ($special in $script:SpecialNetworks) {
+            if ($network.Contains($special.BaseAddress)) { throw 'Publisher CIDR overlaps special-use IPv4.' }
+        }
+        $network
+    }
 }
 
-function Get-CanaryPair([int]$LoopbackPort, [Net.IPAddress]$OffHost) {
+function Resolve-OffHostCanary([Net.IPNetwork[]]$Networks, [ref]$Outcome) {
+    $Outcome.Value = 'dns-error'
+    $timeout = [Threading.CancellationTokenSource]::new(5000)
+    try {
+        $task = [Net.Dns]::GetHostAddressesAsync('github.com',[Net.Sockets.AddressFamily]::InterNetwork,$timeout.Token)
+        $addresses = @($task.GetAwaiter().GetResult())
+    } catch {
+        if ($_.Exception.GetBaseException() -is [OperationCanceledException]) { $Outcome.Value = 'dns-timeout' }
+        return
+    } finally { $timeout.Dispose() }
+    $Outcome.Value = 'no-ipv4'
+    $ipv4 = @($addresses | Where-Object AddressFamily -EQ 'InterNetwork')
+    if (-not $ipv4.Count) { return }
+    $Outcome.Value = 'local-interface-query-error'
+    try { $local = @(Get-NetIPAddress -AddressFamily IPv4 | ForEach-Object IPAddress) }
+    catch { return }
+    $Outcome.Value = 'outside-publisher-range'
+    foreach ($address in $ipv4) {
+        if (-not (Test-PublicIPv4 $address)) { continue }
+        foreach ($network in $Networks) {
+            if (-not $network.Contains($address)) { continue }
+            if ($address.ToString() -in $local) { $Outcome.Value = 'local-interface-collision'; break }
+            $Outcome.Value = 'selected'
+            return $address
+        }
+    }
+}
+
+function Get-CanaryPair([int]$LoopbackPort, [Net.IPAddress]$OffHost, [string]$OffHostUnavailable) {
     $localOutcome = 'not-run'
-    $externalOutcome = 'address-unavailable'
+    $externalOutcome = $OffHostUnavailable
     $localConnected = Test-Canary ([Net.IPAddress]::Loopback) $LoopbackPort ([ref]$localOutcome)
     $externalConnected = $false
-    if (Test-PublisherAddress $OffHost) {
+    if (Test-PublicIPv4 $OffHost) {
         $externalConnected = Test-Canary $OffHost 443 ([ref]$externalOutcome)
     }
     return @{ loopback=$localOutcome; offHost=$externalOutcome
@@ -262,7 +313,7 @@ function Invoke-Child($Config) {
             try { $offHost = [Net.IPAddress]::Parse([IO.File]::ReadAllText((Get-PlainPath $endpoint))) }
             catch { $offHost = $null }
         }
-        $receipt.canaries = Get-CanaryPair $Config.loopbackPort $offHost
+        $receipt.canaries = Get-CanaryPair $Config.loopbackPort $offHost $Config.offHostUnavailable
     } catch {
         Write-Warning ('Standard-user preflight stopped at ' + $receipt.phase + '.')
     } finally {
@@ -353,13 +404,19 @@ try {
     $loopbackPort = $loopback.LocalEndpoint.Port
 
     $offHost = $null
-    try { $offHost = Resolve-OffHostCanary } catch { $offHost = $null }
+    $offHostReason = 'publisher-metadata-invalid'
+    try {
+        $networks = @(Read-PublisherNetworks $Binding $build.webRangesSha256)
+        $offHost = Resolve-OffHostCanary $networks ([ref]$offHostReason)
+    } catch { $offHost = $null }
+    $result.offHostResolution = $offHostReason
+    $offHostUnavailable = if ($offHost) { 'address-unavailable' } else { $offHostReason }
     if ($offHost) {
         # Hand the same numeric destination to the child through the existing read-only stage.
         [IO.File]::WriteAllText((Join-Path $scratch 'off-host-canary-ip'),$offHost.ToString())
     }
     $result.diagnostic = 'parent-control-before-rule'
-    $result.canaries.parentBeforeRule = Get-CanaryPair $loopbackPort $offHost
+    $result.canaries.parentBeforeRule = Get-CanaryPair $loopbackPort $offHost $offHostUnavailable
     $ruleName = "MuskegFunctional-$case"
     $descriptor = "D:(A;;CC;;;$sid)"
     $firewall = @{
@@ -382,13 +439,13 @@ try {
         throw 'Expected exactly Any in the effective outbound rule address scope.'
     }
     $result.diagnostic = 'parent-control-with-rule'
-    $result.canaries.parentBeforeProbe = Get-CanaryPair $loopbackPort $offHost
+    $result.canaries.parentBeforeProbe = Get-CanaryPair $loopbackPort $offHost $offHostUnavailable
     $result.diagnostic = $null
     $gate = Join-Path $scratch 'authorized'
     $settings = Join-Path $scratch 'child-settings.json'
     $config = @{
         user=$userName; sid=$sid; profile=$profile; work=$workDir; gate=$gate
-        loopbackPort=$loopbackPort
+        loopbackPort=$loopbackPort; offHostUnavailable=$offHostUnavailable
     }
     $config | ConvertTo-Json | Set-Content -LiteralPath $settings
     $result.phase = 'standard-user-launch'
@@ -424,7 +481,7 @@ try {
     [IO.File]::WriteAllText($gate,'authorized')
     $result.diagnostic = 'wait-for-probe-exit'
     $probeExited = $child.WaitForExit(90000)
-    $result.canaries.parentAfterProbe = Get-CanaryPair $loopbackPort $offHost
+    $result.canaries.parentAfterProbe = Get-CanaryPair $loopbackPort $offHost $offHostUnavailable
     if (-not $probeExited -or $child.ExitCode -ne 0) { throw 'Owned functional child timed out or failed.' }
 
     $result.diagnostic = 'read-probe-receipt'

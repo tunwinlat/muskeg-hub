@@ -100,11 +100,13 @@ jobs:
               and any(.jobs[]; .name == "Publish GitHub release" and .conclusion == "skipped")) | .total_count' |
             grep -Eq '^[1-9][0-9]*$'
           [[ "$attempt" =~ ^[0-9T:Z-]+$ && "$created" =~ ^[0-9T:Z-]+$ && ! "$created" < "$attempt" ]]
+          gh api --hostname github.com meta --jq '[.web[] | select(type == "string") | select(contains(":") | not)]' > "$RUNNER_TEMP/v106-github-web-ipv4.json"
+          web_ranges_sha=$(sha256sum "$RUNNER_TEMP/v106-github-web-ipv4.json" | cut -d' ' -f1)
           node -e '
-            const [harnessSha, releaseRunId, releaseSourceSha, artifactId, archiveDigest, sumsSha256, windowsSha256, linuxSha256] = process.argv.slice(1)
+            const [webRangesSha256, harnessSha, releaseRunId, releaseSourceSha, artifactId, archiveDigest, sumsSha256, windowsSha256, linuxSha256] = process.argv.slice(1)
             console.log(JSON.stringify({schema:"v106-windows-functional-release/v1", releaseRunAttempt:1, harnessSha,
-              releaseRunId, releaseSourceSha, artifactId, archiveDigest, sumsSha256, windowsSha256, linuxSha256}, null, 2))
-          ' "$HARNESS_SHA" "$run_id" "$head_sha" "$artifact_id" "$archive_digest" "$SUMS_SHA" "$WINDOWS_SHA" "$LINUX_SHA" > "$RUNNER_TEMP/v106-functional-provenance.json"
+              releaseRunId, releaseSourceSha, artifactId, archiveDigest, sumsSha256, windowsSha256, linuxSha256, webRangesSha256}, null, 2))
+          ' "$web_ranges_sha" "$HARNESS_SHA" "$run_id" "$head_sha" "$artifact_id" "$archive_digest" "$SUMS_SHA" "$WINDOWS_SHA" "$LINUX_SHA" > "$RUNNER_TEMP/v106-functional-provenance.json"
 
       - name: Download exact Release artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
