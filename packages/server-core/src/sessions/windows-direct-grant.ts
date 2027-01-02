@@ -1,0 +1,44 @@
+import type { WindowsDirectProvider, WindowsDirectRuntimeGrant } from '@craft-agent/shared/agent/windows-direct'
+
+/** Server-owned state only. Revisions must advance on managed change-and-revert. */
+export type DirectTurnSnapshot = Readonly<{
+  provider: WindowsDirectProvider
+  workspaceId: string
+  workspaceRoot: string
+  attachmentId: string
+  sessionId: string
+  connectionSlug: string
+  model: string
+  registrationEpoch: string
+  connectionEpoch: string
+  connectionFingerprint: string
+  approvalIdentity: string
+  policyGeneration: string
+  turnGeneration: number
+  signal: AbortSignal
+}>
+
+/** Capture a single foreground turn; any observed mismatch permanently revokes it. */
+export function captureDirectTurnGrant(readCurrent: () => DirectTurnSnapshot | undefined): WindowsDirectRuntimeGrant {
+  const initial = readCurrent()
+  if (!initial || initial.signal.aborted || !initial.workspaceId || !initial.workspaceRoot || !initial.attachmentId ||
+      !initial.sessionId || !initial.connectionSlug || !initial.model || !initial.registrationEpoch ||
+      !initial.connectionEpoch || !initial.connectionFingerprint || !initial.approvalIdentity || !initial.policyGeneration) {
+    throw new Error('Windows direct turn authority unavailable')
+  }
+  const identity = Object.freeze({ ...initial })
+  let revoked = false
+  const isCurrent = () => {
+    if (revoked || identity.signal.aborted) return false
+    try {
+      const now = readCurrent()
+      if (!now || now.signal.aborted || (Object.keys(identity) as Array<keyof DirectTurnSnapshot>)
+        .some(key => now[key] !== identity[key])) revoked = true
+    } catch { revoked = true }
+    return !revoked
+  }
+  return Object.freeze({ provider: identity.provider, operation: 'turn', privacy: 'public',
+    workspaceId: identity.workspaceId, workspaceRoot: identity.workspaceRoot, attachmentId: identity.attachmentId,
+    sessionId: identity.sessionId, policyGeneration: identity.policyGeneration, approvalIdentity: identity.approvalIdentity,
+    signal: identity.signal, isCurrent })
+}

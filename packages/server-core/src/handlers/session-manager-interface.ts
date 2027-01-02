@@ -101,6 +101,7 @@ export interface ISessionManager {
       preparePublication?: (isPrivate: boolean) => void
       authorizeBranchSource?: (sessionId: string) => void
       authorizePrivatePolicy?: (workspaceId: string, connectionSlug: string, model: string) => void
+      nativeWorkspaceAuthority?: LocalNativeWorkspaceAuthority
     },
   ): Promise<Session>
   /** Announce a session to the workspace's clients (`session_created`), except `exclude` (a client id). */

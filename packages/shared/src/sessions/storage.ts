@@ -186,6 +186,7 @@ export async function createSession(
     enabledSourceSlugs?: string[];
     model?: string;
     llmConnection?: string;
+    windowsDirectRoute?: SessionConfig['windowsDirectRoute'];
     hidden?: boolean;
     isPrivate?: boolean;
     privacyMode?: SessionConfig['privacyMode'];
@@ -228,6 +229,7 @@ export async function createSession(
     enabledSourceSlugs: options?.enabledSourceSlugs,
     model: options?.model,
     llmConnection: options?.llmConnection,
+    windowsDirectRoute: options?.windowsDirectRoute,
     hidden: options?.hidden,
     isPrivate: options?.isPrivate,
     privacyMode: options?.privacyMode,

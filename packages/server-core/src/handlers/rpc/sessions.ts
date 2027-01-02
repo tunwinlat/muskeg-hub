@@ -391,7 +391,12 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
       if (typeof options.branchFromSessionId !== 'string' || typeof options.branchFromMessageId !== 'string' || !options.branchFromMessageId) throw new Error('Invalid branch request')
       authorizeBranchSource(options.branchFromSessionId)
     }
-    const session = await sessionManager.createSession(workspaceId, options, { emitCreatedEvent: false, authorizeBranchSource, authorizePrivatePolicy: privatePolicyAuthority(ctx) })
+    const nativeWorkspaceAuthority = options?.windowsDirect && process.platform === 'win32'
+      ? bindLocalNativeWorkspace(ctx, (request, id) => request.webContentsId !== null &&
+        deps.ownsLocalNativeSetupConnection?.(request.webContentsId, request.clientId, id) === true)
+      : undefined
+    const session = await sessionManager.createSession(workspaceId, options, { emitCreatedEvent: false, authorizeBranchSource,
+      authorizePrivatePolicy: privatePolicyAuthority(ctx), nativeWorkspaceAuthority })
     // The caller adds the session from this return value (App.tsx handleCreateSession), so it skips
     // the announcement and its hydrate round-trip; every other client of the workspace (another
     // window, Crafty, another device on this server) needs it to list the session.
