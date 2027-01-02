@@ -13,8 +13,6 @@ namespace muskeg::windows {
 // it permits no action and proves no process-tree exit. Missing or invalid
 // receipts, owners or leases are Unknown; an occupied name is never reusable.
 enum class ReservationStatus { Active, Quarantined, Unknown };
-// None of these outcomes establishes crash durability or authorizes a launch.
-enum class StatusPublication { Rejected, RenameReturnedAndVerified, Uncertain };
 
 // Internal candidate; owns a fixed known-folder anchor and its exclusive lock.
 // No renderer-provided path and no implicit initialization of registry data.
@@ -24,10 +22,6 @@ class StatusRegistryAnchor {
   StatusRegistryAnchor(const StatusRegistryAnchor&) = delete;
   StatusRegistryAnchor& operator=(const StatusRegistryAnchor&) = delete;
   bool readSnapshot(std::vector<unsigned char>& bytes) const;
-  // Trusted serialized host only. Both byte sequences must already be fully
-  // schema-validated. Never used as TrustedStatusStore.commit.
-  StatusPublication attemptSnapshotReplacement(const std::vector<unsigned char>& expected,
-                                               const std::vector<unsigned char>& replacement);
  private:
   struct State;
   explicit StatusRegistryAnchor(std::unique_ptr<State> state);

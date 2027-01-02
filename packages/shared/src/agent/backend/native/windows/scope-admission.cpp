@@ -1,6 +1,5 @@
 #include "scope-admission.h"
 #include "status-snapshot-policy.h"
-#include "status-handle-rename.h"
 
 #define SECURITY_WIN32
 #include <ntsecapi.h>
@@ -328,7 +327,6 @@ struct StatusRegistryAnchor::State {
   FILE_ID_INFO lockIdentity{};
   std::wstring path;
   PSID userSid = nullptr;
-  bool publicationAttempted = false;
   ~State() { if (userSid) LocalFree(userSid); }
 };
 StatusRegistryAnchor::StatusRegistryAnchor(std::unique_ptr<State> state) : state_(std::move(state)) {}
@@ -373,9 +371,7 @@ std::unique_ptr<StatusRegistryAnchor> OpenStatusRegistryAnchor() {
 
 bool StatusRegistryAnchor::readSnapshot(std::vector<unsigned char>& bytes) const {
   bytes.clear();
-  if (!state_ || state_->publicationAttempted || !state_->lock || !state_->userSid || state_->pins.empty()) return false;
-  if (GetFileAttributesW((state_->path + L"\\status.pending").c_str()) != INVALID_FILE_ATTRIBUTES ||
-      GetLastError() != ERROR_FILE_NOT_FOUND) return false;
+  if (!state_ || !state_->lock || !state_->userSid || state_->pins.empty()) return false;
   const Handle token = OpenInteractiveToken();
   alignas(TOKEN_USER) BYTE tokenStorage[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE]{};
   TOKEN_USER* user = nullptr;
@@ -400,67 +396,6 @@ bool StatusRegistryAnchor::readSnapshot(std::vector<unsigned char>& bytes) const
       !GetFileSizeEx(raw, &afterSize) || afterSize.QuadPart != size.QuadPart) return false;
   bytes = std::move(data);
   return true;
-}
-
-StatusPublication StatusRegistryAnchor::attemptSnapshotReplacement(const std::vector<unsigned char>& expected,
-    const std::vector<unsigned char>& replacement) {
-  if (!state_ || state_->publicationAttempted || !admissibleStatusSnapshotSize(static_cast<std::int64_t>(expected.size())) ||
-      !admissibleStatusSnapshotSize(static_cast<std::int64_t>(replacement.size()))) return StatusPublication::Rejected;
-  std::vector<unsigned char> current;
-  if (!readSnapshot(current) || current != expected) return StatusPublication::Rejected;
-  const auto user = SidString(state_->userSid);
-  if (user.empty()) return StatusPublication::Rejected;
-  const auto sddl = L"O:" + user + L"D:P(A;;FA;;;SY)(A;;FA;;;" + user + L")";
-  PSECURITY_DESCRIPTOR descriptor = nullptr;
-  if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1, &descriptor, nullptr))
-    return StatusPublication::Rejected;
-  SECURITY_ATTRIBUTES attrs{sizeof(attrs), descriptor, FALSE};
-  const auto pendingPath = state_->path + L"\\status.pending";
-  const auto targetPath = state_->path + L"\\status.registry";
-  // From the first prepare attempt onward, this object cannot authorize reads
-  // or a retry. A stale pending file is never overwritten or removed.
-  state_->publicationAttempted = true;
-  HANDLE raw = CreateFileW(pendingPath.c_str(), GENERIC_READ | GENERIC_WRITE | READ_CONTROL | DELETE, FILE_SHARE_READ, &attrs,
-      CREATE_NEW, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_WRITE_THROUGH, nullptr);
-  LocalFree(descriptor);
-  if (raw == INVALID_HANDLE_VALUE) return StatusPublication::Uncertain;
-  Handle pending(raw);
-  FILE_ID_INFO identity{}; DWORD written = 0;
-  if (!VerifyOwnedFile(raw, pendingPath, state_->userSid, identity) || !PrivateSnapshotAcl(raw, state_->userSid) ||
-      !WriteFile(raw, replacement.data(), static_cast<DWORD>(replacement.size()), &written, nullptr) ||
-      written != replacement.size() || !FlushFileBuffers(raw)) return StatusPublication::Uncertain;
-  FILE_ID_INFO after{}; LARGE_INTEGER size{};
-  if (!VerifyOwnedFile(raw, pendingPath, state_->userSid, after) || !SameId(identity, after) ||
-      !PrivateSnapshotAcl(raw, state_->userSid) || !GetFileSizeEx(raw, &size) ||
-      size.QuadPart != static_cast<LONGLONG>(replacement.size())) return StatusPublication::Uncertain;
-  FILE_ID_INFO lockId{};
-  if (!state_->lock || !VerifyOwnedFile(state_->lock.get(), state_->path + L"\\registry.lock", state_->userSid, lockId) ||
-      !SameId(lockId, state_->lockIdentity) || !PrivateSnapshotAcl(state_->lock.get(), state_->userSid))
-    return StatusPublication::Uncertain;
-  // The source is the still-held verified file; the relative target resolves
-  // under the pinned directory, not a separately supplied path.
-  if (!renameStatusFileByHandle(raw, state_->pins.back().get()))
-    return StatusPublication::Uncertain;
-  FILE_ID_INFO renamed{};
-  if (!VerifyOwnedFile(raw, targetPath, state_->userSid, renamed) || !SameId(identity, renamed) ||
-      !PrivateSnapshotAcl(raw, state_->userSid)) return StatusPublication::Uncertain;
-  HANDLE targetRaw = CreateFileW(targetPath.c_str(), GENERIC_READ | READ_CONTROL,
-      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
-      FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-  if (targetRaw == INVALID_HANDLE_VALUE) return StatusPublication::Uncertain;
-  Handle target(targetRaw);
-  FILE_ID_INFO published{}; LARGE_INTEGER publishedSize{}; DWORD verified = 0;
-  std::vector<unsigned char> actual(replacement.size());
-  if (!VerifyOwnedFile(targetRaw, targetPath, state_->userSid, published) || !SameId(identity, published) ||
-      !PrivateSnapshotAcl(targetRaw, state_->userSid) || !GetFileSizeEx(targetRaw, &publishedSize) ||
-      publishedSize.QuadPart != static_cast<LONGLONG>(replacement.size()) ||
-      !ReadFile(targetRaw, actual.data(), static_cast<DWORD>(actual.size()), &verified, nullptr) ||
-      verified != actual.size() || actual != replacement) return StatusPublication::Uncertain;
-  if (!CloseHandle(target.get())) return StatusPublication::Uncertain;
-  target.release();
-  if (!CloseHandle(pending.get())) return StatusPublication::Uncertain;
-  pending.release();
-  return StatusPublication::RenameReturnedAndVerified;
 }
 
 struct PreparedScope::State {

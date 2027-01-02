@@ -80,32 +80,16 @@ malformed or noncanonical input. It supplies neither authenticity nor rollback
 protection. The existing directory pins deny delete sharing; the receipt code
 already avoids rename through such pins. A qualified publication protocol must
 reconcile that lifetime pin with atomic replacement and crash durability before
-the store can acknowledge a write. The synthetic rename fixture does not prove
-Windows behavior.
+the store can acknowledge a write.
 
-`attemptSnapshotReplacement` is an unrouted experiment, not a store commit.
-Under the held anchor lock it compares the complete current snapshot, creates
-a fixed new pending file with `CREATE_NEW`, writes and flushes bounded bytes,
-then attempts a handle-based same-directory rename. Callers must serialize
-access and validate both complete snapshots before calling. Once preparation
-starts, that anchor refuses reads and retries; a pending file is never removed
-or overwritten. Reopening refuses reads while a pending file exists. A returned
-verified rename reports only the API result and immediate identity/content
-checks, not proven atomicity, crash durability or authorization; failed
-preparation or rename is uncertain. Microsoft's
-[`FlushFileBuffers`](https://learn.microsoft.com/windows/win32/api/fileapi/nf-fileapi-flushfilebuffers)
-describes flushing file buffers. [`SetFileInformationByHandle`](https://learn.microsoft.com/windows/win32/api/fileapi/nf-fileapi-setfileinformationbyhandle)
-and [`FILE_RENAME_INFO`](https://learn.microsoft.com/windows/win32/api/winbase/ns-winbase-file_rename_info)
-describe the handle rename and relative target, not the required restart durability.
-Comparison of the old snapshot assumes cooperating brokers: same-user
-unrestricted processes remain outside the boundary between comparison and rename.
-Directory-pin compatibility, process interruption, power loss, and recovery of
-an ambiguous publication require separate qualification before any admission.
-The standalone `status-handle-rename-fixture` calls the same handle-rename
-helper using disposable temporary files and the candidate sharing modes. It
-tests replacement and refusal while the target is held open; it does not test
-anchor admission, account policy, authentication, or crash durability. It runs
-only with `--disposable-profile` and leaves its unique fixture directories.
+The disposable `status-native-rename-fixture.cpp` calls `NtSetInformationFile`
+using a fixed same-directory name and a null root. It retains the source and
+directory handles with the anchor's share modes and verifies the target file ID
+and bytes after the rename. A second case holds the target open and expects
+refusal. The fixture resolves the native export only in its own test process.
+Windows Server CI exercises ordinary NTFS files. Authenticated snapshot
+publication, recovery across interruption and installed admission remain
+separate qualification gates.
 
 `StartBoundStatusOperation` creates the candidate native worker and its control
 handler together, checking the grant against the admitted vendor, workspace ID
