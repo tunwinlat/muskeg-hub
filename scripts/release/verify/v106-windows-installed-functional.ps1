@@ -21,6 +21,29 @@ function Get-Sha256([string]$Path) {
     (Get-FileHash -LiteralPath (Get-PlainPath $Path) -Algorithm SHA256).Hash.ToLowerInvariant()
 }
 
+function Get-SanitizedFailure([Exception]$Exception) {
+    for ($depth = 0; $depth -lt 4 -and $Exception.InnerException -and
+        ($Exception -is [Management.Automation.MethodInvocationException] -or
+         $Exception -is [Reflection.TargetInvocationException]); $depth++) {
+        $Exception = $Exception.InnerException
+    }
+    if ($Exception -is [Microsoft.Management.Infrastructure.CimException]) {
+        return @{ exceptionKind='cim'; failureCode=[int]$Exception.HResult; cimStatus=[int]$Exception.NativeErrorCode }
+    }
+    if ($Exception -is [ComponentModel.Win32Exception]) {
+        return @{ exceptionKind='win32'; failureCode=[int]$Exception.HResult; windowsErrorCode=[int]$Exception.NativeErrorCode }
+    }
+    $kind = if ($Exception -is [UnauthorizedAccessException]) { 'access' }
+        elseif ($Exception -is [IO.IOException]) { 'io' }
+        elseif ($Exception -is [ArgumentException]) { 'argument' }
+        elseif ($Exception -is [InvalidOperationException]) { 'invalid-operation' }
+        elseif ($Exception -is [Management.Automation.RuntimeException]) { 'powershell' }
+        else { 'other' }
+    $failure = @{ exceptionKind=$kind }
+    if ($kind -cne 'other') { $failure.failureCode = [int]$Exception.HResult }
+    return $failure
+}
+
 function Read-ReleaseBinding([string]$File, [string]$Assets, [string]$InventoryFile) {
     $build = Get-Content -LiteralPath (Get-PlainPath $File) -Raw | ConvertFrom-Json
     if ($build.schema -cne 'v106-windows-functional-release/v1' -or
@@ -327,6 +350,7 @@ try {
     }
     $config | ConvertTo-Json | Set-Content -LiteralPath $settings
     $result.phase = 'standard-user-launch'
+    $result.diagnostic = 'configure-credentialed-process'
     $process = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
     $process.UseShellExecute = $false
     $process.LoadUserProfile = $true
@@ -346,17 +370,26 @@ try {
         $stagedWrapper,'-ChildSettings',$settings)) {
         $process.ArgumentList.Add($arg)
     }
+    $result.diagnostic = 'create-credentialed-process'
     $child = [Diagnostics.Process]::Start($process)
+    if (-not $child) { throw 'Credentialed process handle unavailable.' }
+    $result.diagnostic = 'assign-owned-job'
     $job = [V106Functional]::Contain($child)
+    $result.diagnostic = 'inspect-standard-user-token'
     if (-not [V106Functional]::Standard($child,$sid)) { throw 'Dedicated child token unavailable.' }
     $result.standardUserToken = $true
+    $result.diagnostic = 'release-probe-gate'
     [IO.File]::WriteAllText($gate,'authorized')
+    $result.diagnostic = 'wait-for-probe-exit'
     if (-not $child.WaitForExit(90000) -or $child.ExitCode -ne 0) { throw 'Owned functional child timed out or failed.' }
+    $result.diagnostic = 'verify-parent-control-after-probe'
     if (-not (Test-Canary $ip.ToString() $lanPort)) { throw 'Post-run staging control unavailable.' }
 
+    $result.diagnostic = 'read-probe-receipt'
     $childResult = Get-PlainPath (Join-Path $workDir 'child-result.json')
     if ((Get-Item -LiteralPath $childResult).Length -gt 4096) { throw 'Child receipt size invalid.' }
     $footer = Get-Content -LiteralPath $childResult -Raw | ConvertFrom-Json
+    $result.diagnostic = 'evaluate-probe-receipt'
     foreach ($field in @('token','canary','desktop')) {
         if ($footer.$field -isnot [bool]) { throw 'Child receipt witness must be boolean.' }
     }
@@ -365,13 +398,12 @@ try {
     if ($footer.token -eq $true -and $footer.canary -eq $true -and $footer.phase -ceq 'host-preflight-complete') {
         $result.network = 'scoped-ipv4-local-connect-canary-observed'
         $result.status = 'host-preflight-passed'
+        $result.diagnostic = $null
     }
 } catch {
     if ($result.diagnostic) {
-        $result.failureCode = [int]$_.Exception.HResult
-        if ($_.Exception -is [Microsoft.Management.Infrastructure.CimException]) {
-            $result.cimStatus = [int]$_.Exception.NativeErrorCode
-        }
+        $failure = Get-SanitizedFailure $_.Exception
+        foreach ($field in $failure.Keys) { $result[$field] = $failure[$field] }
         if ($result.diagnostic -ceq 'create-scoped-outbound-rule' -and
             $_.FullyQualifiedErrorId -cmatch '\AWindows System Error ([0-9]{1,10}),New-NetFirewallRule\z') {
             $result.windowsErrorCode = [long]$Matches[1]
@@ -391,16 +423,27 @@ try {
     if ($loopback) { $loopback.Stop() }
     if ($user) {
         try {
+            $profileStep = 'query-owned-profile'
             $ownedProfile = Get-CimInstance Win32_UserProfile -Filter "SID='$($user.SID.Value)'" -OperationTimeoutSec 15
             if ($ownedProfile) {
-                if ($ownedProfile.Loaded -or $ownedProfile.LocalPath -ine $profile) { throw 'Profile path or retirement unverified.' }
+                $profileStep = 'verify-owned-profile-path'
+                if ($ownedProfile.LocalPath -ine $profile) { throw 'Profile path unverified.' }
+                $profileStep = 'verify-owned-profile-unloaded'
+                if ($ownedProfile.Loaded) { throw 'Profile still loaded.' }
+                $profileStep = 'remove-owned-profile'
                 Remove-CimInstance -InputObject $ownedProfile -OperationTimeoutSec 20
             }
+            $profileStep = 'verify-owned-profile-path-absent'
             if ($profile -and (Test-Path -LiteralPath $profile -ErrorAction Stop)) { throw 'Owned profile path remains.' }
+            $profileStep = 'verify-owned-profile-registration-absent'
             if (Get-CimInstance Win32_UserProfile -Filter "SID='$($user.SID.Value)'" -OperationTimeoutSec 15) {
                 throw 'Owned profile registration remains.'
             }
-        } catch { $cleanup.Add('profile') }
+        } catch {
+            $cleanup.Add('profile')
+            $result.profileCleanupDiagnostic = Get-SanitizedFailure $_.Exception
+            $result.profileCleanupDiagnostic.step = $profileStep
+        }
         try {
             Remove-LocalUser -SID $user.SID
             if (Get-LocalUser | Where-Object { $_.SID -eq $user.SID }) { throw 'Owned local account remains.' }
