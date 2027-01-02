@@ -375,9 +375,19 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
       if (options.isPrivate === true || (workspace && options.taskSlug && isTaskPrivate(workspace.rootPath, options.taskSlug))) {
         assertCanSeeSession(ctx, { workspaceId: workspace?.id ?? workspaceId, isPrivate: true }, privateUnlocks)
       }
+      // A client-selected private task slug is no more authority to mint Legacy than a parent ID.
+      if (STANDARD_PRIVATE_ADMISSION_READY && workspace && options.taskSlug && isTaskPrivate(workspace.rootPath, options.taskSlug)) {
+        throw new Error('Private policy continuation is unavailable')
+      }
     }
     for (const sourceId of [options?.parentSessionId]) {
-      if (typeof sourceId === 'string' && sourceId) guardSession(ctx, sourceId)
+      if (typeof sourceId === 'string' && sourceId) {
+        guardSession(ctx, sourceId)
+        // A client-selected parent is not authority to mint another Legacy Private session.
+        if (STANDARD_PRIVATE_ADMISSION_READY && sessionManager.getSessionSnapshot(sourceId)?.isPrivate === true) {
+          throw new Error('Private policy continuation is unavailable')
+        }
+      }
     }
     const authorizeBranchSource = (id: string) => {
       validateSessionId(id)
