@@ -3,6 +3,7 @@
 #include "launcher-core.h"
 #include "scope-admission.h"
 #include "scope-token-policy.h"
+#include "status-job.h"
 #include <algorithm>
 #include <cstdio>
 #include <iterator>
@@ -71,11 +72,6 @@ bool environment(const PreparedScope& scope, std::vector<wchar_t>& out) {
   for (const auto& entry : entries) { out.insert(out.end(), entry.begin(), entry.end()); out.push_back(0); }
   out.push_back(0); return true;
 }
-bool jobEmpty(HANDLE job) {
-  JOBOBJECT_BASIC_ACCOUNTING_INFORMATION info{};
-  return QueryInformationJobObject(job, JobObjectBasicAccountingInformation, &info, sizeof(info), nullptr) && !info.ActiveProcesses;
-}
-
 std::wstring systemDirectory() {
   wchar_t path[MAX_PATH]{};
   const auto length = GetSystemDirectoryW(path, static_cast<UINT>(std::size(path)));
@@ -147,14 +143,8 @@ bool LaunchedProcess::cancelAndDrain(DWORD timeoutMs) {
     if (state_->process.value && (!IsProcessInJob(state_->process.value, state_->job.value, &member) || !member)) {
       if (WaitForSingleObject(state_->process.value, 0) == WAIT_TIMEOUT && !TerminateProcess(state_->process.value, 1)) return false;
     }
-    for (;;) {
-      if (jobEmpty(state_->job.value) && (!state_->process.value || WaitForSingleObject(state_->process.value, 0) == WAIT_OBJECT_0)) {
-        state_->drained = true; break;
-      }
-      const ULONGLONG now = GetTickCount64();
-      if (now >= end) return false;
-      Sleep(static_cast<DWORD>(std::min<ULONGLONG>(10, end - now)));
-    }
+    if (!WaitForHeldJobDrain(state_->job.value, state_->process.value, end)) return false;
+    state_->drained = true;
   } else if (!state_->job.value) state_->drained = true;
   // Active-zero is not a descendant handle barrier. Only the attested
   // single-process policy permits cleanup after the held leader signals.
@@ -208,13 +198,7 @@ std::unique_ptr<LaunchedProcess> LaunchPrepared(std::unique_ptr<AdmittedImage> i
   if (launchDirectory.empty() || !environment(*s.scope, env) || !makePipe(in, s.parentInput, false) ||
       !makePipe(s.parentOutput, out, true) || !makePipe(s.parentError, err, true)) return fail();
   s.job.value = CreateJobObjectW(nullptr, nullptr);
-  JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
-  limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-  if (processPolicy == ProcessPolicy::SingleProcess) {
-    limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
-    limits.BasicLimitInformation.ActiveProcessLimit = 1;
-  }
-  if (!s.job.value || !SetInformationJobObject(s.job.value, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) return fail();
+  if (!ConfigureOwnedJob(s.job.value, processPolicy == ProcessPolicy::SingleProcess)) return fail();
   HANDLE jobs[] = {s.job.value}; HANDLE inherited[] = {in.value, out.value, err.value};
   SECURITY_CAPABILITIES caps{}; caps.AppContainerSid = s.scope->packageSid();
   DWORD policy = PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT;
@@ -260,15 +244,7 @@ std::unique_ptr<LaunchedProcess> LaunchPrepared(std::unique_ptr<AdmittedImage> i
     return fail();
   }
   if (processPolicy == ProcessPolicy::SingleProcess) {
-    PROCESS_MITIGATION_CHILD_PROCESS_POLICY child{};
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION observed{};
-    if (!GetProcessMitigationPolicy(s.process.value, ProcessChildProcessPolicy, &child, sizeof(child)) ||
-        !child.NoChildProcessCreation || child.AllowSecureProcessCreation ||
-        !QueryInformationJobObject(s.job.value, JobObjectExtendedLimitInformation, &observed, sizeof(observed), nullptr) ||
-        (observed.BasicLimitInformation.LimitFlags & (JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)) !=
-            (JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE) ||
-        (observed.BasicLimitInformation.LimitFlags & (JOB_OBJECT_LIMIT_BREAKAWAY_OK | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK)) ||
-        observed.BasicLimitInformation.ActiveProcessLimit != 1) {
+    if (!AttestSingleStatusProcess(s.job.value, s.process.value)) {
       FixtureDiagnostic("single-process attestation failed");
       return fail();
     }

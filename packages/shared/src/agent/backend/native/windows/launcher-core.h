@@ -112,6 +112,7 @@ class BoundStatusOperation {
   const std::wstring& protocolCwd() const { return operation_->protocolCwd(); }
   void revoke() { operation_->revoke(); }
   StatusRetirement drain() { return operation_->drain(); }
+  StatusRetirement retirement() const { return operation_->state(); }
   // Serialized broker worker only, after pipe forwarders stop.
   std::string handle(std::string_view frame);
  private:

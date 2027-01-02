@@ -72,7 +72,7 @@ Missing data, lock conflicts, unsupported ACLs or identity failures refuse.
 The existing interactive-token admission currently also refuses filtered
 administrator tokens. Same-user unrestricted processes remain outside the
 boundary; the anchor does not authenticate snapshot provenance or implement
-atomic publication, schema validation, or production routing. The standalone
+publication through this legacy snapshot reader, schema validation, or production routing. The standalone
 anchor fixture is only for a fresh disposable Windows profile and creates a
 new synthetic file without deleting or overwriting existing content.
 The TypeScript snapshot codec produces deterministic, bounded UTF-8 and rejects
@@ -89,7 +89,39 @@ and bytes after the rename. A second case holds the target open and expects
 refusal. The fixture resolves the native export only in its own test process.
 Windows Server CI exercises ordinary NTFS files. Authenticated snapshot
 publication, recovery across interruption and installed admission remain
-separate qualification gates.
+separate qualification gates for snapshot replacement.
+
+`RegisteredStatusBroker` instead owns an append-only status journal under the
+existing NTFS anchor. Separate provisioning creates a versioned journal only
+in a new anchor. Normal startup opens the existing lock and journal with
+exclusive sharing, verifies ownership and file identity, and rejects missing
+or invalid data. No registry replacement or truncation is used. Each bounded
+record has a sequence number and SHA-256 integrity check. The journal checks
+matching stable provider/workspace/profile identities and a never-reused
+launch ID. Stable IDs are host-assigned ASCII identifiers. The journal holds at
+most 256 unresolved scopes and 4,096 total transitions, reserving capacity for
+each outstanding retirement. It has no online compaction.
+
+The broker flushes a complete reservation before creating a scope or starting
+the admitted image. A failed or ambiguous write closes admission for that
+owner. Replay accepts complete valid records and refuses malformed or torn
+tails. Unresolved records are inspected using the existing native scope
+inspector. All observations keep the stable scope held, including when a
+crashed owner's job has already exited. A matching retirement is written only
+after the bound status operation revoked protocol access, observed its attested
+single-process job empty and the held leader signaled, and deleted the profile.
+The broker flushes that retirement before exposing `Drained`. Process exit
+without a committed retirement supplies no recovery authority.
+
+The journal targets process interruption on local NTFS. Power-loss behavior,
+backups restoring older contents, and unrestricted same-user writers are
+outside the qualified boundary. The checksum detects damaged records and does
+not authenticate a different host. Production still requires a signed,
+authenticated bootstrap and an installed standard-user host. The transport
+must bind grants to that host and the active attachment and policy, perform
+bounded control reads, and cancel and join forwarding before native revoke on
+host loss. A hosted fixture compiles the broker and exercises the same journal
+and Win32 job checks with an inert process and a disposable directory.
 
 `StartBoundStatusOperation` creates the candidate native worker and its control
 handler together, checking the grant against the admitted vendor, workspace ID

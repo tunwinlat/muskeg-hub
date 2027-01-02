@@ -10,7 +10,8 @@ import { CodexAppServerClient, CodexExecutionUnavailableError } from '../../pack
 const windows = process.platform === 'win32';
 assert(process.arch === 'x64' && (windows || process.platform === 'linux'), 'Requires x64 Windows or x64 Linux');
 const args = process.argv.slice(2);
-assert(args.length === 0 || (args.length === 1 && args[0] === '--require-mxc'), 'Use only the optional --require-mxc flag');
+assert(args.length === 0 || (args.length === 1 && ['--require-mxc', '--stdio-only'].includes(args[0] ?? '')),
+  'Use at most one of --require-mxc or --stdio-only');
 const requireMxc = args[0] === '--require-mxc';
 assert(!requireMxc || windows, 'Strict MXC qualification requires Windows');
 
@@ -169,8 +170,10 @@ base_url = "http://127.0.0.1:${model.port}/v1"
     const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
     let reply = false;
     let callbacks = 0;
-    let threadId: string;
+    let threadId = '';
     let turnId: string;
+    let liveError: { code: number; message: string } | undefined;
+    let persistentError: { code: number; message: string } | undefined;
     let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
       await new Promise<void>((resolveTurn, reject) => {
@@ -183,6 +186,23 @@ base_url = "http://127.0.0.1:${model.port}/v1"
         lines.on('line', line => {
           try {
             const event = JSON.parse(line);
+            if (!event.method && (event.id === 4 || event.id === 5)) {
+              assert(event.error && Number.isInteger(event.error.code) && typeof event.error.message === 'string');
+              if (event.id === 4) {
+                assert.match(event.error.message, /isolated|ephemeral/i);
+                liveError = event.error;
+                send('thread/start', {
+                  cwd, model: 'gpt-5.4', ephemeral: false, approvalPolicy: 'never', sandbox: 'read-only',
+                  baseInstructions: 'Fixed synthetic fixture.', developerInstructions: 'Only use the fixed synthetic fixture.',
+                  dynamicTools, isolatedDynamicTools: true, environments: [],
+                }, 5);
+              } else {
+                assert.match(event.error.message, /ephemeral/i);
+                persistentError = event.error;
+                resolveTurn();
+              }
+              return;
+            }
             if (event.error) throw new Error('Unexpected vendor RPC failure');
             if (event.method && event.id != null) {
               const request = event.params;
@@ -220,7 +240,7 @@ base_url = "http://127.0.0.1:${model.port}/v1"
             if (event.method === 'turn/completed') {
               assert.equal(event.params.turn.status, 'completed');
               assert(reply && modelRequests === 3 && callbacks === 2, 'Missing exact loopback model response');
-              resolveTurn();
+              send('thread/resume', { threadId, dynamicTools, isolatedDynamicTools: true }, 4);
             }
           } catch {
             reject(new Error('Vendor stdio protocol or model assertion failed'));
@@ -237,10 +257,58 @@ base_url = "http://127.0.0.1:${model.port}/v1"
       child.kill();
       await closed;
     }
+    assert(liveError && persistentError);
+    const coldError = await probeColdResume(threadId);
+    assert.equal(modelRequests, 3, 'A resume probe reached the synthetic model');
+    console.log(JSON.stringify({ phase: 'isolated-codex-resume', live: liveError, persistentStart: persistentError, cold: coldError }));
   } finally {
     model.stop(true);
   }
   console.log(JSON.stringify({ phase: 'vendor-stdio', result: 'passed', isolatedDynamicTools: true, callbacks: 2 }));
+}
+
+async function probeColdResume(threadId: string): Promise<{ code: number; message: string }> {
+  assert(threadId);
+  const child = spawn(executable, ['app-server', '--listen', 'stdio://'], {
+    cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
+  });
+  const closed = new Promise(resolve => child.once('close', resolve));
+  child.stderr.resume();
+  const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+  const send = (message: object) => child.stdin.write(JSON.stringify(message) + '\n');
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await new Promise((resolveReply, reject) => {
+      const failed = () => reject(new Error('Cold app-server resume did not provide a refusal'));
+      timeout = setTimeout(failed, 15_000);
+      child.once('error', failed);
+      child.stdin.on('error', failed);
+      void closed.then(failed);
+      lines.on('line', line => {
+        try {
+          const event = JSON.parse(line);
+          if (event.id === 1) {
+            assert(event.result && !event.error);
+            send({ method: 'initialized' });
+            send({ id: 2, method: 'thread/resume', params: { threadId, dynamicTools, isolatedDynamicTools: true } });
+          } else if (event.id === 2) {
+            assert(event.error && Number.isInteger(event.error.code) && typeof event.error.message === 'string');
+            assert.match(event.error.message, /not found|no rollout|unknown thread|does not exist/i);
+            resolveReply({ code: event.error.code, message: event.error.message.replaceAll(threadId, '<ephemeral-thread>') });
+          }
+        } catch { failed(); }
+      });
+      send({ id: 1, method: 'initialize', params: {
+        clientInfo: { name: 'hosted_fixture', version: '1' },
+        capabilities: { experimentalApi: true, requestAttestation: false },
+      } });
+    });
+  } finally {
+    clearTimeout(timeout);
+    lines.close();
+    child.kill();
+    await closed;
+  }
 }
 
 function strictMxc() {
@@ -306,6 +374,7 @@ try {
     ['strict-mxc', strictMxc],
   ] as const;
   for (const [phase, run] of phases) {
+    if (phase === 'strict-mxc' && args[0] === '--stdio-only') continue;
     try {
       await run();
     } catch (error) {

@@ -4,6 +4,7 @@
 #include <windows.h>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace muskeg::windows {
@@ -22,13 +23,30 @@ class StatusRegistryAnchor {
   StatusRegistryAnchor(const StatusRegistryAnchor&) = delete;
   StatusRegistryAnchor& operator=(const StatusRegistryAnchor&) = delete;
   bool readSnapshot(std::vector<unsigned char>& bytes) const;
+  // The journal handle denies competing opens for this anchor's lifetime.
+  // Ordinary startup never creates a missing journal.
+  bool openJournal(std::string& bytes);
+  bool initializeJournal();
+  bool appendJournal(size_t expectedSize, std::string_view record);
+#ifdef MUSKEG_STATUS_REGISTRY_FIXTURE
+  static std::unique_ptr<StatusRegistryAnchor> OpenFixture(const std::wstring& disposableRoot, bool provision = false);
+#endif
  private:
+  enum class OpenMode { Legacy, Installed, Provision };
   struct State;
   explicit StatusRegistryAnchor(std::unique_ptr<State> state);
+  static std::unique_ptr<StatusRegistryAnchor> OpenKnownFolder(OpenMode mode);
+  static std::unique_ptr<StatusRegistryAnchor> OpenAt(HANDLE token, const std::wstring& local, OpenMode mode);
+  bool validAnchor() const;
   std::unique_ptr<State> state_;
   friend std::unique_ptr<StatusRegistryAnchor> OpenStatusRegistryAnchor();
+  friend std::unique_ptr<StatusRegistryAnchor> OpenInstalledStatusRegistryAnchor();
+  friend bool ProvisionFreshStatusRegistry();
 };
 std::unique_ptr<StatusRegistryAnchor> OpenStatusRegistryAnchor();
+std::unique_ptr<StatusRegistryAnchor> OpenInstalledStatusRegistryAnchor();
+// Separate trusted provisioning action, only for a previously absent anchor.
+bool ProvisionFreshStatusRegistry();
 
 class PreparedScope {
  public:
