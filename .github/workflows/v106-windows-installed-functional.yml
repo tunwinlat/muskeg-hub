@@ -115,6 +115,40 @@ jobs:
           digest-mismatch: error
           path: ${{ runner.temp }}/v106-functional-assets
 
+      - name: Verify the Windows TCP canary result contract
+        shell: pwsh
+        run: |
+          $errors = $null
+          $tokens = $null
+          $wrapper = Join-Path $PWD 'scripts/release/verify/v106-windows-installed-functional.ps1'
+          $ast = [Management.Automation.Language.Parser]::ParseFile($wrapper,[ref]$tokens,[ref]$errors)
+          if ($errors) { throw 'Cannot parse the functional wrapper.' }
+          $canary = $ast.Find({ param($node)
+              $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Test-Canary'
+          },$true)
+          . ([scriptblock]::Create($canary.Extent.Text))
+          $loopback = [Net.IPAddress]::Loopback
+          $listener = [Net.Sockets.TcpListener]::new($loopback,0)
+          $closed = [Net.Sockets.Socket]::new('InterNetwork','Stream','Tcp')
+          try {
+              $listener.Start()
+              $closed.Bind([Net.IPEndPoint]::new($loopback,0))
+              $category = 'not-run'
+              $success = @(Test-Canary $loopback $listener.LocalEndpoint.Port ([ref]$category))
+              if ($success.Count -ne 1 -or $success[0] -isnot [bool] -or -not $success[0] -or $category -cne 'connected') {
+                  throw 'Connected socket must yield one true Boolean and connected classification.'
+              }
+              $category = 'not-run'
+              $failure = @(Test-Canary $loopback $closed.LocalEndPoint.Port ([ref]$category))
+              if ($failure.Count -ne 1 -or $failure[0] -isnot [bool] -or $failure[0] -or
+                  $category -cnotin @('refused','timed-out','access-denied')) {
+                  throw 'Closed socket must yield one false Boolean and a typed failure.'
+              }
+          } finally {
+              $closed.Dispose()
+              $listener.Stop()
+          }
+
       - name: Run hosted standard-user preflight
         shell: pwsh
         run: |

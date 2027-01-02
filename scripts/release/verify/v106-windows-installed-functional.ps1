@@ -163,22 +163,65 @@ public static class V106Functional {
 '@
 }
 
-function Test-Canary([string]$Address, [int]$Port) {
-    $ip = [Net.IPAddress]::Parse($Address)
-    $client = [Net.Sockets.TcpClient]::new($ip.AddressFamily)
-    $timeout = [Threading.CancellationTokenSource]::new(1500)
+$script:CanaryOutcomes = @('connected','access-denied','timed-out','refused','unreachable',
+    'socket-error','unexpected-error','not-run','address-unavailable')
+
+function Test-Canary([Net.IPAddress]$Address, [int]$Port, [ref]$Outcome) {
+    $Outcome.Value = 'unexpected-error'
+    $client = $null
+    $timeout = $null
     try {
-        $client.ConnectAsync($ip, $Port, $timeout.Token).AsTask().GetAwaiter().GetResult()
+        $client = [Net.Sockets.TcpClient]::new($Address.AddressFamily)
+        $timeout = [Threading.CancellationTokenSource]::new(1500)
+        $null = $client.ConnectAsync($Address,$Port,$timeout.Token).AsTask().GetAwaiter().GetResult()
+        $Outcome.Value = 'connected'
         return $true
-    } catch [Net.Sockets.SocketException] {
-        if ($_.Exception.SocketErrorCode -notin @('AccessDenied','TimedOut')) { throw }
+    } catch {
+        $errorType = $_.Exception.GetBaseException()
+        $Outcome.Value = if ($errorType -is [OperationCanceledException]) { 'timed-out' }
+            elseif ($errorType -is [Net.Sockets.SocketException]) {
+                switch ($errorType.SocketErrorCode) {
+                    'AccessDenied' { 'access-denied' }
+                    'TimedOut' { 'timed-out' }
+                    'ConnectionRefused' { 'refused' }
+                    { $_ -in @('HostUnreachable','NetworkUnreachable','NetworkDown') } { 'unreachable' }
+                    default { 'socket-error' }
+                }
+            } else { 'unexpected-error' }
         return $false
-    } catch [OperationCanceledException] { return $false }
-    finally { $timeout.Dispose(); $client.Dispose() }
+    } finally {
+        if ($timeout) { $timeout.Dispose() }
+        if ($client) { $client.Dispose() }
+    }
+}
+
+function Test-PublisherAddress([Net.IPAddress]$Address) {
+    if (-not $Address -or $Address.AddressFamily -ne 'InterNetwork') { return $false }
+    # GitHub Meta API's documented IPv4 web range. Fail closed on a DNS/range change.
+    $bytes = $Address.GetAddressBytes()
+    return $bytes[0] -eq 140 -and $bytes[1] -eq 82 -and $bytes[2] -ge 112 -and $bytes[2] -le 127
+}
+
+function Resolve-OffHostCanary {
+    $local = @(Get-NetIPAddress -AddressFamily IPv4 | ForEach-Object IPAddress)
+    $addresses = [Net.Dns]::GetHostAddressesAsync('github.com').WaitAsync([TimeSpan]::FromSeconds(5)).GetAwaiter().GetResult()
+    $addresses | Where-Object { (Test-PublisherAddress $_) -and $_.ToString() -notin $local } | Select-Object -First 1
+}
+
+function Get-CanaryPair([int]$LoopbackPort, [Net.IPAddress]$OffHost) {
+    $localOutcome = 'not-run'
+    $externalOutcome = 'address-unavailable'
+    $localConnected = Test-Canary ([Net.IPAddress]::Loopback) $LoopbackPort ([ref]$localOutcome)
+    $externalConnected = $false
+    if (Test-PublisherAddress $OffHost) {
+        $externalConnected = Test-Canary $OffHost 443 ([ref]$externalOutcome)
+    }
+    return @{ loopback=$localOutcome; offHost=$externalOutcome
+        loopbackConnected=$localConnected; offHostConnected=$externalConnected }
 }
 
 function Invoke-Child($Config) {
-    $receipt = [ordered]@{ phase='profile'; token=$false; canary=$false; desktop=$false }
+    $receipt = [ordered]@{ phase='profile'; token=$false; canaries=$null; desktop=$false }
     $work = Get-PlainPath $Config.work -Directory
     try {
         $wait = [DateTime]::UtcNow.AddSeconds(30)
@@ -213,11 +256,13 @@ function Invoke-Child($Config) {
         $env:HOME = (New-Item -ItemType Directory -Path (Join-Path $work 'home')).FullName
         $env:CRAFT_CONFIG_DIR = Join-Path $work 'config'
         $receipt.phase = 'scoped-canary'
-        if ((Test-Canary $Config.address $Config.externalPort) -or -not (Test-Canary '127.0.0.1' $Config.loopbackPort)) {
-            throw 'Scoped network denial or permitted loopback could not be witnessed.'
+        $offHost = $null
+        $endpoint = Join-Path $PSScriptRoot 'off-host-canary-ip'
+        if (Test-Path -LiteralPath $endpoint -PathType Leaf) {
+            try { $offHost = [Net.IPAddress]::Parse([IO.File]::ReadAllText((Get-PlainPath $endpoint))) }
+            catch { $offHost = $null }
         }
-        $receipt.canary = $true
-        $receipt.phase = 'host-preflight-complete'
+        $receipt.canaries = Get-CanaryPair $Config.loopbackPort $offHost
     } catch {
         Write-Warning ('Standard-user preflight stopped at ' + $receipt.phase + '.')
     } finally {
@@ -245,7 +290,7 @@ $result = [ordered]@{
     os=@{productType=[int]$os.ProductType;build=[int]$os.BuildNumber;architecture='x64'}
     build=$null; standardUserToken=$false; network='unavailable'; cdp='blocked-before-launch'; install='blocked-before-installer'
     desktop='foreground-ownership-unverified'; nativePicker='blocked-no-process-bound-dialog-witness'; providerDispatch='not-exercised'
-    diagnostic=$null; cleanup='pending'; rows=@()
+    diagnostic=$null; canaries=[ordered]@{ parentBeforeRule=$null; parentBeforeProbe=$null; child=$null; parentAfterProbe=$null }; cleanup='pending'; rows=@()
 }
 $rows = @('windows.picker.muse','windows.picker.antigravity','windows.approval.codex','windows.public.execute',
     'windows.standard.consent','windows.standard.execute','windows.standard.one-use-ledger',
@@ -257,7 +302,6 @@ $profile = $null
 $ruleName = $null
 $job = $null
 $child = $null
-$lan = $null
 $loopback = $null
 try {
     $build = Read-ReleaseBinding $Binding $AssetDir (Join-Path $PSScriptRoot '../assets-windows-linux.txt')
@@ -303,24 +347,19 @@ try {
     if ($profiles.Count -ne 3 -or @($profiles | Where-Object {
         $_.Enabled -ne 'True' -or $_.AllowLocalFirewallRules -eq 'False'
     }).Count -or (Get-Service MpsSvc).Status -ne 'Running') { throw 'Effective firewall profiles unavailable.' }
-    # Probe only a local RFC 1918 interface and IPv4 loopback on this disposable runner.
-    $result.diagnostic = 'private-canary-interface'
-    $hosts = @(Get-NetIPAddress -AddressFamily IPv4 -AddressState Preferred | Where-Object {
-        $_.InterfaceIndex -ne 1 -and $_.IPAddress -match '^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)'
-    } | Sort-Object InterfaceIndex,IPAddress)
-    if (-not $hosts.Count) { throw 'No local non-loopback canary interface.' }
-    $ip = [Net.IPAddress]::Parse($hosts[0].IPAddress)
-    $result.diagnostic = 'owned-canary-listeners'
-    $lan = [Net.Sockets.TcpListener]::new($ip,0)
+    $result.diagnostic = 'owned-loopback-listener'
     $loopback = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
-    $lan.Start(8)
     $loopback.Start(8)
-    $lanPort = $lan.LocalEndpoint.Port
     $loopbackPort = $loopback.LocalEndpoint.Port
-    $result.diagnostic = 'parent-control-before-rule'
-    if (-not (Test-Canary $ip.ToString() $lanPort) -or -not (Test-Canary '127.0.0.1' $loopbackPort)) {
-        throw 'Staging parent cannot reach owned listeners.'
+
+    $offHost = $null
+    try { $offHost = Resolve-OffHostCanary } catch { $offHost = $null }
+    if ($offHost) {
+        # Hand the same numeric destination to the child through the existing read-only stage.
+        [IO.File]::WriteAllText((Join-Path $scratch 'off-host-canary-ip'),$offHost.ToString())
     }
+    $result.diagnostic = 'parent-control-before-rule'
+    $result.canaries.parentBeforeRule = Get-CanaryPair $loopbackPort $offHost
     $ruleName = "MuskegFunctional-$case"
     $descriptor = "D:(A;;CC;;;$sid)"
     $firewall = @{
@@ -343,13 +382,13 @@ try {
         throw 'Expected exactly Any in the effective outbound rule address scope.'
     }
     $result.diagnostic = 'parent-control-with-rule'
-    if (-not (Test-Canary $ip.ToString() $lanPort)) { throw 'Cannot reach control listener with scoped rule active.' }
+    $result.canaries.parentBeforeProbe = Get-CanaryPair $loopbackPort $offHost
     $result.diagnostic = $null
     $gate = Join-Path $scratch 'authorized'
     $settings = Join-Path $scratch 'child-settings.json'
     $config = @{
         user=$userName; sid=$sid; profile=$profile; work=$workDir; gate=$gate
-        address=$ip.ToString(); externalPort=$lanPort; loopbackPort=$loopbackPort
+        loopbackPort=$loopbackPort
     }
     $config | ConvertTo-Json | Set-Content -LiteralPath $settings
     $result.phase = 'standard-user-launch'
@@ -384,22 +423,37 @@ try {
     $result.diagnostic = 'release-probe-gate'
     [IO.File]::WriteAllText($gate,'authorized')
     $result.diagnostic = 'wait-for-probe-exit'
-    if (-not $child.WaitForExit(90000) -or $child.ExitCode -ne 0) { throw 'Owned functional child timed out or failed.' }
-    $result.diagnostic = 'verify-parent-control-after-probe'
-    if (-not (Test-Canary $ip.ToString() $lanPort)) { throw 'Post-run staging control unavailable.' }
+    $probeExited = $child.WaitForExit(90000)
+    $result.canaries.parentAfterProbe = Get-CanaryPair $loopbackPort $offHost
+    if (-not $probeExited -or $child.ExitCode -ne 0) { throw 'Owned functional child timed out or failed.' }
 
     $result.diagnostic = 'read-probe-receipt'
     $childResult = Get-PlainPath (Join-Path $workDir 'child-result.json')
     if ((Get-Item -LiteralPath $childResult).Length -gt 4096) { throw 'Child receipt size invalid.' }
     $footer = Get-Content -LiteralPath $childResult -Raw | ConvertFrom-Json
     $result.diagnostic = 'evaluate-probe-receipt'
-    foreach ($field in @('token','canary','desktop')) {
+    foreach ($field in @('token','desktop')) {
         if ($footer.$field -isnot [bool]) { throw 'Child receipt witness must be boolean.' }
     }
     if ($footer.phase -in @('profile','scoped-canary','host-preflight-complete')) { $result.phase = $footer.phase }
     if ($footer.desktop -eq $true) { $result.desktop = 'same-user-foreground-observed' }
-    if ($footer.token -eq $true -and $footer.canary -eq $true -and $footer.phase -ceq 'host-preflight-complete') {
-        $result.network = 'scoped-ipv4-local-connect-canary-observed'
+    if ($footer.canaries) {
+        foreach ($field in @('loopback','offHost')) {
+            $category = $footer.canaries.$field
+            $connected = $footer.canaries.($field + 'Connected')
+            if ($category -isnot [string] -or $category -cnotin $script:CanaryOutcomes -or
+                $connected -isnot [bool] -or $connected -ne ($category -ceq 'connected')) {
+                throw 'Child canary receipt invalid.'
+            }
+        }
+        $result.canaries.child = @{ loopback=$footer.canaries.loopback; offHost=$footer.canaries.offHost }
+    }
+    $controls = @($result.canaries.parentBeforeRule,$result.canaries.parentBeforeProbe,$result.canaries.parentAfterProbe)
+    if ($footer.token -eq $true -and $result.canaries.child -and $result.canaries.child.loopback -ceq 'connected' -and
+        $result.canaries.child.offHost -ceq 'access-denied' -and
+        @($controls | Where-Object { $_.loopbackConnected -and $_.offHostConnected }).Count -eq 3) {
+        $result.phase = 'host-preflight-complete'
+        $result.network = 'loopback-allowed-single-off-host-tcp-access-denied'
         $result.status = 'host-preflight-passed'
         $result.diagnostic = $null
     }
@@ -422,7 +476,6 @@ try {
         } catch { $cleanup.Add('owned-job') }
         finally { if ($job) { $job.Dispose() }; $child.Dispose() }
     }
-    if ($lan) { $lan.Stop() }
     if ($loopback) { $loopback.Stop() }
     if ($user) {
         try {
