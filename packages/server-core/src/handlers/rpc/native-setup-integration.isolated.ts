@@ -65,6 +65,7 @@ const storage = await import('@craft-agent/shared/config/storage')
 const trust = await import('@craft-agent/shared/agent/windows-direct-trust')
 const { RPC_CHANNELS } = await import('@craft-agent/shared/protocol')
 const { registerLlmConnectionsHandlers } = await import('./llm-connections')
+const { nativeAccountRevision } = await import('../../domain/native-account-revision')
 
 const waitFor = async (predicate: () => boolean) => {
   const deadline = Date.now() + 5000
@@ -121,7 +122,9 @@ test('registered setup RPC binds live synthetic login controls to attachment and
     approvalCurrent = true
 
     // The isolated lane has a deterministic held login, so the service itself enforces owner identity.
+    const revision = nativeAccountRevision('muse')
     const login = await invoke(context, 'muse', 'login', 'isolated') as { state: string, loginId: string }
+    expect(nativeAccountRevision('muse')).not.toBe(revision)
     expect(login.state).toBe('pending')
     await waitFor(() => waiting > 0)
     const otherAttachment = { ...context, workspaceAttachment: { id: 'attachment-two', signal: controller.signal } }

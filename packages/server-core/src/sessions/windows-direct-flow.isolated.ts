@@ -40,6 +40,7 @@ if (!process.env.DIRECT_FLOW_CHILD) {
     const { registerSessionsHandlers } = await import('../handlers/rpc/sessions')
     const { registerSettingsHandlers } = await import('../handlers/rpc/settings')
     const { PrivateUnlockStore } = await import('./private-access')
+    const { beginNativeAccountMutation } = await import('../domain/native-account-revision')
     config.saveConfig({ workspaces: [], activeWorkspaceId: null, activeSessionId: null })
     const workspace = config.addWorkspace({ name: 'Fixture', rootPath: join(process.env.HOME!, 'workspace') })
     expect(config.addLlmConnection({ slug: 'fixture-muse', name: 'Fixture', providerType: 'muse', authType: 'none',
@@ -117,6 +118,10 @@ if (!process.env.DIRECT_FLOW_CHILD) {
       await expect(acknowledge(ctx, workspace.id, 'fixture-muse', before.policyVersion, offer.acknowledgementToken)).rejects.toThrow()
       const newOffer = (await getPolicy(ctx, workspace.id)).windowsDirect.find((row: any) => row.provider === 'muse')
       await acknowledge(ctx, workspace.id, 'fixture-muse', before.policyVersion, newOffer.acknowledgementToken)
+      beginNativeAccountMutation('muse')
+      const accountChanged = (await getPolicy(ctx, workspace.id)).windowsDirect.find((row: any) => row.provider === 'muse')
+      expect(accountChanged.acknowledged).toBe(false)
+      await acknowledge(ctx, workspace.id, 'fixture-muse', before.policyVersion, accountChanged.acknowledgementToken)
       const nativeScope = config.getWindowsNativeScopePolicy()!
       const privateSession = await create(ctx, workspace.id, { ...options, isPrivate: true, privacyMode: 'standard' })
       expect(nativeScope.signal.aborted).toBe(true)
@@ -187,6 +192,17 @@ if (!process.env.DIRECT_FLOW_CHILD) {
       releaseConfig.resolve()
       heldReport = undefined
       await expect(changedSend).rejects.toThrow()
+      expect(dispatches).toBe(2)
+      const accountSession = await create(ctx, workspace.id, options)
+      const accountEntered = Promise.withResolvers<void>()
+      const releaseAccount = Promise.withResolvers<void>()
+      heldReport = { entered: () => accountEntered.resolve(), wait: releaseAccount.promise }
+      const accountSend = send(ctx, accountSession.id, 'account changes during admission')
+      await accountEntered.promise
+      beginNativeAccountMutation('muse')
+      releaseAccount.resolve()
+      heldReport = undefined
+      await expect(accountSend).rejects.toThrow()
       expect(dispatches).toBe(2)
       const lateSession = await create(ctx, workspace.id, options)
       const chatEntered = Promise.withResolvers<void>()
