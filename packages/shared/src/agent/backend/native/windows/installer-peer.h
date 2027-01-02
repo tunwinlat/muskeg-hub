@@ -13,3 +13,13 @@ bool VerifyInstallerPipeClient(HANDLE serverPipe, HANDLE expectedClient);
 bool VerifyInstallerPipeServer(HANDLE clientPipe, HANDLE expectedServer);
 
 }  // namespace muskeg::windows
+
+namespace muskeg::windows {
+// Trusted bootstrap supplies both live process handles after protected image
+// admission. The pipe must be non-inheritable, private, first-instance and
+// local-only; the elevated client opens it with identification-only SQOS.
+// Verify both endpoints before application data and require a separate one-use
+// operation grant. Tokens do not prove consent. Routing remains hard-closed.
+bool VerifyElevatedInstallerClient(HANDLE serverPipe, HANDLE expectedHost, HANDLE expectedInstaller);
+bool VerifyFilteredHostServer(HANDLE clientPipe, HANDLE expectedInstaller, HANDLE expectedHost);
+}

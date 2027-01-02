@@ -213,6 +213,17 @@ rejects a different live process as either expected endpoint. This fixture
 incurs no elevation and the separate Settings fixture exercises the
 operation protocol. Neither fixture implements the UAC rendezvous.
 
+The separate, currently unrouted split-token verifier is a candidate for a
+same-account UAC rendezvous. It binds both trusted live process handles to the
+pipe roles and requires primary, non-AppContainer tokens with matching user and
+session, limited host and elevated full helper roles, and reciprocal linked-token
+logon observations. Unknown or inaccessible metadata is refused. These checks
+are peer identity evidence, not proof of consent, image trust or authorization;
+they do not cover another administrator account. The pure policy fixture uses
+synthetic facts and does not qualify Windows UAC behavior. The installed factory
+remains closed pending trusted bootstrap, signer policy, one-use grants and
+real Windows qualification.
+
 The owner must select the protected signing and update chain for both binaries,
 approve signer rotation and revocation, and define whether the supported UAC
 flow is same-account administrator consent or also allows another administrator
