@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { appendFileSync, copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, copyFileSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { getTrustedWindowsDirectExecutable, inspectWindowsDirectExecutable, isWindowsDirectExecutablePath, readWindowsDirectMachineBinding } from './trust.ts'
@@ -18,16 +18,17 @@ test.skipIf(process.platform !== 'win32')('fingerprints actual Windows PE bytes 
   const dir = mkdtempSync(join(tmpdir(), 'direct-pe-test-'))
   try {
     expect(await readWindowsDirectMachineBinding()).toMatch(/^[a-f0-9]{64}$/)
-    const executable = join(dir, 'agy.exe')
+    const executable = join(realpathSync(dir), 'agy.exe')
     copyFileSync(process.execPath, executable)
-    const before = await inspectWindowsDirectExecutable(executable, 'antigravity')
+    const canonical = realpathSync(executable)
+    const before = await inspectWindowsDirectExecutable(canonical, 'antigravity')
     expect(before?.digest).toMatch(/^[a-f0-9]{64}$/)
     appendFileSync(executable, 'test-overlay')
-    const after = await inspectWindowsDirectExecutable(executable, 'antigravity')
+    const after = await inspectWindowsDirectExecutable(canonical, 'antigravity')
     expect(after?.digest).toMatch(/^[a-f0-9]{64}$/)
     expect(after?.digest).not.toBe(before?.digest)
     writeFileSync(executable, 'not a PE executable')
-    expect(await inspectWindowsDirectExecutable(executable, 'antigravity')).toBeUndefined()
+    expect(await inspectWindowsDirectExecutable(canonical, 'antigravity')).toBeUndefined()
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

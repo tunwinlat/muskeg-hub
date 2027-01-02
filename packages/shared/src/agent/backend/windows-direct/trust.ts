@@ -108,12 +108,15 @@ export async function inspectWindowsDirectExecutable(
           !(flags & 0x0002) || (flags & 0x2000)) return
 
       const hash = createHash('sha256')
+      const block = Buffer.alloc(1024 * 1024)
       let size = 0
-      for await (const bytes of file.createReadStream({ autoClose: false, start: 0, end: before.size - 1 })) {
-        size += bytes.length
-        hash.update(bytes)
+      while (size < before.size) {
+        const { bytesRead } = await file.read(block, 0, Math.min(block.length, before.size - size), size)
+        if (!bytesRead) return
+        hash.update(block.subarray(0, bytesRead))
+        size += bytesRead
       }
-      if (size !== before.size || !sameFile(before, await file.stat()) ||
+      if (!sameFile(before, await file.stat()) ||
           !sameFile(before, await lstat(executable)) || await realpath(executable) !== executable) return
       return { executable, digest: hash.digest('hex') }
     } finally {

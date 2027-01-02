@@ -16,12 +16,15 @@ afterEach(async () => {
 });
 
 async function startFixture(disabledFeatures?: readonly string[], onServerRequest?: import("./app-server-client.ts").CodexServerRequestHandler,
-  windowsDirect?: CodexAppServerOptions['windowsDirect']) {
+  windowsDirect?: Omit<NonNullable<CodexAppServerOptions['windowsDirect']>, 'command'>) {
   home = mkdtempSync(join(tmpdir(), 'craft-codex-rpc-test-'));
-  const executable = process.execPath;
+  // Exercise Node's stdio behavior on the Windows runner, the same API the
+  // embedded Electron process uses. The fixture is a normal script, not Codex.
+  const executable = process.platform === 'win32' ? Bun.which('node') : process.execPath;
+  if (!executable) throw new Error('The Windows Codex stdio fixture requires Node.');
   writeFileSync(join(home, 'app-server'), String.raw`
-import { createInterface } from 'node:readline';
-const send = value => console.log(JSON.stringify(value));
+const { createInterface } = require('node:readline');
+const send = value => process.stdout.write(JSON.stringify(value) + '\n');
 let initialized = false;
 let checkId;
 const seenMethods = [];
@@ -55,7 +58,11 @@ createInterface({ input: process.stdin }).on('line', line => {
   }
 });
 `);
-  client = await CodexAppServerClient.start({ executable, cwd: home, env: { CODEX_HOME: home, ...(process.env.SystemRoot && { SystemRoot: process.env.SystemRoot }) }, disabledFeatures, onServerRequest, windowsDirect });
+  client = await CodexAppServerClient.start({
+    executable, cwd: home, env: { CODEX_HOME: home, ...(process.env.SystemRoot && { SystemRoot: process.env.SystemRoot }) },
+    disabledFeatures, onServerRequest,
+    windowsDirect: windowsDirect && { ...windowsDirect, command: args => ({ executable, args: [...args] }) },
+  });
   return client;
 }
 
@@ -124,7 +131,6 @@ test('the direct account grant cannot send thread requests and closes on revocat
   const rpc = await startFixture(undefined, undefined, {
     operation: 'account', signal: authority.signal,
     isCurrent: () => !authority.signal.aborted,
-    command: args => ({ executable: process.execPath, args: [...args] }),
   });
   expect(await rpc.request('model/list')).toBe('model/list');
   await expect(rpc.request('thread/start')).rejects.toThrow('outside its live grant');
