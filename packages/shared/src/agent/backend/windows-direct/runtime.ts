@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { win32 } from 'node:path'
 import { promisify } from 'node:util'
 import type { WindowsDirectOperation, WindowsDirectProvider, WindowsDirectRuntimeGrant } from './contract.ts'
-import { getTrustedWindowsDirectExecutable, isWindowsDirectTrustCurrent, readWindowsDirectApproval, windowsDosPath } from './trust.ts'
+import { getTrustedWindowsDirectExecutable, isWindowsDirectApprovalIdentityCurrent, isWindowsDirectTrustCurrent, readWindowsDirectApproval, windowsDosPath } from './trust.ts'
 
 export type { WindowsDirectOperation, WindowsDirectProvider, WindowsDirectRuntimeGrant } from './contract.ts'
 
@@ -84,7 +84,7 @@ export async function prepareWindowsDirectRuntime(grant: WindowsDirectRuntimeGra
   cancel?: AbortSignal): Promise<PreparedWindowsDirectRuntime> {
   const host = installedDirectLauncher()
   if (!host || !grant || grant.provider !== provider || grant.operation !== operation ||
-      !grant.workspaceId || !grant.attachmentId || !grant.policyGeneration ||
+      !grant.workspaceId || !grant.attachmentId || !grant.policyGeneration || !grant.approvalIdentity ||
       operation === 'turn' && !grant.sessionId ||
       grant.privacy !== 'public' && (grant.privacy !== 'standard-private' || operation !== 'turn')) {
     throw new Error('Windows direct provider authority is unavailable.')
@@ -95,12 +95,14 @@ export async function prepareWindowsDirectRuntime(grant: WindowsDirectRuntimeGra
     grant.operation === approvedGrant.operation && grant.workspaceId === approvedGrant.workspaceId &&
     grant.workspaceRoot === approvedGrant.workspaceRoot && grant.attachmentId === approvedGrant.attachmentId &&
     grant.policyGeneration === approvedGrant.policyGeneration && grant.privacy === approvedGrant.privacy &&
-    grant.sessionId === approvedGrant.sessionId && grant.signal === approvedGrant.signal && grant.isCurrent()
+    grant.sessionId === approvedGrant.sessionId && grant.signal === approvedGrant.signal &&
+    grant.approvalIdentity === approvedGrant.approvalIdentity &&
+    isWindowsDirectApprovalIdentityCurrent(provider, approvedGrant.approvalIdentity) && grant.isCurrent()
   if (!authorized()) throw new Error('Windows direct provider authority expired.')
   const env = windowsDirectChildEnvironment(process.env)
   const { launcher, resources } = host
   const approved = await getTrustedWindowsDirectExecutable(provider)
-  if (!approved) throw new Error('Approve this provider executable in local Desktop settings.')
+  if (!approved || `${provider}:${approved.approvalId}` !== approvedGrant.approvalIdentity) throw new Error('Approve this provider executable in local Desktop settings.')
   if (!local(launcher) || !local(approved.executable)) throw new Error('Windows direct provider launcher is unavailable.')
   const isCurrent = () => authorized() && isWindowsDirectTrustCurrent(provider, approved)
   if (!isCurrent()) throw new Error('Windows direct provider authority expired.')
