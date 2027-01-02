@@ -36,6 +36,10 @@ and implement the matching protocol before invoking it. Provider stdio must
 never supply a control line. The process-local reservation does not survive
 restart; routing must stay closed until the trusted host checks outstanding
 scope receipts and handles unknown or quarantined scopes.
+The in-memory status reservation keys on separate stable host-authorized
+workspace and provider-profile identities, not the per-launch paths in the
+control frame. Those stable IDs must come from the trusted host; the in-memory
+fence does not authenticate them or persist them across a restart.
 
 `StartBoundStatusOperation` creates the candidate native worker and its control
 handler together, checking the grant against the admitted vendor, workspace ID
