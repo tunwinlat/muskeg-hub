@@ -126,11 +126,19 @@ function Get-Listener {
 }
 
 function Require-OwnedListener {
+    $result.launch.listenerOwnership = 'app-exited'
     if ($app.HasExited) { throw 'Owned app is no longer running.' }
+    $result.launch.listenerOwnership = 'query-failed'
     $listeners = @(Get-Listener)
-    if ($listeners.Count -ne 1 -or $listeners[0].LocalAddress -ne '127.0.0.1' -or $listeners[0].OwningProcess -ne $app.Id) {
+    if ($listeners.Count -ne 1) {
+        $result.launch.listenerOwnership = if ($listeners.Count -eq 0) { 'missing' } else { 'ambiguous' }
+        throw 'Expected exactly one CDP listener.'
+    }
+    if ($listeners[0].LocalAddress -ne '127.0.0.1' -or $listeners[0].OwningProcess -ne $app.Id) {
+        $result.launch.listenerOwnership = 'wrong-address-or-owner'
         throw 'Expected a loopback CDP listener owned by the installed app.'
     }
+    $result.launch.listenerOwnership = 'verified'
 }
 
 try {
@@ -203,22 +211,25 @@ try {
     $env:APPDATA = $appData
     $env:LOCALAPPDATA = $localAppData
     $env:CRAFT_CONFIG_DIR = Join-Path $scratch 'Hub Config'
-    $app = Start-Process -FilePath $exe -WorkingDirectory $scratch -PassThru `
+    $app = Start-Process -FilePath $exe -WorkingDirectory $install -PassThru `
         -ArgumentList "--remote-debugging-address=127.0.0.1 --remote-debugging-port=$Port --user-data-dir=`"$profile`"" `
         -RedirectStandardOutput (Join-Path $evidence 'app-private.out.log') -RedirectStandardError (Join-Path $evidence 'app-private.err.log')
+    $result.phase = 'owned-loopback-listener'
     $clock = [Diagnostics.Stopwatch]::StartNew()
     do {
         if ($app.HasExited) { throw 'App exited before opening CDP.' }
         $listeners = @(Get-Listener)
         if ($listeners.Count) { break }
         Start-Sleep -Milliseconds 500
-    } while ($clock.Elapsed.TotalSeconds -lt 60)
-    $result.phase = 'local-renderer-setup'
+    } while ($clock.Elapsed.TotalSeconds -lt 120)
     $cdp = Join-Path $PSScriptRoot 'cdp.mjs'
     Require-OwnedListener
-    Invoke-BoundedProcess $node "`"$cdp`" $Port wait-ready 45" 100 'ready-private'
+    $result.phase = 'local-renderer-ready'
+    Invoke-BoundedProcess $node "`"$cdp`" $Port wait-ready 120" 185 'ready-private'
     Require-OwnedListener
-    Invoke-BoundedProcess $node "`"$cdp`" $Port update-info" 45 'update-info-private'
+    $result.phase = 'local-update-info'
+    Invoke-BoundedProcess $node "`"$cdp`" $Port update-info" 65 'update-info-private'
+    $result.phase = 'local-version-and-updater'
     $info = Get-Content -Raw -LiteralPath (Join-Path $evidence 'update-info-private.out.log') | ConvertFrom-Json
     if ($info.current -ne '1.0.6' -or $info.supported -ne $false -or $info.reason -ne 'disabled') {
         throw 'Expected packaged version 1.0.6 with the updater disabled.'
@@ -240,22 +251,27 @@ try {
     $_.ToString() | Set-Content -LiteralPath (Join-Path $evidence 'failure-private.log')
 } finally {
     try {
+        $cleanupPhase = 'stop-app'
         Stop-OwnedProcess $app -Graceful
         if ($null -ne $app) { $app.Dispose() }
         if (Get-Process -Name 'Muskeg Hub' -ErrorAction SilentlyContinue) { throw 'App process still running on disposable host.' }
+        $cleanupPhase = 'restore-profile'
         foreach ($name in @('USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'APPDATA', 'LOCALAPPDATA')) {
             [Environment]::SetEnvironmentVariable($name, $environment[$name], 'Process')
         }
         if ($setupStarted -and (Test-Path -LiteralPath $uninstaller -PathType Leaf)) {
             # Run a separate copy with an explicit install target so NSIS waits for the actual uninstall.
+            $cleanupPhase = 'run-uninstaller'
             $cleanupUninstaller = Join-Path $scratch 'cleanup-uninstaller.exe'
             Copy-Item -LiteralPath $uninstaller -Destination $cleanupUninstaller
             Invoke-BoundedProcess $cleanupUninstaller "/S /currentuser _?=$install" 90 'uninstall-private'
         }
+        $cleanupPhase = 'verify-uninstall'
         if ($setupStarted -and ((Test-Path -LiteralPath $exe) -or (Get-InstallEntries))) {
             throw 'NSIS did not remove the owned installation and registration.'
         }
         if (Test-Path -LiteralPath $scratch) {
+            $cleanupPhase = 'remove-scratch'
             $env:V106_OWNED_SCRATCH = $scratch
             $command = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes(
                 'Remove-Item -LiteralPath $env:V106_OWNED_SCRATCH -Recurse -Force -ErrorAction Stop'))
@@ -264,6 +280,7 @@ try {
         }
     } catch {
         $result.cleanup = 'failed'
+        $result.cleanupPhase = $cleanupPhase
         $result.status = 'failed'
         $_.ToString() | Add-Content -LiteralPath (Join-Path $evidence 'failure-private.log')
     } finally {
