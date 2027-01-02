@@ -1,4 +1,4 @@
-# Baseline only. A same-repo PR from the named rehearsal branch can run before this file
+# A same-repo PR from the named rehearsal branch can run the baseline before this file
 # reaches the default branch. Manual dispatch needs this workflow on the default branch.
 name: v1.0.6 installed acceptance rehearsal
 
@@ -11,6 +11,14 @@ on:
       - 'scripts/release/verify/v106-installed-acceptance-fixtures/**'
   workflow_dispatch:
     inputs:
+      acceptance_mode:
+        type: choice
+        description: Baseline smoke or fail-closed candidate qualification
+        options: [baseline, candidate]
+        default: baseline
+      harness_sha:
+        description: Exact acceptance harness commit, required for candidate
+        required: false
       release_run_id:
         description: Successful Release workflow_dispatch run ID
         required: true
@@ -50,7 +58,7 @@ jobs:
           - os: ubuntu-24.04
             platform: linux
             package: Muskeg-Hub-x86_64.AppImage
-    name: Installed baseline (${{ matrix.os }})
+    name: Installed ${{ inputs.acceptance_mode || 'baseline' }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     env:
@@ -61,6 +69,8 @@ jobs:
       WINDOWS_SHA: ${{ inputs.windows_sha256 || '35b1a6da39f63aa363ee2b4fff928e5f5cc37a70b53bad96c399bb758f59c132' }}
       LINUX_SHA: ${{ inputs.linux_sha256 || '7a17cf4ffe21e92751f7565b84d3df082f8cd1bfb622cc9dc6c6097355c6ed7b' }}
       PACKAGE_NAME: ${{ matrix.package }}
+      ACCEPTANCE_MODE: ${{ inputs.acceptance_mode || 'baseline' }}
+      EXPECTED_HARNESS_SHA: ${{ inputs.harness_sha }}
     steps:
       - name: Checkout verification scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -79,6 +89,11 @@ jobs:
         run: |
           node --test scripts/release/verify/v106-installed-acceptance.test.mjs \
             scripts/release/verify/v106-installed-acceptance-fixtures/fixture.test.mjs
+
+      - name: Test candidate debugger, probes, fixture and receipt scope
+        if: env.ACCEPTANCE_MODE == 'candidate'
+        shell: bash
+        run: node --test scripts/release/verify/v106-installed-acceptance*.test.mjs
 
       - name: Verify Release dry-run and artifact identity
         shell: bash
@@ -103,13 +118,21 @@ jobs:
              "$archive_digest" =~ ^sha256:[a-f0-9]{64}$ ]]
           harness_sha=$(git rev-parse HEAD)
           [[ "$harness_sha" == "$GITHUB_SHA" ]]
+          if [[ "$ACCEPTANCE_MODE" == candidate ]]; then
+            [[ "$EXPECTED_HARNESS_SHA" == "$harness_sha" ]]
+            # Reject an artifact from an earlier attempt after a re-run of the same run ID.
+            started=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/attempts/$run_attempt" --jq '.run_started_at')
+            created=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact_id" --jq '.created_at')
+            [[ "$started" =~ ^[0-9T:Z-]+$ && "$created" =~ ^[0-9T:Z-]+$ ]]
+            [[ "$created" == "$started" || "$created" > "$started" ]]
+          fi
           node -e '
             const [harnessSha, releaseSourceSha, releaseRunId, releaseRunLatestAttempt, releaseArtifactId,
-              expectedArtifactArchiveDigest, sha256SumsSha256] = process.argv.slice(1)
+              expectedArtifactArchiveDigest, sha256SumsSha256, expectedPackageSha256, windowsPackageSha256] = process.argv.slice(1)
             console.log(JSON.stringify({schema: "v106-installed-release-metadata/v1", harnessSha, releaseSourceSha,
               releaseRunId, releaseRunLatestAttempt: Number(releaseRunLatestAttempt), releaseArtifactId,
-              expectedArtifactArchiveDigest, sha256SumsSha256}, null, 2))
-          ' "$harness_sha" "$head_sha" "$run_id" "$run_attempt" "$artifact_id" "$archive_digest" "$SUMS_SHA" > "$RUNNER_TEMP/v106-provenance.json"
+              expectedArtifactArchiveDigest, sha256SumsSha256, expectedPackageSha256, windowsPackageSha256}, null, 2))
+          ' "$harness_sha" "$head_sha" "$run_id" "$run_attempt" "$artifact_id" "$archive_digest" "$SUMS_SHA" "$LINUX_SHA" "$WINDOWS_SHA" > "$RUNNER_TEMP/v106-provenance.json"
 
       - name: Download exact Release dry-run artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -139,10 +162,10 @@ jobs:
           set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends fuse3 xvfb xauth iproute2
-          test -c /dev/fuse
+          if [[ "$ACCEPTANCE_MODE" == baseline ]]; then test -c /dev/fuse; fi
 
       - name: Run AppImage baseline on isolated Xvfb
-        if: matrix.platform == 'linux'
+        if: matrix.platform == 'linux' && env.ACCEPTANCE_MODE == 'baseline'
         shell: bash
         run: |
           set -euo pipefail
@@ -152,7 +175,7 @@ jobs:
             "$RELEASE_ARTIFACT_ID" "$RUNNER_TEMP/v106-evidence"
 
       - name: Run NSIS baseline on disposable Windows Server
-        if: matrix.platform == 'windows'
+        if: matrix.platform == 'windows' && env.ACCEPTANCE_MODE == 'baseline'
         shell: pwsh
         run: |
           & scripts/release/verify/v106-installed-acceptance.ps1 `
@@ -161,11 +184,35 @@ jobs:
             -ReleaseRunId $env:RELEASE_RUN_ID -ReleaseArtifactId $env:RELEASE_ARTIFACT_ID `
             -EvidenceDir (Join-Path $env:RUNNER_TEMP 'v106-evidence') -DisposableUser
 
-      - name: Upload structured baseline receipts
+      - name: Set up Linux candidate namespace runner
+        if: matrix.platform == 'linux' && env.ACCEPTANCE_MODE == 'candidate'
+        shell: bash
+        run: sudo apt-get install -y --no-install-recommends bubblewrap
+
+      - name: Probe extracted AppImage under candidate containment
+        if: matrix.platform == 'linux' && env.ACCEPTANCE_MODE == 'candidate'
+        shell: bash
+        run: |
+          bash scripts/release/verify/v106-installed-acceptance.sh --candidate \
+            "$RUNNER_TEMP/v106-assets/$PACKAGE_NAME" "$RUNNER_TEMP/v106-provenance.json" "$EXPECTED_HARNESS_SHA" \
+            "$RUNNER_TEMP/v106-evidence" extract-and-run
+
+      - name: Record hosted Windows candidate block
+        if: matrix.platform == 'windows' && env.ACCEPTANCE_MODE == 'candidate'
+        shell: pwsh
+        run: |
+          & scripts/release/verify/v106-installed-acceptance.ps1 `
+            -Installer (Join-Path $env:RUNNER_TEMP "v106-assets/$env:PACKAGE_NAME") `
+            -ExpectedSha256 $env:WINDOWS_SHA -SourceSha $env:RELEASE_SOURCE_SHA `
+            -ReleaseRunId $env:RELEASE_RUN_ID -ReleaseArtifactId $env:RELEASE_ARTIFACT_ID `
+            -EvidenceDir (Join-Path $env:RUNNER_TEMP 'v106-evidence') -DisposableUser `
+            -Mode Candidate -BuildBinding (Join-Path $env:RUNNER_TEMP 'v106-provenance.json') -HarnessSha $env:EXPECTED_HARNESS_SHA
+
+      - name: Upload structured acceptance receipts
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: v106-baseline-${{ matrix.platform }}
+          name: v106-${{ env.ACCEPTANCE_MODE }}-${{ matrix.platform }}
           path: |
             ${{ runner.temp }}/v106-evidence/result.json
             ${{ runner.temp }}/v106-evidence/assertions.json

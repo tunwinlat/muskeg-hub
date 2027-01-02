@@ -6,6 +6,11 @@
 set -euo pipefail
 umask 077
 
+if [[ ${1:-} == --candidate ]]; then
+  shift
+  exec bash "$(dirname -- "${BASH_SOURCE[0]}")/v106-installed-acceptance-candidate.sh" "$@"
+fi
+
 if (( $# < 6 || $# > 7 )); then
   echo 'Expected AppImage, SHA-256, commit, Release run ID, artifact ID, new evidence directory and optional port.' >&2
   exit 2
