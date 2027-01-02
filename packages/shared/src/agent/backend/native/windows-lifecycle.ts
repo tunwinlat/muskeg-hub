@@ -53,7 +53,8 @@ export async function runWindowsNative<T>(capability: WindowsNativeLaunchCapabil
   if (!grantValue) throw new Error('Native grant unavailable')
   const grant = Object.freeze({ ...grantValue })
   if (grant.provider !== provider || grant.kind !== kind || grant.workspaceId !== authority.workspaceId ||
-      grant.attachmentId !== authority.attachmentId || grant.requestedCwd !== requestedCwd || grant.policyGeneration !== policyGeneration || authority.workspaceRoot !== authorityRoot ||
+      grant.attachmentId !== authority.attachmentId || grant.requestedCwd !== requestedCwd || grant.policyGeneration !== policyGeneration ||
+      authority.policyGeneration !== policyGeneration || authority.workspaceRoot !== authorityRoot ||
       authority.signal !== attachmentSignal || signal.aborted || attachmentSignal.aborted || !authority.isCurrent() ||
       !fields.every(field => valid(grant[field]))) throw new Error('Native grant refused')
   const authorityCurrent = () => !attachmentSignal.aborted && authority.signal === attachmentSignal &&

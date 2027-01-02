@@ -61,6 +61,23 @@ test('grant must bind the requested cwd and current policy before launch', async
   expect(launched).toBe(false)
 })
 
+test('policy changes during authorization refuse launch', async () => {
+  const owner = { ...authority('changed-policy') }
+  let launched = false
+  const cap: WindowsNativeLaunchCapability = { permits: () => true,
+    authorize: () => {
+      const grant = { provider: 'muse' as const, kind: 'status' as const, workspaceId: owner.workspaceId,
+        attachmentId: owner.attachmentId, profileId: 'profile', operationId: 'operation', hostSessionId: 'host',
+        requestedCwd: 'trusted-root', policyGeneration: owner.policyGeneration, cwd: 'scope' }
+      owner.policyGeneration = 'changed'
+      return grant
+    },
+    async launch() { launched = true; throw new Error('unexpected') },
+  }
+  expect(await runWindowsNative(cap, 'muse', 'status', owner, new AbortController().signal, async () => 1).catch(() => null)).toBeNull()
+  expect(launched).toBe(false)
+})
+
 test('approval is denied if authority expires while the prompt is open', async () => {
   let live = true, finish!: (value: boolean) => void
   const pending = guardedNativeApproval(() => live, () => new Promise(resolve => { finish = resolve }))
