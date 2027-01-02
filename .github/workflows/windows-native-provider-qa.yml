@@ -6,6 +6,7 @@ on:
       - '.github/workflows/windows-native-provider-qa.yml'
       - 'scripts/ci/codex-runtime-qualification.ts'
       - 'packages/shared/src/agent/backend/native/**'
+      - 'packages/shared/src/agent/backend/windows-direct/**'
       - 'packages/shared/src/agent/backend/native-agent.ts'
       - 'packages/shared/src/agent/native-codex-agent.ts'
       - 'packages/shared/src/sessions/**'
@@ -33,6 +34,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Verify direct provider startup and job ownership under a non-elevated token
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $scratch = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'windows-direct-provider-qa')
+          $native = 'packages/shared/src/agent/backend/windows-direct'
+          $launcher = Join-Path $scratch.FullName 'muskeg-direct-provider.exe'
+          $fixture = Join-Path $scratch.FullName 'launcher-fixture.exe'
+          & ./apps/electron/scripts/compile-win-x64.ps1 -Source "$native/launcher.cpp" -Output $launcher -Libraries @('advapi32.lib', 'bcrypt.lib')
+          & ./apps/electron/scripts/compile-win-x64.ps1 -Source "$native/launcher-fixture.cpp" -Output $fixture -Libraries @('advapi32.lib')
+          $digest = (Get-FileHash -LiteralPath $fixture -Algorithm SHA256).Hash.ToLowerInvariant()
+          & $fixture $launcher $digest
+          if ($LASTEXITCODE -ne 0) { throw "Direct launcher fixture failed with exit $LASTEXITCODE." }
       - name: Exercise the native journal across broker exit and restart
         shell: pwsh
         run: |

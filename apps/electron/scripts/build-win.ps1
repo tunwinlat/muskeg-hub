@@ -93,6 +93,12 @@ foreach ($folder in $foldersToClean) {
     }
 }
 
+# Build the non-elevated direct provider launcher before packaging.
+$DirectProviderExe = "$ElectronDir\vendor\native-agent\muskeg-direct-provider.exe"
+& "$ScriptDir\compile-win-x64.ps1" `
+    -Source "$RootDir\packages\shared\src\agent\backend\windows-direct\launcher.cpp" `
+    -Output $DirectProviderExe -Libraries @("advapi32.lib", "bcrypt.lib")
+
 # Fail native QA builds before the Electron and NSIS build stages.
 $builderArgs = @("--win", "--x64")
 if ($IncludeSyntheticBroker) {
@@ -457,6 +463,11 @@ if (-not (Select-String -Path $LatestYml -Pattern "^path: $([regex]::Escape($Ins
     exit 1
 }
 $PackagedBroker = "$ReleaseDir\win-unpacked\resources\native-agent\muskeg-native-broker.exe"
+$PackagedDirectProvider = "$ReleaseDir\win-unpacked\resources\native-agent\muskeg-direct-provider.exe"
+if (-not (Test-Path -LiteralPath $PackagedDirectProvider -PathType Leaf) -or
+    (Get-FileHash -LiteralPath $PackagedDirectProvider).Hash -cne (Get-FileHash -LiteralPath $DirectProviderExe).Hash) {
+    throw "Packaged direct provider launcher does not match the compiled executable."
+}
 if ((Test-Path -LiteralPath $PackagedBroker -PathType Leaf) -ne $IncludeSyntheticBroker.IsPresent) {
     throw "Unpacked broker presence does not match the QA opt-in."
 }
