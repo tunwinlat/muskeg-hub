@@ -17,7 +17,7 @@ export interface ConsentAttachment {
 }
 
 interface Offer { attachmentId: string; signal: AbortSignal; binding: ConsentBinding; expiresAt: number }
-interface Receipt { attachmentId: string; binding: ConsentBinding }
+interface Receipt { attachmentId: string; binding: ConsentBinding; id: string }
 
 function same(a: ConsentBinding, b: ConsentBinding): boolean {
   return a.workspaceId === b.workspaceId && a.providerIdentity === b.providerIdentity &&
@@ -73,11 +73,20 @@ export class AttachmentConsentStore {
 
   private record(attachment: ConsentAttachment, current: ConsentBinding): void {
     const existing = this.receipts.get(attachment.signal) ?? []
-    if (!existing.some(receipt => receipt.attachmentId === attachment.id && same(receipt.binding, current))) {
+    const index = existing.findIndex(receipt => receipt.attachmentId === attachment.id && same(receipt.binding, current))
+    const receipt = { attachmentId: attachment.id, binding: { ...current }, id: randomBytes(32).toString('base64url') }
+    if (index < 0) {
       if (existing.length >= 128) throw new Error('Privacy consent unavailable')
-      existing.push({ attachmentId: attachment.id, binding: { ...current } })
+      existing.push(receipt)
       this.receipts.set(attachment.signal, existing)
-    }
+    } else existing[index] = receipt
+  }
+
+  /** A selection witness only; callers must independently revalidate all authority. */
+  receiptId(attachment: ConsentAttachment, current: ConsentBinding): string | undefined {
+    if (attachment.signal.aborted || !valid(current)) return
+    return this.receipts.get(attachment.signal)?.find(receipt =>
+      receipt.attachmentId === attachment.id && same(receipt.binding, current))?.id
   }
 
   has(attachment: ConsentAttachment, current: ConsentBinding): boolean {

@@ -257,8 +257,9 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
               privateUnlocks.isUnlocked(ctx.clientId, current.workspace.id)
               ? await qualifiedDirectConsent(ctx, directScope, current.workspace.id, current.workspace.rootPath, connection.slug, model, provider)
               : undefined
-            const acknowledged = !!binding && privateUnlocks.isUnlocked(ctx.clientId, current.workspace.id) &&
-              attachmentConsent.has(ctx.workspaceAttachment!, binding)
+            const receiptId = binding && privateUnlocks.isUnlocked(ctx.clientId, current.workspace.id)
+              ? attachmentConsent.receiptId(ctx.workspaceAttachment!, binding) : undefined
+            const acknowledged = !!receiptId
             return { connectionSlug: connection.slug, provider, model,
               availability: limited ? 'limited' as const : 'unsupported' as const,
               providerHistory: true as const, outsideWorkspace: true as const,
@@ -266,7 +267,7 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
               canCreateStandard: !!binding && acknowledged && !!current.config.privateSessions && standardDirectAdmissionReady(provider) && museStorageEvidence !== 'unknown',
               _approval: approval, _binding: binding,
               _epoch: epoch, _accountRevision: accountRevision, _fingerprint: fingerprint,
-              ...(binding && { acknowledged }), ...(binding && !acknowledged && privateUnlocks.isUnlocked(ctx.clientId, current.workspace.id)
+              ...(binding && { acknowledged }), ...(receiptId && { consentReceiptId: receiptId }), ...(binding && !acknowledged && privateUnlocks.isUnlocked(ctx.clientId, current.workspace.id)
                 ? { acknowledgementToken: attachmentConsent.offer(ctx.workspaceAttachment!, binding) } : {}),
               ...(!limited ? { reason: 'provider_unavailable' } : !isWindowsDirectPublicReady(provider) ? { reason: 'admission_unavailable' } : {}) }
           }))
@@ -275,13 +276,14 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
           if (nativeAccountBusy(row.provider) || !_approval || !isWindowsDirectTrustCurrent(row.provider, _approval) || !latest ||
               getManagedConnectionEpoch(row.connectionSlug) !== _epoch || nativeAccountRevision(row.provider) !== _accountRevision ||
               managedConnectionAuthorityFingerprint(latest) !== _fingerprint) {
-            const { acknowledgementToken: _token, acknowledged: _ack, ...safe } = row
+            const { acknowledgementToken: _token, acknowledged: _ack, consentReceiptId: _receipt, ...safe } = row
             return { ...safe, availability: 'unsupported' as const, canCreatePublic: false, canCreateStandard: false, reason: 'provider_unavailable' }
           }
           if (_binding) {
             const latest = directConsentBinding(ctx, directScope, current.workspace.id, current.workspace.rootPath, row.connectionSlug, row.model, row.provider)
-            if (!latest || JSON.stringify(latest) !== JSON.stringify(_binding)) {
-              const { acknowledgementToken: _token, acknowledged: _ack, ...safe } = row
+            if (!latest || JSON.stringify(latest) !== JSON.stringify(_binding) ||
+                (row.consentReceiptId && attachmentConsent.receiptId(ctx.workspaceAttachment!, latest) !== row.consentReceiptId)) {
+              const { acknowledgementToken: _token, acknowledged: _ack, consentReceiptId: _receipt, ...safe } = row
               return { ...safe, canCreateStandard: false }
             }
           }
@@ -294,6 +296,7 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
       for (const row of windowsDirect) {
         row.canCreateStandard = false
         if ('acknowledgementToken' in row) delete row.acknowledgementToken
+        if ('consentReceiptId' in row) delete row.consentReceiptId
         if ('acknowledged' in row && row.acknowledged !== undefined) row.acknowledged = false
       }
     }

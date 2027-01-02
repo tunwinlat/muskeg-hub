@@ -172,7 +172,7 @@ export interface Session {
 
 export interface CreateSessionOptions {
   /** Explicit foreground Windows direct route; the server resolves and authorizes it. */
-  windowsDirect?: { provider: 'codex' | 'muse' | 'antigravity' }
+  windowsDirect?: { provider: 'codex' | 'muse' | 'antigravity'; consentReceiptId?: string }
   name?: string
   /** Create the session in Private before it is persisted or announced. */
   isPrivate?: boolean
@@ -1039,6 +1039,7 @@ export interface WorkspacePrivacyPolicy {
     canCreateStandard: boolean
     acknowledged?: boolean
     acknowledgementToken?: string
+    consentReceiptId?: string
     reason?: string
   }>
   defaultPrivateMode: PrivateMode

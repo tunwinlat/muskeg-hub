@@ -4853,7 +4853,8 @@ export class SessionManager implements ISessionManager {
       const authority = internal?.nativeWorkspaceAuthority
       const connection = targetBackendContext.connection
       const provider = choice && typeof choice === 'object' && !Array.isArray(choice) &&
-        Object.keys(choice).length === 1 ? choice.provider : undefined
+        Object.keys(choice).every(key => key === 'provider' || (museStandard && key === 'consentReceiptId'))
+        ? choice.provider : undefined
       const model = options.model
       if (process.platform !== 'win32' || !authority || !authority.isCurrent() || authority.workspaceId !== workspace.id ||
           resolve(authority.workspaceRoot) !== resolve(workspace.rootPath) ||

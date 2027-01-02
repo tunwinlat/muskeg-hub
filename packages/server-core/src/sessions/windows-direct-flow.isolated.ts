@@ -150,6 +150,9 @@ if (!process.env.DIRECT_FLOW_CHILD) {
       const offer = before.windowsDirect.find((row: any) => row.provider === 'muse' && row.model === 'fixture-model')
       expect(offer.acknowledgementToken).toBeTruthy()
       const acknowledge = handlers.get(RPC_CHANNELS.privacy.ACKNOWLEDGE_PROVIDER)
+      const wrongProviderOffer = (await getPolicy(ctx, workspace.id)).windowsDirect.find((row: any) => row.provider === 'muse')
+      await expect(acknowledge(ctx, workspace.id, 'fixture-codex', before.policyVersion,
+        wrongProviderOffer.acknowledgementToken)).rejects.toThrow()
       const otherAttachment = new AbortController()
       await expect(acknowledge({ ...ctx, workspaceAttachment: { id: 'other', signal: otherAttachment.signal } },
         workspace.id, 'fixture-muse', before.policyVersion, offer.acknowledgementToken)).rejects.toThrow()
@@ -164,26 +167,57 @@ if (!process.env.DIRECT_FLOW_CHILD) {
       beginNativeAccountMutation('muse')
       const accountChanged = (await getPolicy(ctx, workspace.id)).windowsDirect.find((row: any) => row.provider === 'muse')
       expect(accountChanged.acknowledged).toBe(false)
+      const parallelOffer = (await getPolicy(ctx, workspace.id)).windowsDirect.find((row: any) => row.provider === 'muse')
+      const delayedOffer = (await getPolicy(ctx, workspace.id)).windowsDirect.find((row: any) => row.provider === 'muse')
       await acknowledge(ctx, workspace.id, 'fixture-muse', before.policyVersion, accountChanged.acknowledgementToken)
+      const oldSelection = (await getPolicy(ctx, workspace.id)).windowsDirect.find((row: any) => row.provider === 'muse')
+      await acknowledge(ctx, workspace.id, 'fixture-muse', before.policyVersion, parallelOffer.acknowledgementToken)
+      const selected = (await getPolicy(ctx, workspace.id)).windowsDirect.find((row: any) => row.provider === 'muse')
+      expect(selected.consentReceiptId).toBeTruthy()
+      expect(selected.consentReceiptId).not.toBe(oldSelection.consentReceiptId)
+      let privateOptions = { ...options, windowsDirect: { provider: 'muse', consentReceiptId: selected.consentReceiptId },
+        isPrivate: true, privacyMode: 'standard' }
+      await expect(create(ctx, workspace.id, { ...privateOptions, windowsDirect: { provider: 'muse',
+        consentReceiptId: oldSelection.consentReceiptId } })).rejects.toThrow('consent selection')
+      await expect(create(ctx, workspace.id, { ...options, isPrivate: true, privacyMode: 'standard' })).rejects.toThrow('consent selection')
+      await expect(create(ctx, workspace.id, { ...privateOptions, windowsDirect: { ...privateOptions.windowsDirect,
+        consentReceiptId: 'x'.repeat(43) } })).rejects.toThrow('consent selection')
       const { PrivateMuseAdmission } = await import('./private-muse-admission')
+      const evidenceEntered = Promise.withResolvers<void>()
+      const releaseEvidence = Promise.withResolvers<void>()
+      const heldEvidence = spyOn(PrivateMuseAdmission.prototype, 'workspaceEvidence').mockImplementation(async () => {
+        evidenceEntered.resolve()
+        await releaseEvidence.promise
+        return 'absent'
+      })
+      try {
+        const pendingPrivate = create(ctx, workspace.id, privateOptions)
+        await evidenceEntered.promise
+        await acknowledge(ctx, workspace.id, 'fixture-muse', before.policyVersion, delayedOffer.acknowledgementToken)
+        releaseEvidence.resolve()
+        await expect(pendingPrivate).rejects.toThrow('consent selection')
+      } finally { heldEvidence.mockRestore() }
+      const currentSelection = (await getPolicy(ctx, workspace.id)).windowsDirect.find((row: any) => row.provider === 'muse')
+      privateOptions = { ...privateOptions, windowsDirect: { provider: 'muse', consentReceiptId: currentSelection.consentReceiptId } }
       const uncertainLedger = spyOn(PrivateMuseAdmission.prototype, 'workspaceEvidence').mockResolvedValue('unknown')
       try {
         expect((await getPolicy(ctx, workspace.id)).windowsDirect.find((row: any) => row.provider === 'muse').canCreateStandard).toBe(false)
-        await expect(create(ctx, workspace.id, { ...options, isPrivate: true, privacyMode: 'standard' })).rejects.toThrow('enrollment is unavailable')
+        await expect(create(ctx, workspace.id, privateOptions)).rejects.toThrow('enrollment is unavailable')
       } finally { uncertainLedger.mockRestore() }
       const nativeScope = config.getWindowsNativeScopePolicy()!
-      const privateSession = await create(ctx, workspace.id, { ...options, isPrivate: true, privacyMode: 'standard' })
+      const privateSession = await create(ctx, workspace.id, privateOptions)
       expect(nativeScope.signal.aborted).toBe(true)
       const persisted = loadSession(workspace.rootPath, privateSession.id)!
       expect(persisted).toMatchObject({ isPrivate: true, privacyMode: 'standard', windowsDirectRoute: { provider: 'muse' } })
       expect(persisted.privateMuseBirthId).toBeTruthy()
+      expect(JSON.stringify(persisted)).not.toContain(currentSelection.consentReceiptId)
       expect((await getPolicy(ctx, workspace.id)).windowsDirect.find((row: any) => row.provider === 'muse').acknowledged).toBe(true)
       const privateAccepted = await send(ctx, privateSession.id, 'private first turn')
       expect(privateAccepted.accepted).toBe(true)
       for (let i = 0; i < 200 && !museClaimed; i++) await Bun.sleep(10)
       expect(museClaimed).toBe(true)
       await expect(send(ctx, privateSession.id, 'private second turn')).rejects.toThrow()
-      const claimRace = await create(ctx, workspace.id, { ...options, isPrivate: true, privacyMode: 'standard' })
+      const claimRace = await create(ctx, workspace.id, privateOptions)
       const claimEntered = Promise.withResolvers<void>()
       const releaseClaim = Promise.withResolvers<void>()
       const claimFinished = Promise.withResolvers<void>()

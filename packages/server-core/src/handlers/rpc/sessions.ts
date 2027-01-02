@@ -212,7 +212,8 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
     first = binding
     }
   }
-  const musePolicyAuthority = (ctx: RequestContext, scope: LocalNativeWorkspaceAuthority | undefined) => {
+  const musePolicyAuthority = (ctx: RequestContext, scope: LocalNativeWorkspaceAuthority | undefined,
+    selection?: { receiptId: unknown }) => {
     let first: string | undefined
     return (workspaceId: string, slug: string, model: string) => {
       if (!WINDOWS_STANDARD_MUSE_ADMISSION_READY) throw new Error('Private Muse admission is unavailable')
@@ -223,6 +224,10 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
       }
       const binding = museConsentBinding(ctx, scope, workspaceId, workspace.rootPath, slug, model)
       if (!binding || !attachmentConsent.has(attachment, binding)) throw new Error('Private Muse consent is unavailable or expired')
+      if (selection && (typeof selection.receiptId !== 'string' || selection.receiptId.length !== 43 ||
+          attachmentConsent.receiptId(attachment, binding) !== selection.receiptId)) {
+        throw new Error('Private consent selection is unavailable or expired')
+      }
       const current = JSON.stringify(binding)
       if (first !== undefined && first !== current) throw new Error('Private Muse consent changed')
       first = current
@@ -428,7 +433,8 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
     const session = await sessionManager.createSession(workspaceId, options, { emitCreatedEvent: false, wireRequest: true, authorizeBranchSource,
       ...(directAccountSnapshot && { directAccountSnapshot }),
       authorizePrivatePolicy: privatePolicyAuthority(ctx), ...(nativeWorkspaceAuthority && { nativeWorkspaceAuthority,
-        authorizeMusePolicy: musePolicyAuthority(ctx, nativeWorkspaceAuthority) }) })
+        authorizeMusePolicy: musePolicyAuthority(ctx, nativeWorkspaceAuthority,
+          options?.isPrivate === true ? { receiptId: options.windowsDirect?.consentReceiptId } : undefined) }) })
     // The caller adds the session from this return value (App.tsx handleCreateSession), so it skips
     // the announcement and its hydrate round-trip; every other client of the workspace (another
     // window, Crafty, another device on this server) needs it to list the session.
