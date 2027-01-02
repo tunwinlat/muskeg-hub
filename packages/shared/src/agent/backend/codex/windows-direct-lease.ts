@@ -1,5 +1,9 @@
 /** Process-local exclusion for direct Windows turns and managed account mutations. */
 let held = false;
+let accountBusy = false;
+
+/** True only for a managed Windows account operation, including unconfirmed child retirement. */
+export function isWindowsDirectCodexAccountBusy(): boolean { return accountBusy; }
 
 export function tryAcquireWindowsDirectCodexLease(): (() => void) | undefined {
   if (held) return;
@@ -20,8 +24,9 @@ const operations = new WeakMap<object, OperationState>();
 export function tryBeginWindowsDirectCodexAccountOperation(): WindowsDirectCodexAccountOperation | undefined {
   const release = tryAcquireWindowsDirectCodexLease();
   if (!release) return;
+  accountBusy = true;
   const operation = Object.freeze({}) as WindowsDirectCodexAccountOperation;
-  operations.set(operation, { release, ended: false, references: 0 });
+  operations.set(operation, { release: () => { accountBusy = false; release(); }, ended: false, references: 0 });
   return operation;
 }
 
