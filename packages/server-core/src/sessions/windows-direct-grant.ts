@@ -54,5 +54,6 @@ export function captureDirectTurnGrant(readCurrent: () => DirectTurnSnapshot | u
   return Object.freeze({ provider: identity.provider, operation: 'turn', privacy: privateMuse ? 'standard-private' : 'public',
     workspaceId: identity.workspaceId, workspaceRoot: identity.workspaceRoot, attachmentId: identity.attachmentId,
     sessionId: identity.sessionId, policyGeneration: identity.policyGeneration, approvalIdentity: identity.approvalIdentity,
+    expectedCwd: identity.cwd, expectedCwdIdentity: identity.cwdIdentity,
     signal: identity.signal, isCurrent, ...(claimEphemeralFirstStart && { claimEphemeralFirstStart }) })
 }

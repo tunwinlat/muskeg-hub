@@ -578,7 +578,7 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
     const session = sessionManager.getSessionSnapshot(sessionId)
     if (session?.privacyMode !== undefined && !session.windowsDirectRoute) guardSession(ctx, sessionId)
     authorizeNativeControl(ctx, sessionId, 'stop')
-    return sessionManager.cancelProcessing(sessionId, silent)
+    return sessionManager.cancelProcessing(sessionId, silent, 'user', nativeWorkspaceAuthority(ctx))
   })
 
   // Background tasks: what one has written so far (the task chip's card), and stopping one.

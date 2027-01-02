@@ -231,7 +231,7 @@ export interface ISessionManager {
     options?: SendMessageOptions,
     authorizeAdmission?: () => void,
   ): Promise<AdmittedMessage>
-  cancelProcessing(sessionId: string, silent?: boolean): Promise<void>
+  cancelProcessing(sessionId: string, silent?: boolean, origin?: 'user' | 'cascade', nativeAuthority?: LocalNativeWorkspaceAuthority): Promise<void>
   canControlNativeTurn?(sessionId: string, authority: LocalNativeWorkspaceAuthority | undefined, action?: 'stop' | 'approve'): boolean
   /** Agent Teams: a team was deleted; stop its sessions still working and what they delegated. Returns how many it stopped. */
   stopTeamSessions(workspaceId: string, teamSlug: string): number

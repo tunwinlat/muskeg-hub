@@ -3334,7 +3334,7 @@ export class SessionManager implements ISessionManager {
         // Always notify automation system — it does its own diffing and needs
         // to see both self-writes and external changes for event matching.
         const automationSystem = this.automationSystems.get(managed.workspace.rootPath)
-        if (automationSystem) {
+        if (automationSystem && !managed.windowsDirectRoute) {
           automationSystem.updateSessionMetadata(sessionId, {
             permissionMode: header.permissionMode,
             labels: this.canonicalLabels(managed.workspace.rootPath, header.labels),
@@ -10153,8 +10153,12 @@ export class SessionManager implements ISessionManager {
     }
   }
 
-  async cancelProcessing(sessionId: string, silent = false, origin: 'user' | 'cascade' = 'user'): Promise<void> {
+  async cancelProcessing(sessionId: string, silent = false, origin: 'user' | 'cascade' = 'user', nativeAuthority?: LocalNativeWorkspaceAuthority): Promise<void> {
     const managed = this.sessions.get(sessionId)
+    if (managed?.windowsDirectRoute && (managed.isProcessing || this.pendingDirectAdmissions.has(managed)) &&
+        !this.canControlNativeTurn(sessionId, nativeAuthority, 'stop')) {
+      throw new Error('This Windows direct turn requires its owning desktop workspace')
+    }
     if (managed) this.pendingDirectAdmissions.get(managed)?.cancel.abort()
     // Agent Teams: a Stop (not a silent redirect, not our own cascade) stops the work this session
     // delegated, and reports to it wait for the user's next message instead of waking it (#23).
@@ -14378,6 +14382,9 @@ export class SessionManager implements ISessionManager {
       }
 
       case 'model_refusal': {
+        if (managed.windowsDirectRoute && event.fallbackModel && event.fallbackModel !== managed.model) {
+          throw new Error('Windows direct model fallback is unavailable')
+        }
         // The model's safeguards stopped a reply: say so where it happened, and when the backend goes
         // on with another model, make that the session's model (the model picker shows it, and picking
         // the old one again switches back)
@@ -14429,7 +14436,7 @@ export class SessionManager implements ISessionManager {
 
           // Claude branch-cutoff support: persist message UUID + SDK session lineage in sidecar.
           // Used to guard resumeSessionAt so we only send anchors valid for the parent SDK session.
-          if (event.turnId && managed.sdkSessionId && isClaudeMessageUuid(event.turnId)) {
+          if (!managed.windowsDirectRoute && event.turnId && managed.sdkSessionId && isClaudeMessageUuid(event.turnId)) {
             try {
               await saveClaudeTurnAnchor(sessionPath, assistantMessage.id, managed.sdkSessionId, event.turnId)
             } catch (error) {
@@ -14441,7 +14448,7 @@ export class SessionManager implements ISessionManager {
           // assistant message id mapping. The actual anchor arrives as a
           // separate `pi_turn_anchor` event one microtask later — the SDK
           // updates its leaf only AFTER firing message_end (see #782).
-          if (event.sdkMessageId) {
+          if (!managed.windowsDirectRoute && event.sdkMessageId) {
             let cache = managed.piSdkMessageToCraftMessage
             if (!cache) {
               cache = new Map()
@@ -14465,6 +14472,7 @@ export class SessionManager implements ISessionManager {
       }
 
       case 'pi_turn_anchor': {
+        if (managed.windowsDirectRoute) break
         // Follow-up to a `text_complete` from the Pi backend, carrying the
         // correct leaf id captured AFTER the SDK appended its assistant entry
         // (the synchronous `message_end` listener could not see it — #782).
@@ -14508,7 +14516,7 @@ export class SessionManager implements ISessionManager {
         // Only resolve when we have input (second event for SDK dual-event pattern)
         const workspaceRootPath = managed.workspace.rootPath
         let toolDisplayMeta: ToolDisplayMeta | undefined
-        if (formattedToolInput && Object.keys(formattedToolInput).length > 0) {
+        if (!managed.windowsDirectRoute && formattedToolInput && Object.keys(formattedToolInput).length > 0) {
           const allSources = loadAllSources(workspaceRootPath)
           toolDisplayMeta = await resolveToolDisplayMeta(event.toolName, formattedToolInput, workspaceRootPath, allSources)
         }
@@ -14667,8 +14675,8 @@ export class SessionManager implements ISessionManager {
           // locate this message by toolUseId and update it with input/intent/displayMeta.
           sessionLog.info(`RESULT WITHOUT START: toolUseId=${event.toolUseId}, toolName=${toolName} (creating message from result)`)
           const fallbackWorkspaceRootPath = managed.workspace.rootPath
-          const fallbackSources = loadAllSources(fallbackWorkspaceRootPath)
-          const fallbackToolDisplayMeta = await resolveToolDisplayMeta(toolName, undefined, fallbackWorkspaceRootPath, fallbackSources)
+          const fallbackToolDisplayMeta = managed.windowsDirectRoute ? undefined :
+            await resolveToolDisplayMeta(toolName, undefined, fallbackWorkspaceRootPath, loadAllSources(fallbackWorkspaceRootPath))
 
           const toolMessage: Message = {
             id: generateMessageId(),

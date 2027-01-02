@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs'
-import { dirname } from 'path'
+import { dirname, resolve } from 'path'
 import { RPC_CHANNELS, type PrivatePinResult } from '@craft-agent/shared/protocol'
 import { getPreferencesPath, getSessionDraft, setSessionDraft, deleteSessionDraft, getAllSessionDrafts, getWorkspaceByNameOrId, getDefaultThinkingLevel, setDefaultThinkingLevel, getLlmConnection, getLlmConnections } from '@craft-agent/shared/config'
 import { isValidThinkingLevel, normalizeThinkingLevel, THINKING_LEVEL_IDS } from '@craft-agent/shared/agent/thinking-levels'
@@ -21,7 +21,7 @@ import { nativeAccountRevision } from '../../domain/native-account-revision'
 import { WINDOWS_DIRECT_SERVER_ADMISSION_READY } from '../../sessions/windows-direct-grant'
 import { windowsDirectProviderReport, type WindowsDirectProvider } from '@craft-agent/shared/agent/windows-direct'
 import { readWindowsDirectApproval, isWindowsDirectTrustCurrent } from '@craft-agent/shared/agent/windows-direct-trust'
-import { getManagedConnectionEpoch, managedConnectionAuthorityFingerprint } from '@craft-agent/shared/config/storage'
+import { getManagedConnectionEpoch, managedConnectionAuthorityFingerprint, readWorkspaceRecoveryRegistrations } from '@craft-agent/shared/config/storage'
 import { museConsentBinding, qualifiedMuseConsent, WINDOWS_STANDARD_MUSE_ADMISSION_READY } from '../../sessions/private-policy/muse-consent'
 
 export const HANDLED_CHANNELS = [
@@ -305,6 +305,7 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
     const attachment = ctx.workspaceAttachment
     if (!attachment || attachment.signal.aborted || ctx.workspaceId !== current.workspace.id ||
         !privateUnlocks.isUnlocked(ctx.clientId, current.workspace.id)) throw privateLockedError()
+    if (!managedPiHostReadiness().ready && !WINDOWS_STANDARD_MUSE_ADMISSION_READY) throw new Error('Private consent unavailable')
     let model: string | undefined
     await attachmentConsent.acknowledgeResolved(attachment, token, async offered => {
       const museOffer = offered.credentialClass === 'embedded' && offered.providerIdentity.startsWith('windows-muse:')
@@ -473,12 +474,21 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
     if (!(await sessionsLoaded(deps.sessionManager))) throw new Error('Private session state is unavailable')
     const target = process.platform === 'win32' ? getWorkspaceByNameOrId(workspaceId) : undefined
     if (process.platform === 'win32' && !target) throw new Error('Private session state is unavailable')
+    const attachment = target ? ctx.workspaceAttachment : undefined
+    if (target && (ctx.workspaceId !== target.id || !attachment || attachment.signal.aborted)) throw new Error('Workspace attachment required')
+    const registration = target ? readWorkspaceRecoveryRegistrations().find(entry => entry.id === target.id &&
+      !!entry.epoch && resolve(entry.rootPath) === resolve(target.rootPath)) : undefined
+    if (target && !registration?.epoch) throw new Error('Private session state is unavailable')
     const revision = target ? musePublicationRevision(target.id) : undefined
     if (target && musePublicationPending(target.id)) throw new Error('Private policy publication is in progress')
     const museEvidence = target ? await new PrivateMuseAdmission(CONFIG_DIR).workspaceEvidence(target.id) : undefined
     const { workspace, result: check } = await checkPin(ctx, workspaceId, pin, current => {
       // Policy-managed sessions cannot be implicitly released by an older PIN settings client.
       if ((target && (current.workspace.id !== target.id || current.workspace.rootPath !== target.rootPath ||
+            ctx.workspaceId !== target.id || !attachment || attachment.signal.aborted ||
+            ctx.workspaceAttachment?.id !== attachment.id || ctx.workspaceAttachment.signal !== attachment.signal ||
+            !readWorkspaceRecoveryRegistrations().some(entry => entry.id === target.id && entry.epoch === registration?.epoch &&
+              resolve(entry.rootPath) === resolve(target.rootPath)) ||
             museEvidence !== 'absent' || musePublicationRevision(current.workspace.id) !== revision)) ||
           musePublicationPending(current.workspace.id) ||
           workspaceHasPrivatePolicyEvidence(current.workspace.rootPath, !!target || STANDARD_PRIVATE_ADMISSION_READY) ||
