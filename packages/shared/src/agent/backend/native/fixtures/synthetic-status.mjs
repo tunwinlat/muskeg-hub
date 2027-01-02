@@ -4,6 +4,7 @@ import { createInterface } from 'node:readline'
 const provider = process.argv[2]
 const disconnect = process.argv[3] === 'disconnect'
 const signedOut = ['signed-out', 'delayed-login'].includes(process.argv[3])
+let deviceSignedOut = process.argv[3] === 'device-success'
 for await (const line of createInterface({ input: process.stdin })) {
   const request = JSON.parse(line)
   if (request.id === undefined) continue
@@ -23,7 +24,22 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (provider === 'msp' && request.method === 'initialize') {
     result = { experimentalApi: true }
   } else if (provider === 'msp' && request.method === 'account/read') {
-    result = { state: signedOut ? 'loggedOut' : 'accountLogin', credentialRequired: true }
+    result = { state: signedOut || deviceSignedOut ? 'loggedOut' : 'accountLogin', credentialRequired: true }
+  } else if (provider === 'msp' && request.method === 'account/loginStart' && process.argv[3] === 'device-success') {
+    deviceSignedOut = false
+    result = { verificationUrl: 'https://auth.meta.com/device', userCode: 'TEST-CODE' }
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\n')
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'account/loginCompleted', params: { outcome: 'granted' } }) + '\n')
+    continue
+  } else if (provider === 'msp' && request.method === 'session/start' && process.argv[3] === 'synthetic-turn') {
+    result = { session: { sessionId: 'session', modelId: request.params.modelId, workspaceRoot: request.params.workspaceRoot, activeTurnId: null } }
+  } else if (provider === 'msp' && request.method === 'session/setApprovalMode' && process.argv[3] === 'synthetic-turn') {
+    result = { status: 'accepted', applyOutcome: 'completed', effectiveMode: { mode: 'denyUnmatched' } }
+  } else if (provider === 'msp' && request.method === 'turn/start' && process.argv[3] === 'synthetic-turn') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result: { turnId: 'turn', disposition: 'started' } }) + '\n')
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'item/completed', params: { sessionId: 'session', item: { turnId: 'turn', itemId: 'message', kind: 'agentMessage', text: 'synthetic reply' } } }) + '\n')
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'turn/completed', params: { sessionId: 'session', turnId: 'turn', terminal: 'completed' } }) + '\n')
+    continue
   } else if (provider === 'msp' && request.method === 'account/loginStart' && process.argv[3] === 'delayed-login') {
     process.stderr.write('waiting\n')
     continue

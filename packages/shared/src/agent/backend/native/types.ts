@@ -3,6 +3,14 @@ import type { AgentEvent } from '@craft-agent/core/types'
 export type NativeProvider = 'antigravity' | 'muse'
 export type NativeAccountAction = 'status' | 'login' | 'poll' | 'cancel' | 'submitLoginCode'
 export type NativeManagementAction = 'install' | 'update' | 'operationStatus' | 'cancelOperation'
+// Internal server-owned authority; never deserialize this from renderer input.
+export interface NativeWorkspaceAuthority {
+  readonly workspaceId: string
+  readonly workspaceRoot: string
+  readonly attachmentId: string
+  readonly signal: AbortSignal
+  isCurrent(): boolean
+}
 export interface NativeSetupOptions {
   loginMode?: 'interactive' | 'device' | 'remote-antigravity'
   loginId?: string
@@ -33,6 +41,8 @@ export interface NativeStatus {
   runtime?: NativeRuntimeStatus
 }
 export interface NativeTurn {
+  // Internal server-owned authority; never accept this field from renderer data.
+  authority?: NativeWorkspaceAuthority
   cwd: string
   model: string
   prompt: string

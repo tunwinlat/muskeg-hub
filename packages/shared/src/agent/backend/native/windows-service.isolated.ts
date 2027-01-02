@@ -1,0 +1,53 @@
+import { expect, mock, test } from 'bun:test'
+import { spawn } from 'node:child_process'
+import { join } from 'node:path'
+import { childProtocolConnection } from './transport.ts'
+import type { WindowsNativeLaunchCapability } from './windows-lifecycle.ts'
+import type { NativeWorkspaceAuthority } from './types.ts'
+
+// Isolated QA fixture: module replacement is test-only, with no shipped switch.
+test('host capability drives Windows status, login and turn through service', async () => {
+  const platform = process.platform
+  Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+  let signedIn = false, sequence = 0, turnPrivate: readonly string[] = []
+  const capability: WindowsNativeLaunchCapability = {
+    permits: () => true,
+    authorize(provider, kind, authority, privateFolders) { if (kind === 'turn') turnPrivate = privateFolders; return { provider, kind, workspaceId: authority.workspaceId,
+      attachmentId: authority.attachmentId, profileId: 'profile', operationId: String(++sequence), hostSessionId: 'host', cwd: 'C:\\synthetic\\workspace' } },
+    async launch(binding) {
+      const mode = binding.kind === 'turn' ? 'synthetic-turn' : binding.kind === 'login' ? 'device-success' : signedIn ? 'connected' : 'signed-out'
+      const child = spawn(process.execPath, [join(import.meta.dir, 'fixtures', 'synthetic-status.mjs'), 'msp', mode], { env: {}, stdio: 'pipe' })
+      const closed = new Promise<void>(resolve => child.once('close', () => resolve()))
+      return { binding, protocol: childProtocolConnection(child), revoke() { child.stdin.end(); child.kill() },
+        async retire() { await closed; if (binding.kind === 'login') signedIn = true; return { ...binding, kindOfRetirement: 'Drained' } } }
+    },
+  }
+  class UnsupportedHost extends Error {}
+  class MissingRuntime extends Error {}
+  mock.module('./setup-host.ts', () => ({ windowsNativeCapability: () => capability, UnsupportedHost, MissingRuntime,
+    supportsIsolation: () => false, supportsManagedIsolation: () => false, remoteAntigravityRuntime: () => undefined,
+    nativeArtifact: () => undefined, nativePayloadFetch: undefined, findExternalRuntime: () => { throw new MissingRuntime() },
+    retire: () => {}, startNative: () => {}, startConfinedSetup: () => {}, startManagedProbe: () => {},
+    startRemoteAntigravityLogin: () => {}, probeManagedNative: () => {},
+  }))
+  try {
+    const { nativeSetup, nativeTurn } = await import('./service.ts')
+    const authority: NativeWorkspaceAuthority = { workspaceId: 'workspace', workspaceRoot: 'trusted-root', attachmentId: 'attachment',
+      signal: new AbortController().signal, isCurrent: () => true }
+    expect((await nativeSetup('muse', 'status', 'owner', undefined, authority)).state).toBe('signed-out')
+    const login = await nativeSetup('muse', 'login', 'owner', { loginMode: 'device' }, authority)
+    expect(login.state).toBe('pending')
+    let status = login
+    for (let i = 0; i < 100 && status.state === 'pending'; i++) {
+      await new Promise(resolve => setTimeout(resolve, 20))
+      status = await nativeSetup('muse', 'poll', 'owner', { loginId: login.loginId }, authority)
+    }
+    expect(status.state).toBe('connected')
+    const events: string[] = []
+    await nativeTurn('muse', { cwd: 'untrusted-path-not-used', authority, privateFolders: ['private-folder'], model: 'synthetic-model', prompt: 'hello',
+      signal: new AbortController().signal, permissionMode: 'allow-all', approve: async () => false,
+      onSession: () => {}, onEvent: event => { if (event.type === 'text_complete') events.push(event.text) } })
+    expect(events).toEqual(['synthetic reply'])
+    expect(turnPrivate).toEqual(['private-folder'])
+  } finally { Object.defineProperty(process, 'platform', { value: platform, configurable: true }) }
+}, 10_000)

@@ -9,6 +9,13 @@ installed Settings QA used a build-time fixture overlay outside this branch.
 Production helper packaging, installed-app handoff, isolation and vendor account
 access still require acceptance.
 
+The Windows service has an internal per-operation capability seam, but the
+production binding returns no capability. A future producer must authenticate
+the broker and its per-operation host-session grant, scope workspace and profile
+access, enforce protected and private paths, and return an independently verified
+drain result. Synthetic protocol fixtures do not establish any of those facts.
+The in-process re-entry fence does not replace durable restart recovery.
+
 ## Windows implementation gate
 
 Offline checks of the pinned Windows x64 downloads found that Google Antigravity

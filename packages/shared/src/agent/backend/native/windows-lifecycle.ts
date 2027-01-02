@@ -1,0 +1,107 @@
+import { nativeRuntimeAdmission } from './managed-runtime-lock.ts'
+import { NativeTransport, type NativeProtocolConnection } from './transport.ts'
+import type { NativeProvider, NativeRpc, NativeWorkspaceAuthority } from './types.ts'
+
+export type WindowsNativeKind = 'status' | 'login' | 'turn'
+export type WindowsNativeBinding = Readonly<{
+  provider: NativeProvider; kind: WindowsNativeKind; workspaceId: string; attachmentId: string
+  profileId: string; operationId: string; hostSessionId: string; cwd: string
+}>
+export interface WindowsNativeOwnedProcess {
+  readonly binding: WindowsNativeBinding
+  readonly protocol: NativeProtocolConnection
+  revoke(): void
+  retire(): Promise<Readonly<WindowsNativeBinding & { kindOfRetirement: 'Drained' | 'Quarantined' }>>
+}
+// Production must bind this interface to an independently verified broker;
+// TypeScript types do not authenticate it. The issuer must establish scoped
+// workspace/profile/credential access and enforce all protected paths,
+// including the supplied live private folders, before issuing a grant.
+// A rejected launch must leave no process or scope requiring retirement.
+export interface WindowsNativeLaunchCapability {
+  permits(provider: NativeProvider, kind: WindowsNativeKind): boolean
+  // Expected binding is issued by the independently verified host session.
+  authorize(provider: NativeProvider, kind: WindowsNativeKind, authority: NativeWorkspaceAuthority,
+    privateFolders: readonly string[]): WindowsNativeBinding | undefined
+  launch(grant: WindowsNativeBinding, authority: NativeWorkspaceAuthority, signal: AbortSignal): Promise<WindowsNativeOwnedProcess>
+}
+const fields = ['provider', 'kind', 'workspaceId', 'attachmentId', 'profileId', 'operationId', 'hostSessionId', 'cwd'] as const
+const same = (a: WindowsNativeBinding, b: WindowsNativeBinding) => fields.every(field => a[field] === b[field])
+const valid = (value: unknown) => typeof value === 'string' && value.length > 0 && value.length <= 2048 && !/[\x00-\x1f\x7f]/.test(value)
+// Conservative in-process re-entry fence. The trusted broker must additionally
+// enforce durable stable-profile fencing across restart before launch.
+const held = new Set<string>()
+
+/** Internal lifecycle. No capability is constructed from paths or protocol data. */
+export async function runWindowsNative<T>(capability: WindowsNativeLaunchCapability, provider: NativeProvider,
+  kind: WindowsNativeKind, authority: NativeWorkspaceAuthority, signal: AbortSignal,
+  action: (rpc: NativeRpc) => Promise<T>, privateFolders: readonly string[] = []): Promise<T> {
+  if (!capability.permits(provider, kind) || !authority.workspaceId || !authority.workspaceRoot || !authority.attachmentId ||
+      authority.signal.aborted || signal.aborted || !authority.isCurrent()) throw new Error('Native capability unavailable')
+  const authorityRoot = authority.workspaceRoot, attachmentSignal = authority.signal
+  const denied = Object.freeze([...privateFolders])
+  if (denied.length > 256 || denied.some(folder => !valid(folder))) throw new Error('Native protected scope refused')
+  const grantValue = capability.authorize(provider, kind, authority, denied)
+  if (!grantValue) throw new Error('Native grant unavailable')
+  const grant = Object.freeze({ ...grantValue })
+  if (grant.provider !== provider || grant.kind !== kind || grant.workspaceId !== authority.workspaceId ||
+      grant.attachmentId !== authority.attachmentId || authority.workspaceRoot !== authorityRoot ||
+      authority.signal !== attachmentSignal || signal.aborted || attachmentSignal.aborted || !authority.isCurrent() ||
+      !fields.every(field => valid(grant[field]))) throw new Error('Native grant refused')
+  const current = () => !signal.aborted && !attachmentSignal.aborted && authority.signal === attachmentSignal &&
+    authority.workspaceId === grant.workspaceId && authority.attachmentId === grant.attachmentId &&
+    authority.workspaceRoot === authorityRoot && authority.isCurrent()
+  const key = JSON.stringify([provider, authority.workspaceId])
+  if (held.has(key)) throw new Error('Native scope unavailable')
+  held.add(key)
+  const release = nativeRuntimeAdmission.enterProcess(provider)
+  if (!release) { held.delete(key); throw new Error('Native runtime update in progress') }
+  let process: WindowsNativeOwnedProcess
+  try { process = await capability.launch(grant, authority, AbortSignal.any([signal, attachmentSignal])) }
+  catch (error) { release(); held.delete(key); throw error }
+  let rpc: NativeTransport | undefined
+  let bound = false
+  let revoked = false, revokedOk = false
+  const revoke = () => {
+    if (revoked) return
+    revoked = true
+    rpc?.close()
+    try { process.revoke(); revokedOk = true } catch { /* retain admission */ }
+  }
+  let rejectAbort!: (error: Error) => void
+  const aborted = new Promise<never>((_, reject) => { rejectAbort = reject })
+  void aborted.catch(() => {})
+  let grace: Promise<void> | undefined
+  const cancel = () => {
+    if (grace) return
+    const delay = kind === 'turn' ? 250 : kind === 'login' ? 2500 : 0
+    grace = new Promise(resolve => { if (delay) setTimeout(() => { revoke(); resolve() }, delay); else { revoke(); resolve() } })
+    rejectAbort(new Error('Native operation cancelled'))
+  }
+  signal.addEventListener('abort', cancel, { once: true })
+  attachmentSignal.addEventListener('abort', cancel, { once: true })
+  let result: T
+  let drained = false
+  try {
+    const binding = Object.freeze({ ...process.binding })
+    if (!same(binding, grant) || !current()) throw new Error('Native binding refused')
+    bound = true
+    rpc = new NativeTransport(process.protocol, binding.cwd)
+    result = await Promise.race([action(rpc), aborted, rpc.closed.then(reason => { throw reason })])
+    if (!current()) throw new Error('Native authority expired')
+  } finally {
+    if (grace) await grace
+    revoke()
+    let timeout: ReturnType<typeof setTimeout> | undefined
+    try {
+      const proof = await Promise.race([process.retire(), new Promise<never>((_, reject) => {
+        timeout = setTimeout(() => reject(new Error('Native retirement timed out')), 12_000)
+      })])
+      if (bound && revokedOk && proof.kindOfRetirement === 'Drained' && same(grant, proof)) { release(); held.delete(key); drained = true }
+    } catch { /* retain admission on uncertain retirement */ }
+    finally { clearTimeout(timeout); signal.removeEventListener('abort', cancel); attachmentSignal.removeEventListener('abort', cancel) }
+    if (!drained) throw new Error('Native operation quarantined')
+  }
+  if (!current()) throw new Error('Native authority expired')
+  return result
+}

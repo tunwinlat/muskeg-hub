@@ -3,14 +3,15 @@ import { rmdirSync } from 'node:fs'
 import { antigravity } from './antigravity.ts'
 import { runAntigravityAuthorization } from './antigravity-authorization.ts'
 import { muse } from './muse.ts'
-import { findExternalRuntime, MissingRuntime, probeManagedNative, remoteAntigravityRuntime, UnsupportedHost, retire, startConfinedSetup, startManagedProbe, startNative, startRemoteAntigravityLogin, supportsIsolation, supportsManagedIsolation, nativeArtifact, nativePayloadFetch } from './setup-host.ts'
+import { findExternalRuntime, MissingRuntime, probeManagedNative, remoteAntigravityRuntime, UnsupportedHost, retire, startConfinedSetup, startManagedProbe, startNative, startRemoteAntigravityLogin, supportsIsolation, supportsManagedIsolation, nativeArtifact, nativePayloadFetch, windowsNativeCapability } from './setup-host.ts'
 import { startNative as startProductionTurn, supportsIsolation as supportsProductionIsolation } from './process.ts'
 import { managedRuntimeStatus, manageNativeRuntime } from './managed-runtime.ts'
 import { nativeRuntimeAdmission } from './managed-runtime-lock.ts'
 import { probeManagedProtocol } from './managed-protocol-probe.ts'
 import { childProtocolConnection, NativeTransport, retainUntilDrain } from './transport.ts'
 import { nativeProviderStatus } from './owned-status.ts'
-import type { NativeAdapter, NativeAccountAction, NativeManagementAction, NativeProvider, NativeRpc, NativeSetupOptions, NativeStatus, NativeTurn } from './types.ts'
+import { runWindowsNative } from './windows-lifecycle.ts'
+import type { NativeAdapter, NativeAccountAction, NativeManagementAction, NativeProvider, NativeRpc, NativeSetupOptions, NativeStatus, NativeTurn, NativeWorkspaceAuthority } from './types.ts'
 export type * from './types.ts'
 
 const adapters: Record<NativeProvider, NativeAdapter> = { antigravity, muse }
@@ -24,13 +25,14 @@ interface Login {
   controller: AbortController
   status: NativeStatus
   drains: Promise<void>[]
+  authority?: NativeWorkspaceAuthority
   submitCode?: (code: string) => boolean
   expiry?: ReturnType<typeof setTimeout>
 }
 // The settings list can render repeatedly. Never cache a device challenge.
 const verified = new Map<NativeProvider, { until: number; status: NativeStatus }>()
 const logins = new Map<NativeProvider, Login>()
-type LoginResult = { owner: string; until: number; status: NativeStatus }
+type LoginResult = { owner: string; until: number; status: NativeStatus; workspaceId?: string; attachmentId?: string }
 const loginResults = new Map<NativeProvider, Map<string, LoginResult>>()
 const loginResultLimit = 32
 const loginResultLifetime = 5 * 60_000
@@ -46,9 +48,23 @@ function stopLogin(login: Login, state: 'cancelled' | 'expired') {
 type NativeRun = 'confined' | 'interactive' | 'muse-login' | { cwd: string; privateFolders?: readonly string[] }
 
 async function run<T>(provider: NativeProvider, controller: AbortController, target: NativeRun,
-  fn: (rpc: NativeRpc) => Promise<T>, login?: Login, gracefulLogin = false): Promise<T> {
+  fn: (rpc: NativeRpc) => Promise<T>, login?: Login, gracefulLogin = false, authority?: NativeWorkspaceAuthority): Promise<T> {
   const { signal } = controller
   signal.throwIfAborted()
+  if (process.platform === 'win32') {
+    const cap = windowsNativeCapability(), owner = authority ?? login?.authority
+    if (!cap || !owner) throw new UnsupportedHost()
+    const kind = typeof target === 'object' ? 'turn' : target === 'confined' ? 'status' : 'login'
+    const ops = active.get(provider) ?? new Set<AbortController>()
+    active.set(provider, ops); ops.add(controller)
+    const attachmentAbort = () => controller.abort()
+    const attachmentSignal = owner.signal
+    attachmentSignal.addEventListener('abort', attachmentAbort, { once: true })
+    const timeout = login ? undefined : setTimeout(() => controller.abort(), kind === 'turn' ? 3_600_000 : 600_000)
+    try { return await runWindowsNative(cap, provider, kind, owner, signal, fn,
+      typeof target === 'object' ? target.privateFolders : undefined) }
+    finally { clearTimeout(timeout); attachmentSignal.removeEventListener('abort', attachmentAbort); ops.delete(controller) }
+  }
   const release = nativeRuntimeAdmission.enterProcess(provider)
   if (!release) throw new Error('Native runtime update in progress')
   let host: ReturnType<typeof startNative>
@@ -179,15 +195,15 @@ async function remoteAntigravityLogin(login: Login): Promise<NativeStatus> {
   return status.state === 'connected' ? status : { state: 'error' }
 }
 
-async function readAccount(provider: NativeProvider, owner: string, remoteLogin: boolean): Promise<NativeStatus> {
+async function readAccount(provider: NativeProvider, owner: string, remoteLogin: boolean, authority?: NativeWorkspaceAuthority): Promise<NativeStatus> {
   const cached = verified.get(provider)
-  if (owner === 'connection-list' && cached && cached.until > Date.now()) return cached.status
+  if (process.platform !== 'win32' && owner === 'connection-list' && cached && cached.until > Date.now()) return cached.status
   if (logins.has(provider) || draining.get(provider)?.size ||
     [...(active.get(provider) ?? [])].some(op => op.signal.aborted)) return { state: 'error' }
   const controller = new AbortController()
   const limit = setTimeout(() => controller.abort(), 30_000)
   try {
-    const status = await run(provider, controller, 'confined', rpc => nativeProviderStatus(provider, rpc))
+    const status = await run(provider, controller, 'confined', rpc => nativeProviderStatus(provider, rpc), undefined, false, authority)
     if (controller.signal.aborted) return { state: 'cancelled' }
     if (status.state === 'connected') {
       verified.set(provider, { until: Date.now() + 30_000, status: { state: 'connected', models: status.models } })
@@ -218,14 +234,15 @@ function retainLoginResult(provider: NativeProvider, login: Login) {
     const oldest = results.keys().next().value
     if (oldest !== undefined) results.delete(oldest)
   }
-  results.set(login.id, { owner: login.owner, until: now + loginResultLifetime, status })
+  results.set(login.id, { owner: login.owner, until: now + loginResultLifetime, status,
+    workspaceId: login.authority?.workspaceId, attachmentId: login.authority?.attachmentId })
 }
 
 async function runLogin(provider: NativeProvider, login: Login, mode: NonNullable<NativeSetupOptions['loginMode']>) {
   const { controller } = login
   const adapter = adapters[provider]
   const show = (status: NativeStatus) => {
-    if (!controller.signal.aborted) login.status = status
+    if (!controller.signal.aborted && (!login.authority || (!login.authority.signal.aborted && login.authority.isCurrent()))) login.status = status
   }
   let status: NativeStatus
   try {
@@ -253,12 +270,16 @@ async function runLogin(provider: NativeProvider, login: Login, mode: NonNullabl
 }
 
 export async function nativeSetup(provider: NativeProvider, action: NativeAccountAction,
-  owner: string, options?: NativeSetupOptions): Promise<NativeStatus> {
+  owner: string, options?: NativeSetupOptions, authority?: NativeWorkspaceAuthority): Promise<NativeStatus> {
   if (!Object.hasOwn(adapters, provider) || !owner) return { state: 'error' }
-  if (!supportsIsolation()) return { state: 'unsupported' }
+  if (process.platform === 'win32') {
+    const cap = windowsNativeCapability()
+    if (!authority || authority.signal.aborted || !authority.isCurrent() || !cap ||
+        !cap.permits(provider, action === 'status' ? 'status' : 'login')) return { state: 'unsupported' }
+  } else if (!supportsIsolation()) return { state: 'unsupported' }
   const mode = options?.loginMode
   const remoteLogin = provider === 'antigravity' && mode === 'remote-antigravity' && supportsRemoteAntigravityLogin()
-  if (action === 'status') return readAccount(provider, owner, remoteLogin)
+  if (action === 'status') return readAccount(provider, owner, remoteLogin, authority)
 
   const login = logins.get(provider)
   if (action === 'login') {
@@ -267,7 +288,7 @@ export async function nativeSetup(provider: NativeProvider, action: NativeAccoun
     if (login || active.get(provider)?.size || draining.get(provider)?.size) return { state: 'error' }
     verified.delete(provider)
     const current: Login = {
-      id: randomUUID(), owner, controller: new AbortController(), drains: [],
+      id: randomUUID(), owner, controller: new AbortController(), drains: [], authority: process.platform === 'win32' ? authority : undefined,
       status: { state: 'pending', remoteLogin: remoteLogin ? 'authorization-code' : undefined },
     }
     logins.set(provider, current)
@@ -278,10 +299,13 @@ export async function nativeSetup(provider: NativeProvider, action: NativeAccoun
   }
 
   const loginId = options?.loginId
-  if (!login || login.id !== loginId || login.owner !== owner) {
+  if (!login || login.id !== loginId || login.owner !== owner || (process.platform === 'win32' &&
+      (!authority || !login.authority || login.authority.signal.aborted || !login.authority.isCurrent() ||
+       login.authority.workspaceId !== authority.workspaceId || login.authority.attachmentId !== authority.attachmentId))) {
     if (action === 'poll' && loginId) {
       const result = loginResults.get(provider)?.get(loginId)
-      if (result?.owner === owner && result.until > Date.now()) return result.status
+      if (result?.owner === owner && result.until > Date.now() && (process.platform !== 'win32' ||
+          (!!authority && result.workspaceId === authority.workspaceId && result.attachmentId === authority.attachmentId))) return result.status
     }
     return { state: 'expired' }
   }
@@ -297,7 +321,10 @@ export async function nativeSetup(provider: NativeProvider, action: NativeAccoun
 }
 
 export async function nativeTurn(provider: NativeProvider, turn: NativeTurn) {
-  if (!supportsProductionIsolation() || !Object.hasOwn(adapters, provider) || turn.permissionMode !== 'allow-all' ||
+  const windows = process.platform === 'win32'
+  const permitted = windows ? !!turn.authority && !turn.authority.signal.aborted && turn.authority.isCurrent() &&
+    !!windowsNativeCapability()?.permits(provider, 'turn') : supportsProductionIsolation()
+  if (!permitted || !Object.hasOwn(adapters, provider) || turn.permissionMode !== 'allow-all' ||
     !turn.cwd || logins.has(provider) || draining.get(provider)?.size ||
     [...(active.get(provider) ?? [])].some(op => op.signal.aborted)) throw new Error('Native agent turn unavailable')
   const controller = new AbortController()
@@ -306,10 +333,10 @@ export async function nativeTurn(provider: NativeProvider, turn: NativeTurn) {
   turn.signal.addEventListener('abort', abort, { once: true })
   try {
     await run(provider, controller, { cwd: turn.cwd, privateFolders: turn.privateFolders }, rpc => adapters[provider].turn(rpc, {
-      ...turn, signal: controller.signal,
-      onEvent: event => { if (!controller.signal.aborted) turn.onEvent(event) },
-      onSession: id => { if (!controller.signal.aborted) turn.onSession(id) },
-    }))
+      ...turn, cwd: windows ? rpc.cwd : turn.cwd, signal: controller.signal,
+      onEvent: event => { if (!controller.signal.aborted && (!windows || (!!turn.authority && !turn.authority.signal.aborted && turn.authority.isCurrent()))) turn.onEvent(event) },
+      onSession: id => { if (!controller.signal.aborted && (!windows || (!!turn.authority && !turn.authority.signal.aborted && turn.authority.isCurrent()))) turn.onSession(id) },
+    }), undefined, false, turn.authority)
   } catch (error) {
     if (error instanceof MissingRuntime) throw new Error('Install the native agent on the workspace host')
     if (error instanceof UnsupportedHost) throw new Error('Cannot isolate this native agent workspace')

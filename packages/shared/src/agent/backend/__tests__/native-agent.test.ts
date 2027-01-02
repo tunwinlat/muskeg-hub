@@ -10,6 +10,19 @@ const config = (sdkSessionId?: string): BackendConfig => ({
 });
 
 describe('native agent', () => {
+  it('passes server turn authority and private folders with the live turn signal', async () => {
+    let seen: NativeTurn | undefined, hookSignal: AbortSignal | undefined;
+    const agent = new NativeAgent({ ...config(), getPrivateToolFolders: async () => ['private'],
+      getNativeTurnAuthority: signal => { hookSignal = signal; return { workspaceId: 'test', workspaceRoot: '/test/workspace',
+        attachmentId: 'turn', signal, isCurrent: () => true }; } }, 'muse', async (_provider, turn) => { seen = turn; });
+    agent.setPermissionMode('allow-all');
+    for await (const _event of agent.chat('hello')) { /* drain */ }
+    expect(seen?.signal).toBe(hookSignal);
+    expect(seen?.authority?.attachmentId).toBe('turn');
+    expect(seen?.privateFolders).toEqual(['private']);
+    agent.destroy();
+  });
+
   it('refuses non-execute mode before starting a turn', async () => {
     let calls = 0;
     const agent = new NativeAgent(config(), 'muse', async () => { calls++; });

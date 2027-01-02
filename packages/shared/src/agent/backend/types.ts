@@ -1,4 +1,5 @@
 import type { ProviderUsage } from '../provider-usage.ts';
+import type { NativeWorkspaceAuthority } from './native/types.ts';
 /**
  * Backend Abstraction Types
  *
@@ -154,6 +155,8 @@ export interface BackendHostRuntimeContext {
 export interface CoreBackendConfig {
   /** Host-owned history check; false proves a fresh Codex conversation for private qualification. */
   hasPriorCodexConversation?: () => boolean;
+  /** Server-owned session binding for a native Windows turn. */
+  getNativeTurnAuthority?: (signal: AbortSignal) => NativeWorkspaceAuthority | undefined;
   /** Live, server-owned file deny list for this session. Independent of any window's PIN unlock. */
   getPrivateToolFolders?: () => Promise<readonly string[]>;
   /** Workspace configuration */
