@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import { PRIVATE_CODEX_ADMISSION_DIRECTORY } from '@craft-agent/shared/config/paths'
-import { clearSessionMessages, createSession, getSessionFilePath, listSessionsAsync, loadSession, readSessionHeader, serializeSession, sessionPersistenceQueue, writeSessionJsonl } from '@craft-agent/shared/sessions'
+import { clearSessionMessages, createSession, getSessionFilePath, listSessionsAsync, loadSession, readSessionHeader, saveSession, serializeSession } from '@craft-agent/shared/sessions'
 import { PrivateCodexAdmission } from './private-codex-admission'
 
 const fixtures: string[] = []
@@ -24,19 +24,18 @@ async function fixture() {
 test('claim requires enrollment and stays spent after restart and history clearing', async () => {
   const { profile, store, identity } = await fixture()
   const workspace = join(profile, 'workspace')
-  const session = await createSession(workspace)
+  const session = await createSession(workspace, { privateCodexBirthId: identity.birthId })
   identity.sessionId = session.id
   const path = getSessionFilePath(workspace, session.id)
   expect(await store.claim(identity)).toBe('unknown')
   expect(await store.enroll(identity)).toBe(true)
-  await sessionPersistenceQueue.patchHeader(workspace, session.id, () => ({ privateCodexBirthId: identity.birthId }))
   expect(readSessionHeader(path)?.privateCodexBirthId).toBe(identity.birthId)
   expect((await listSessionsAsync(workspace))[0]?.privateCodexBirthId).toBe(identity.birthId)
   expect(serializeSession(workspace, session.id)?.session.header).not.toHaveProperty('privateCodexBirthId')
   expect(await new PrivateCodexAdmission(profile).claim(identity)).toBe('claimed')
 
   const stored = loadSession(workspace, session.id)!
-  writeSessionJsonl(path, { ...stored, sdkSessionId: 'codex:fixture' })
+  await saveSession({ ...stored, sdkSessionId: 'codex:fixture' })
   await clearSessionMessages(workspace, session.id)
   expect(loadSession(workspace, session.id)).toMatchObject({ privateCodexBirthId: identity.birthId, messages: [] })
   expect(loadSession(workspace, session.id)?.sdkSessionId).toBeUndefined()

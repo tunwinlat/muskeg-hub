@@ -198,6 +198,8 @@ export async function createSession(
     taskRunId?: string;
     taskNodeId?: string;
     taskDraft?: boolean;
+    /** Host-only provenance written with the initial session header. */
+    privateCodexBirthId?: string;
   }
 ): Promise<SessionConfig> {
   ensureSessionsDir(workspaceRootPath);
@@ -237,6 +239,7 @@ export async function createSession(
     taskRunId: options?.taskRunId,
     taskNodeId: options?.taskNodeId,
     taskDraft: options?.taskDraft,
+    privateCodexBirthId: options?.privateCodexBirthId,
   };
 
   // Save empty session

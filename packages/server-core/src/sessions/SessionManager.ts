@@ -5017,7 +5017,10 @@ export class SessionManager implements ISessionManager {
       throw new Error('Private sessions are not enabled for this workspace. Turn them on in Workspace settings.')
     }
     const initialPermissionMode = defaultPermissionMode
+    const privateCodexBirthId = !validatedBranch && targetBackendContext.provider === 'codex' &&
+      privateCodexRegistration ? randomUUID() : undefined
     const storageOptions: Parameters<typeof createStoredSession>[1] = {
+      privateCodexBirthId,
       name: options?.name,
       permissionMode: initialPermissionMode,
       workingDirectory: resolvedWorkingDir,
@@ -5160,17 +5163,13 @@ export class SessionManager implements ISessionManager {
       })
       if (nativeRegistration) this.nativeSessionRegistrations.set(managed, nativeRegistration)
       if (options?.unattended) managed.unattended = true
-      if (!isBranch && resolvedContext.provider === 'codex' && privateCodexRegistration &&
+      if (privateCodexBirthId && privateCodexRegistration &&
           this.readLocalWorkspaceRegistration(workspace)?.epoch === privateCodexRegistration) {
-        const birthId = randomUUID()
-        if (await this.privateCodexAdmission.enroll({
-          workspaceId: workspace.id, registration: privateCodexRegistration, sessionId: managed.id, birthId,
-        })) {
-          await sessionPersistenceQueue.patchHeader(workspaceRootPath, managed.id, () => ({ privateCodexBirthId: birthId }))
-          if (readSessionHeader(getSessionFilePath(workspaceRootPath, managed.id))?.privateCodexBirthId === birthId) {
-            managed.privateCodexBirthId = birthId
-          }
-        }
+        // A header without a matching committed row is uncertain. Any open during
+        // creation must refuse until enrollment completes.
+        await this.privateCodexAdmission.enroll({
+          workspaceId: workspace.id, registration: privateCodexRegistration, sessionId: managed.id, birthId: privateCodexBirthId,
+        })
       }
 
       // Eagerly load messages for branched sessions so the renderer gets the full

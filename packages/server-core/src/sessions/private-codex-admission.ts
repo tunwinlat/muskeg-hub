@@ -47,7 +47,13 @@ async function openDatabase(path: string, create: boolean): Promise<Database> {
     // Electron's Node bundle cannot resolve the Bun-only built-in at build time.
     const specifier = 'bun:sqlite'
     const { Database: BunDatabase } = await import(specifier) as typeof import('bun:sqlite')
-    return new BunDatabase(path, { create, strict: true })
+    const db = new BunDatabase(path, { create, strict: true })
+    return {
+      exec: sql => db.exec(sql),
+      // Bun closes cached statements with the database, releasing the NTFS handle.
+      prepare: sql => db.query<unknown, string[]>(sql),
+      close: () => db.close(true),
+    }
   }
   const { DatabaseSync } = await import('node:sqlite')
   // The read/write path has already checked for a regular, existing database.
