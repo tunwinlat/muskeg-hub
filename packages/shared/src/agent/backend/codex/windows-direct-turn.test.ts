@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import type { AgentEvent } from '@craft-agent/core/types';
 import { resolveCodexRuntime } from './runtime-resolver.ts';
 import { NATIVE_CODEX_SESSION_DISABLED_FEATURES } from './session-runtime.ts';
-import { confirmDirectPrivateThread, DIRECT_CODEX_ID_PREFIX, runWindowsDirectCodex, windowsDirectPrivateCodexQualified } from './windows-direct-turn.ts';
+import { assertNoManagedRequirements, confirmDirectPrivateThread, DIRECT_CODEX_ID_PREFIX, runWindowsDirectCodex, windowsDirectPrivateCodexQualified } from './windows-direct-turn.ts';
 import { tryAcquireWindowsDirectCodexLease } from './windows-direct-lease.ts';
 
 const codex = resolveCodexRuntime({});
@@ -14,6 +14,17 @@ const privateDisabledFeatures = ['hooks', 'memories', 'external_agent_memory_imp
 const textMessage = (text: string) => ({
   type: 'message', id: 'msg_fixture', role: 'assistant', status: 'completed',
   content: [{ type: 'output_text', text, annotations: [] }],
+});
+
+test('managed hook requirements reject malformed and unknown hook shapes', () => {
+  for (const reply of [{ requirements: null }]) {
+    expect(() => assertNoManagedRequirements(reply)).not.toThrow();
+  }
+  for (const reply of [null, {}, { requirements: undefined }, { requirements: [] }, { requirements: 'unknown' },
+    { requirements: {} }, { requirements: { hooks: null } },
+    { requirements: { hooks: {} } }, { requirements: { hooks: [] } }, { requirements: { hooks: false } }]) {
+    expect(() => assertNoManagedRequirements(reply)).toThrow();
+  }
 });
 
 test('private thread requires the pinned isolation acknowledgement and human reviewer', () => {
@@ -49,7 +60,8 @@ test.skipIf(!codex)('private contradictions refuse prompts and valid threads den
   const stop = new AbortController();
   try {
     for (const scenario of ['missing-ephemeral', 'saved-path', 'parent', 'wrong-model', 'wrong-provider',
-      'unsafe-sandbox', 'network', 'approval-policy', 'instruction-source', 'no-isolation', 'callback', 'revoke-after-start', 'valid-callback']) {
+      'unsafe-sandbox', 'network', 'approval-policy', 'instruction-source', 'no-isolation', 'callback', 'revoke-after-start', 'valid-callback',
+      'managed-hook', 'unknown-hooks', 'missing-requirements', 'malformed-requirements']) {
       const trace = join(root, scenario + '.trace');
       let claims = 0, published = 0, approvals = 0;
       const current = () => !stop.signal.aborted && !existsSync(trace + '.revoke');
@@ -68,7 +80,10 @@ test.skipIf(!codex)('private contradictions refuse prompts and valid threads den
       if (scenario === 'valid-callback') await expect(operation).resolves.toBeUndefined();
       else await expect(operation).rejects.toThrow();
       const frames = readFileSync(trace, 'utf8');
-      expect(frames).toContain('thread/start\n');
+      expect(frames).toContain('configRequirements/read\n');
+      if (['managed-hook', 'unknown-hooks', 'missing-requirements', 'malformed-requirements'].includes(scenario)) {
+        expect(frames).not.toContain('thread/start\n');
+      } else expect(frames).toContain('thread/start\n');
       if (scenario === 'valid-callback') expect(frames.match(/turn\/start\n/g)).toHaveLength(1);
       else expect(frames).not.toContain('turn/start\n');
       expect(frames).not.toContain('thread/resume\n');
