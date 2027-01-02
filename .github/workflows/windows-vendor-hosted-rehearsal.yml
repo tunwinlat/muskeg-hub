@@ -1,8 +1,8 @@
-name: Windows vendor hosted rehearsal
+name: Windows installer framing and vendor codec rehearsal
 
 on:
   push:
-    branches: [test/windows-vendor-hosted-rehearsal]
+    branches: [test/windows-framing-hosted-rehearsal]
 
 permissions:
   contents: read
@@ -33,14 +33,16 @@ jobs:
           $fixture = Join-Path $env:GITHUB_WORKSPACE 'scripts/release/verify'
           $work = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'vendor fixture')
           $foundation = git rev-parse 'HEAD:packages/shared/src/agent/backend/native/windows/launcher-core.cpp'
+          $framing = git rev-parse 'HEAD:packages/shared/src/agent/backend/native/windows/installer-framing.cpp'
+          $codec = git rev-parse 'HEAD:packages/shared/src/agent/backend/native/status-control.ts'
           $rendezvous = git rev-parse 'HEAD:packages/shared/src/agent/backend/native/windows/installer-rendezvous.cpp'
           $peer = git rev-parse 'HEAD:packages/shared/src/agent/backend/native/windows/installer-peer.cpp'
-          Write-Host "Source $source launcher-core.cpp $foundation installer-peer.cpp $peer installer-rendezvous.cpp $rendezvous"
-          Write-Host 'Vendor status f56f52bd7a1e06e593bd9d0b838454711df0d5a3, peer foundation 4d40b9b1c8f9b26df3e40393d683e7f834cd2c90, installer rendezvous 755a0c8e4df45b6b8306dcd84244d74351700f9f'
+          Write-Host "Source $source launcher-core.cpp $foundation installer-peer.cpp $peer installer-rendezvous.cpp $rendezvous installer-framing.cpp $framing status-control.ts $codec"
+          Write-Host 'Vendor status f56f52bd7a1e06e593bd9d0b838454711df0d5a3, peer foundation 4d40b9b1c8f9b26df3e40393d683e7f834cd2c90, installer rendezvous 755a0c8e4df45b6b8306dcd84244d74351700f9f, installer framing 0d0e2fec4cb7f2cfa754c91fae0b83bba73139cb, vendor codec beeee7c840e7733b0753dad177a76d424ce98740'
           Push-Location $work.FullName
           try {
             $vcvars = Join-Path $vs 'VC/Auxiliary/Build/vcvars64.bat'
-            cmd.exe /d /c ('call "{0}" && cl.exe /nologo /std:c++17 /EHsc /W4 /WX /MT /c /I"{1}" "{1}/image-admission.cpp" "{1}/launcher-core.cpp" "{1}/installer-peer.cpp" "{1}/installer-rendezvous.cpp" "{1}/tests/vendor-command.test.cpp" "{2}/windows-installer-peer-policy.fixture.cpp" "{2}/windows-local-installer-endpoints.fixture.cpp" && link.exe /nologo vendor-command.test.obj /out:vendor-command.exe && link.exe /nologo windows-installer-peer-policy.fixture.obj /out:split-policy.exe && link.exe /nologo installer-peer.obj windows-local-installer-endpoints.fixture.obj advapi32.lib ole32.lib /out:endpoints.exe' -f $vcvars, $native, $fixture)
+            cmd.exe /d /c ('call "{0}" && cl.exe /nologo /std:c++17 /EHsc /W4 /WX /MT /c /I"{1}" "{1}/image-admission.cpp" "{1}/launcher-core.cpp" "{1}/installer-peer.cpp" "{1}/installer-rendezvous.cpp" "{1}/installer-framing.cpp" "{2}/windows-installer-framing.fixture.cpp" "{1}/tests/vendor-command.test.cpp" "{2}/windows-installer-peer-policy.fixture.cpp" "{2}/windows-local-installer-endpoints.fixture.cpp" && link.exe /nologo vendor-command.test.obj /out:vendor-command.exe && link.exe /nologo windows-installer-peer-policy.fixture.obj /out:split-policy.exe && link.exe /nologo installer-peer.obj windows-local-installer-endpoints.fixture.obj advapi32.lib ole32.lib /out:endpoints.exe && link.exe /nologo installer-framing.obj windows-installer-framing.fixture.obj ole32.lib /out:framing.exe' -f $vcvars, $native, $fixture)
             if ($LASTEXITCODE) { throw 'Native compile or fixture link failed.' }
             # Only the test EXE links same-logon replacements for the split verifier.
             cmd.exe /d /c ('call "{0}" && cl.exe /nologo /std:c++17 /EHsc /W4 /WX /MT /c /I"{1}" /DVerifyElevatedInstallerClient=FixtureUnusedElevatedClient /DVerifyFilteredHostServer=FixtureUnusedFilteredHost "{1}/installer-peer.cpp" /Fo:installer-peer-fixture.obj && cl.exe /nologo /std:c++17 /EHsc /W4 /WX /MT /c /I"{1}" "{2}/windows-installer-rendezvous.fixture.cpp" && link.exe /nologo installer-peer-fixture.obj installer-rendezvous.obj windows-installer-rendezvous.fixture.obj advapi32.lib ole32.lib /out:rendezvous.exe' -f $vcvars, $native, $fixture)
@@ -62,7 +64,21 @@ jobs:
               if ($LASTEXITCODE) { throw "Installer rendezvous fixture failed ($mode, exit $LASTEXITCODE)." }
               Write-Host "Installer rendezvous same-logon fixture passed ($mode)."
             }
-            Get-FileHash -Algorithm SHA256 installer-rendezvous.obj, rendezvous.exe, image-admission.obj, launcher-core.obj, installer-peer.obj, vendor-command.exe, split-policy.exe, endpoints.exe |
+            foreach ($mode in 'roundtrip', 'oversize', 'disconnect', 'cancel', 'timeout') {
+              $process = Start-Process -FilePath (Join-Path $work.FullName 'framing.exe') -ArgumentList $mode -PassThru
+              try {
+                if (!$process.WaitForExit(10000)) {
+                  $process.Kill($true)
+                  $null = $process.WaitForExit(5000)
+                  throw "Installer framing fixture timed out ($mode)."
+                }
+                if ($process.ExitCode) { throw "Installer framing fixture failed ($mode, exit $($process.ExitCode))." }
+                Write-Host "Installer framing fixture passed ($mode)."
+              } finally {
+                $process.Dispose()
+              }
+            }
+            Get-FileHash -Algorithm SHA256 installer-framing.obj, framing.exe, installer-rendezvous.obj, rendezvous.exe, image-admission.obj, launcher-core.obj, installer-peer.obj, vendor-command.exe, split-policy.exe, endpoints.exe |
               Select-Object Hash, @{Name='File';Expression={Split-Path $_.Path -Leaf}} |
               ConvertTo-Json -Compress
           } finally {
@@ -71,4 +87,4 @@ jobs:
       - name: Install locked dependencies without lifecycle scripts
         run: bun install --frozen-lockfile --ignore-scripts
       - name: Exercise production adapters over synthetic private stdio
-        run: bun test --no-env-file --config=scripts/ci/windows-vendor-hosted-rehearsal.toml packages/shared/src/agent/backend/native/synthetic-status-stdio.test.ts packages/shared/src/agent/backend/native/owned-status.test.ts
+        run: bun test --no-env-file --config=scripts/ci/windows-vendor-hosted-rehearsal.toml packages/shared/src/agent/backend/native/synthetic-status-stdio.test.ts packages/shared/src/agent/backend/native/owned-status.test.ts packages/shared/src/agent/backend/native/status-control.test.ts
