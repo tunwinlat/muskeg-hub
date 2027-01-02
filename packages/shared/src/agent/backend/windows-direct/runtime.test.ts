@@ -1,5 +1,8 @@
 import { expect, test } from 'bun:test'
-import { windowsDirectChildEnvironment } from './runtime.ts'
+import { mkdtempSync, mkdirSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { isWindowsDirectCwdCurrent, windowsDirectChildEnvironment } from './runtime.ts'
 
 test('direct Windows child inherits host paths without inheriting Hub or provider secrets', () => {
   expect(windowsDirectChildEnvironment({
@@ -19,4 +22,20 @@ test('direct Windows child inherits host paths without inheriting Hub or provide
     SYSTEMROOT: 'C:\\Windows',
     PATH: 'C:\\Windows\\System32;D:\\Git\\bin',
   })
+})
+
+test('the admitted canonical directory and device/inode refuse mismatch and replacement', () => {
+  const root = mkdtempSync(join(tmpdir(), 'direct-cwd-'))
+  try {
+    const cwd = join(realpathSync(root), 'workspace')
+    mkdirSync(cwd)
+    const info = statSync(cwd, { bigint: true })
+    const identity = `${info.dev}:${info.ino}`
+    expect(isWindowsDirectCwdCurrent(cwd, cwd, identity)).toBe(true)
+    expect(isWindowsDirectCwdCurrent(cwd, cwd, '0:0')).toBe(false)
+    expect(isWindowsDirectCwdCurrent(cwd, cwd + '-other', identity)).toBe(false)
+    renameSync(cwd, cwd + '-old')
+    mkdirSync(cwd)
+    expect(isWindowsDirectCwdCurrent(cwd, cwd, identity)).toBe(false)
+  } finally { rmSync(root, { recursive: true, force: true }) }
 })
