@@ -25,6 +25,6 @@ server permission and an attested ephemeral provider session. The isolated
 runtime remains a separate path.
 
 The [Windows job contract](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)
-describes membership and close behavior. The hosted fixture lowers the
-disposable runner token and tests the same native launcher with real pipes and
-a synthetic process tree.
+describes membership and close behavior. The hosted fixture uses a disposable
+standard user and tests the same native launcher with real pipes and a
+synthetic process tree.

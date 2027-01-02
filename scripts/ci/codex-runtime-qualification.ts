@@ -131,6 +131,11 @@ async function productionStdio() {
 
 async function vendorStdio() {
   let modelRequests = 0;
+  let phase = 'turn';
+  const unexpectedRequests: Array<{
+    phase: string; includesPrompt: boolean; includesToolResult: boolean; matchesTurnRequest: boolean;
+  }> = [];
+  const turnRequests = new Set<string>();
   const model = Bun.serve({
     hostname: '127.0.0.1', port: 0, maxRequestBodySize: 1024 * 1024,
     async fetch(req) {
@@ -147,6 +152,17 @@ async function vendorStdio() {
         return new Response(null, { status: 400 });
       }
       const n = ++modelRequests;
+      const bodyText = JSON.stringify(body);
+      const digest = createHash('sha256').update(bodyText).digest('hex');
+      if (n <= 3) turnRequests.add(digest);
+      else if (unexpectedRequests.length < 8) {
+        unexpectedRequests.push({
+          phase,
+          includesPrompt: bodyText.includes('HOSTED_PROMPT'),
+          includesToolResult: bodyText.includes('HOSTED_TOOL_RESULT'),
+          matchesTurnRequest: turnRequests.has(digest),
+        });
+      }
       const priorOutput = body.input?.find(input => input.type === 'function_call_output' && input.call_id === `call_${n - 1}`);
       if ((n === 2 && !JSON.stringify(priorOutput ?? {}).includes(CALL_TOOL)) ||
           (n === 3 && !JSON.stringify(priorOutput ?? {}).includes('HOSTED_TOOL_RESULT')) || n > 3) {
@@ -210,6 +226,7 @@ base_url = "http://127.0.0.1:${model.port}/v1"
               if (event.id === 4) {
                 assert.match(event.error.message, /isolated|ephemeral|no rollout/i);
                 liveError = { code: event.error.code, message: redactThread(event.error.message) };
+                phase = 'persistent-start';
                 send('thread/start', {
                   cwd, model: 'gpt-5.4', ephemeral: false, approvalPolicy: 'never', sandbox: 'read-only',
                   baseInstructions: 'Fixed synthetic fixture.', developerInstructions: 'Only use the fixed synthetic fixture.',
@@ -259,6 +276,7 @@ base_url = "http://127.0.0.1:${model.port}/v1"
             if (event.method === 'turn/completed') {
               assert.equal(event.params.turn.status, 'completed');
               assert(reply && modelRequests === 3 && callbacks === 2, 'Missing exact loopback model response');
+              phase = 'live-resume';
               send('thread/resume', { threadId, dynamicTools, isolatedDynamicTools: true }, 4);
             }
           } catch {
@@ -271,14 +289,16 @@ base_url = "http://127.0.0.1:${model.port}/v1"
         }, 1);
       });
     } finally {
+      phase = 'live-server-close';
       clearTimeout(timeout);
       lines.close();
       child.kill();
       await closed;
     }
     assert(liveError && persistentError);
+    phase = 'cold-resume';
     const coldError = await probeColdResume(threadId);
-    assert.equal(modelRequests, 3, 'A resume probe reached the synthetic model');
+    assert.equal(modelRequests, 3, `A resume probe reached the synthetic model: ${JSON.stringify(unexpectedRequests)}`);
     console.log(JSON.stringify({ phase: 'isolated-codex-resume', live: liveError, persistentStart: persistentError, cold: coldError }));
   } finally {
     model.stop(true);
