@@ -1,0 +1,63 @@
+name: Windows status handle rename rehearsal
+
+on:
+  push:
+    branches: [test/windows-status-handle-rename]
+
+permissions:
+  contents: read
+
+jobs:
+  rehearse:
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Compile and run the exact temporary-file fixture
+        shell: pwsh
+        run: |
+          $source = git rev-parse HEAD
+          if ($LASTEXITCODE -or $source -ne $env:GITHUB_SHA) { throw 'Checkout SHA mismatch.' }
+          Write-Host "Rehearsal $source, product d0ee4bc35398dedb7a006668f8d9b2ef00a02635"
+          git ls-tree HEAD packages/shared/src/agent/backend/native/windows/scope-admission.cpp packages/shared/src/agent/backend/native/windows/status-handle-rename.h packages/shared/src/agent/backend/native/windows/tests/status-handle-rename-fixture.cpp
+          Get-CimInstance Win32_OperatingSystem |
+            Select-Object Caption, Version, BuildNumber, ProductType, OSArchitecture |
+            ConvertTo-Json -Compress
+          $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+          Write-Host "Token has enabled Administrators role: $($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))"
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'MSVC x64 is unavailable.' }
+          $native = Join-Path $env:GITHUB_WORKSPACE 'packages/shared/src/agent/backend/native/windows'
+          $scratch = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'status-handle-rename')
+          $env:TEMP = $scratch.FullName
+          $env:TMP = $scratch.FullName
+          $vcvars = Join-Path $vs 'VC/Auxiliary/Build/vcvars64.bat'
+          Push-Location $scratch.FullName
+          try {
+            cmd.exe /d /c ('call "{0}" && cl.exe /nologo /std:c++17 /EHsc /W4 /WX /MT /c "{1}/scope-admission.cpp" "{1}/tests/status-handle-rename-fixture.cpp" && link.exe /nologo status-handle-rename-fixture.obj /out:status-handle-rename-fixture.exe' -f $vcvars, $native)
+            if ($LASTEXITCODE) { throw 'MSVC compilation or fixture link failed.' }
+            Get-FileHash -Algorithm SHA256 scope-admission.obj, status-handle-rename-fixture.exe |
+              Select-Object Hash, @{Name='File';Expression={Split-Path $_.Path -Leaf}} |
+              ConvertTo-Json -Compress
+            $fixture = Start-Process -FilePath (Join-Path $scratch.FullName 'status-handle-rename-fixture.exe') -ArgumentList '--disposable-profile' -PassThru
+            try {
+              if (!$fixture.WaitForExit(15000)) {
+                $fixture.Kill($true)
+                $null = $fixture.WaitForExit(5000)
+                throw 'Handle rename fixture timed out.'
+              }
+              Write-Host "Handle rename fixture exit code: $($fixture.ExitCode)"
+              if ($fixture.ExitCode -eq 4) { throw 'Relative replacement or post-rename identity and bytes check failed.' }
+              if ($fixture.ExitCode -eq 5) { throw 'Held-target refusal failed after the positive replacement passed.' }
+              if ($fixture.ExitCode -ne 0) { throw 'Handle rename fixture setup failed.' }
+              Write-Host 'Handle-relative replacement and post-rename FileIdInfo and byte checks passed.'
+              Write-Host 'Replacement was refused while the destination was held without sharing.'
+            } finally {
+              $fixture.Dispose()
+            }
+          } finally {
+            Pop-Location
+          }
