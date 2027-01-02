@@ -10,7 +10,7 @@ createInterface({ input: process.stdin }).on('line', line => {
     appendFileSync(trace, 'approval:' + JSON.stringify(request.result ?? request.error) + '\n');
     if (scenario === 'valid-callback' && request.result?.decision === 'accept') writeFileSync(trace + '.side-effect', '');
     if (waiting) send(waiting);
-    if (scenario === 'valid-callback') setTimeout(() => send({ method: 'turn/completed', params: {
+    if (scenario === 'valid-callback' || scenario === 'retrospective') setTimeout(() => send({ method: 'turn/completed', params: {
       threadId: 'eec07e57-f42f-4e3a-97fa-1042fc8aa205', turn: { id: 'eec07e57-f42f-4e3a-97fa-1042fc8aa206', status: 'completed' } } }), 20);
     return;
   }
@@ -20,10 +20,11 @@ createInterface({ input: process.stdin }).on('line', line => {
   let result = {};
   if (request.method === 'account/read') result = { account: null, requiresOpenaiAuth: false };
   if (request.method === 'config/read') result = { config: { model_provider: 'fixture' } };
-  if (request.method === 'turn/start' && scenario === 'valid-callback') {
-    waiting = { id: request.id, result: { turn: { id: 'eec07e57-f42f-4e3a-97fa-1042fc8aa206' } } };
-    send({ id: 'approval', method: 'item/commandExecution/requestApproval', params: { threadId: request.params.threadId,
-      turnId: 'eec07e57-f42f-4e3a-97fa-1042fc8aa206', command: 'synthetic-side-effect' } });
+  if (request.method === 'turn/start' && ['valid-callback', 'retrospective'].includes(scenario)) {
+    send({ id: request.id, result: { turn: { id: 'eec07e57-f42f-4e3a-97fa-1042fc8aa206' } } });
+    setTimeout(() => send({ id: 'approval', method: 'item/commandExecution/requestApproval', params: { threadId: request.params.threadId,
+      turnId: 'eec07e57-f42f-4e3a-97fa-1042fc8aa206', itemId: 'item', command: 'synthetic-side-effect',
+      ...(scenario === 'retrospective' ? { grantRoot: '/fixture' } : {}) } }), 20);
     return;
   }
   if (request.method === 'thread/start') {
@@ -42,6 +43,7 @@ createInterface({ input: process.stdin }).on('line', line => {
     if (scenario === 'approval-policy') result.approvalPolicy = 'never';
     if (scenario === 'instruction-source') result.instructionSources = ['/unexpected'];
     if (scenario === 'no-isolation') delete result.isolatedDynamicTools;
+    if (scenario === 'bad-reviewer') result.approvalsReviewer = 'auto_review';
     if (scenario === 'revoke-after-start') writeFileSync(trace + '.revoke', '');
     if (scenario === 'callback') {
       result.isolatedDynamicTools = false;

@@ -64,7 +64,7 @@ import { CODEX_USAGE_TTL_MS, codexRateLimitsToUsage, sameProviderUsage, type Pro
 import { hasMediaModels } from '../media/service.ts';
 import { codexRuntimeStale, shouldRestartCodexRuntime, type CodexRuntimeShape } from './backend/codex/runtime-restart.ts';
 import { getNativeCodexHost, nativeCodexSessionHost } from './backend/codex/session-runtime.ts';
-import { DIRECT_CODEX_ID_PREFIX, runWindowsDirectCodex, windowsDirectPrivateCodexQualified } from './backend/codex/windows-direct-turn.ts';
+import { DIRECT_CODEX_ID_PREFIX, runWindowsDirectCodex } from './backend/codex/windows-direct-turn.ts';
 import { prepareWindowsDirectRuntime, type PreparedWindowsDirectRuntime } from './backend/windows-direct/runtime.ts';
 import { getSessionToolProxyDefs, SESSION_TOOL_NAMES } from './backend/pi/session-tool-defs.ts';
 import { AbortReason, type BackendConfig, type ChatOptions, type PendingSteer, type RedirectMetadata, type SdkMcpServerConfig } from './backend/types.ts';
@@ -1433,9 +1433,10 @@ export class NativeCodexAgent extends BaseAgent {
     const grant = options?.windowsDirect;
     const session = this.config.session;
     const host = getNativeCodexHost();
-    const privateFirstStart = grant?.privacy === 'standard-private' ? grant.claimEphemeralFirstStart : undefined;
+    const standardGrant = grant as (typeof grant & { claimStandardFirstStart?: () => Promise<boolean> });
+    const privateFirstStart = grant?.privacy === 'standard-private' ? standardGrant?.claimStandardFirstStart : undefined;
     if (process.platform !== 'win32' || !options?.windowsDirectSelected || !grant ||
-        (grant.privacy !== 'public' && (grant.privacy !== 'standard-private' || !windowsDirectPrivateCodexQualified() ||
+        (grant.privacy !== 'public' && (grant.privacy !== 'standard-private' ||
           typeof privateFirstStart !== 'function' || this.directSavedSessionId !== null)) ||
         !session || grant.sessionId !== session.id ||
         grant.workspaceId !== this.config.workspace.id || !host || this.destroyed || this.disposed ||
@@ -1468,7 +1469,7 @@ export class NativeCodexAgent extends BaseAgent {
     const grantCurrent = () => {
       try { return !grantSignal.aborted && grant.signal === grantSignal &&
         grant.approvalIdentity === approvalIdentity && grant.privacy === grantPrivacy &&
-        (!privateFirstStart || grant.claimEphemeralFirstStart === privateFirstStart) && grant.isCurrent(); } catch { return false; }
+        (!privateFirstStart || standardGrant?.claimStandardFirstStart === privateFirstStart) && grant.isCurrent(); } catch { return false; }
     };
     const current = () => {
       try { return this.directTurn === direct && !stop.signal.aborted && grantCurrent() &&
