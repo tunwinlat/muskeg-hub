@@ -43,5 +43,7 @@ jobs:
           } finally {
             Pop-Location
           }
+      - name: Install locked dependencies without lifecycle scripts
+        run: bun install --frozen-lockfile --ignore-scripts
       - name: Exercise production adapters over synthetic private stdio
-        run: bun --no-env-file --config scripts/ci/windows-vendor-hosted-rehearsal.toml test packages/shared/src/agent/backend/native/synthetic-status-stdio.test.ts
+        run: bun test --no-env-file --config=scripts/ci/windows-vendor-hosted-rehearsal.toml packages/shared/src/agent/backend/native/synthetic-status-stdio.test.ts

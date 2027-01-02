@@ -1,2 +1,2 @@
-# This isolated fixture uses only Bun and Node built-ins.
+# Run the stdio fixture without the application-wide test preload.
 preload = []
