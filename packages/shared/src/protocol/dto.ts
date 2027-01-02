@@ -1037,6 +1037,8 @@ export interface WorkspacePrivacyPolicy {
     outsideWorkspace: true
     canCreatePublic: boolean
     canCreateStandard: boolean
+    acknowledged?: boolean
+    acknowledgementToken?: string
     reason?: string
   }>
   defaultPrivateMode: PrivateMode

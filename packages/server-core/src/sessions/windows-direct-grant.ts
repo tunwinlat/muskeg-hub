@@ -12,6 +12,8 @@ export type DirectTurnSnapshot = Readonly<{
   sessionId: string
   connectionSlug: string
   model: string
+  cwd: string
+  cwdIdentity: string
   registrationEpoch: string
   connectionEpoch: string
   connectionFingerprint: string
@@ -22,10 +24,11 @@ export type DirectTurnSnapshot = Readonly<{
 }>
 
 /** Capture a single foreground turn; any observed mismatch permanently revokes it. */
-export function captureDirectTurnGrant(readCurrent: () => DirectTurnSnapshot | undefined): WindowsDirectRuntimeGrant {
+export function captureDirectTurnGrant(readCurrent: () => DirectTurnSnapshot | undefined,
+  privateMuse?: { claimEphemeralFirstStart: () => Promise<boolean> }): WindowsDirectRuntimeGrant {
   const initial = readCurrent()
   if (!initial || initial.signal.aborted || !initial.workspaceId || !initial.workspaceRoot || !initial.attachmentId ||
-      !initial.sessionId || !initial.connectionSlug || !initial.model || !initial.registrationEpoch ||
+      !initial.sessionId || !initial.connectionSlug || !initial.model || !initial.cwd || !initial.cwdIdentity || !initial.registrationEpoch ||
       !initial.connectionEpoch || !initial.connectionFingerprint || !initial.approvalIdentity || !initial.policyGeneration) {
     throw new Error('Windows direct turn authority unavailable')
   }
@@ -40,8 +43,15 @@ export function captureDirectTurnGrant(readCurrent: () => DirectTurnSnapshot | u
     } catch { revoked = true }
     return !revoked
   }
-  return Object.freeze({ provider: identity.provider, operation: 'turn', privacy: 'public',
+  if (privateMuse && identity.provider !== 'muse') throw new Error('Private Muse runtime authority unavailable')
+  let claimed = false
+  const claimEphemeralFirstStart = privateMuse && (async () => {
+    if (claimed || !isCurrent()) return false
+    claimed = true
+    try { return await privateMuse.claimEphemeralFirstStart() && isCurrent() } catch { return false }
+  })
+  return Object.freeze({ provider: identity.provider, operation: 'turn', privacy: privateMuse ? 'standard-private' : 'public',
     workspaceId: identity.workspaceId, workspaceRoot: identity.workspaceRoot, attachmentId: identity.attachmentId,
     sessionId: identity.sessionId, policyGeneration: identity.policyGeneration, approvalIdentity: identity.approvalIdentity,
-    signal: identity.signal, isCurrent })
+    signal: identity.signal, isCurrent, ...(claimEphemeralFirstStart && { claimEphemeralFirstStart }) })
 }

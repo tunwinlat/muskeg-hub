@@ -31,11 +31,15 @@ if (!process.env.DIRECT_FLOW_CHILD) {
       isWindowsDirectApprovalIdentityCurrent: (provider: string, identity: string) => trusted && identity === `${provider}:fixture`,
       isWindowsDirectTrustCurrent: () => trusted,
     }))
+    const museConsent = await import('./private-policy/muse-consent')
+    mock.module('./private-policy/muse-consent', () => ({ ...museConsent, WINDOWS_STANDARD_MUSE_ADMISSION_READY: true }))
     const config = await import('@craft-agent/shared/config')
     const { RPC_CHANNELS } = await import('@craft-agent/shared/protocol')
     const { loadSession } = await import('@craft-agent/shared/sessions')
     const { SessionManager, setSessionPlatform } = await import('./SessionManager')
     const { registerSessionsHandlers } = await import('../handlers/rpc/sessions')
+    const { registerSettingsHandlers } = await import('../handlers/rpc/settings')
+    const { PrivateUnlockStore } = await import('./private-access')
     config.saveConfig({ workspaces: [], activeWorkspaceId: null, activeSessionId: null })
     const workspace = config.addWorkspace({ name: 'Fixture', rootPath: join(process.env.HOME!, 'workspace') })
     expect(config.addLlmConnection({ slug: 'fixture-muse', name: 'Fixture', providerType: 'muse', authType: 'none',
@@ -49,6 +53,7 @@ if (!process.env.DIRECT_FLOW_CHILD) {
     manager.sendEvent = (event: unknown) => { events.push(event) }
     let dispatches = 0
     let grantCurrent = false
+    let museClaimed = false
     let holdChat: { entered: () => void; wait: Promise<void> } | undefined
     const agent = { getModel: () => 'fixture-model', getPermissionMode: () => 'allow-all',
       updateWorkingDirectory() {}, getSessionId: () => undefined, forceAbort() {},
@@ -57,6 +62,11 @@ if (!process.env.DIRECT_FLOW_CHILD) {
         const authority = manager.nativeTurnAuthority(active, [])
         grantCurrent = options?.windowsDirectSelected === true && authority?.windowsDirect?.isCurrent() === true &&
           authority.windowsDirect.approvalIdentity === 'muse:fixture'
+        if (authority?.windowsDirect?.privacy === 'standard-private') {
+          museClaimed = await authority.windowsDirect.claimEphemeralFirstStart()
+          expect(await authority.windowsDirect.claimEphemeralFirstStart()).toBe(false)
+          if (!museClaimed) return
+        }
         dispatches++
         if (holdChat) { const hold = holdChat; hold.entered(); await hold.wait; yield { type: 'text_delta', text: 'late fixture' } }
         yield { type: 'complete' }
@@ -64,9 +74,13 @@ if (!process.env.DIRECT_FLOW_CHILD) {
     manager.setUpTurnAgent = async (managed: any) => { managed.agent = agent; return agent }
     manager.onProcessingStopped = (id: string) => { const s = manager.sessions.get(id); if (s) s.isProcessing = false }
     const handlers = new Map<string, any>()
-    registerSessionsHandlers({ handle: (name: string, fn: unknown) => handlers.set(name, fn) } as never,
-      { sessionManager: manager, platform, ownsLocalNativeSetupConnection: (window: number, client: string, id: string) =>
-        window === 12 && client === 'desktop' && id === workspace.id } as never)
+    const server = { handle: (name: string, fn: unknown) => handlers.set(name, fn) }
+    const unlocks = new PrivateUnlockStore()
+    const deps = { sessionManager: manager, platform, privateUnlocks: unlocks,
+      ownsLocalNativeSetupConnection: (window: number, client: string, id: string) =>
+        window === 12 && client === 'desktop' && id === workspace.id }
+    registerSessionsHandlers(server as never, deps as never)
+    registerSettingsHandlers(server as never, deps as never)
     const originalPlatform = process.platform
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
     const attachment = new AbortController()
@@ -89,30 +103,104 @@ if (!process.env.DIRECT_FLOW_CHILD) {
       for (let i = 0; i < 200 && !dispatches; i++) await Bun.sleep(10)
       expect({ dispatches, events }).toMatchObject({ dispatches: 1 })
       expect(grantCurrent).toBe(true)
+      const enable = handlers.get(RPC_CHANNELS.workspace.PRIVATE_ENABLE)
+      expect((await enable(ctx, workspace.id, '123456')).ok).toBe(true)
+      expect((await handlers.get(RPC_CHANNELS.workspace.PRIVATE_UNLOCK)(ctx, workspace.id, '123456')).ok).toBe(true)
+      const getPolicy = handlers.get(RPC_CHANNELS.privacy.GET_WORKSPACE_POLICY)
+      const before = await getPolicy(ctx, workspace.id)
+      const offer = before.windowsDirect.find((row: any) => row.provider === 'muse' && row.model === 'fixture-model')
+      expect(offer.acknowledgementToken).toBeTruthy()
+      const acknowledge = handlers.get(RPC_CHANNELS.privacy.ACKNOWLEDGE_PROVIDER)
+      const otherAttachment = new AbortController()
+      await expect(acknowledge({ ...ctx, workspaceAttachment: { id: 'other', signal: otherAttachment.signal } },
+        workspace.id, 'fixture-muse', before.policyVersion, offer.acknowledgementToken)).rejects.toThrow()
+      await expect(acknowledge(ctx, workspace.id, 'fixture-muse', before.policyVersion, offer.acknowledgementToken)).rejects.toThrow()
+      const newOffer = (await getPolicy(ctx, workspace.id)).windowsDirect.find((row: any) => row.provider === 'muse')
+      await acknowledge(ctx, workspace.id, 'fixture-muse', before.policyVersion, newOffer.acknowledgementToken)
+      const nativeScope = config.getWindowsNativeScopePolicy()!
+      const privateSession = await create(ctx, workspace.id, { ...options, isPrivate: true, privacyMode: 'standard' })
+      expect(nativeScope.signal.aborted).toBe(true)
+      const persisted = loadSession(workspace.rootPath, privateSession.id)!
+      expect(persisted).toMatchObject({ isPrivate: true, privacyMode: 'standard', windowsDirectRoute: { provider: 'muse' } })
+      expect(persisted.privateMuseBirthId).toBeTruthy()
+      expect((await getPolicy(ctx, workspace.id)).windowsDirect.find((row: any) => row.provider === 'muse').acknowledged).toBe(true)
+      const privateAccepted = await send(ctx, privateSession.id, 'private first turn')
+      expect(privateAccepted.accepted).toBe(true)
+      for (let i = 0; i < 200 && !museClaimed; i++) await Bun.sleep(10)
+      expect(museClaimed).toBe(true)
+      await expect(send(ctx, privateSession.id, 'private second turn')).rejects.toThrow()
+      const claimRace = await create(ctx, workspace.id, { ...options, isPrivate: true, privacyMode: 'standard' })
+      const claimEntered = Promise.withResolvers<void>()
+      const releaseClaim = Promise.withResolvers<void>()
+      const claimFinished = Promise.withResolvers<void>()
+      const realClaim = manager.privateMuseAdmission.claim.bind(manager.privateMuseAdmission)
+      manager.privateMuseAdmission.claim = async (...args: unknown[]) => {
+        claimEntered.resolve()
+        await releaseClaim.promise
+        try { return await realClaim(...args) } finally { claimFinished.resolve() }
+      }
+      museClaimed = false
+      expect((await send(ctx, claimRace.id, 'stop during claim')).accepted).toBe(true)
+      await claimEntered.promise
+      await handlers.get(RPC_CHANNELS.sessions.CANCEL)(ctx, claimRace.id)
+      releaseClaim.resolve()
+      await claimFinished.promise
+      for (let i = 0; i < 100 && manager.sessions.get(claimRace.id)?.isProcessing; i++) await Bun.sleep(10)
+      expect(museClaimed).toBe(false)
+      expect(dispatches).toBe(2)
+      const claimedSession = loadSession(workspace.rootPath, claimRace.id)!
+      const registration = config.readWorkspaceRecoveryRegistrations().find(item => item.id === workspace.id)!
+      expect(await realClaim({ workspaceId: workspace.id, registration: registration.epoch!, sessionId: claimRace.id,
+        birthId: claimedSession.privateMuseBirthId, connectionSlug: 'fixture-muse', model: 'fixture-model',
+        approvalIdentity: 'muse:fixture' })).toBe('spent')
+      manager.privateMuseAdmission.claim = realClaim
+      await handlers.get(RPC_CHANNELS.workspace.PRIVATE_LOCK)(ctx, workspace.id)
+      expect((await handlers.get(RPC_CHANNELS.workspace.PRIVATE_UNLOCK)(ctx, workspace.id, '123456')).ok).toBe(true)
+      expect((await getPolicy(ctx, workspace.id)).windowsDirect.find((row: any) => row.provider === 'muse').acknowledged).toBe(false)
+      await expect(create(ctx, workspace.id, { ...options, isPrivate: true, privacyMode: 'standard' })).rejects.toThrow()
       const pendingSession = await create(ctx, workspace.id, options)
       const reportEntered = Promise.withResolvers<void>()
       const releaseReport = Promise.withResolvers<void>()
       heldReport = { entered: () => reportEntered.resolve(), wait: releaseReport.promise }
       const pendingSend = send(ctx, pendingSession.id, 'cancel before dispatch')
       await reportEntered.promise
+      await expect(handlers.get(RPC_CHANNELS.sessions.DELETE)(ctx, pendingSession.id)).rejects.toThrow('Stop the Windows direct turn')
+      expect(() => manager.updateWorkingDirectory(pendingSession.id, workspace.rootPath)).toThrow('immutable')
+      expect(() => manager.setSessionCodingMode(pendingSession.id, true)).toThrow()
+      await expect(handlers.get(RPC_CHANNELS.sessions.RESPOND_TO_CREDENTIAL)(ctx, pendingSession.id, 'request', {})).rejects.toThrow()
+      await expect(handlers.get(RPC_CHANNELS.sessions.RESPOND_TO_PERMISSION)(ctx, pendingSession.id, 'request', true, true)).rejects.toThrow()
       await expect(handlers.get(RPC_CHANNELS.sessions.CANCEL)({ ...ctx,
         workspaceAttachment: { id: 'other-attachment', signal: attachment.signal } }, pendingSession.id)).rejects.toThrow()
       await handlers.get(RPC_CHANNELS.sessions.CANCEL)(ctx, pendingSession.id)
       releaseReport.resolve()
       heldReport = undefined
       await expect(pendingSend).rejects.toThrow()
-      expect(dispatches).toBe(1)
+      expect(dispatches).toBe(2)
+      const changedSession = await create(ctx, workspace.id, options)
+      const configEntered = Promise.withResolvers<void>()
+      const releaseConfig = Promise.withResolvers<void>()
+      heldReport = { entered: () => configEntered.resolve(), wait: releaseConfig.promise }
+      const changedSend = send(ctx, changedSession.id, 'connection changes during admission')
+      await configEntered.promise
+      expect(config.updateLlmConnection('fixture-muse', { models: ['fixture-model', 'other-model'] })).toBe(true)
+      expect(config.updateLlmConnection('fixture-muse', { models: ['fixture-model'] })).toBe(true)
+      releaseConfig.resolve()
+      heldReport = undefined
+      await expect(changedSend).rejects.toThrow()
+      expect(dispatches).toBe(2)
       const lateSession = await create(ctx, workspace.id, options)
       const chatEntered = Promise.withResolvers<void>()
       const releaseChat = Promise.withResolvers<void>()
       holdChat = { entered: () => chatEntered.resolve(), wait: releaseChat.promise }
       expect((await send(ctx, lateSession.id, 'held response')).accepted).toBe(true)
       await chatEntered.promise
-      attachment.abort()
+      trusted = false
+      await expect(handlers.get(RPC_CHANNELS.sessions.RESPOND_TO_PERMISSION)(ctx, lateSession.id, 'request', true, true)).rejects.toThrow()
+      await expect(handlers.get(RPC_CHANNELS.sessions.DELETE)(ctx, lateSession.id)).rejects.toThrow('Stop the Windows direct turn')
+      await handlers.get(RPC_CHANNELS.sessions.CANCEL)(ctx, lateSession.id)
       releaseChat.resolve()
       for (let i = 0; i < 100 && manager.sessions.get(lateSession.id)?.isProcessing; i++) await Bun.sleep(10)
       expect(events.some((event: any) => event.type === 'text_delta' && event.delta === 'late fixture')).toBe(false)
-      trusted = false
       await expect(send(ctx, session.id, 'second')).rejects.toThrow()
     } finally {
       attachment.abort()

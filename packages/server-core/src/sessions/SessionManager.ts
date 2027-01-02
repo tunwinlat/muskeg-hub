@@ -6,6 +6,7 @@ import type { DispatchEntry } from './delegation-recovery-dispatch'
 import { legacyDeferredDisplayBodies, legacyPendingMigrationCandidate } from './delegation-recovery-legacy'
 import { nativeWorkingDirectory } from './native-working-directory'
 import { PrivateCodexAdmission } from './private-codex-admission'
+import { PrivateMuseAdmission } from './private-muse-admission'
 import { CodexContinuationOffers, readContinuationSnapshot } from './codex-continuation'
 import { captureDirectTurnGrant, WINDOWS_DIRECT_SERVER_ADMISSION_READY } from './windows-direct-grant'
 import { windowsDirectProviderReport } from '@craft-agent/shared/agent/windows-direct'
@@ -16,6 +17,10 @@ import type { EventSink, RpcServer } from '@craft-agent/server-core/transport'
 import type { PrivateSessionRef } from './private-access'
 import { isPrivateSession, CodedError } from '@craft-agent/shared/protocol'
 import { STANDARD_PRIVATE_ADMISSION_READY } from './private-policy/managed-pi'
+import { beginMusePublication } from './private-policy/muse-publication-window'
+import { WINDOWS_STANDARD_MUSE_ADMISSION_READY } from './private-policy/muse-consent'
+import { PRIVATE_POLICY_VERSION } from './private-policy/managed-pi'
+import { authorizeStandardPrivateGrant } from './private-policy/authority'
 import { markPrivatePolicyUsed } from './private-policy/workspace-floor'
 import { CLIENT_BROWSER_INVOKE } from '@craft-agent/server-core/transport'
 import type { ISessionManager, IBrowserPaneManager, ExecutePromptAutomationInput, AdmittedMessage, MessageAdmission, SendMessageAuthority } from '@craft-agent/server-core/handlers'
@@ -796,6 +801,7 @@ interface RunningBackgroundTask {
 
 export interface ManagedSession {
   privateCodexBirthId?: string
+  privateMuseBirthId?: string
   id: string
   workspace: Workspace
   agent: AgentInstance | null  // Lazy-loaded - null until first message
@@ -1361,7 +1367,8 @@ function sameBoundPr(
  * Uses pickSessionFields() for persistent fields so new fields propagate automatically.
  */
 function managedToSession(m: ManagedSession, overrides?: Partial<Session>): Session {
-  const { recoveredFrom: _recoveredFrom, nativeProvider: _nativeProvider, privateCodexBirthId: _privateCodexBirthId, ...visibleFields } = pickSessionFields(m)
+  const { recoveredFrom: _recoveredFrom, nativeProvider: _nativeProvider, privateCodexBirthId: _privateCodexBirthId,
+    privateMuseBirthId: _privateMuseBirthId, ...visibleFields } = pickSessionFields(m)
   return {
     ...visibleFields,
     ...(privateToolTransport() && nativeCodexExecutionAvailability() === 'available' && m.privateCodexBirthId &&
@@ -1668,6 +1675,8 @@ export class SessionManager implements ISessionManager {
   private readonly pendingDirectAdmissions = new WeakMap<ManagedSession, { context: SendMessageAuthority;
     authority: LocalNativeWorkspaceAuthority; cancel: AbortController }>()
   private readonly privateCodexAdmission = new PrivateCodexAdmission(CONFIG_DIR)
+  private readonly privateMuseAdmission = new PrivateMuseAdmission(CONFIG_DIR)
+  private readonly directAuthorityInstance = randomUUID()
   private readonly codexContinuationOffers = new CodexContinuationOffers()
   private readonly privateCodexFirstStarts = new WeakMap<ManagedSession, () => PrivateCodexFirstStart | undefined>()
 
@@ -2169,6 +2178,7 @@ export class SessionManager implements ISessionManager {
    * the answer is dropped if a new turn started meanwhile.
    */
   private async applyTurnOutcome(managed: ManagedSession, finalMessageId: string): Promise<void> {
+    if (managed.windowsDirectRoute) return
     try {
       await Promise.resolve()
       const index = managed.messages.findIndex(m => m.id === finalMessageId)
@@ -4691,12 +4701,23 @@ export class SessionManager implements ISessionManager {
       authorizeBranchSource?: (sessionId: string) => void
       authorizePrivatePolicy?: (workspaceId: string, connectionSlug: string, model: string) => void
       nativeWorkspaceAuthority?: LocalNativeWorkspaceAuthority
+      authorizeMusePolicy?: (workspaceId: string, connectionSlug: string, model: string) => void
+      /** Internal fence, not accepted from the create RPC. */
+      musePublicationHeld?: boolean
       /** Internal recursive acquisition; never accepted from a client. */
       heldPrivacySources?: string[]
     },
   ): Promise<Session> {
-    if (options?.windowsDirect !== undefined && !WINDOWS_DIRECT_SERVER_ADMISSION_READY) {
+    if (options?.windowsDirect !== undefined && !(options.isPrivate
+      ? WINDOWS_STANDARD_MUSE_ADMISSION_READY : WINDOWS_DIRECT_SERVER_ADMISSION_READY)) {
       throw new Error('Windows direct session creation is unavailable')
+    }
+    if (options?.windowsDirect && options.isPrivate && !internal?.musePublicationHeld) {
+      const target = getWorkspaceByNameOrId(workspaceId)
+      if (!target) throw new Error('Workspace unavailable')
+      const release = beginMusePublication(target.id)
+      try { return await this.createSession(workspaceId, options, { ...internal, musePublicationHeld: true }) }
+      finally { release() }
     }
     // Source-derived publication and a policy move share the source admission slot. Hold it
     // through branch preflight and final publication so a public source cannot become Standard
@@ -4792,8 +4813,10 @@ export class SessionManager implements ISessionManager {
     const targetProviderType = targetBackendContext.connection?.providerType
       ?? targetBackendContext.provider
     const targetPiAuthProvider = targetBackendContext.connection?.piAuthProvider
+    const museStandard = options?.windowsDirect?.provider === 'muse' && options.isPrivate === true && options.privacyMode === 'standard'
     let directRoute: import('@craft-agent/shared/sessions').WindowsDirectRoute | undefined
     let assertDirectCreation: (() => void) | undefined
+    let directApprovalIdentity: string | undefined
     if (options?.windowsDirect !== undefined) {
       const choice = options.windowsDirect
       const authority = internal?.nativeWorkspaceAuthority
@@ -4809,7 +4832,7 @@ export class SessionManager implements ISessionManager {
           targetBackendContext.resolvedModel !== model ||
           ![...(connection.models ?? []).map(m => typeof m === 'string' ? m : m.id), connection.defaultModel].includes(model) ||
           options.permissionMode !== 'allow-all' || !Array.isArray(options.enabledSourceSlugs) || options.enabledSourceSlugs.length ||
-          options.isPrivate || options.privacyMode || options.branchFromSessionId || options.branchFromMessageId ||
+          (!museStandard && (options.isPrivate || options.privacyMode)) || options.branchFromSessionId || options.branchFromMessageId ||
           options.parentSessionId || options.projectId || options.projectOverride || options.taskSlug || options.taskRunId ||
           options.taskNodeId || options.taskDraft || options.applyTaskLabel ||
           options.hidden || options.unattended || options.codingMode || options.systemPromptPreset || options.workingDirectory === 'none' || internal?.privacySourceSessionId) {
@@ -4818,10 +4841,11 @@ export class SessionManager implements ISessionManager {
       const epoch = getManagedConnectionEpoch(connection.slug)
       const fingerprint = managedConnectionAuthorityFingerprint(connection)
       const approval = readWindowsDirectApproval(provider)
-      const report = await windowsDirectProviderReport(provider)
+      const report = await windowsDirectProviderReport(provider, museStandard ? 'standard-private' : 'public')
       if (!approval || report.availability !== 'limited' || report.providerIdentity !== `${provider}:${approval.approvalId}`) {
         throw new Error('Windows direct provider approval is unavailable')
       }
+      directApprovalIdentity = report.providerIdentity
       assertDirectCreation = () => {
         const current = getLlmConnection(connection.slug)
         if (!authority.isCurrent() || !current || getManagedConnectionEpoch(connection.slug) !== epoch ||
@@ -4832,20 +4856,24 @@ export class SessionManager implements ISessionManager {
       }
       assertDirectCreation()
       directRoute = Object.freeze({ provider, connectionSlug: connection.slug, model })
+      if (museStandard) {
+        if (!internal?.musePublicationHeld || !internal.authorizeMusePolicy) throw new Error('Private Muse admission is unavailable')
+        internal.authorizeMusePolicy(workspace.id, connection.slug, model)
+      }
     }
     if (options?.privacyMode !== undefined && options.isPrivate !== true) throw new Error('Private mode requires a Private session')
-    if (!STANDARD_PRIVATE_ADMISSION_READY && options?.privacyMode !== undefined) throw new Error('Private policy creation is unavailable')
+    if (!STANDARD_PRIVATE_ADMISSION_READY && options?.privacyMode !== undefined && !museStandard) throw new Error('Private policy creation is unavailable')
     const grandfatheredBranch = !!branchSource && branchSource.workspace.id === workspace.id && branchSource.isPrivate === true &&
       branchSource.privacyMode === undefined && !options?.parentSessionId && options?.privacyMode === undefined && !!internal?.authorizeBranchSource
-    const requestedPrivateMode = STANDARD_PRIVATE_ADMISSION_READY && options?.isPrivate === true && !grandfatheredBranch
+    const requestedPrivateMode = museStandard ? 'standard' : STANDARD_PRIVATE_ADMISSION_READY && options?.isPrivate === true && !grandfatheredBranch
       ? options.privacyMode ?? wsConfig?.defaultPrivateMode ?? 'standard' : undefined
     if (requestedPrivateMode !== undefined && requestedPrivateMode !== 'standard') throw new Error('Strict Private is unavailable')
     if (requestedPrivateMode) {
-      if (!internal?.authorizePrivatePolicy || !targetBackendContext.connection ||
+      if ((!museStandard && !internal?.authorizePrivatePolicy) || !targetBackendContext.connection ||
           options?.branchFromSessionId || options?.parentSessionId || options?.taskSlug || options?.projectId ||
           options?.hidden || options?.unattended || options?.systemPromptPreset === 'mini' ||
           defaultEnabledSourceSlugs?.length) throw new Error('Private policy creation is unavailable')
-      internal.authorizePrivatePolicy(workspace.id, targetBackendContext.connection.slug, targetBackendContext.resolvedModel)
+      if (!museStandard) internal!.authorizePrivatePolicy!(workspace.id, targetBackendContext.connection.slug, targetBackendContext.resolvedModel)
     }
 
     // Resolve working directory from options:
@@ -5117,18 +5145,33 @@ export class SessionManager implements ISessionManager {
     })
     const isPrivate = options?.isPrivate === true || inheritsPrivacy() || validatedBranch?.sourceSession.isPrivate === true
       || (!!options?.taskSlug && isTaskPrivate(workspaceRootPath, options.taskSlug))
-    if (isPrivate && (targetBackendContext.provider === 'antigravity' || targetBackendContext.provider === 'muse')) {
+    if (isPrivate && !museStandard && (targetBackendContext.provider === 'antigravity' || targetBackendContext.provider === 'muse')) {
       throw new Error('Native agents cannot run in Private sessions.')
     }
     if (isPrivate && !loadWorkspaceConfig(workspaceRootPath)?.privateSessions) {
       throw new Error('Private sessions are not enabled for this workspace. Turn them on in Workspace settings.')
     }
-    if (requestedPrivateMode) markPrivatePolicyUsed(workspaceRootPath)
+    if (requestedPrivateMode && !museStandard) markPrivatePolicyUsed(workspaceRootPath)
     const initialPermissionMode = defaultPermissionMode
     const privateCodexBirthId = !directRoute && !validatedBranch && targetBackendContext.provider === 'codex' &&
       privateCodexRegistration ? randomUUID() : undefined
+    const privateMuseBirthId = museStandard ? randomUUID() : undefined
+    if (museStandard && (!directRoute || !directApprovalIdentity || !nativeRegistration || !privateMuseBirthId ||
+        !assertDirectCreation || !internal?.authorizeMusePolicy)) throw new Error('Private Muse admission is unavailable')
     const storageOptions: Parameters<typeof createStoredSession>[1] = {
       privateCodexBirthId,
+      privateMuseBirthId,
+      ...(museStandard && directRoute && directApprovalIdentity && nativeRegistration && privateMuseBirthId && {
+        beforeFirstPublish: async (sessionId: string) => {
+          assertDirectCreation!()
+          internal!.authorizeMusePolicy!(workspace.id, directRoute!.connectionSlug, directRoute!.model)
+          const identity = { workspaceId: workspace.id, registration: nativeRegistration.epoch, sessionId, birthId: privateMuseBirthId,
+            connectionSlug: directRoute!.connectionSlug, model: directRoute!.model, approvalIdentity: directApprovalIdentity! }
+          if (!await this.privateMuseAdmission.enroll(identity)) throw new Error('Private Muse enrollment is unavailable')
+          assertDirectCreation!()
+          internal!.authorizeMusePolicy!(workspace.id, directRoute!.connectionSlug, directRoute!.model)
+        },
+      }),
       ...(directRoute && { windowsDirectRoute: directRoute, model: directRoute.model, llmConnection: directRoute.connectionSlug }),
       name: options?.name,
       permissionMode: initialPermissionMode,
@@ -5166,7 +5209,9 @@ export class SessionManager implements ISessionManager {
     try {
       if (isPrivate || internal?.preparePublication) {
         const header = readSessionHeader(getSessionFilePath(workspaceRootPath, storedSession.id))
-        if (!header || (isPrivate && header.isPrivate !== true) || (requestedPrivateMode && header.privacyMode !== requestedPrivateMode)) {
+        if (!header || (isPrivate && header.isPrivate !== true) || (requestedPrivateMode && header.privacyMode !== requestedPrivateMode) ||
+            (museStandard && (header.privateMuseBirthId !== privateMuseBirthId ||
+              JSON.stringify(header.windowsDirectRoute) !== JSON.stringify(directRoute)))) {
           deleteStoredSession(workspaceRootPath, storedSession.id)
           throw new Error('Could not persist the new session before publication')
         }
@@ -5330,7 +5375,8 @@ export class SessionManager implements ISessionManager {
           throw new Error('Private sessions are no longer enabled for this workspace')
         }
         if (requestedPrivateMode) {
-          internal!.authorizePrivatePolicy!(workspace.id, targetBackendContext.connection!.slug, targetBackendContext.resolvedModel)
+          if (museStandard) internal!.authorizeMusePolicy!(workspace.id, directRoute!.connectionSlug, directRoute!.model)
+          else internal!.authorizePrivatePolicy!(workspace.id, targetBackendContext.connection!.slug, targetBackendContext.resolvedModel)
         }
         assertDirectCreation?.()
         if (internal?.preparePublication) {
@@ -5712,20 +5758,23 @@ export class SessionManager implements ISessionManager {
 
   private matchesNativeRegistration(managed: ManagedSession, authority: LocalNativeWorkspaceAuthority | undefined): authority is LocalNativeWorkspaceAuthority {
     const registration = this.nativeSessionRegistrations.get(managed)
-    return !!authority && !!registration && !managed.isPrivate && !this.isDeletedOrDeleting(managed) &&
+    const allowedPrivacy = !managed.isPrivate || (managed.isPrivate === true && managed.privacyMode === 'standard' &&
+      managed.windowsDirectRoute?.provider === 'muse' && WINDOWS_STANDARD_MUSE_ADMISSION_READY)
+    return !!authority && !!registration && allowedPrivacy && !this.isDeletedOrDeleting(managed) &&
       registration.workspaceId === authority.workspaceId && registration.epoch === authority.registrationEpoch &&
       registration.rootPath === resolve(authority.workspaceRoot) && authority.isCurrent()
   }
 
-  canControlNativeTurn(sessionId: string, authority: LocalNativeWorkspaceAuthority | undefined): boolean {
+  canControlNativeTurn(sessionId: string, authority: LocalNativeWorkspaceAuthority | undefined, action: 'stop' | 'approve' = 'approve'): boolean {
     if (process.platform !== 'win32') return true
     const managed = this.sessions.get(sessionId)
     if (!managed || (!boundNativeProvider(managed) && !managed.windowsDirectRoute)) return true
-    if (!this.matchesNativeRegistration(managed, authority)) return false
+    if (!authority || !this.matchesNativeRegistration(managed, authority)) return false
     const pending = this.pendingDirectAdmissions.get(managed)
-    if (pending && (pending.cancel.signal.aborted || pending.authority.attachmentId !== authority.attachmentId || pending.authority.signal !== authority.signal)) return false
+    if (pending && ((pending.cancel.signal.aborted && action !== 'stop') || pending.authority.attachmentId !== authority.attachmentId || pending.authority.signal !== authority.signal)) return false
     const active = this.nativeTurnOwners.get(managed)
-    if (managed.windowsDirectRoute && active?.grant && !active.grant.isCurrent()) return false
+    if (managed.windowsDirectRoute && action !== 'stop' &&
+        (!active || !managed.isProcessing || active.generation !== managed.processingGeneration || !active.grant?.isCurrent())) return false
     return !active || !managed.isProcessing || active.generation !== managed.processingGeneration ||
       (active.authority.attachmentId === authority.attachmentId && active.authority.signal === authority.signal)
   }
@@ -5781,7 +5830,9 @@ export class SessionManager implements ISessionManager {
       (this.recoveryPrivacyInFlight.has(managed.id) || managed.team || managed.delegation || this.orchestratorProjectOf(managed))) {
       throw new Error('Native agents are unavailable for this session.')
     }
-    if (isPrivateSession(managed) && (backendContext.provider === 'antigravity' || backendContext.provider === 'muse')) {
+    if (isPrivateSession(managed) && !(WINDOWS_STANDARD_MUSE_ADMISSION_READY && managed.privacyMode === 'standard' &&
+      managed.windowsDirectRoute?.provider === 'muse' && backendContext.provider === 'muse') &&
+      (backendContext.provider === 'antigravity' || backendContext.provider === 'muse')) {
       throw new Error('Native agents cannot run in Private sessions.')
     }
     const connection = backendContext.connection
@@ -5881,6 +5932,7 @@ export class SessionManager implements ISessionManager {
       const sessionConfig = buildAgentSessionConfig(managed)
 
       const onSdkSessionIdUpdate = (sdkSessionId: string) => {
+        if (managed.windowsDirectRoute?.provider === 'muse' && managed.privacyMode === 'standard') return
         if (managed.windowsDirectRoute && !this.nativeTurnOwners.get(managed)?.grant?.isCurrent()) return
         managed.sdkSessionId = sdkSessionId
         // Retire branch-only fork metadata now that child session is established
@@ -5989,7 +6041,7 @@ export class SessionManager implements ISessionManager {
         hostRuntime: buildBackendHostRuntimeContext(),
         coreConfig: {
         workspace: managed.workspace,
-        ...(managed.privacyMode === 'standard' && {
+        ...(managed.privacyMode === 'standard' && !managed.windowsDirectRoute && {
           privatePiModelPin: backendContext.resolvedModel,
           privatePiCredentialRevision: getLlmCredentialRevision(backendContext.connection!.slug),
         }),
@@ -6509,7 +6561,15 @@ export class SessionManager implements ISessionManager {
         approvalTtlSeconds?: number;
         canRemember?: boolean;
       }) => {
-        sessionLog.info(`Permission request for session ${managed.id}:`, request.command)
+        if (managed.windowsDirectRoute && !this.nativeTurnOwners.get(managed)?.grant?.isCurrent()) {
+          managed.agent?.respondToPermission(request.requestId, false, false)
+          return
+        }
+        if (managed.windowsDirectRoute && request.type === 'admin_approval') {
+          managed.agent?.respondToPermission(request.requestId, false, false)
+          return
+        }
+        if (!managed.windowsDirectRoute) sessionLog.info(`Permission request for session ${managed.id}:`, request.command)
         let brokerMetadata: {
           commandHash?: string
           approvalTtlSeconds?: number
@@ -6539,7 +6599,7 @@ export class SessionManager implements ISessionManager {
           commandHash: effectiveCommandHash,
         })
 
-        if (request.type === 'admin_approval' && effectiveCommandHash && this.hasActiveAdminRememberApproval(managed.id, effectiveCommandHash)) {
+        if (!managed.windowsDirectRoute && request.type === 'admin_approval' && effectiveCommandHash && this.hasActiveAdminRememberApproval(managed.id, effectiveCommandHash)) {
           const brokerResult = this.privilegedExecutionBroker.resolveApproval(request.requestId, true, {
             expectedCommandHash: effectiveCommandHash,
           })
@@ -6563,9 +6623,15 @@ export class SessionManager implements ISessionManager {
         }
 
         const emitPrompt = (risks?: PermissionRisk[] | null) => {
+          if (managed.windowsDirectRoute && !this.nativeTurnOwners.get(managed)?.grant?.isCurrent()) {
+            this.pendingPermissionRequests.delete(request.requestId)
+            managed.agent?.respondToPermission(request.requestId, false, false)
+            return
+          }
           const prompt: PermissionRequest = {
             ...request,
             ...brokerMetadata,
+            ...(managed.windowsDirectRoute && { canRemember: false, rememberForMinutes: undefined }),
             ...(risks && risks.length > 0 ? { risks } : {}),
             sessionId: managed.id,
           }
@@ -6578,7 +6644,7 @@ export class SessionManager implements ISessionManager {
         // background deadline). It is dropped if, meanwhile, the request was answered, the session
         // was stopped or deleted, or the agent was rebuilt; the agent side is then denied so nothing
         // waits on it. A new turn alone does not drop it: keep-alive background agents still wait.
-        if (request.type === 'admin_approval' || !this.decisionFeatureActive('riskBadges')) {
+        if (managed.windowsDirectRoute || request.type === 'admin_approval' || !this.decisionFeatureActive('riskBadges')) {
           emitPrompt()
         } else {
           const askedIn = { agent: managed.agent, stopEpoch: managed.stopEpoch ?? 0 }
@@ -8397,6 +8463,7 @@ export class SessionManager implements ISessionManager {
   updateWorkingDirectory(sessionId: string, path: string): void {
     const managed = this.sessions.get(sessionId)
     if (managed) {
+      if (managed.windowsDirectRoute) throw new Error('Windows direct working directory is immutable')
       const provider = resolveBackendContext({ sessionConnectionSlug: managed.llmConnection,
         workspaceDefaultConnectionSlug: loadWorkspaceConfig(managed.workspace.rootPath)?.defaults?.defaultLlmConnection,
         managedModel: managed.model }).provider
@@ -8700,6 +8767,9 @@ export class SessionManager implements ISessionManager {
     if (!managed) {
       sessionLog.warn(`Cannot delete session: ${sessionId} not found`)
       return
+    }
+    if (managed.windowsDirectRoute && (managed.isProcessing || this.pendingDirectAdmissions.has(managed))) {
+      throw new Error('Stop the Windows direct turn before deleting this session')
     }
 
     // Get workspace slug before deleting
@@ -9034,10 +9104,13 @@ export class SessionManager implements ISessionManager {
     if (!managed) {
       throw new Error(`Session ${sessionId} not found`)
     }
-    if (managed.windowsDirectRoute !== undefined && !WINDOWS_DIRECT_SERVER_ADMISSION_READY) throw new Error('Windows direct turn admission is unavailable')
+    const museStandard = managed.isPrivate === true && managed.privacyMode === 'standard' && managed.windowsDirectRoute?.provider === 'muse'
+    if (managed.windowsDirectRoute !== undefined && !(museStandard
+      ? WINDOWS_STANDARD_MUSE_ADMISSION_READY : WINDOWS_DIRECT_SERVER_ADMISSION_READY)) throw new Error('Windows direct turn admission is unavailable')
     let privatePolicyCheck: (() => void) | undefined
     if (managed.privacyMode !== undefined) {
-      if (managed.privacyMode !== 'standard' || managed.isPrivate !== true || !rpcContext?.authorizePrivatePolicy ||
+      if (managed.privacyMode !== 'standard' || managed.isPrivate !== true ||
+          (museStandard ? !rpcContext?.authorizeMusePolicy || !managed.privateMuseBirthId : !rpcContext?.authorizePrivatePolicy) ||
           managed.isProcessing || managed.pendingQueueReplays || managed.messageQueue.length || existingMessageId || _isAuthRetry ||
           options?.hidden || options?.teamReport || options?.skillSlugs?.length || managed.team || managed.delegation ||
           managed.taskSlug || managed.projectId || managed.parentSessionId || managed.enabledSourceSlugs?.length || this.pendingPrivateWrites.has(managed)) {
@@ -9052,12 +9125,20 @@ export class SessionManager implements ISessionManager {
         const resolved = resolveBackendContext({ sessionConnectionSlug: managed.llmConnection,
           workspaceDefaultConnectionSlug: loadWorkspaceConfig(managed.workspace.rootPath)?.defaults?.defaultLlmConnection,
           managedModel: managed.model })
-        if (!resolved.connection || resolved.provider !== 'pi') throw new Error('Private policy admission is unavailable')
-        rpcContext.authorizePrivatePolicy!(managed.workspace.id, resolved.connection.slug, resolved.resolvedModel)
+        if (!resolved.connection) throw new Error('Private policy admission is unavailable')
+        if (museStandard) {
+          if (resolved.provider !== 'muse' || managed.windowsDirectRoute?.connectionSlug !== resolved.connection.slug ||
+              managed.windowsDirectRoute.model !== resolved.resolvedModel || !managed.privateMuseBirthId) throw new Error('Private Muse admission is unavailable')
+          rpcContext!.authorizeMusePolicy!(managed.workspace.id, resolved.connection.slug, resolved.resolvedModel)
+        } else {
+          if (resolved.provider !== 'pi') throw new Error('Private policy admission is unavailable')
+          rpcContext!.authorizePrivatePolicy!(managed.workspace.id, resolved.connection.slug, resolved.resolvedModel)
+        }
       }
       privatePolicyCheck()
       // Rebuild for each foreground turn: a retained child might hold a key from an older receipt.
       if (managed.agent) {
+        if (museStandard) throw new Error('Private Muse permits only one fresh turn')
         if (!managed.agent.disposeForRestart) throw new Error('Private Pi runtime could not be stopped')
         await this.disposeManagedAgentRuntime(managed, 'private-policy', true)
         privatePolicyCheck()
@@ -9070,13 +9151,15 @@ export class SessionManager implements ISessionManager {
     }
     const directRoute = managed.windowsDirectRoute
     let directPreflight: { check: () => void; signal: AbortSignal; approvalIdentity: string;
-      connectionEpoch: string; connectionFingerprint: string; policyGeneration: string } | undefined
+      connectionEpoch: string; connectionFingerprint: string; policyGeneration: string; cwd: string; cwdIdentity: string } | undefined
     if (directRoute) {
-      if (!windowsNative || !nativeAuthority || !rpcContext || managed.isPrivate || managed.privacyMode !== undefined ||
+      if (!windowsNative || !nativeAuthority || !rpcContext || (!museStandard && (managed.isPrivate || managed.privacyMode !== undefined)) ||
           managed.isProcessing || managed.pendingQueueReplays || managed.messageQueue.length || existingMessageId || _isAuthRetry ||
           options?.hidden || options?.teamReport || options?.skillSlugs?.length || options?.delivery || reportMessageIds ||
           attachments?.length || storedAttachments?.length || managed.team || managed.delegation || managed.taskSlug ||
           managed.projectId || managed.parentSessionId || managed.enabledSourceSlugs?.length || managed.permissionMode !== 'allow-all' ||
+          managed.hidden || managed.unattended || managed.triggeredBy || managed.codingMode || managed.systemPromptPreset ||
+          managed.branchFromMessageId || managed.branchFromSdkSessionId || managed.recoveredFrom || managed.transferredSessionSummary ||
           managed.llmConnection !== directRoute.connectionSlug || managed.model !== directRoute.model ||
           /^\s*\/compact\b/i.test(message)) throw new Error('Windows direct turn admission is unavailable')
       const pending = { context: rpcContext, authority: nativeAuthority, cancel: new AbortController() }
@@ -9086,7 +9169,11 @@ export class SessionManager implements ISessionManager {
       if (!policy || !connection || connection.providerType !== directRoute.provider) throw new Error('Windows direct turn admission is unavailable')
       const connectionEpoch = getManagedConnectionEpoch(connection.slug)
       const connectionFingerprint = managedConnectionAuthorityFingerprint(connection)
-      const report = await windowsDirectProviderReport(directRoute.provider)
+      const cwd = nativeWorkingDirectory(managed.workingDirectory ?? managed.workspace.rootPath, [managed.workspace.rootPath])
+      const cwdStat = statSync(cwd, { bigint: true })
+      if (cwdStat.ino === 0n) throw new Error('Windows direct working directory identity is unavailable')
+      const cwdIdentity = `${cwdStat.dev}:${cwdStat.ino}`
+      const report = await windowsDirectProviderReport(directRoute.provider, museStandard ? 'standard-private' : 'public')
       const approval = readWindowsDirectApproval(directRoute.provider)
       const approvalIdentity = report.availability === 'limited' ? report.providerIdentity : undefined
       if (!approval || !approvalIdentity || approvalIdentity !== `${directRoute.provider}:${approval.approvalId}`) {
@@ -9095,12 +9182,24 @@ export class SessionManager implements ISessionManager {
       const signal = AbortSignal.any([nativeAuthority.signal, policy.signal, pending.cancel.signal])
       const check = () => {
         const current = getLlmConnection(directRoute.connectionSlug)
+        const effective = resolveBackendContext({ sessionConnectionSlug: managed.llmConnection,
+          workspaceDefaultConnectionSlug: loadWorkspaceConfig(managed.workspace.rootPath)?.defaults?.defaultLlmConnection,
+          managedModel: managed.model })
+        const currentCwd = nativeWorkingDirectory(managed.workingDirectory ?? managed.workspace.rootPath, [managed.workspace.rootPath])
+        const currentCwdStat = statSync(currentCwd, { bigint: true })
         if (signal.aborted || this.pendingDirectAdmissions.get(managed) !== pending || this.sessions.get(sessionId) !== managed ||
             !this.matchesNativeRegistration(managed, nativeAuthority) || managed.windowsDirectRoute !== directRoute ||
             managed.llmConnection !== directRoute.connectionSlug || managed.model !== directRoute.model ||
-            managed.permissionMode !== 'allow-all' || managed.isPrivate || managed.privacyMode !== undefined ||
+            managed.permissionMode !== 'allow-all' || (!museStandard && (managed.isPrivate || managed.privacyMode !== undefined)) ||
+            (museStandard && (managed.isPrivate !== true || managed.privacyMode !== 'standard' || !managed.privateMuseBirthId)) ||
             managed.team || managed.delegation || managed.taskSlug || managed.projectId || managed.parentSessionId ||
+            managed.hidden || managed.unattended || managed.triggeredBy || managed.codingMode || managed.systemPromptPreset ||
+            managed.branchFromMessageId || managed.branchFromSdkSessionId || managed.recoveredFrom || managed.transferredSessionSummary ||
             managed.enabledSourceSlugs?.length || !current || current.providerType !== directRoute.provider ||
+            effective.connection?.slug !== directRoute.connectionSlug || effective.provider !== directRoute.provider ||
+            effective.resolvedModel !== directRoute.model ||
+            ![...(current.models ?? []).map(m => typeof m === 'string' ? m : m.id), current.defaultModel].includes(directRoute.model) ||
+            currentCwd !== cwd || `${currentCwdStat.dev}:${currentCwdStat.ino}` !== cwdIdentity ||
             getManagedConnectionEpoch(current.slug) !== connectionEpoch ||
             managedConnectionAuthorityFingerprint(current) !== connectionFingerprint ||
             getWindowsNativeScopePolicy()?.generation !== policy.generation ||
@@ -9109,8 +9208,18 @@ export class SessionManager implements ISessionManager {
           throw new Error('Windows direct turn authority expired')
         }
       }
-      directPreflight = { check, signal, approvalIdentity, connectionEpoch, connectionFingerprint, policyGeneration: policy.generation }
+      directPreflight = { check, signal, approvalIdentity, connectionEpoch, connectionFingerprint, policyGeneration: policy.generation, cwd, cwdIdentity }
       check()
+      if (museStandard) {
+        const registration = this.nativeSessionRegistrations.get(managed)
+        if (!registration || !managed.privateMuseBirthId || !await this.privateMuseAdmission.matchesEnrollment({ workspaceId: managed.workspace.id,
+          registration: registration.epoch, sessionId, birthId: managed.privateMuseBirthId,
+          connectionSlug: directRoute.connectionSlug, model: directRoute.model, approvalIdentity })) {
+          throw new Error('Private Muse admission is unavailable')
+        }
+        check()
+        privatePolicyCheck?.()
+      }
     }
     rpcContext?.authorizeAdmission?.()
     if (rpcContext?.codexContinuation && (managed.isProcessing || managed.pendingQueueReplays || managed.messageQueue.length ||
@@ -9175,7 +9284,7 @@ export class SessionManager implements ISessionManager {
     privatePolicyCheck?.()
     rpcContext?.authorizeAdmission?.()
     directPreflight?.check()
-    if (windowsNative && (existingMessageId || _isAuthRetry || (hasConversationStarted(managed) && (!directRoute || !managed.agent)))) {
+    if (windowsNative && (existingMessageId || _isAuthRetry || (hasConversationStarted(managed) && (museStandard || !directRoute || !managed.agent)))) {
       throw new Error('Windows native conversation recovery is unavailable. Start a new session.')
     }
 
@@ -9590,7 +9699,7 @@ export class SessionManager implements ISessionManager {
       // is not part of the stored message nor of the resend after a source activation.
       const turnContext: string[] = []
       // A /compact turn takes no turn context, so the notice waits for the next real turn.
-      if (managed.wasInterrupted && !isCompactCommand) {
+      if (managed.wasInterrupted && !isCompactCommand && !directRoute) {
         turnContext.push('<system-reminder>The previous assistant response was interrupted by the user and may be incomplete. Do not repeat or continue the interrupted response unless asked. Focus on the new message above.</system-reminder>')
         managed.wasInterrupted = false
       }
@@ -9648,7 +9757,7 @@ export class SessionManager implements ISessionManager {
       }
       this.assertNativeConnectionAvailable(managed)
       if (isNativeTurn) {
-        if (isPrivateSession(managed) || this.recoveryPrivacyInFlight.has(managed.id) || managed.team || managed.delegation || this.orchestratorProjectOf(managed)) {
+        if ((isPrivateSession(managed) && !museStandard) || this.recoveryPrivacyInFlight.has(managed.id) || managed.team || managed.delegation || this.orchestratorProjectOf(managed)) {
           throw new Error('Native agents are unavailable for this session.')
         }
         if (agent.getPermissionMode() !== 'allow-all') throw new Error('Native agents require Execute mode.')
@@ -9658,13 +9767,13 @@ export class SessionManager implements ISessionManager {
       if (routingHint) turnContext.push(routingHint)
       // A /compact turn takes no context: text around it would become compaction instructions (a
       // task's spec then goes with the next turn).
-      const sessionContext = isCompactCommand ? null : [
+      const sessionContext = isCompactCommand || directRoute ? null : [
         this.takeTeamContext(managed, _isAuthRetry),
         this.takeTaskSessionContext(managed, _isAuthRetry),
         this.takeProjectStateContext(managed, _isAuthRetry),
       ].filter(Boolean).join('\n\n') || null
       // Team reports recorded while this session wasn't woken by them go with this turn
-      const includeProtectedReports = !!this.protectedDelegationRecovery && !!rpcContext?.authorizeProtectedContext
+      const includeProtectedReports = !directRoute && !!this.protectedDelegationRecovery && !!rpcContext?.authorizeProtectedContext
         && !!continuationRegistration
         && !isCompactCommand && !_isAuthRetry && !teamReport && !options?.hidden && !activationResend
       if (includeProtectedReports) {
@@ -9672,9 +9781,9 @@ export class SessionManager implements ISessionManager {
         const registration = this.requireProtectedRegistration(managed.workspace)
         if (registration.epoch !== continuationRegistration?.epoch) throw new Error('Workspace registration changed')
       }
-      const deferredReports = isCompactCommand ? null : this.takeDeferredTeamReports(managed, _isAuthRetry, includeProtectedReports)
+      const deferredReports = isCompactCommand || directRoute ? null : this.takeDeferredTeamReports(managed, _isAuthRetry, includeProtectedReports)
       if (deferredReports) turnContext.push(deferredReports)
-      if (!isCompactCommand && !_isAuthRetry && this.projectWakeBudget.get(sessionId) === managed.processingGeneration) {
+      if (!directRoute && !isCompactCommand && !_isAuthRetry && this.projectWakeBudget.get(sessionId) === managed.processingGeneration) {
         try {
           const linkedMessages = this.takeProjectLinkMessages(managed)
           if (linkedMessages) turnContext.push(linkedMessages)
@@ -9683,7 +9792,7 @@ export class SessionManager implements ISessionManager {
           sessionLog.warn('Linked project inbox unavailable, skipping delivery')
         }
       }
-      if (!_isAuthRetry) {
+      if (!_isAuthRetry && !directRoute) {
         this.markDelegationTurnStarted(managed, isCompactCommand)
         // R15: a worker running above the mode or sources it was given is stopped, not run
         if (!this.workers.auditTurnStart(managed)) {
@@ -9694,7 +9803,7 @@ export class SessionManager implements ISessionManager {
       }
       const chatOptions: ChatOptions & { windowsDirectSelected?: boolean } = {
         ...(directRoute && { windowsDirectSelected: true }),
-        ...(privatePolicyCheck && { privatePiAuthorize: privatePolicyCheck }),
+        ...(privatePolicyCheck && !museStandard && { privatePiAuthorize: privatePolicyCheck }),
         ...(thinkingOverride ? { thinkingOverride } : {}),
         ...(sessionContext ? { sessionContext } : {}),
         ...(turnContext.length > 0 && !isCompactCommand ? { turnContext: turnContext.join('\n\n') } : {}),
@@ -9725,20 +9834,50 @@ export class SessionManager implements ISessionManager {
         if (!owner || !registration || managed.agent !== agent || owner.generation !== myGeneration) {
           throw new Error('Windows direct turn authority expired')
         }
+        const birthId = managed.privateMuseBirthId
+        const userIdentity = rpcContext?.callerClientId
+        const hostIdentity = this.directAuthorityInstance
+        if (museStandard && (hadPriorConversation || activationResend || !birthId || !userIdentity || !privatePolicyCheck)) {
+          throw new Error('Private Muse permits only one fresh turn')
+        }
+        const providerIdentity = JSON.stringify([directRoute.provider, directRoute.connectionSlug,
+          directPreflight.connectionFingerprint, directPreflight.approvalIdentity])
+        const standardAuthority = museStandard ? authorizeStandardPrivateGrant(() => {
+          try {
+            directPreflight!.check()
+            privatePolicyCheck!()
+            if (!managed.isProcessing || managed.processingGeneration !== myGeneration || this.nativeTurnOwners.get(managed) !== owner ||
+                managed.agent !== agent || (managed.stopEpoch ?? 0) !== turnStopEpoch || managed.privateMuseBirthId !== birthId) return
+            return { origin: 'embedded-desktop', attachmentId: nativeAuthority.attachmentId, attachmentActive: true,
+              workspaceId: managed.workspace.id, sessionId, privacyMode: 'standard', userIdentity, hostIdentity,
+              providerIdentity, model: directRoute.model, policyVersion: PRIVATE_POLICY_VERSION,
+              policyGeneration: directPreflight!.policyGeneration, availability: 'limited',
+              consent: { userIdentity: userIdentity!, hostIdentity, workspaceId: managed.workspace.id,
+                providerIdentity, model: directRoute.model, policyVersion: PRIVATE_POLICY_VERSION } }
+          } catch { return }
+        }) : undefined
         const grant = captureDirectTurnGrant(() => {
           try {
             directPreflight!.check()
+            if (standardAuthority && !standardAuthority.isCurrent()) return
             if (!managed.isProcessing || managed.processingGeneration !== myGeneration ||
                 this.nativeTurnOwners.get(managed) !== owner || managed.agent !== agent ||
                 (managed.stopEpoch ?? 0) !== turnStopEpoch) return
             return { provider: directRoute.provider, workspaceId: managed.workspace.id,
               workspaceRoot: registration.rootPath, attachmentId: nativeAuthority.attachmentId, sessionId,
               connectionSlug: directRoute.connectionSlug, model: directRoute.model,
+              cwd: directPreflight!.cwd, cwdIdentity: directPreflight!.cwdIdentity,
               registrationEpoch: registration.epoch, connectionEpoch: directPreflight!.connectionEpoch,
               connectionFingerprint: directPreflight!.connectionFingerprint, approvalIdentity: directPreflight!.approvalIdentity,
               policyGeneration: directPreflight!.policyGeneration, turnGeneration: myGeneration, signal: directPreflight!.signal }
           } catch { return }
-        })
+        }, standardAuthority ? { claimEphemeralFirstStart: async () => {
+          if (!standardAuthority.isCurrent() || !birthId) return false
+          const claimed = await this.privateMuseAdmission.claim({ workspaceId: managed.workspace.id,
+            registration: registration.epoch, sessionId, birthId, connectionSlug: directRoute.connectionSlug,
+            model: directRoute.model, approvalIdentity: directPreflight!.approvalIdentity })
+          return claimed === 'claimed' && standardAuthority.isCurrent()
+        } } : undefined)
         owner.grant = grant
         if (!grant.isCurrent()) throw new Error('Windows direct turn authority expired')
         if (directRoute.provider === 'codex') chatOptions.windowsDirect = grant
@@ -9790,7 +9929,7 @@ export class SessionManager implements ISessionManager {
         // Primary capture happens in getOrCreateAgent() via onSdkSessionIdUpdate callback,
         // which immediately flushes to disk. This fallback handles edge cases where the
         // callback might not fire (e.g., SDK version mismatch, callback not supported).
-        if (!managed.sdkSessionId) {
+        if (!managed.sdkSessionId && !museStandard) {
           const sdkId = agent.getSessionId()
           if (sdkId) {
             managed.sdkSessionId = sdkId
@@ -9945,7 +10084,7 @@ export class SessionManager implements ISessionManager {
           this.onProcessingStopped(sessionId, 'interrupted')
         }
       } else {
-        const reportedError = managed.privacyMode === undefined ? error : new Error('Private Pi request failed')
+        const reportedError = managed.privacyMode === undefined ? error : new Error(museStandard ? 'Private Muse request failed' : 'Private Pi request failed')
         sessionLog.error('Error in chat:', reportedError)
         sessionLog.error('Error message:', reportedError instanceof Error ? reportedError.message : String(reportedError))
         sessionLog.error('Error stack:', reportedError instanceof Error ? reportedError.stack : 'No stack')
@@ -10565,15 +10704,15 @@ export class SessionManager implements ISessionManager {
         }
         const protectedRun = this.protectedTurnRuns.get(managed)
         if (protectedRun) this.protectedCompletionRuns.set(completion, protectedRun)
-        this.emitSessionComplete(completion)
+        if (!managed.windowsDirectRoute) this.emitSessionComplete(completion)
 
         // Hidden/mini sessions have no status worth changing; task sessions are the Conductor's.
         if (reason === 'complete' && didReceiveNewFinalMessage && currentFinalMessageId
-            && !managed.hidden && managed.systemPromptPreset !== 'mini' && !managed.taskRunId && !managed.taskSlug) {
+            && !managed.hidden && managed.systemPromptPreset !== 'mini' && !managed.taskRunId && !managed.taskSlug && !managed.windowsDirectRoute) {
           void this.applyTurnOutcome(managed, currentFinalMessageId)
           if (!managed.triggeredBy && !managed.windowsDirectRoute) void this.refreshTitleIfDrifted(managed)
         }
-        void this.maybeQueueOrchestratorCompact(managed, reason)
+        if (!managed.windowsDirectRoute) void this.maybeQueueOrchestratorCompact(managed, reason)
       }
 
       // 6. Always persist
@@ -10908,14 +11047,20 @@ export class SessionManager implements ISessionManager {
     allowed: boolean,
     alwaysAllow: boolean,
     options?: import('@craft-agent/shared/protocol').PermissionResponseOptions,
+    nativeAuthority?: LocalNativeWorkspaceAuthority,
   ): boolean {
     const managed = this.sessions.get(sessionId)
+    if (managed?.windowsDirectRoute) {
+      if (!this.canControlNativeTurn(sessionId, nativeAuthority, 'approve')) return false
+      alwaysAllow = false
+    }
     if (managed?.agent) {
       const requestMeta = this.pendingPermissionRequests.get(requestId)
       if (requestMeta?.sessionId !== sessionId) {
         sessionLog.info(`Permission response for ${requestId} ignored: not pending in session ${sessionId}`)
         return false
       }
+      if (managed.windowsDirectRoute && requestMeta.type === 'admin_approval') return false
       this.pendingPermissionRequests.delete(requestId)
 
       if (requestMeta.type === 'admin_approval') {
@@ -13746,6 +13891,7 @@ export class SessionManager implements ISessionManager {
    */
   setSessionCodingMode(sessionId: string, enabled: boolean): void {
     const managed = this.sessions.get(sessionId)
+    if (managed?.windowsDirectRoute && enabled) throw new Error('Windows direct sessions do not support coding mode')
     if (!managed || !!managed.codingMode === enabled) return
     if (hasConversationStarted(managed)) {
       throw new Error('Coding mode is fixed once a session has messages. Continue in a new session to switch it.')

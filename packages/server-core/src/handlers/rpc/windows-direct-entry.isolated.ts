@@ -27,11 +27,11 @@ test('closed direct create and send reject before publication or queue; controls
   const nativeOwner = { workspaceId: 'workspace', workspaceRoot: root, attachmentId: 'first',
     registrationEpoch: 'registration', signal: first.signal, isCurrent: () => !first.signal.aborted }
   const registrations = new WeakMap<object, unknown>([[session, { workspaceId: 'workspace', rootPath: root, epoch: 'registration' }]])
-  const owners = new WeakMap<object, unknown>([[session, { generation: 1, authority: nativeOwner }]])
+  const owners = new WeakMap<object, unknown>([[session, { generation: 1, authority: nativeOwner, grant: { isCurrent: () => true } }]])
   const controls: string[] = [], events: unknown[] = []
   const manager = Object.assign(Object.create(SessionManager.prototype), {
     sessions: new Map([['session', session]]), replacingOrchestrators: new Set(), admissionTails: new Map(),
-    nativeSessionRegistrations: registrations, nativeTurnOwners: owners,
+    nativeSessionRegistrations: registrations, nativeTurnOwners: owners, pendingDirectAdmissions: new WeakMap(),
     waitForSessionsLoaded: async () => {}, getSessionSnapshot: () => session,
     isDeletedOrDeleting: () => false,
     notifySessionCreated: () => { throw new Error('unexpected publication') },

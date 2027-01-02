@@ -202,12 +202,30 @@ export async function createSession(
     taskDraft?: boolean;
     /** Host-only provenance written with the initial session header. */
     privateCodexBirthId?: string;
+    privateMuseBirthId?: string;
+    /** Host-only enrollment before the first header is published. */
+    beforeFirstPublish?: (sessionId: string) => Promise<void>;
   }
 ): Promise<SessionConfig> {
   ensureSessionsDir(workspaceRootPath);
 
   const now = Date.now();
-  const sessionId = generateSessionId(workspaceRootPath);
+  let sessionId = generateSessionId(workspaceRootPath);
+
+  // Reserve the directory exclusively while the host commits first-start provenance.
+  // On an uncertain failure retain the empty reservation and any durable floor.
+  if (options?.beforeFirstPublish) {
+    let reserved = false;
+    for (let attempt = 0; attempt < 8; attempt++) {
+      try { mkdirSync(getSessionPath(workspaceRootPath, sessionId)); reserved = true; break }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        sessionId = generateSessionId(workspaceRootPath);
+      }
+    }
+    if (!reserved) throw new Error('Session reservation unavailable');
+    await options.beforeFirstPublish(sessionId);
+  }
 
   // Create session directory with all subdirectories (plans, attachments)
   ensureSessionDir(workspaceRootPath, sessionId);
@@ -244,6 +262,7 @@ export async function createSession(
     taskNodeId: options?.taskNodeId,
     taskDraft: options?.taskDraft,
     privateCodexBirthId: options?.privateCodexBirthId,
+    privateMuseBirthId: options?.privateMuseBirthId,
   };
 
   // Save empty session

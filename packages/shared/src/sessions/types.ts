@@ -36,7 +36,7 @@ export type WindowsDirectRoute = Readonly<{
  */
 export const SESSION_PERSISTENT_FIELDS = [
   // Identity
-  'id', 'workspaceRootPath', 'sdkSessionId', 'sdkCwd', 'recoveredFrom', 'privateCodexBirthId',
+  'id', 'workspaceRootPath', 'sdkSessionId', 'sdkCwd', 'recoveredFrom', 'privateCodexBirthId', 'privateMuseBirthId',
   // Timestamps
   'createdAt', 'lastUsedAt', 'lastMessageAt',
   // Display
@@ -196,6 +196,7 @@ export interface SessionConfig {
   /** Host provider selected for this chat, even before a provider session ID exists. */
   nativeProvider?: 'antigravity' | 'muse';
   windowsDirectRoute?: WindowsDirectRoute;
+  privateMuseBirthId?: string;
   /** Whether the connection is locked (cannot be changed after first agent creation) */
   connectionLocked?: boolean;
   /** Thinking level for this session ('off', 'think', 'max') */
@@ -376,6 +377,7 @@ export interface SessionHeader {
   llmConnection?: string;
   nativeProvider?: 'antigravity' | 'muse';
   windowsDirectRoute?: WindowsDirectRoute;
+  privateMuseBirthId?: string;
   /** Whether the connection is locked (cannot be changed after first agent creation) */
   connectionLocked?: boolean;
   /** Thinking level for this session ('off', 'think', 'max') */
@@ -526,6 +528,7 @@ export interface SessionMetadata {
   llmConnection?: string;
   nativeProvider?: 'antigravity' | 'muse';
   windowsDirectRoute?: WindowsDirectRoute;
+  privateMuseBirthId?: string;
   /** Whether the connection is locked (cannot be changed after first agent creation) */
   connectionLocked?: boolean;
   /** Thinking level for this session ('off', 'think', 'max') */
