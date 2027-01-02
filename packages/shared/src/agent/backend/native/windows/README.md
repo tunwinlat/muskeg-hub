@@ -28,6 +28,15 @@ The caller must supply no user credentials and must not expose a login or turn.
 Actual use still requires an independently trusted signed broker, authenticated
 host handles and operation grant, vendor fingerprint and Windows qualification.
 
+The internal TypeScript `StatusControlExchange` specifies bounded one-use
+control lines and checks the host-supplied peer instance and operation binding.
+It is not an authenticator: the native connector must verify the actual held
+peer process and channel, validate canonical scope identities and frame UTF-8,
+and implement the matching protocol before invoking it. Provider stdio must
+never supply a control line. The process-local reservation does not survive
+restart; routing must stay closed until the trusted host checks outstanding
+scope receipts and handles unknown or quarantined scopes.
+
 This describes a test-only helper; it does not enable Windows provider setup or turns.
 The helper is a standalone executable built from broker.cpp and linked against userenv
 and advapi32. The installed test invokes its absolute packaged path with no arguments.

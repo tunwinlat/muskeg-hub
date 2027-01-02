@@ -2,6 +2,7 @@ import { antigravity } from './antigravity.ts'
 import { muse } from './muse.ts'
 import { NativeTransport, type NativeProtocolConnection } from './transport.ts'
 import type { NativeProvider, NativeRpc, NativeStatus } from './types.ts'
+import { sameStatusBinding } from './status-control.ts'
 
 export function nativeProviderStatus(provider: NativeProvider, rpc: NativeRpc): Promise<NativeStatus> {
   return (provider === 'muse' ? muse : antigravity).status(rpc)
@@ -25,11 +26,6 @@ export interface OwnedStatusReceipt {
   // This control channel is independent of vendor stdio and bound by the host.
   revoke(): void
   retire(): Promise<StatusRetirement>
-}
-
-function sameBinding(a: StatusBinding, b: StatusBinding): boolean {
-  return a.provider === b.provider && a.workspace === b.workspace &&
-    a.profile === b.profile && a.attachment === b.attachment && a.operation === b.operation
 }
 
 type Reservation = Readonly<{ binding: StatusBinding }>
@@ -98,7 +94,7 @@ export async function dispatchOwnedStatus(receipt: OwnedStatusReceipt, reservati
   let outcome: NativeStatus
   let drained = false
   try {
-    if (!sameBinding(binding, required) || !isCurrent(binding) || signal.aborted) throw new Error('Native status admission refused')
+    if (!sameStatusBinding(binding, required) || !isCurrent(binding) || signal.aborted) throw new Error('Native status admission refused')
     if (binding.provider !== 'muse' && binding.provider !== 'antigravity') throw new Error('Native status admission refused')
     outcome = await Promise.race([nativeProviderStatus(binding.provider, rpc), cancelled, rpc.closed.then(reason => { throw reason })])
     if (signal.aborted || revoked || !isCurrent(binding)) throw new Error('Native status authority expired')
@@ -109,7 +105,7 @@ export async function dispatchOwnedStatus(receipt: OwnedStatusReceipt, reservati
       const proof = await Promise.race([receipt.retire(), new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error('Native retirement timed out')), 12_000)
       })])
-      if (revokeSucceeded && proof.kind === 'Drained' && sameBinding(binding, proof) && sameBinding(binding, required)) {
+      if (revokeSucceeded && proof.kind === 'Drained' && sameStatusBinding(binding, proof) && sameStatusBinding(binding, required)) {
         release()
         drained = true
         reservations[completeReservation](reservation)
