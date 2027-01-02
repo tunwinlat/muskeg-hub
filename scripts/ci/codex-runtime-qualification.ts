@@ -35,6 +35,10 @@ const dynamicTools = [
   } },
 ];
 
+function redactThread(message: string) {
+  return message.replace(/\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/gi, '<ephemeral-thread>');
+}
+
 function git(...args: string[]) {
   const result = spawnSync('git', args, { encoding: 'utf8', timeout: 5000 });
   assert.equal(result.status, 0, 'Git provenance check failed');
@@ -205,7 +209,7 @@ base_url = "http://127.0.0.1:${model.port}/v1"
               assert(event.error && Number.isInteger(event.error.code) && typeof event.error.message === 'string');
               if (event.id === 4) {
                 assert.match(event.error.message, /isolated|ephemeral|no rollout/i);
-                liveError = { code: event.error.code, message: event.error.message.replaceAll(threadId, '<ephemeral-thread>') };
+                liveError = { code: event.error.code, message: redactThread(event.error.message) };
                 send('thread/start', {
                   cwd, model: 'gpt-5.4', ephemeral: false, approvalPolicy: 'never', sandbox: 'read-only',
                   baseInstructions: 'Fixed synthetic fixture.', developerInstructions: 'Only use the fixed synthetic fixture.',
@@ -309,7 +313,7 @@ async function probeColdResume(threadId: string): Promise<{ code: number; messag
           } else if (event.id === 2) {
             assert(event.error && Number.isInteger(event.error.code) && typeof event.error.message === 'string');
             assert.match(event.error.message, /not found|no rollout|unknown thread|does not exist/i);
-            resolveReply({ code: event.error.code, message: event.error.message.replaceAll(threadId, '<ephemeral-thread>') });
+            resolveReply({ code: event.error.code, message: redactThread(event.error.message) });
           }
         } catch { failed(); }
       });

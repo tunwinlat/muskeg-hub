@@ -13,17 +13,17 @@ RegisteredStatusBroker::~RegisteredStatusBroker() {
 
 std::unique_ptr<RegisteredStatusBroker> RegisteredStatusBroker::Open(
     HANDLE admittedHost, std::string peerInstance) {
-  if (!admittedHost || !statusControlText(peerInstance) || !GetProcessId(admittedHost) ||
-      WaitForSingleObject(admittedHost, 0) != WAIT_TIMEOUT) return {};
-  auto registry = StatusJournal::Open(OpenInstalledStatusRegistryAnchor());
-  if (!registry) return {};
+  if (!admittedHost || !statusControlText(peerInstance)) return {};
   HANDLE host = nullptr;
-  if (!DuplicateHandle(GetCurrentProcess(), admittedHost, GetCurrentProcess(), &host, SYNCHRONIZE, FALSE, 0))
+  if (!DuplicateHandle(GetCurrentProcess(), admittedHost, GetCurrentProcess(), &host,
+      SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, 0))
     return {};
-  // Hold the duplicate before moving the registry and peer into the owner.
+  // Pin the authenticated process before opening or replaying the registry.
   struct Close { void operator()(void* value) const { CloseHandle(value); } };
   std::unique_ptr<void, Close> held(host);
-  if (WaitForSingleObject(host, 0) != WAIT_TIMEOUT) return {};
+  if (!GetProcessId(host) || WaitForSingleObject(host, 0) != WAIT_TIMEOUT) return {};
+  auto registry = StatusJournal::Open(OpenInstalledStatusRegistryAnchor());
+  if (!registry || WaitForSingleObject(host, 0) != WAIT_TIMEOUT) return {};
   auto broker = std::unique_ptr<RegisteredStatusBroker>(
       new RegisteredStatusBroker(std::move(registry), host, std::move(peerInstance)));
   held.release();
@@ -34,13 +34,13 @@ bool RegisteredStatusBroker::hostAlive() const {
   return !disconnected_ && WaitForSingleObject(host_, 0) == WAIT_TIMEOUT;
 }
 
-bool RegisteredStatusBroker::start(const HostStatusGrant& grant, const std::wstring& profileId,
+bool RegisteredStatusBroker::start(HostStatusGrant grant, std::wstring profileId,
                                   std::unique_ptr<AdmittedImage> image, LaunchStatus& status) {
   status = LaunchStatus::InvalidInput;
   if (operation_ || !hostAlive() || grant.peerInstance != peerInstance_ ||
       !statusControlText(grant.attachment) || !image || image->vendor() != grant.provider ||
       !image->hasProtectedRuntimeDirectory()) return false;
-  identity_ = {grant.provider, grant.workspaceId, profileId, grant.launchId};
+  identity_ = {grant.provider, grant.workspaceId, std::move(profileId), grant.launchId};
   if (!registry_->reserve(identity_) || !hostAlive()) return false;
   auto scope = AdmitPreparedScope(grant.workspaceId, grant.launchId);
   if (!scope) return false;
@@ -49,7 +49,10 @@ bool RegisteredStatusBroker::start(const HostStatusGrant& grant, const std::wstr
     return false;
   }
   operation_ = StartBoundStatusOperation(grant, std::move(image), std::move(scope), status);
-  if (operation_ && !hostAlive()) disconnect();
+  if (operation_ && !hostAlive()) {
+    disconnect();
+    status = LaunchStatus::FailedCleanupIncomplete;
+  }
   return static_cast<bool>(operation_);
 }
 

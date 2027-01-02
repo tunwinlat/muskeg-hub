@@ -9,6 +9,7 @@ namespace muskeg::windows {
 // joins all forwarding before retirement, disconnect, or destruction.
 class RegisteredStatusBroker {
  public:
+  // The transport retains the authenticated source handle through this call.
   static std::unique_ptr<RegisteredStatusBroker> Open(HANDLE admittedHost, std::string peerInstance);
   ~RegisteredStatusBroker();
   RegisteredStatusBroker(const RegisteredStatusBroker&) = delete;
@@ -18,7 +19,7 @@ class RegisteredStatusBroker {
   bool hostAlive() const;
   // No path or executable is taken from protocol data. The live transport
   // owns admission of this grant and the protected installed vendor image.
-  bool start(const HostStatusGrant& grant, const std::wstring& profileId,
+  bool start(HostStatusGrant grant, std::wstring profileId,
              std::unique_ptr<AdmittedImage> image, LaunchStatus& status);
   HANDLE input() const { return operation_ ? operation_->input() : nullptr; }
   HANDLE output() const { return operation_ ? operation_->output() : nullptr; }
