@@ -100,6 +100,16 @@ export const HANDLED_CHANNELS = [
 /** `MediaApiSchema` without unknown keys (stored configs keep the lenient schema). */
 const StrictMediaApiSchema = MediaApiSchema.extend({ paths: MediaApiSchema.shape.paths.unwrap().strict().optional() }).strict()
 
+/** Select one Windows setup lane; a failed direct preflight must never invoke the isolated lane. */
+export async function selectWindowsSetupLane<T>(execution: 'direct' | 'isolated' | undefined,
+  isCurrent: () => boolean, directAvailable: () => Promise<boolean>,
+  run: (lane: 'direct' | 'isolated') => Promise<T>, unsupported: T): Promise<T> {
+  if (!isCurrent()) return unsupported
+  if (execution === 'direct' && (!(await directAvailable()) || !isCurrent())) return unsupported
+  const result = await run(execution === 'direct' ? 'direct' : 'isolated')
+  return isCurrent() ? result : unsupported
+}
+
 /**
  * Validate a connection's `mediaApi` (#31): the schema (known style, known keys, string paths),
  * and path overrides, which receive the API key: relative, or an absolute URL on exactly the base
@@ -130,18 +140,22 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
   const windowsNativeScope = (ctx: RequestContext) => bindLocalNativeWorkspace(ctx, localNativeSetupConnection)
   let windowsCodexLogin: { clientId: string; attachmentId: string; signal: AbortSignal; cancel: AbortController } | undefined
   const nativeSetupForRequest = async (ctx: RequestContext, provider: NativeProvider, action: NativeAccountAction,
-    owner: string, options?: NativeSetupOptions): Promise<NativeStatus> => {
-    if (!windowsProviderHost) return options ? nativeSetup(provider, action, owner, options) : nativeSetup(provider, action, owner)
+    owner: string, options?: NativeSetupOptions, execution?: 'direct' | 'isolated'): Promise<NativeStatus> => {
+    if (!windowsProviderHost) {
+      if (execution === 'direct') return { state: 'unsupported' }
+      return options ? nativeSetup(provider, action, owner, options) : nativeSetup(provider, action, owner)
+    }
     const authority = windowsNativeScope(ctx)
     if (!authority) return { state: 'unsupported' }
     const attachedOwner = JSON.stringify([ctx.clientId, authority.workspaceId, authority.attachmentId, authority.registrationEpoch])
-    const capability = await windowsDirectProviderReport(provider)
-    if (!authority.isCurrent()) return { state: 'unsupported' }
-    const windowsDirect: WindowsDirectRuntimeGrant | undefined = capability.availability === 'limited'
-      ? Object.freeze({ ...authority, provider, operation: action === 'status' ? 'status' : 'login', privacy: 'public' })
-      : undefined
-    const status = await nativeSetup(provider, action, attachedOwner, options, Object.freeze({ ...authority, windowsDirect }))
-    return authority.isCurrent() ? status : { state: 'unsupported' }
+    return selectWindowsSetupLane<NativeStatus>(execution, authority.isCurrent,
+      async () => (await windowsDirectProviderReport(provider)).availability === 'limited',
+      lane => {
+        const windowsDirect: WindowsDirectRuntimeGrant | undefined = lane === 'direct'
+          ? Object.freeze({ ...authority, provider, operation: action === 'status' ? 'status' : 'login', privacy: 'public' })
+          : undefined
+        return nativeSetup(provider, action, attachedOwner, options, Object.freeze({ ...authority, windowsDirect }))
+      }, { state: 'unsupported' })
   }
   const authorizedNativeSetupWorkspace = (ctx: RequestContext, workspaceId: string) => {
     // Headless RPC authentication grants workspace access. Host mutation also
@@ -163,8 +177,8 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
       : authorizedNativeSetupWorkspace(ctx, owner.workspaceId),
     remoteAntigravity: (ctx, owner) => !windowsProviderHost && ctx.tlsOrLoopback === true && !localNativeSetupConnection(ctx, owner.workspaceId) &&
       authorizedNativeSetupWorkspace(ctx, owner.workspaceId) && supportsRemoteAntigravityLogin(),
-    setup: (provider, action, owner, options, ctx) =>
-      nativeSetupForRequest(ctx, provider, action, setupOwner(owner.clientId, owner.workspaceId), options),
+    setup: (provider, action, owner, options, ctx, execution) =>
+      nativeSetupForRequest(ctx, provider, action, setupOwner(owner.clientId, owner.workspaceId), options, execution),
   }))
 
   // The RPC can ship separately from the discovery service. Older service

@@ -30,7 +30,7 @@ export function createNativeSetupHandler(deps: {
   remoteAntigravity?: (ctx: RequestContext, owner: NativeSetupOwner) => boolean
   canAccessAccount?: (ctx: RequestContext, owner: NativeSetupOwner) => boolean
   setup: (provider: NativeProvider, action: NativeAccountAction, owner: NativeSetupOwner,
-    options: NativeSetupOptions | undefined, ctx: RequestContext) => Promise<NativeStatus>
+    options: NativeSetupOptions | undefined, ctx: RequestContext, execution?: 'direct' | 'isolated') => Promise<NativeStatus>
 }) {
   return async (ctx: RequestContext, ...args: unknown[]): Promise<NativeStatus> => {
     if (!ctx.clientId || !ctx.workspaceId || !deps.workspaceExists(ctx.workspaceId)) {
@@ -44,7 +44,11 @@ export function createNativeSetupHandler(deps: {
     }
     const submitting = action === 'submitLoginCode'
     const controlsLogin = submitting || action === 'poll' || action === 'cancel'
-    if (args.length !== (submitting ? 4 : controlsLogin ? 3 : 2) ||
+    const baseLength = submitting ? 4 : controlsLogin ? 3 : 2
+    const execution = args[baseLength]
+    if ((args.length !== baseLength && args.length !== baseLength + 1) ||
+      (execution !== undefined && execution !== 'direct' && execution !== 'isolated') ||
+      (isManagementAction(action) && execution !== undefined) ||
       (controlsLogin && (typeof loginId !== 'string' || !loginIdPattern.test(loginId))) ||
       (submitting && (provider !== 'antigravity' || typeof codeInput !== 'string' ||
         codeInput.length > 8192 || !codeInput.trim() || /[\x00-\x1f\x7f]/.test(codeInput)))) {
@@ -58,12 +62,15 @@ export function createNativeSetupHandler(deps: {
       : action === 'login' && deps.canLogin?.(provider, ctx, owner) === true
         ? provider === 'antigravity' ? 'interactive' : 'device'
         : undefined
+    const invokeSetup = (setupAction: NativeAccountAction, options?: NativeSetupOptions) => execution === undefined
+      ? deps.setup(provider, setupAction, owner, options, ctx)
+      : deps.setup(provider, setupAction, owner, options, ctx, execution)
     const setup = (setupAction: NativeAccountAction) => loginMode || controlsLogin
-      ? deps.setup(provider, setupAction, owner, {
+      ? invokeSetup(setupAction, {
         loginMode, loginId: typeof loginId === 'string' ? loginId : undefined,
         authorizationCode: submitting ? codeInput as string : undefined,
-      }, ctx)
-      : deps.setup(provider, setupAction, owner, undefined, ctx)
+      })
+      : invokeSetup(setupAction)
     if (isManagementAction(action)) {
       const runtime = deps.runtime?.(provider, action, ctx, owner)
       if (!runtime) return { state: 'unsupported' }
@@ -85,7 +92,7 @@ export function createNativeSetupHandler(deps: {
     if (remoteAntigravity && status.remoteLogin === 'authorization-code' && status.awaitingCode && url && !code
       && isAntigravityAuthorizationUrl(url)) return { ...status, url }
     if (status.loginId && loginIdPattern.test(status.loginId)) {
-      await deps.setup(provider, 'cancel', owner, { loginId: status.loginId }, ctx)
+      await invokeSetup('cancel', { loginId: status.loginId })
     }
     return { state: 'signed-out', terminalLogin: true }
   }
