@@ -1,4 +1,5 @@
 #include "scope-admission.h"
+#include "status-snapshot-policy.h"
 
 #define SECURITY_WIN32
 #include <ntsecapi.h>
@@ -247,6 +248,37 @@ bool VerifyOwnedFile(HANDLE file, const std::wstring& path, PSID owner, FILE_ID_
       EqualPath(finalPath, LR"(\\?\)" + path) && OwnedBy(file, owner) && FileIdentity(file, identity);
 }
 
+// Refuse any allow ACE other than the admitted user and SYSTEM. A missing,
+// inherited, unprotected or unfamiliar ACL cannot authorize a snapshot.
+bool PrivateSnapshotAcl(HANDLE file, PSID owner) {
+  PACL acl = nullptr;
+  PSECURITY_DESCRIPTOR descriptor = nullptr;
+  if (GetSecurityInfo(file, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr,
+                      &acl, nullptr, &descriptor) != ERROR_SUCCESS || !descriptor || !acl) {
+    if (descriptor) LocalFree(descriptor);
+    return false;
+  }
+  SECURITY_DESCRIPTOR_CONTROL control{}; DWORD revision = 0;
+  alignas(SID) BYTE systemStorage[SECURITY_MAX_SID_SIZE]{}; DWORD systemSize = sizeof(systemStorage);
+  bool ok = GetSecurityDescriptorControl(descriptor, &control, &revision) &&
+      (control & SE_DACL_PROTECTED) && CreateWellKnownSid(WinLocalSystemSid, nullptr, systemStorage, &systemSize);
+  for (DWORD i = 0; ok && i < acl->AceCount; ++i) {
+    void* raw = nullptr;
+    if (!GetAce(acl, i, &raw) || !raw) { ok = false; break; }
+    auto* header = static_cast<ACE_HEADER*>(raw);
+    if (header->AceType != ACCESS_ALLOWED_ACE_TYPE || (header->AceFlags & INHERITED_ACE) ||
+        header->AceSize < offsetof(ACCESS_ALLOWED_ACE, SidStart) + 8) { ok = false; break; }
+    auto* ace = static_cast<ACCESS_ALLOWED_ACE*>(raw);
+    PSID sid = &ace->SidStart;
+    const auto sidBytes = header->AceSize - offsetof(ACCESS_ALLOWED_ACE, SidStart);
+    const auto* sidValue = static_cast<const SID*>(sid);
+    if (8u + 4u * sidValue->SubAuthorityCount > sidBytes || !IsValidSid(sid) ||
+        (!EqualSid(sid, owner) && !EqualSid(sid, systemStorage))) ok = false;
+  }
+  LocalFree(descriptor);
+  return ok;
+}
+
 bool CommitReceipt(const std::wstring& scopePath, const LaunchReceiptV1& receipt, PSID owner) {
   const auto path = scopePath + L"\\launch.receipt";
   const auto file = WriteReceiptFile(path, &receipt, sizeof(receipt));
@@ -298,6 +330,8 @@ struct PreparedScope::State {
   std::wstring callerLocalAppData;
   std::wstring workspaceId;
   std::wstring launchId;
+  std::wstring scopePath;
+  FILE_ID_INFO leaseIdentity{};
   PSID sid = nullptr;
   PSID userSid = nullptr;
   bool profileLive = false;
@@ -317,6 +351,34 @@ const std::wstring& PreparedScope::workspaceId() const { return state_->workspac
 const std::wstring& PreparedScope::launchId() const { return state_->launchId; }
 PSID PreparedScope::packageSid() const { return state_->sid; }
 PSID PreparedScope::userSid() const { return state_->userSid; }
+
+bool PreparedScope::readPrivateStatusSnapshot(std::vector<unsigned char>& bytes) const {
+  bytes.clear();
+  if (!state_->lease || !state_->userSid || state_->scopePath.empty()) return false;
+  const Handle token = OpenInteractiveToken();
+  alignas(TOKEN_USER) BYTE tokenStorage[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE]{};
+  TOKEN_USER* user = nullptr;
+  if (!token || !QueryTokenUser(token.get(), user, tokenStorage, sizeof(tokenStorage)) ||
+      !EqualSid(user->User.Sid, state_->userSid)) return false;
+  FILE_ID_INFO leaseId{};
+  if (!VerifyOwnedFile(state_->lease.get(), state_->scopePath + L"\\lease", state_->userSid, leaseId) ||
+      !SameId(leaseId, state_->leaseIdentity)) return false;
+  const auto path = state_->scopePath + L"\\status.registry";
+  HANDLE raw = CreateFileW(path.c_str(), GENERIC_READ | READ_CONTROL, FILE_SHARE_READ, nullptr,
+                           OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+  if (raw == INVALID_HANDLE_VALUE) return false;
+  Handle file(raw);
+  FILE_ID_INFO identity{}; LARGE_INTEGER size{};
+  if (!VerifyOwnedFile(raw, path, state_->userSid, identity) || !PrivateSnapshotAcl(raw, state_->userSid) ||
+      !GetFileSizeEx(raw, &size) || !admissibleStatusSnapshotSize(size.QuadPart)) return false;
+  std::vector<unsigned char> data(static_cast<size_t>(size.QuadPart)); DWORD read = 0;
+  if (!ReadFile(raw, data.data(), static_cast<DWORD>(data.size()), &read, nullptr) || read != data.size()) return false;
+  FILE_ID_INFO after{}; LARGE_INTEGER afterSize{};
+  if (!VerifyOwnedFile(raw, path, state_->userSid, after) || !SameId(identity, after) ||
+      !GetFileSizeEx(raw, &afterSize) || afterSize.QuadPart != size.QuadPart) return false;
+  bytes = std::move(data);
+  return true;
+}
 
 bool PreparedScope::deleteProfileAfterDrain() {
   if (!state_->profileLive) return true;
@@ -367,6 +429,7 @@ std::unique_ptr<PreparedScope> AdmitPreparedScope(const std::wstring& workspaceI
   // One reservation, created atomically with its private ACL. An occupied
   // name stays refused after both clean termination and abrupt death.
   const auto scopePath = localAppData + L"\\MuskegHubNativeScope-" + id;
+  state.scopePath = scopePath;
   const auto ownerAcl = L"O:" + user + L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;" + user + L")";
   if (!CreatePinnedDirectory(scopePath, ownerAcl, state.pins)) return {};
   FILE_ID_INFO directoryId{};
@@ -383,6 +446,7 @@ std::unique_ptr<PreparedScope> AdmitPreparedScope(const std::wstring& workspaceI
     FixtureDiagnostic("lease identity", GetLastError());
     return {};
   }
+  state.leaseIdentity = leaseId;
 
   state.moniker = L"MuskegHub.Native." + id;
   PSID derived = nullptr;
