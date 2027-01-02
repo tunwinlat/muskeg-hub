@@ -7,22 +7,33 @@ import { CodexAppServerClient, type CodexAppServerOptions } from './app-server-c
 let home: string | undefined;
 let client: CodexAppServerClient | undefined;
 
+async function bounded<T>(promise: Promise<T>, phase: string, timeoutMs = 4000): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([promise, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`Fixture timed out during ${phase}`)), timeoutMs);
+    })]);
+  } finally { clearTimeout(timer); }
+}
+
 afterEach(async () => {
-  client?.close();
-  await client?.exited;
-  if (home) rmSync(home, { recursive: true, force: true });
-  client = undefined;
-  home = undefined;
+  try {
+    if (client) await bounded(client.closeAndWait(), 'child drain');
+    if (home) rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  } finally {
+    client = undefined;
+    home = undefined;
+  }
 });
 
 async function startFixture(disabledFeatures?: readonly string[], onServerRequest?: import("./app-server-client.ts").CodexServerRequestHandler,
   windowsDirect?: Omit<NonNullable<CodexAppServerOptions['windowsDirect']>, 'command'>,
-  onSpawn?: CodexAppServerOptions['onSpawn']) {
+  onSpawn?: CodexAppServerOptions['onSpawn'], waitForInitialized = false) {
   home = mkdtempSync(join(tmpdir(), 'craft-codex-rpc-test-'));
   // Exercise Node's stdio behavior on the Windows runner, the same API the
   // embedded Electron process uses. The fixture is a normal script, not Codex.
-  const executable = process.platform === 'win32' ? Bun.which('node') : process.execPath;
-  if (!executable) throw new Error('The Windows Codex stdio fixture requires Node.');
+  const executable = process.platform === 'win32' || waitForInitialized ? Bun.which('node') : process.execPath;
+  if (!executable) throw new Error('The Codex stdio fixture requires Node.');
   writeFileSync(join(home, 'app-server'), String.raw`
 const { createInterface } = require('node:readline');
 const { appendFileSync } = require('node:fs');
@@ -35,7 +46,7 @@ createInterface({ input: process.stdin }).on('line', line => {
   const { id, method, params } = message;
   if (method) seenMethods.push(method);
   if (method === 'initialize') send({ id, result: {} });
-  if (method === 'initialized') initialized = true;
+  if (method === 'initialized') { initialized = true; if (${waitForInitialized}) send({ method: 'fixture/initialized', params: {} }); }
   if (id === 'approval-id') {
     appendFileSync('approval-replies', JSON.stringify(message) + '\n');
     send({ id: checkId, result: {
@@ -66,12 +77,24 @@ createInterface({ input: process.stdin }).on('line', line => {
   }
 });
 `);
-  client = await CodexAppServerClient.start({
-    executable, cwd: home, env: { CODEX_HOME: home, ...(process.env.SystemRoot && { SystemRoot: process.env.SystemRoot }) },
-    disabledFeatures, onServerRequest, onSpawn,
-    windowsDirect: windowsDirect && { ...windowsDirect, command: args => ({ executable, args: [...args] }) },
-  });
-  return client;
+  const initialized = Promise.withResolvers<void>();
+  const startAbort = new AbortController();
+  const startTimer = waitForInitialized ? setTimeout(() => startAbort.abort(), 6000) : undefined;
+  let started: CodexAppServerClient;
+  try {
+    started = await CodexAppServerClient.start({
+      executable, cwd: home, env: { CODEX_HOME: home, ...(process.env.SystemRoot && { SystemRoot: process.env.SystemRoot }) },
+      disabledFeatures, onServerRequest, signal: waitForInitialized ? startAbort.signal : undefined,
+      onSpawn: instance => {
+        client = instance;
+        instance.onNotification(method => { if (method === 'fixture/initialized') initialized.resolve(); });
+        onSpawn?.(instance);
+      },
+      windowsDirect: windowsDirect && { ...windowsDirect, command: args => ({ executable, args: [...args] }) },
+    });
+  } finally { clearTimeout(startTimer); }
+  if (waitForInitialized) await bounded(initialized.promise, 'child initialized');
+  return started;
 }
 
 for (const state of ['current', 'revoked', 'throws'] as const) {
@@ -98,22 +121,47 @@ for (const state of ['current', 'revoked', 'throws'] as const) {
           }
           return (write as any)(data, ...args);
         }) as typeof stdin.write;
-      });
+      }, true);
       const pending = rpc.request('account/read', { fixture: 'check' }).then(() => 'completed', () => 'refused');
-      await entered.promise;
-      boundary = true;
-      if (state !== 'current') current = false;
-      if (outcome === 'success') deferred.resolve({});
-      else deferred.reject(new Error('synthetic callback failure'));
-      expect(await pending).toBe(state === 'current' ? 'completed' : 'refused');
-      expect(counts.requests).toBe(0);
-      expect(counts.replies).toBe(state === 'current' ? 1 : 0);
-      expect(counts.notifications).toBe(0);
-      if (state === 'current') expect(counts.bytes).toBeGreaterThan(0);
-      else expect(counts.bytes).toBe(0);
-    }, 10_000);
+      try {
+        await bounded(entered.promise, 'approval callback entry');
+        boundary = true;
+        if (state !== 'current') current = false;
+        if (outcome === 'success') deferred.resolve({});
+        else deferred.reject(new Error('synthetic callback failure'));
+        expect(await bounded(pending, 'approval response')).toBe(state === 'current' ? 'completed' : 'refused');
+        expect(counts.requests).toBe(0);
+        expect(counts.replies).toBe(state === 'current' ? 1 : 0);
+        expect(counts.notifications).toBe(0);
+        if (state === 'current') expect(counts.bytes).toBeGreaterThan(0);
+        else expect(counts.bytes).toBe(0);
+      } finally {
+        deferred.resolve({});
+        rpc.close();
+        await bounded(pending, 'pending request cleanup');
+      }
+      // Each startup, callback, response and cleanup phase has its own shorter deadline.
+    }, 22_000);
   }
 }
+
+test('a stalled approval response is bounded and its child is drained', async () => {
+  const entered = Promise.withResolvers<void>();
+  const deferred = Promise.withResolvers<unknown>();
+  const rpc = await startFixture(undefined, () => { entered.resolve(); return deferred.promise; }, {
+    operation: 'turn', isCurrent: () => true,
+  }, undefined, true);
+  const pending = rpc.request('account/read', { fixture: 'check' }).then(() => 'completed', () => 'refused');
+  try {
+    await bounded(entered.promise, 'approval callback entry');
+    await expect(bounded(pending, 'approval response', 100)).rejects.toThrow('Fixture timed out during approval response');
+  } finally {
+    deferred.resolve({});
+    rpc.close();
+    expect(await bounded(pending, 'pending request cleanup')).toBe('refused');
+    await bounded(rpc.exited, 'child drain');
+  }
+}, 22_000);
 
 function fixtureControls() {
   try { return readFileSync(join(home!, 'fixture-controls'), 'utf8').trim(); }
