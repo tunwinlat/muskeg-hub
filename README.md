@@ -74,7 +74,11 @@ The Windows installer is unsigned, so SmartScreen or your organization's policy 
 
 **Before downloading for standalone Windows use:** the per-user app opens local workspaces without a remote server. Local Claude chat needs a configured connection and Git Bash. Pi text chat needs a configured Pi connection and can be set up without Git Bash. Pi shell tools need Bash on the workspace host's PATH, independently of Claude's configured Bash path.
 
-Windows Native Codex offers account setup and status, with local turns and resume blocked. Local Antigravity and Muse Code setup and execution are unavailable. A Windows desktop can attach to a supported Linux workspace host to use the providers and tools that host enables. Accounts, files and shell tools follow the attached host. See the [1.0.6 capability matrix](docs/design/1.0.6-platform-parity.md#what-106-ships).
+**Windows direct providers in the 1.0.6 candidate.** For an available provider, open **Windows provider trust** and choose the executable you installed. Review the path and SHA-256 before selecting **Trust executable**. If the executable changes, review it again. You can use **Revoke approval** to withdraw trust.
+
+In **New direct provider chat**, choose a saved connection and model. Direct chats use Execute mode without attached sources. The provider can access files under your Windows account and may retain its own logs. Only approve software you trust with that access. Private sessions have separate consent requirements.
+
+A Windows desktop can attach to a supported Linux workspace host to use the providers and tools that host enables. Accounts, files and shell tools follow the attached host. See the [1.0.6 capability matrix](docs/design/1.0.6-platform-parity.md#what-106-ships).
 
 > The one-line installers hosted on `thecraftagents.com` install the upstream Craft Agents app. This repo's `scripts/install-app.sh` and `scripts/install-app.ps1` download from Muskeg Hub's GitHub Releases. If your platform has no published installer, see the source build instructions below.
 
@@ -430,7 +434,11 @@ The server enforces the PIN:
 - Unlock is held in memory only, so a server restart locks Private again.
 - Locked clients get redacted metadata.
 
-Private hides sessions and stores their files unencrypted. An agent in a regular session cannot use built-in file tools to read, list or edit private session files, even when a window has unlocked Private. Searches that could include private files may ask you to narrow the search to a public folder. Agents in private sessions can use file tools on other private sessions in the same workspace.
+**Choosing a Private mode.** Open **Settings → Privacy** to choose a default for new Private chats. In Standard, unlock Private and review the provider’s access before acknowledging the warning. Strict requires a provider that meets the stronger isolation requirements. If none qualifies, new Strict chats stay unavailable. Saving a preference does not change existing chats.
+
+**What the PIN protects.** The PIN controls who can open Private in Muskeg Hub. Session files remain on disk unencrypted. A provider running under your account may be able to read files outside the workspace, including other sessions. The provider may also keep its own history or logs. Moving a chat to Private does not remove copies the provider already holds.
+
+**File access.** An agent in a regular session cannot use built-in file tools to read, list or edit private session files, even when a window has unlocked Private. Searches that could include private files may ask you to narrow the search to a public folder. Agents in private sessions can use file tools on other private sessions in the same workspace.
 
 Shell commands run with the agent process's filesystem access. Muskeg Hub blocks direct references it recognizes in Explore, Ask to Edit and Guarded. A shell or script can compute paths at runtime, and Execute permits unsandboxed commands, so shell access can still reach private files. Native Codex uses shell commands for file reads and searches. Its sandbox blocks private folders in Explore, Ask to Edit and Guarded using the session list at the start of the turn. Treat Private as a visibility control for shared app use. Anyone with filesystem access can read the stored files, and copies outside the protected folders remain accessible.
 
