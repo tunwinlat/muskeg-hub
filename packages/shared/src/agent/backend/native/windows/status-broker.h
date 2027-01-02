@@ -25,8 +25,8 @@ class RegisteredStatusBroker {
   RegisteredStatusBroker(std::unique_ptr<StatusJournal> registry, HANDLE pipe, HANDLE host,
       std::string peerInstance, std::wstring pipeNonce);
   bool start(HostStatusGrant grant, std::wstring profileId,
-      std::unique_ptr<AdmittedImage> image, std::unique_ptr<StatusServerPipe> dataPipe, LaunchStatus& status);
-  void stopForwarding();
+      std::unique_ptr<AdmittedImage> image, std::unique_ptr<StatusServerPipe> dataPipe, LaunchStatus& status, HANDLE abort);
+  bool stopForwarding();
   void disconnect();
   std::string retire(std::string_view frame);
   std::unique_ptr<StatusJournal> registry_;

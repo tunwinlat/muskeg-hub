@@ -115,8 +115,8 @@ std::unique_ptr<StatusForwarding> StatusForwarding::Start(std::unique_ptr<Status
   return forwarding;
 }
 
-void StatusForwarding::stopAndJoin() noexcept {
-  if (!state_) return;
+bool StatusForwarding::stopAndJoin() noexcept {
+  if (!state_) return closed_;
   auto& x = *state_;
   if (x.stop.value) SetEvent(x.stop.value);
   HANDLE threads[3]{};
@@ -134,6 +134,8 @@ void StatusForwarding::stopAndJoin() noexcept {
     }
   }
   // The data endpoint closes only after the last kernel borrower has exited.
+  closed_ = x.data->close();
   state_.reset();
+  return closed_;
 }
 }  // namespace muskeg::windows

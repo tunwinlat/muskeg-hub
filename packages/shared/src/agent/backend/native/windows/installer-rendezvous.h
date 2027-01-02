@@ -20,6 +20,7 @@ class StatusServerPipe {
  private:
   StatusServerPipe(HANDLE value, RendezvousKind kind, std::wstring nonce)
       : value_(value), kind_(kind), nonce_(std::move(nonce)) {}
+  bool close();
   HANDLE release();
   HANDLE value_;
   const RendezvousKind kind_;

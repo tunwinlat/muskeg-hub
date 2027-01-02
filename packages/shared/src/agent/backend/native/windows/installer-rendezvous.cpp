@@ -139,8 +139,13 @@ InstallerRendezvous::~InstallerRendezvous() {
   if (pipe_ != INVALID_HANDLE_VALUE) CloseHandle(pipe_);
 }
 
-StatusServerPipe::~StatusServerPipe() {
-  if (value_ != INVALID_HANDLE_VALUE) CloseHandle(value_);
+StatusServerPipe::~StatusServerPipe() { close(); }
+
+bool StatusServerPipe::close() {
+  if (value_ == INVALID_HANDLE_VALUE) return true;
+  if (!CloseHandle(value_)) return false;
+  value_ = INVALID_HANDLE_VALUE;
+  return true;
 }
 
 HANDLE StatusServerPipe::release() {

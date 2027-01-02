@@ -12,11 +12,13 @@ class StatusForwarding {
   StatusForwarding(const StatusForwarding&) = delete;
   StatusForwarding& operator=(const StatusForwarding&) = delete;
 
-  void stopAndJoin() noexcept;
+  // A failed data-end close withholds retirement authority.
+  bool stopAndJoin() noexcept;
 
  private:
   struct State;
   explicit StatusForwarding(std::unique_ptr<State> state);
   std::unique_ptr<State> state_;
+  bool closed_ = true;
 };
 }  // namespace muskeg::windows

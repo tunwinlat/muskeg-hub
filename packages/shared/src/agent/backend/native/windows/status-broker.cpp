@@ -48,27 +48,28 @@ bool RegisteredStatusBroker::hostAlive() const {
 
 bool RegisteredStatusBroker::start(HostStatusGrant grant, std::wstring profileId,
                                   std::unique_ptr<AdmittedImage> image, std::unique_ptr<StatusServerPipe> data,
-                                  LaunchStatus& status) {
+                                  LaunchStatus& status, HANDLE abort) {
+  const auto current = [&] { return hostAlive() && (!abort || WaitForSingleObject(abort, 0) == WAIT_TIMEOUT); };
   status = LaunchStatus::InvalidInput;
-  if (operation_ || !hostAlive() || grant.peerInstance != peerInstance_ ||
+  if (operation_ || !current() || grant.peerInstance != peerInstance_ ||
       !statusControlText(grant.attachment) || !image || image->vendor() != grant.provider ||
       !image->hasProtectedRuntimeDirectory() || !data || data->kind_ != RendezvousKind::StatusData ||
       data->nonce_ != pipeNonce_ || !VerifyInstallerPipeClient(data->value_, host_)) return false;
   identity_ = {grant.provider, grant.workspaceId, std::move(profileId), grant.launchId};
-  if (!registry_->reserve(identity_) || !hostAlive()) return false;
+  if (!current() || !registry_->reserve(identity_) || !current()) return false;
   auto scope = AdmitPreparedScope(grant.workspaceId, grant.launchId);
   if (!scope) return false;
-  if (!hostAlive()) {
+  if (!current()) {
     scope->deleteProfileAfterDrain();
     return false;
   }
   operation_ = StartBoundStatusOperation(grant, std::move(image), std::move(scope), status);
   if (!operation_) return false;
-  if (hostAlive()) {
+  if (current()) {
     forwarding_ = StatusForwarding::Start(std::move(data), host_,
         operation_->input(), operation_->output(), operation_->error());
   }
-  if (!forwarding_ || !hostAlive()) {
+  if (!forwarding_ || !current()) {
     disconnect();
     status = LaunchStatus::FailedCleanupIncomplete;
   }
@@ -78,19 +79,22 @@ bool RegisteredStatusBroker::start(HostStatusGrant grant, std::wstring profileId
 std::string RegisteredStatusBroker::retire(std::string_view frame) {
   if (!operation_) return {};
   if (!hostAlive()) { disconnect(); return {}; }
-  stopForwarding();
+  const auto forwardingClosed = stopForwarding();
   auto operation = std::move(operation_);
   auto reply = operation->handle(frame);
   // EOF, malformed input, failed cleanup and a failed commit cannot publish
   // release authority. Only this exact owned operation may settle the record.
+  if (!forwardingClosed) return {};
   if (reply.empty() || operation->retirement() != StatusRetirement::Drained) return reply;
   if (!hostAlive() || !registry_->settleDrained(identity_) || !hostAlive()) return {};
   return reply;
 }
 
-void RegisteredStatusBroker::stopForwarding() {
-  // Destruction cancels and joins every pipe borrower before native revoke.
+bool RegisteredStatusBroker::stopForwarding() {
+  if (!forwarding_) return true;
+  const auto closed = forwarding_->stopAndJoin();
   forwarding_.reset();
+  return closed;
 }
 
 void RegisteredStatusBroker::disconnect() {
@@ -106,8 +110,10 @@ InstallerFrameStatus ServeStatusOperation(std::unique_ptr<RegisteredStatusBroker
   if (!broker || !timeoutMs || timeoutMs > 30000) return InstallerFrameStatus::Refused;
   if (abort && WaitForSingleObject(abort, 0) != WAIT_TIMEOUT) return InstallerFrameStatus::Cancelled;
   auto owner = std::shared_ptr<RegisteredStatusBroker>(std::move(broker));
-  if (!owner->start(std::move(grant), std::move(profileId), std::move(image), std::move(dataPipe), launchStatus))
-    return InstallerFrameStatus::Refused;
+  if (!owner->start(std::move(grant), std::move(profileId), std::move(image), std::move(dataPipe), launchStatus, abort)) {
+    return abort && WaitForSingleObject(abort, 0) == WAIT_OBJECT_0
+        ? InstallerFrameStatus::Cancelled : InstallerFrameStatus::Refused;
+  }
   LocalFrameResponder responder{kStatusControlFrameMax,
       [owner](const std::vector<uint8_t>& input) {
         const std::string frame(input.begin(), input.end());

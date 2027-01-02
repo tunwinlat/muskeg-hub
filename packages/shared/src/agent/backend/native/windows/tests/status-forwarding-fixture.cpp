@@ -222,6 +222,7 @@ struct Operation {
   }
 
   bool stopAndDrain() {
+    if (!forwarding || !forwarding->stopAndJoin()) return false;
     forwarding.reset();
     // An echoing provider can exit naturally. Flooding providers cannot finish
     // before the pipe owner is joined and the broker kills the admitted job.

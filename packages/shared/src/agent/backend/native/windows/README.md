@@ -145,7 +145,8 @@ the separate bounded control exchange.
 Retirement and disconnect latch forwarding stop, cancel blocked synchronous
 provider I/O on the owning threads, and cancel host pipe I/O by its individual
 overlapped operation. The wait includes worker exit and kernel completion
-before closing the data endpoint. Native revoke then closes the provider
+before closing the data endpoint. A failed data-end close withholds the
+retirement receipt and holds the scope even if the job later drains. Native revoke closes the provider
 ends, drains the owned job, and deletes the staged profile. Only a matching
 control request and successful durable settlement can produce `Drained`.
 The control caller can time out while the worker retains the journal lock
@@ -161,9 +162,11 @@ Installed qualification still needs all of the following.
   broker images, deliver held process handles, the matched nonce and the
   one-use status grant, and map the duplex data and framed control channels to
   the exact verified connection.
-- A separately provisioned local NTFS anchor, journal and immutable, catalog-
-  admitted vendor image are required. The normal desktop and broker must run
-  as the same standard-user logon on supported Windows 11 builds.
+- Provision `%LOCALAPPDATA%\MuskegHubStatusRegistry` on local NTFS with its
+  protected `registry.lock` and `status.journal`. Install each pinned vendor
+  image in its protected single-file runtime directory. The normal desktop and
+  broker must run under the same interactive standard-user logon on supported
+  Windows 11 builds.
 - The installed test must exercise actual provider startup in the isolated
   scope, status interoperability, host and attachment loss, process and
   profile cleanup, and durable retirement and restart. Login, model, and
