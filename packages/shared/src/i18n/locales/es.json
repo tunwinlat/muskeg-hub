@@ -3227,6 +3227,7 @@
   "windowsDirectChat.route": "Ruta directa seleccionada: {{provider}} · {{connection}} · {{model}}",
   "windowsDirectChat.select": "Elegir proveedor",
   "windowsDirectChat.sendUncertain": "No se pudo confirmar el turno directo. Revisa la conversación antes de volver a intentarlo.",
+  "windowsDirectChat.standardDisclosure": "Utiliza tu perfil y sesión local del proveedor. El proveedor recibe mensajes y puede guardar conversaciones nuevas, usar su perfil local, historial y contexto integrado y conservar contenido según sus políticas. Pueden ejecutarse hooks globales y del espacio, complementos y MCP habituales; se aplican el acceso nativo a archivos y los permisos del proveedor. El PIN de Hub oculta la entrada; no aísla ni cifra archivos. Un turno nuevo no importa sesiones anteriores de Hub ni reanuda una conversación del proveedor.",
   "windowsDirectChat.title": "Nuevo chat directo del proveedor",
   "windowsDirectChat.unavailable": "No disponible",
   "windowsDirectChat.warning": "El proveedor recibe tus mensajes y puede conservar contenido según sus políticas o en perfiles del mismo usuario. Puede acceder a archivos como tu usuario, incluidos archivos de sesión de Muskeg Hub sin cifrar. En los chats privados, el PIN de Hub oculta la entrada; no garantiza cifrado, aislamiento ni desaparición.",

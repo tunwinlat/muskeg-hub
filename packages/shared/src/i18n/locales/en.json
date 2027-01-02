@@ -3227,6 +3227,7 @@
   "windowsDirectChat.route": "Selected direct route: {{provider}} · {{connection}} · {{model}}",
   "windowsDirectChat.select": "Choose a provider",
   "windowsDirectChat.sendUncertain": "The direct turn could not be confirmed. Check the conversation before trying again.",
+  "windowsDirectChat.standardDisclosure": "Uses your local provider profile and sign-in. The provider receives prompts and may save new conversations, use its local profile, history and built-in context, and retain content under its policies. Normal global and workspace hooks, plugins and MCP may run; native file access and provider permissions apply. The Hub PIN hides the entry; it does not isolate files or encrypt them. A fresh turn does not import prior Hub sessions or resume a provider conversation.",
   "windowsDirectChat.title": "New direct provider chat",
   "windowsDirectChat.unavailable": "Unavailable",
   "windowsDirectChat.warning": "The provider receives your prompts and may retain content under its policies or in same-user profiles. It can access files as your user, including unencrypted Muskeg Hub session files. For Private chats, the Hub PIN hides the entry; it does not guarantee encryption, isolation, or disappearance.",

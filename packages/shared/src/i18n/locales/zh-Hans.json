@@ -3227,6 +3227,7 @@
   "windowsDirectChat.route": "已选直接路由：{{provider}} · {{connection}} · {{model}}",
   "windowsDirectChat.select": "选择提供商",
   "windowsDirectChat.sendUncertain": "无法确认直接轮次。重试前请检查对话。",
+  "windowsDirectChat.standardDisclosure": "使用本地提供商配置和登录。提供商会收到提示，可能保存新对话、使用其本地配置、历史记录和内置上下文，并按其政策保留内容。常规全局及工作区钩子、插件和 MCP 可能运行；适用原生文件访问和提供商权限。Hub PIN 隐藏条目，但不隔离或加密文件。新回合不会导入先前的 Hub 会话或恢复提供商对话。",
   "windowsDirectChat.title": "新建提供商直接聊天",
   "windowsDirectChat.unavailable": "不可用",
   "windowsDirectChat.warning": "提供商会收到你的提示，并可能根据其政策或在同一用户的配置文件中保留内容。它可以你的用户身份访问文件，包括未加密的 Muskeg Hub 会话文件。对于私密聊天，Hub PIN 只会隐藏条目，不保证加密、隔离或内容消失。",

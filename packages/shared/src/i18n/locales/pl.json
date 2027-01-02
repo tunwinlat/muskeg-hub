@@ -3285,6 +3285,7 @@
   "windowsDirectChat.route": "Wybrana trasa bezpośrednia: {{provider}} · {{connection}} · {{model}}",
   "windowsDirectChat.select": "Wybierz dostawcę",
   "windowsDirectChat.sendUncertain": "Nie można potwierdzić bezpośredniej tury. Przed ponowną próbą sprawdź rozmowę.",
+  "windowsDirectChat.standardDisclosure": "Używa lokalnego profilu i logowania dostawcy. Dostawca otrzymuje wiadomości i może zapisywać nowe rozmowy, korzystać ze swojego lokalnego profilu, historii i wbudowanego kontekstu oraz przechowywać treść zgodnie ze swoimi zasadami. Mogą działać zwykłe globalne i przestrzeni roboczej hooki, wtyczki i MCP; obowiązują natywny dostęp do plików i uprawnienia dostawcy. PIN Hub ukrywa wpis, ale nie izoluje ani nie szyfruje plików. Nowa tura nie importuje wcześniejszych sesji Hub ani nie wznawia rozmowy dostawcy.",
   "windowsDirectChat.title": "Nowy bezpośredni czat z dostawcą",
   "windowsDirectChat.unavailable": "Niedostępne",
   "windowsDirectChat.warning": "Dostawca otrzymuje Twoje wiadomości i może przechowywać treść zgodnie ze swoimi zasadami lub w profilach tego samego użytkownika. Może uzyskać dostęp do plików jako Twój użytkownik, także do niezaszyfrowanych plików sesji Muskeg Hub. W prywatnych czatach PIN Hub ukrywa wpis; nie gwarantuje szyfrowania, izolacji ani zniknięcia danych.",

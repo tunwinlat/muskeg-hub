@@ -3227,6 +3227,7 @@
   "windowsDirectChat.route": "Gewählte direkte Verbindung: {{provider}} · {{connection}} · {{model}}",
   "windowsDirectChat.select": "Anbieter wählen",
   "windowsDirectChat.sendUncertain": "Der direkte Durchlauf konnte nicht bestätigt werden. Prüfe die Unterhaltung, bevor du es erneut versuchst.",
+  "windowsDirectChat.standardDisclosure": "Verwendet dein lokales Anbieterprofil und deine Anmeldung. Der Anbieter erhält Eingaben und kann neue Gespräche speichern, sein lokales Profil, Verlauf und integrierten Kontext nutzen und Inhalte gemäß seinen Richtlinien aufbewahren. Übliche globale und Workspace-Hooks, Plugins und MCP können ausgeführt werden; nativer Dateizugriff und Anbieterberechtigungen gelten. Die Hub-PIN verbirgt den Eintrag; sie isoliert oder verschlüsselt Dateien nicht. Ein neuer Durchlauf importiert keine früheren Hub-Sitzungen und setzt kein Anbietergespräch fort.",
   "windowsDirectChat.title": "Neuer direkter Anbieter-Chat",
   "windowsDirectChat.unavailable": "Nicht verfügbar",
   "windowsDirectChat.warning": "Der Anbieter erhält deine Eingaben und kann Inhalte gemäß seinen Richtlinien oder in Profilen desselben Benutzers speichern. Er kann als dein Benutzer auf Dateien zugreifen, auch auf unverschlüsselte Muskeg-Hub-Sitzungsdateien. Bei privaten Chats verbirgt die Hub-PIN den Eintrag; sie garantiert weder Verschlüsselung noch Isolation oder Verschwinden.",
