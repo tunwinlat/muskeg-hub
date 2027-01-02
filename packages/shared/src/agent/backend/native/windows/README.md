@@ -268,6 +268,19 @@ bounded, cancellable I/O. Same-account processes can still cause denial of servi
 pipe, but cannot pass the expected-process checks. The component neither launches
 nor elevates a process and does not establish signer or consent authority.
 
+`installer-framing.h` supplies an unrouted, single-exchange framing primitive
+for a future bootstrap-provided, exclusively owned overlapped pipe. It sends and
+receives four-byte big-endian lengths with a 65536-byte maximum. A worker owns
+the pipe and outstanding operation storage until completion. Cancellation,
+peer exit or deadline releases the caller; a worker whose kernel request does
+not drain remains quarantined and counts toward a process-wide limit of 16.
+Exhaustion refuses new exchanges. The current rendezvous returns synchronous
+handles and cannot be passed to this primitive. A future integration must provide
+overlapped endpoints and establish that both peer verifications have finished
+before calling it; the framing primitive does not establish peer trust or grant
+an operation. Its in-process fixture exercises framing only and is not evidence
+of a bilateral Windows peer verification or UAC.
+
 The owner must select the protected signing and update chain for both binaries,
 approve signer rotation and revocation, and define whether the supported UAC
 flow is same-account administrator consent or also allows another administrator
