@@ -3227,6 +3227,7 @@
   "windowsDirectChat.route": "Kiválasztott közvetlen útvonal: {{provider}} · {{connection}} · {{model}}",
   "windowsDirectChat.select": "Szolgáltató választása",
   "windowsDirectChat.sendUncertain": "A közvetlen válaszindítás nem igazolható. Újrapróbálás előtt ellenőrizd a beszélgetést.",
+  "windowsDirectChat.standardDisclosure": "A helyi szolgáltatói profilodat és bejelentkezésedet használja. A szolgáltató megkapja az üzeneteket, új beszélgetéseket menthet, használhatja helyi profilját, előzményeit és beépített kontextusát, és szabályzata szerint megőrizheti a tartalmat. A szokásos globális és munkaterületi hookok, bővítmények és MCP futhatnak; a natív fájlhozzáférés és a szolgáltató engedélyei érvényesek. A Hub PIN elrejti a bejegyzést, de nem különíti el és nem titkosítja a fájlokat. Új forduló nem importál korábbi Hub munkamenetet és nem folytat szolgáltatói beszélgetést.",
   "windowsDirectChat.title": "Új közvetlen szolgáltatói beszélgetés",
   "windowsDirectChat.unavailable": "Nem érhető el",
   "windowsDirectChat.warning": "A szolgáltató megkapja az üzeneteidet, és szabályzata szerint vagy azonos felhasználói profilokban megőrizheti a tartalmat. A felhasználóddal hozzáférhet fájlokhoz, köztük titkosítatlan Muskeg Hub munkamenetfájlokhoz. Privát beszélgetéseknél a Hub PIN elrejti a bejegyzést; nem garantál titkosítást, elkülönítést vagy eltűnést.",

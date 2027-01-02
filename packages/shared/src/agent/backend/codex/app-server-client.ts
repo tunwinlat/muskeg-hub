@@ -67,7 +67,7 @@ const RESTRICTED_HOST_SETUP_RPC = new Set([
   'turn/interrupt', 'thread/unsubscribe', 'thread/backgroundTerminals/clean',
 ]);
 const DIRECT_SESSION_RPC = new Set([
-  'initialize', 'account/read', 'config/read', 'configRequirements/read', 'thread/start', 'thread/resume',
+  'initialize', 'account/read', 'config/read', 'thread/start', 'thread/resume',
   'turn/start', 'turn/interrupt', 'thread/unsubscribe', 'thread/backgroundTerminals/clean',
 ]);
 

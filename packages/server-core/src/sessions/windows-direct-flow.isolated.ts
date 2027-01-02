@@ -49,8 +49,9 @@ if (!process.env.DIRECT_FLOW_CHILD) {
     expect(config.addLlmConnection({ slug: 'fixture-muse', name: 'Fixture', providerType: 'muse', authType: 'none',
       models: ['fixture-model'], defaultModel: 'fixture-model', createdAt: 1 })).toBe(true)
     for (const provider of ['codex', 'antigravity'] as const) {
+      const model = provider === 'codex' ? 'codex/fixture-model' : 'fixture-model'
       expect(config.addLlmConnection({ slug: `fixture-${provider}`, name: provider, providerType: provider, authType: 'none',
-        models: ['fixture-model'], defaultModel: 'fixture-model', createdAt: 1 })).toBe(true)
+        models: [model], defaultModel: model, createdAt: 1 })).toBe(true)
     }
     const platform = { logger: { info() {}, warn() {}, error() {}, debug() {} }, appRootPath: process.env.HOME!,
       resourcesPath: process.env.HOME!, isPackaged: false }
@@ -71,8 +72,8 @@ if (!process.env.DIRECT_FLOW_CHILD) {
         grantCurrent = options?.windowsDirectSelected === true && authority?.windowsDirect?.isCurrent() === true &&
           authority.windowsDirect.approvalIdentity === 'muse:fixture'
         if (authority?.windowsDirect?.privacy === 'standard-private') {
-          museClaimed = await authority.windowsDirect.claimEphemeralFirstStart()
-          expect(await authority.windowsDirect.claimEphemeralFirstStart()).toBe(false)
+          museClaimed = await authority.windowsDirect.claimStandardFirstStart()
+          expect(await authority.windowsDirect.claimStandardFirstStart()).toBe(false)
           if (!museClaimed) return
         }
         dispatches++
@@ -139,39 +140,38 @@ if (!process.env.DIRECT_FLOW_CHILD) {
         'fixture-muse', 'fixture-model', 'muse')).toEqual(museConsent.museConsentBinding(ctx as never, scope,
           workspace.id, workspace.rootPath, 'fixture-muse', 'fixture-model'))
       for (const provider of ['codex', 'antigravity'] as const) {
-        const row = before.windowsDirect.find((item: any) => item.provider === provider)
+        const model = provider === 'codex' ? 'codex/fixture-model' : 'fixture-model'
+        const row = before.windowsDirect.find((item: any) => item.provider === provider && item.model === model)
         expect(row.canCreateStandard).toBe(false)
-        expect(row.acknowledgementToken).toBeUndefined()
-        expect(await museConsent.qualifiedDirectConsent(ctx as never, scope, workspace.id, workspace.rootPath,
-          `fixture-${provider}`, 'fixture-model', provider)).toBeUndefined()
+        expect(row.acknowledgementToken).toBeTruthy()
         await expect(create(ctx, workspace.id, { ...options, windowsDirect: { provider },
-          llmConnection: `fixture-${provider}`, isPrivate: true, privacyMode: 'standard' })).rejects.toThrow()
+          llmConnection: `fixture-${provider}`, model, isPrivate: true, privacyMode: 'standard' })).rejects.toThrow()
       }
       const offer = before.windowsDirect.find((row: any) => row.provider === 'muse' && row.model === 'fixture-model')
       expect(offer.acknowledgementToken).toBeTruthy()
       const acknowledge = handlers.get(RPC_CHANNELS.privacy.ACKNOWLEDGE_PROVIDER)
       const wrongProviderOffer = (await getPolicy(ctx, workspace.id)).windowsDirect.find((row: any) => row.provider === 'muse')
-      await expect(acknowledge(ctx, workspace.id, 'fixture-codex', before.policyVersion,
+      await expect(acknowledge(ctx, workspace.id, 'fixture-codex', offer.policyVersion,
         wrongProviderOffer.acknowledgementToken)).rejects.toThrow()
       const otherAttachment = new AbortController()
       await expect(acknowledge({ ...ctx, workspaceAttachment: { id: 'other', signal: otherAttachment.signal } },
-        workspace.id, 'fixture-muse', before.policyVersion, offer.acknowledgementToken)).rejects.toThrow()
-      await expect(acknowledge(ctx, workspace.id, 'fixture-muse', before.policyVersion, offer.acknowledgementToken)).rejects.toThrow()
+        workspace.id, 'fixture-muse', offer.policyVersion, offer.acknowledgementToken)).rejects.toThrow()
+      await expect(acknowledge(ctx, workspace.id, 'fixture-muse', offer.policyVersion, offer.acknowledgementToken)).rejects.toThrow()
       const newOffer = (await getPolicy(ctx, workspace.id)).windowsDirect.find((row: any) => row.provider === 'muse')
       vendorBusy = true
-      await expect(acknowledge(ctx, workspace.id, 'fixture-muse', before.policyVersion, newOffer.acknowledgementToken)).rejects.toThrow()
+      await expect(acknowledge(ctx, workspace.id, 'fixture-muse', offer.policyVersion, newOffer.acknowledgementToken)).rejects.toThrow()
       expect((await getPolicy(ctx, workspace.id)).windowsDirect.find((row: any) => row.provider === 'muse').canCreatePublic).toBe(false)
       vendorBusy = false
       const availableOffer = (await getPolicy(ctx, workspace.id)).windowsDirect.find((row: any) => row.provider === 'muse')
-      await acknowledge(ctx, workspace.id, 'fixture-muse', before.policyVersion, availableOffer.acknowledgementToken)
+      await acknowledge(ctx, workspace.id, 'fixture-muse', offer.policyVersion, availableOffer.acknowledgementToken)
       beginNativeAccountMutation('muse')
       const accountChanged = (await getPolicy(ctx, workspace.id)).windowsDirect.find((row: any) => row.provider === 'muse')
       expect(accountChanged.acknowledged).toBe(false)
       const parallelOffer = (await getPolicy(ctx, workspace.id)).windowsDirect.find((row: any) => row.provider === 'muse')
       const delayedOffer = (await getPolicy(ctx, workspace.id)).windowsDirect.find((row: any) => row.provider === 'muse')
-      await acknowledge(ctx, workspace.id, 'fixture-muse', before.policyVersion, accountChanged.acknowledgementToken)
+      await acknowledge(ctx, workspace.id, 'fixture-muse', offer.policyVersion, accountChanged.acknowledgementToken)
       const oldSelection = (await getPolicy(ctx, workspace.id)).windowsDirect.find((row: any) => row.provider === 'muse')
-      await acknowledge(ctx, workspace.id, 'fixture-muse', before.policyVersion, parallelOffer.acknowledgementToken)
+      await acknowledge(ctx, workspace.id, 'fixture-muse', offer.policyVersion, parallelOffer.acknowledgementToken)
       const selected = (await getPolicy(ctx, workspace.id)).windowsDirect.find((row: any) => row.provider === 'muse')
       expect(selected.consentReceiptId).toBeTruthy()
       expect(selected.consentReceiptId).not.toBe(oldSelection.consentReceiptId)
@@ -193,7 +193,7 @@ if (!process.env.DIRECT_FLOW_CHILD) {
       try {
         const pendingPrivate = create(ctx, workspace.id, privateOptions)
         await evidenceEntered.promise
-        await acknowledge(ctx, workspace.id, 'fixture-muse', before.policyVersion, delayedOffer.acknowledgementToken)
+        await acknowledge(ctx, workspace.id, 'fixture-muse', offer.policyVersion, delayedOffer.acknowledgementToken)
         releaseEvidence.resolve()
         await expect(pendingPrivate).rejects.toThrow('consent selection')
       } finally { heldEvidence.mockRestore() }
@@ -228,7 +228,7 @@ if (!process.env.DIRECT_FLOW_CHILD) {
       })
       expect((await handlers.get(RPC_CHANNELS.workspace.PRIVATE_UNLOCK)(ctx, workspace.id, '123456')).ok).toBe(true)
       const relockOffer = (await getPolicy(ctx, workspace.id)).windowsDirect.find((row: any) => row.provider === 'muse')
-      await acknowledge(ctx, workspace.id, 'fixture-muse', before.policyVersion, relockOffer.acknowledgementToken)
+      await acknowledge(ctx, workspace.id, 'fixture-muse', offer.policyVersion, relockOffer.acknowledgementToken)
       let exact = (await getPolicy(ctx, workspace.id)).windowsDirect.find((row: any) => row.provider === 'muse')
       privateOptions = { ...privateOptions, windowsDirect: { provider: 'muse', consentReceiptId: exact.consentReceiptId } }
       const binding = museConsent.museConsentBinding(ctx as never, scope, workspace.id, workspace.rootPath, 'fixture-muse', 'fixture-model')!
@@ -239,7 +239,7 @@ if (!process.env.DIRECT_FLOW_CHILD) {
       const disconnected = new AbortController()
       const disconnectedCtx = { ...ctx, workspaceAttachment: { id: 'reconnected-fixture', signal: disconnected.signal } }
       const reconnectOffer = (await getPolicy(disconnectedCtx, workspace.id)).windowsDirect.find((row: any) => row.provider === 'muse')
-      await acknowledge(disconnectedCtx, workspace.id, 'fixture-muse', before.policyVersion, reconnectOffer.acknowledgementToken)
+      await acknowledge(disconnectedCtx, workspace.id, 'fixture-muse', offer.policyVersion, reconnectOffer.acknowledgementToken)
       const reconnectRow = (await getPolicy(disconnectedCtx, workspace.id)).windowsDirect.find((row: any) => row.provider === 'muse')
       const reattached = new AbortController()
       await denyFirstCommit(disconnectedCtx, { ...privateOptions, windowsDirect: { provider: 'muse', consentReceiptId: reconnectRow.consentReceiptId } },

@@ -1040,6 +1040,8 @@ export interface WorkspacePrivacyPolicy {
     acknowledged?: boolean
     acknowledgementToken?: string
     consentReceiptId?: string
+    /** Version of the disclosure offered for this direct provider row. */
+    policyVersion?: string
     reason?: string
   }>
   defaultPrivateMode: PrivateMode

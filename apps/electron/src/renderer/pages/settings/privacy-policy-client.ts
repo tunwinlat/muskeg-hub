@@ -21,6 +21,7 @@ export function parsePrivacyPolicy(value: unknown): WorkspacePrivacyPolicy | und
           (row.acknowledged !== undefined && typeof row.acknowledged !== 'boolean') ||
           (row.acknowledgementToken !== undefined && (typeof row.acknowledgementToken !== 'string' || !row.acknowledgementToken)) ||
           ((row.acknowledged !== undefined || row.acknowledgementToken !== undefined) && row.availability !== 'limited') ||
+          (row.policyVersion !== undefined && (typeof row.policyVersion !== 'string' || !row.policyVersion)) ||
           (row.consentReceiptId !== undefined && (typeof row.consentReceiptId !== 'string' || !row.consentReceiptId || row.acknowledged !== true || row.availability !== 'limited')) ||
           (row.canCreateStandard && row.acknowledged !== true) ||
           (row.reason !== undefined && typeof row.reason !== 'string')) return

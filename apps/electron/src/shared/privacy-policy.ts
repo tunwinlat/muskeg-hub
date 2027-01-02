@@ -19,6 +19,7 @@ export interface WindowsDirectCapability {
   acknowledgementToken?: string
   /** Opaque attachment-bound witness for the current acknowledged Standard offer. */
   consentReceiptId?: string
+  policyVersion?: string
   reason?: string
 }
 export interface PrivacyProvider {

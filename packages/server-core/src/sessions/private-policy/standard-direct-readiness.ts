@@ -1,7 +1,7 @@
 import type { WindowsDirectProvider } from '@craft-agent/shared/agent/windows-direct'
 
-/** Codex and Antigravity remain closed until their exact runtime profiles are qualified. */
+/** Direct Standard permits the disclosed local provider profile after host preflight. */
 export const WINDOWS_STANDARD_MUSE_ADMISSION_READY = true
 export function standardDirectAdmissionReady(provider: WindowsDirectProvider): boolean {
-  return provider === 'muse' && WINDOWS_STANDARD_MUSE_ADMISSION_READY
+  return WINDOWS_STANDARD_MUSE_ADMISSION_READY && (provider === 'muse' || provider === 'codex' || provider === 'antigravity')
 }

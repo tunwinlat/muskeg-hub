@@ -5,93 +5,71 @@ import { join } from 'node:path';
 import type { AgentEvent } from '@craft-agent/core/types';
 import { resolveCodexRuntime } from './runtime-resolver.ts';
 import { NATIVE_CODEX_SESSION_DISABLED_FEATURES } from './session-runtime.ts';
-import { assertNoManagedRequirements, confirmDirectPrivateThread, DIRECT_CODEX_ID_PREFIX, runWindowsDirectCodex, windowsDirectPrivateCodexQualified } from './windows-direct-turn.ts';
+import { DIRECT_CODEX_ID_PREFIX, runWindowsDirectCodex } from './windows-direct-turn.ts';
 import { tryAcquireWindowsDirectCodexLease } from './windows-direct-lease.ts';
 
 const codex = resolveCodexRuntime({});
-const privateDisabledFeatures = ['hooks', 'memories', 'external_agent_memory_import',
-  'apps', 'plugins', 'remote_plugin', 'browser_use', 'computer_use'];
 const textMessage = (text: string) => ({
   type: 'message', id: 'msg_fixture', role: 'assistant', status: 'completed',
   content: [{ type: 'output_text', text, annotations: [] }],
 });
 
-test('managed hook requirements reject malformed and unknown hook shapes', () => {
-  for (const reply of [{ requirements: null }]) {
-    expect(() => assertNoManagedRequirements(reply)).not.toThrow();
-  }
-  for (const reply of [null, {}, { requirements: undefined }, { requirements: [] }, { requirements: 'unknown' },
-    { requirements: {} }, { requirements: { hooks: null } },
-    { requirements: { hooks: {} } }, { requirements: { hooks: [] } }, { requirements: { hooks: false } }]) {
-    expect(() => assertNoManagedRequirements(reply)).toThrow();
-  }
-});
-
-test('private thread requires the pinned isolation acknowledgement and human reviewer', () => {
-  expect(windowsDirectPrivateCodexQualified()).toBe(false);
-  const expected = { cwd: '/fixture', model: 'gpt-5.4', provider: 'fixture' };
-  const thread = { id: 'eec07e57-f42f-4e3a-97fa-1042fc8aa205', ephemeral: true, path: null,
-    parentThreadId: null, forkedFromId: null, turns: [], cwd: expected.cwd, model: expected.model, modelProvider: expected.provider };
-  const valid = { thread, cwd: expected.cwd, model: expected.model, modelProvider: expected.provider,
-    isolatedDynamicTools: true, approvalsReviewer: 'user', approvalPolicy: 'untrusted',
-    sandbox: { type: 'readOnly', networkAccess: false }, instructionSources: [] };
-  expect(confirmDirectPrivateThread(valid, expected)).toBe(thread.id);
-  for (const response of [
-    { ...valid, isolatedDynamicTools: undefined }, { ...valid, isolatedDynamicTools: false },
-    { ...valid, approvalsReviewer: undefined }, { ...valid, approvalsReviewer: 'auto_review' },
-    { ...valid, approvalPolicy: 'never' }, { ...valid, sandbox: { type: 'dangerFullAccess' } },
-    { ...valid, sandbox: { type: 'readOnly', networkAccess: true } }, { ...valid, sandbox: { type: 'readOnly' } },
-    { ...valid, model: 'other' }, { ...valid, modelProvider: 'other' }, { ...valid, cwd: '/other' },
-    { ...valid, instructionSources: ['unexpected'] }, { ...valid, instructionSources: undefined },
-    ...[ { id: 'invalid' }, { ephemeral: false }, { ephemeral: undefined }, { path: '/saved' }, { path: undefined },
-      { parentThreadId: 'parent' }, { parentThreadId: undefined }, { forkedFromId: 'fork' }, { forkedFromId: undefined },
-      { turns: [{}] }, { turns: undefined }, { cwd: '/other' }, { model: 'other' }, { modelProvider: 'other' },
-    ].map(change => ({ ...valid, thread: { ...thread, ...change } })),
-  ]) expect(() => confirmDirectPrivateThread(response, expected)).toThrow('did not confirm');
-});
-
-test.skipIf(!codex)('private contradictions refuse prompts and valid threads deny approval callbacks', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'codex-private-refusal-'));
+test.skipIf(!codex)('Standard claims before launch and enforces native approval authority', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'codex-standard-control-'));
   const cwd = realpathSync(root);
   const profileDir = join(cwd, 'profile');
   mkdirSync(profileDir);
   const executable = realpathSync(codex!.executable);
   const fixture = join(import.meta.dir, 'fixtures', 'windows-direct-private-fake.cjs');
-  const stop = new AbortController();
   try {
-    for (const scenario of ['missing-ephemeral', 'saved-path', 'parent', 'wrong-model', 'wrong-provider',
-      'unsafe-sandbox', 'network', 'approval-policy', 'instruction-source', 'no-isolation', 'callback', 'revoke-after-start', 'valid-callback',
-      'managed-hook', 'unknown-hooks', 'missing-requirements', 'malformed-requirements']) {
+    for (const scenario of ['missing-claim', 'revoked-claim', 'bad-reviewer', 'revoke-after-start',
+      'parent', 'missing-parent', 'fork', 'attached', 'old-turns', 'old-preview', 'foreign-session', 'missing-turns', 'wrong-cwd', 'wrong-result-cwd',
+      'wrong-model', 'wrong-thread-model', 'wrong-provider', 'wrong-thread-provider',
+      'valid-callback', 'retrospective', 'default-provider', 'config-model', 'missing-model', 'auto-model', 'prefixed-auto']) {
       const trace = join(root, scenario + '.trace');
-      let claims = 0, published = 0, approvals = 0;
-      const current = () => !stop.signal.aborted && !existsSync(trace + '.revoke');
+      const stop = new AbortController();
+      let active = true, claims = 0, launches = 0, published = 0, approvals = 0;
+      const current = () => active && !existsSync(trace + '.revoke');
       const operation = runWindowsDirectCodex({
         host: { ...codex!, executable, profileDir, disabledFeatures: NATIVE_CODEX_SESSION_DISABLED_FEATURES },
         runtime: { executable, cwd, runtimeIdentity: 'fixture', operation: 'turn',
-          env: { SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, HOME: root, USERPROFILE: root,
-            TMP: root, TEMP: root, TMPDIR: root, MUSKEG_FAKE_TRACE: trace, MUSKEG_FAKE_CASE: scenario },
+          env: { PATH: process.env.PATH, HOME: root, TMPDIR: root, MUSKEG_FAKE_TRACE: trace, MUSKEG_FAKE_CASE: scenario },
           signal: stop.signal, isCurrent: current,
-          command: () => ({ executable: process.execPath, args: [fixture] }), dispose: async () => {},
-        },
-        workspaceId: 'workspace', sessionId: scenario, savedId: null, text: 'must not dispatch', model: 'gpt-5.4',
-        stop: stop.signal, isCurrent: current, privateFirstStart: async () => { claims++; return true; },
+          command: () => { launches++; return { executable: process.execPath, args: [fixture] }; }, dispose: async () => {} },
+        workspaceId: 'workspace', sessionId: scenario, savedId: null, text: 'current text only',
+        model: ['config-model', 'missing-model'].includes(scenario) ? undefined :
+          scenario === 'auto-model' ? 'auto' : scenario === 'prefixed-auto' ? 'codex/auto' : 'gpt-5.4',
+        stop: stop.signal, isCurrent: current,
+        privateFirstStart: async () => { claims++; if (scenario === 'revoked-claim') active = false; return scenario !== 'missing-claim'; },
         onThread: () => { published++; }, onEvent: () => {}, approve: async () => { approvals++; return true; },
       });
-      if (scenario === 'valid-callback') await expect(operation).resolves.toBeUndefined();
+      if (['valid-callback', 'retrospective', 'default-provider'].includes(scenario)) await expect(operation).resolves.toBeUndefined();
       else await expect(operation).rejects.toThrow();
-      const frames = readFileSync(trace, 'utf8');
-      expect(frames).toContain('configRequirements/read\n');
-      if (['managed-hook', 'unknown-hooks', 'missing-requirements', 'malformed-requirements'].includes(scenario)) {
-        expect(frames).not.toContain('thread/start\n');
-      } else expect(frames).toContain('thread/start\n');
-      if (scenario === 'valid-callback') expect(frames.match(/turn\/start\n/g)).toHaveLength(1);
-      else expect(frames).not.toContain('turn/start\n');
-      expect(frames).not.toContain('thread/resume\n');
-      expect(claims).toBe(1);
       expect(published).toBe(0);
-      expect(approvals).toBe(0);
-      if (scenario === 'callback' || scenario === 'valid-callback') expect(frames).toContain('approval:{"decision":"decline"}');
-      if (scenario === 'valid-callback') expect(existsSync(trace + '.side-effect')).toBe(false);
+      if (['config-model', 'missing-model', 'auto-model', 'prefixed-auto'].includes(scenario)) {
+        expect(claims).toBe(0);
+        expect(launches).toBe(0);
+        expect(existsSync(trace)).toBe(false);
+        continue;
+      }
+      expect(claims).toBe(1);
+      if (scenario === 'missing-claim' || scenario === 'revoked-claim') {
+        expect(launches).toBe(0);
+        continue;
+      }
+      const frames = readFileSync(trace, 'utf8');
+      expect(frames).toContain('thread/start\n');
+      expect(frames).toContain('model:"gpt-5.4"');
+      expect(frames).not.toContain('thread/resume\n');
+      expect(frames).not.toContain('thread/fork\n');
+      if (!['valid-callback', 'retrospective', 'default-provider'].includes(scenario)) expect(frames).not.toContain('turn/start\n');
+      if (scenario === 'valid-callback') {
+        expect(approvals).toBe(1);
+        expect(frames).toContain('approval:{"decision":"accept"}');
+      } else if (scenario === 'retrospective') {
+        expect(approvals).toBe(0);
+        expect(frames).toContain('approval:{"decision":"decline"}');
+      }
     }
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 30_000);
@@ -115,7 +93,7 @@ test.skipIf(!codex)('pinned Codex starts and restores its exact direct thread ov
     async fetch(request) {
       if (new URL(request.url).pathname !== '/v1/responses') return new Response(null, { status: 404 });
       const body = await request.json() as { input: unknown; tools?: Array<{ name?: string }> };
-      expect(body.tools?.some(tool => tool.name?.startsWith('muskeg'))).toBe(false);
+      expect(body.tools?.some(tool => tool.name?.startsWith('muskeg')) ?? false).toBe(false);
       inputs.push(JSON.stringify(body.input));
       modelRequests.push(JSON.stringify(body));
       toolLists.push(body.tools ?? []);
@@ -174,9 +152,8 @@ args = [${JSON.stringify(mcpScript)}]
   const stop = new AbortController();
   const events: AgentEvent[] = [];
   let savedId: string | null = null;
-  const run = (text: string, sessionId = 'fixture', privateFirstStart?: () => Promise<boolean>) => runWindowsDirectCodex({
-    host: { ...codex!, executable, profileDir, disabledFeatures: NATIVE_CODEX_SESSION_DISABLED_FEATURES,
-      ...(privateFirstStart && { enabledFeatures: privateDisabledFeatures }) },
+  const run = (text: string, sessionId = 'fixture', privateFirstStart?: () => Promise<boolean>, model: string | null = 'gpt-5.4') => runWindowsDirectCodex({
+    host: { ...codex!, executable, profileDir, disabledFeatures: NATIVE_CODEX_SESSION_DISABLED_FEATURES },
     runtime: {
       executable, cwd, runtimeIdentity: 'pinned-fixture',
       operation: 'turn',
@@ -188,18 +165,19 @@ args = [${JSON.stringify(mcpScript)}]
       command: args => { launches.push([...args]); return { executable, args: [...args] }; },
       dispose: async () => {},
     },
-    workspaceId: 'workspace', sessionId, savedId, text, model: 'gpt-5.4', stop: stop.signal, privateFirstStart,
+    workspaceId: 'workspace', sessionId, savedId, text, model: model ?? undefined, stop: stop.signal, privateFirstStart,
     isCurrent: () => current && !authority.signal.aborted,
     onThread: id => { savedId = id; },
     onEvent: event => events.push(event),
     approve: async request => { approvalItems.push(request); return false; },
   });
   try {
-    await run('Prior public history sentinel.', 'prior-public');
+    await run('Prior public history sentinel.', 'prior-public', undefined, null);
     const mcpStarts = readFileSync(mcpMarker, 'utf8');
     expect(mcpStarts).toContain('start');
     const bindings = readdirSync(join(profileDir, 'muskeg-hub-direct-threads')).sort();
     expect(bindings.some(name => name.endsWith('.thread'))).toBe(true);
+    const providerHistoryBefore = readdirSync(join(profileDir, 'sessions'), { recursive: true }).filter(name => String(name).endsWith('.jsonl')).length;
     savedId = null;
     inputs.length = 0;
     modelRequests.length = 0;
@@ -216,17 +194,12 @@ args = [${JSON.stringify(mcpScript)}]
     expect(savedId).toBeNull();
     expect(inputs).toHaveLength(1);
     expect(inputs[0]).not.toContain('Prior public history sentinel.');
-    expect(inputs[0]).not.toContain('PRIVATE_FIXTURE_PROJECT_INSTRUCTIONS_SENTINEL');
+    expect(modelRequests[0]).toContain('PRIVATE_FIXTURE_PROJECT_INSTRUCTIONS_SENTINEL');
     expect(modelRequests[0]).not.toContain('Prior public history sentinel.');
-    expect(modelRequests[0]).not.toContain('PRIVATE_FIXTURE_PROJECT_INSTRUCTIONS_SENTINEL');
-    expect(toolLists[0]).toEqual([]);
-    expect(readFileSync(mcpMarker, 'utf8')).toBe(mcpStarts);
+    expect(readFileSync(mcpMarker, 'utf8').length).toBeGreaterThan(mcpStarts.length);
+    expect(readdirSync(join(profileDir, 'sessions'), { recursive: true }).filter(name => String(name).endsWith('.jsonl')).length).toBeGreaterThan(providerHistoryBefore);
     expect(readdirSync(join(profileDir, 'muskeg-hub-direct-threads')).sort()).toEqual(bindings);
-    const privateArgs = launches.at(-1)!;
-    for (const feature of privateDisabledFeatures) {
-      expect(privateArgs.some((arg, i) => arg === '--disable' && privateArgs[i + 1] === feature)).toBe(true);
-      expect(privateArgs.some((arg, i) => arg === '--enable' && privateArgs[i + 1] === feature)).toBe(false);
-    }
+    expect(launches.length).toBeGreaterThan(1);
     savedId = DIRECT_CODEX_ID_PREFIX + 'eec07e57-f42f-4e3a-97fa-1042fc8aa205';
     await expect(run('Private resume must fail.', 'private-fixture', claim)).rejects.toThrow('cannot resume');
     expect(claims).toBe(1);

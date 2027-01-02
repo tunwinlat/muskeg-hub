@@ -21,8 +21,8 @@ export function windowsDirectVendorGrant(authority: NativeWorkspaceAuthority | u
         grant.workspaceId !== authority.workspaceId || grant.workspaceRoot !== authority.workspaceRoot ||
         grant.attachmentId !== authority.attachmentId || grant.policyGeneration !== authority.policyGeneration) return
     if (grant.privacy === 'public') return grant
-    if (grant.privacy === 'standard-private' && provider === 'muse' && kind === 'turn' &&
-        typeof grant.claimEphemeralFirstStart === 'function') return grant
+    if (grant.privacy === 'standard-private' && kind === 'turn' &&
+        typeof grant.claimStandardFirstStart === 'function') return grant
   } catch { /* Refuse a revoked or malformed host capability. */ }
 }
 
@@ -68,7 +68,7 @@ function bindTurn(turn: NativeTurn, grant: WindowsDirectRuntimeGrant, cwd: strin
     safeApprovalPath(input, cwd, turn.privateFolders) }
   if (grant.privacy === 'standard-private') {
     if (turn.sessionId || previous) throw new WindowsVendorResumeUnavailable()
-    return { ...scoped, onSession: () => turn.onSession('windows-ephemeral:' + randomUUID()) }
+    return { ...scoped, requireConfirmedModel: grant.provider === 'antigravity', onSession: providerSessionCallback(grant, turn) }
   }
   if (turn.sessionId ? previous?.reference !== turn.sessionId || previous.context !== context : previous !== undefined) {
     throw new WindowsVendorResumeUnavailable()
@@ -91,6 +91,17 @@ function bindTurn(turn: NativeTurn, grant: WindowsDirectRuntimeGrant, cwd: strin
       sessions.set(key, { owner: grant.provider, context, reference, id })
       turn.onSession(reference)
     },
+  }
+}
+
+// Muse retains its opaque first-turn marker; Antigravity's vendor ID is never persisted.
+function providerSessionCallback(grant: WindowsDirectRuntimeGrant, turn: NativeTurn) {
+  if (grant.provider === 'muse') return () => turn.onSession('windows-ephemeral:' + randomUUID())
+  return (id: string) => {
+    if (!id || id.length > 1024 || /[\x00-\x1f\x7f]/.test(id) ||
+        [...sessions.values()].some(entry => entry.owner === grant.provider && entry.id === id)) {
+      throw new UnsupportedHost()
+    }
   }
 }
 
@@ -132,17 +143,18 @@ export async function runWindowsDirectVendor<T>(
 
     const cwd = prepared.cwd
     const bound = turn && bindTurn(turn, grant, cwd, prepared.runtimeIdentity)
-    const ephemeral = grant.privacy === 'standard-private'
-    const temporaryRoot = ephemeral ? prepared.temporaryRoot : undefined
-    if (ephemeral && !temporaryRoot) throw new UnsupportedHost()
-    if (ephemeral && !await grant.claimEphemeralFirstStart?.()) throw new WindowsVendorResumeUnavailable()
+    const standard = grant.privacy === 'standard-private'
+    const ephemeralMuse = standard && provider === 'muse'
+    const temporaryRoot = ephemeralMuse ? prepared.temporaryRoot : undefined
+    if (ephemeralMuse && !temporaryRoot) throw new UnsupportedHost()
+    if (standard && !await grant.claimStandardFirstStart?.()) throw new WindowsVendorResumeUnavailable()
     signal.throwIfAborted()
     if (!current() || !prepared.isCurrent()) throw new UnsupportedHost()
 
     if (temporaryRoot) privateData = mkdtempSync(join(temporaryRoot, 'muskeg-muse-private-'))
     const privateMuseHome = privateData && join(privateData, 'muse')
     const program = prepared.command(provider === 'antigravity' ? ['acp'] :
-      ephemeral ? ['serve', '--no-session-log'] : ['serve'])
+      ephemeralMuse ? ['serve', '--no-session-log'] : ['serve'])
     const env = { ...prepared.env, AGY_CLI_DISABLE_AUTO_UPDATE: 'true', MUSE_NO_AUTO_UPDATE: '1',
       ...(privateData ? { XDG_DATA_HOME: privateData } : {}) }
     const child = spawn(program.executable, program.args, {

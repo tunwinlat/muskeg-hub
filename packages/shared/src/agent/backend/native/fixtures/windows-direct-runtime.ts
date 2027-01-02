@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { appendFileSync, existsSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 
@@ -15,6 +15,8 @@ const reply = (id: unknown, result: unknown) => send({ id, result })
 const event = (method: string, params: object) => send({ method, params })
 const model = { modelId: 'fixture-model', displayLabel: 'Fixture model' }
 const models = { models: { availableModels: [{ modelId: model.modelId, name: model.displayLabel }], currentModelId: model.modelId } }
+const switchFile = join(root, 'legacy-model-switch')
+const legacyMismatch = existsSync(switchFile) && readFileSync(switchFile, 'utf8') === 'enabled'
 const installedEphemeral = journalFlag === '--no-session-log' && !existsSync(join(root, 'ignore-no-session-log'))
 const museHome = process.env.XDG_DATA_HOME && !existsSync(join(root, 'ignore-private-data-root'))
   ? join(process.env.XDG_DATA_HOME, 'muse') : 'shared-muse-profile'
@@ -22,6 +24,7 @@ const pending = new Map<string, unknown>()
 let session = ''
 let turn = ''
 log('spawn')
+if (provider === 'antigravity' && !process.env.XDG_DATA_HOME) log('ordinary-profile')
 const lines = createInterface({ input: process.stdin })
 lines.on('close', () => {
   log('eof')
@@ -68,9 +71,11 @@ for await (const line of lines) {
           send({ id, error: { code: -32000, message: 'Synthetic signed-out account' } })
           break
         }
-        session = p.sessionId ?? randomUUID()
+        const overridePath = join(root, 'antigravity-session-id')
+        const override = existsSync(overridePath) ? readFileSync(overridePath, 'utf8') : ''
+        session = p.sessionId ?? (override || randomUUID())
         log(method)
-        reply(id, { sessionId: session, ...models })
+        reply(id, { sessionId: session, ...(legacyMismatch ? { models: { ...models.models, currentModelId: 'other-model' } } : models) })
         break
       }
       assert.equal(method, 'session/resume')
@@ -91,6 +96,10 @@ for await (const line of lines) {
     case 'session/setApprovalMode':
       assert.equal(p.mode, 'denyUnmatched')
       reply(id, { status: 'accepted', applyOutcome: 'noop', effectiveMode: { mode: 'denyUnmatched' } })
+      break
+    case 'session/set_model':
+      log(method)
+      reply(id, {})
       break
     case 'session/prompt':
       assert.equal(p.sessionId, session)

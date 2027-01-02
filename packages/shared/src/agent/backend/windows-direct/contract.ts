@@ -17,6 +17,6 @@ export interface WindowsDirectRuntimeGrant {
   readonly sessionId?: string
   readonly signal: AbortSignal
   isCurrent(): boolean
-  /** Optional durable one-shot claim for an approved ephemeral Standard Private turn. */
-  claimEphemeralFirstStart?(): Promise<boolean>
+  /** Optional durable one-shot claim for an approved first Standard Private turn. */
+  claimStandardFirstStart?(): Promise<boolean>
 }

@@ -11,6 +11,8 @@ test('desktop capabilities remain independent of disabled Private admission and 
   }
   for (const invalid of [
     [{ ...row, outsideWorkspace: false }],
+    [{ ...row, policyVersion: '' }],
+    [{ ...row, policyVersion: 42 }],
     [{ ...row, provider: 'codex', canCreateStandard: true }],
     [{ ...row, availability: 'unsupported' }],
     [{ ...row, consentReceiptId: 'receipt' }],

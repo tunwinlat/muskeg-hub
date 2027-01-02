@@ -84,11 +84,11 @@ export function usePrivacyPolicy(workspaceId: string | null | undefined, unlocke
     acknowledgeDirect: (offer: WindowsDirectCapability) => {
       const policy = view.policy
       const provider = policy?.windowsDirect?.find(p => p === offer)
-      if (!unlocked || !policy?.policyVersion || !provider || provider.availability !== 'limited' || provider.acknowledged !== false || !provider.acknowledgementToken) return
+      if (!unlocked || !provider?.policyVersion || provider.availability !== 'limited' || provider.acknowledged !== false || !provider.acknowledgementToken) return
       return run(async target => {
         const state = await window.electronAPI.getTransportConnectionState()
         if (!currentUnlock.current || current.current !== target || state.mode !== 'local' || nativeSetupAttachment(target.workspaceId, state) !== target.attachment) throw new Error('Desktop consent unavailable')
-        return window.electronAPI.acknowledgePrivateProvider(target.attachment, target.workspaceId, provider.connectionSlug, policy.policyVersion, provider.acknowledgementToken!)
+        return window.electronAPI.acknowledgePrivateProvider(target.attachment, target.workspaceId, provider.connectionSlug, provider.policyVersion!, provider.acknowledgementToken!)
       })
     },
   }

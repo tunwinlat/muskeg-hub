@@ -95,9 +95,13 @@ async function openSession(rpc: NativeRpc, init: Data, turn: NativeTurn) {
   return { session, sessionId }
 }
 
-async function selectModel(rpc: NativeRpc, sessionId: string, session: Data, model: string) {
+async function selectModel(rpc: NativeRpc, sessionId: string, session: Data, model: string, requireConfirmed: boolean) {
   const choice = modelChoice(session)
-  if (!model || choice.current === model) return
+  if (!model) {
+    if (requireConfirmed) throw new Error('Antigravity model is unavailable')
+    return
+  }
+  if (choice.current === model) return
   if (!choice.models.some(item => item.id === model)) throw new Error('Antigravity model is unavailable')
   if (choice.configId) {
     const result = asObject(await rpc.request<unknown>('session/set_config_option', {
@@ -105,7 +109,10 @@ async function selectModel(rpc: NativeRpc, sessionId: string, session: Data, mod
     }))
     if (!result || modelChoice(result).current !== model) throw new Error('Antigravity model selection failed')
   } else {
-    await rpc.request('session/set_model', { sessionId, modelId: model })
+    const result = asObject(await rpc.request<unknown>('session/set_model', { sessionId, modelId: model }))
+    if (requireConfirmed && (!result || modelChoice(result).current !== model)) {
+      throw new Error('Antigravity model selection was not confirmed')
+    }
   }
 }
 
@@ -266,7 +273,7 @@ export const antigravity: NativeAdapter = {
     turn.signal.throwIfAborted()
     const { session, sessionId } = await openSession(rpc, init, turn)
     turn.signal.throwIfAborted()
-    await selectModel(rpc, sessionId, session, turn.model)
+    await selectModel(rpc, sessionId, session, turn.model, turn.requireConfirmedModel === true)
     turn.signal.throwIfAborted()
     turn.onSession(sessionId)
     await prompt(rpc, turn, sessionId)
