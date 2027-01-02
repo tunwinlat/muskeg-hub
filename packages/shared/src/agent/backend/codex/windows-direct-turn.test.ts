@@ -56,14 +56,16 @@ test.skipIf(!codex)('pinned Codex starts and restores its exact direct thread ov
       });
     },
   });
-  writeFileSync(join(profileDir, 'config.toml'), `model_provider = "fixture"
+  const configPath = join(profileDir, 'config.toml');
+  const profileConfig = `model_provider = "fixture"
 approval_policy = "on-request"
 sandbox_mode = "workspace-write"
 [model_providers.fixture]
 name = "fixture"
 base_url = "http://127.0.0.1:${server.port}/v1"
 wire_api = "responses"
-`);
+`;
+  writeFileSync(configPath, profileConfig);
   const executable = realpathSync(codex!.executable);
   const authority = new AbortController();
   const stop = new AbortController();
@@ -98,6 +100,10 @@ wire_api = "responses"
     expect(inputs[1]).toContain('Second public fixture turn.');
     expect(events.some(event => event.type === 'text_complete' && event.text.includes('Direct fixture complete.'))).toBe(true);
     await expect(run('This must not reach the model.', 'different-hub-session')).rejects.toThrow();
+    writeFileSync(configPath, profileConfig.replace('/v1"', '/another-endpoint/v1"'));
+    await expect(run('This must not go to a different endpoint.')).rejects.toThrow('does not match');
+    expect(inputs).toHaveLength(2);
+    writeFileSync(configPath, profileConfig);
     if (process.platform === 'linux') {
       await run('Ask for the fixture command.');
       expect(approvalItems).toContainEqual(expect.objectContaining({ command: expect.stringContaining('echo synthetic approval'), canRemember: false }));

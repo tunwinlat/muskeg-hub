@@ -50,7 +50,9 @@ interface DirectTurnOptions {
 function profileIdentity(accountReply: RecordValue | undefined): string {
   const account = object(accountReply?.account);
   if (account?.type === 'chatgpt' && typeof account.email === 'string' && account.email && account.email.length < 1024) {
-    return createHash('sha256').update(account.email.toLowerCase()).digest('hex');
+    const workspace = typeof account.workspaceName === 'string' ? account.workspaceName : null;
+    const workspaceId = typeof account.workspaceId === 'string' ? account.workspaceId : null;
+    return createHash('sha256').update(JSON.stringify([account.email.toLowerCase(), workspace, workspaceId])).digest('hex');
   }
   // Codex can use a configured provider that does not require OpenAI auth.
   if (accountReply?.account === null && accountReply.requiresOpenaiAuth === false) return 'no-openai-account';
@@ -205,6 +207,17 @@ export async function runWindowsDirectCodex(options: DirectTurnOptions): Promise
     const identity = profileIdentity(object(await client.request('account/read', { refreshToken: false })));
     const effectiveConfig = object(object(await client.request('config/read', { cwd: runtime.cwd }))?.config);
     if (!effectiveConfig) throw new Error('Codex did not confirm its configuration.');
+    // An unchanged account alone cannot prove that this profile still routes
+    // inference to the same provider. Store only a digest of the effective
+    // config, which can contain provider credentials and endpoint details.
+    const configIdentity = createHash('sha256').update(JSON.stringify([
+      effectiveConfig.model_provider, effectiveConfig.model_providers, effectiveConfig.openai_base_url,
+      effectiveConfig.chatgpt_base_url, effectiveConfig.config_server, effectiveConfig.forced_chatgpt_workspace_id,
+    ], (_, value) => {
+      const record = object(value);
+      if (!record) return value;
+      return Object.fromEntries(Object.keys(record).sort().map(key => [key, record[key]]));
+    })).digest('hex');
     const rawExclude = object(effectiveConfig.shell_environment_policy)?.exclude ?? [];
     if (!Array.isArray(rawExclude) || rawExclude.length > 256 ||
         rawExclude.some(value => typeof value !== 'string' || value.length > 1024)) {
@@ -214,7 +227,8 @@ export async function runWindowsDirectCodex(options: DirectTurnOptions): Promise
     const settings = { cwd: runtime.cwd, ...(options.model && { model: options.model }), config, approvalsReviewer: 'user' };
     const claim = join(directory, key + '.start');
     const binding = join(directory, key + '.thread');
-    const scope = JSON.stringify([1, options.workspaceId, options.sessionId, pathIdentity(runtime.cwd), runtime.runtimeIdentity, identity]);
+    const scope = JSON.stringify([2, options.workspaceId, options.sessionId, pathIdentity(runtime.cwd),
+      runtime.runtimeIdentity, identity, configIdentity]);
     requireLive();
 
     if (options.savedId !== null) {
