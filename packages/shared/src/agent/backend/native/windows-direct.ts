@@ -107,7 +107,7 @@ async function waitForClose(closed: Promise<void>, ms: number) {
 export async function runWindowsDirectVendor<T>(
   provider: NativeProvider, operation: DirectKind, authority: NativeWorkspaceAuthority,
   controller: AbortController, action: (rpc: NativeRpc, turn?: NativeTurn, privateMuseHome?: string) => Promise<T>,
-  turn?: NativeTurn, gracefulLogin = false,
+  turn?: NativeTurn,
 ): Promise<T> {
   const grant = windowsDirectVendorGrant(authority, provider, operation)
   const { signal } = controller
@@ -157,9 +157,7 @@ export async function runWindowsDirectVendor<T>(
     const interruption = Promise.withResolvers<never>()
     // A grant can revoke immediately after the child exists.
     void interruption.promise.catch(() => {})
-    let timer: ReturnType<typeof setTimeout> | undefined
-    let grace: Promise<void> | undefined
-    let finishGrace: (() => void) | undefined
+    let cancelled = false
     let authorityLost = false
     let retirementIssued = false
     const stopChild = () => {
@@ -168,13 +166,10 @@ export async function runWindowsDirectVendor<T>(
       try { retire(child) } catch { /* The close listener exclusively owns lease release. */ }
     }
     const cancellation = () => {
-      if (grace || authorityLost) return
-      const delay = 0 // A cancelled direct grant cannot authorize graceful protocol writes.
-      grace = new Promise(resolve => {
-        finishGrace = resolve
-        if (delay) timer = setTimeout(() => { rpc.close(); resolve() }, delay)
-        else { rpc.close(); resolve() }
-      })
+      if (cancelled || authorityLost) return
+      cancelled = true
+      // A cancelled direct grant cannot authorize graceful protocol writes.
+      rpc.close()
       interruption.reject(new Error('Native operation cancelled'))
     }
     const revoke = () => {
@@ -182,7 +177,6 @@ export async function runWindowsDirectVendor<T>(
       authorityLost = true
       rpc.close()
       controller.abort()
-      finishGrace?.()
       stopChild()
       interruption.reject(new Error('Native authority expired'))
     }
@@ -201,7 +195,6 @@ export async function runWindowsDirectVendor<T>(
       answer = await Promise.race([action(rpc, bound, privateMuseHome), rpc.closed.then(error => { throw error }), interruption.promise])
     } finally {
       try {
-        if (grace) await grace
         rpc.close()
         if (!authorityLost) child.stdin.end()
         if (authorityLost || !await waitForClose(closed, signal.aborted ? 500 : 2500)) {
@@ -210,7 +203,6 @@ export async function runWindowsDirectVendor<T>(
           if (!await waitForClose(closed, 2500)) throw new Error('Native process exit was not confirmed')
         }
       } finally {
-        clearTimeout(timer)
         clearInterval(watch)
         signal.removeEventListener('abort', cancellation)
         authority.signal.removeEventListener('abort', revoke)
