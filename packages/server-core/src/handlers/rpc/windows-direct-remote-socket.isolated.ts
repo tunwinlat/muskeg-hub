@@ -101,6 +101,14 @@ test('remote socket cannot start direct account setup or bypass closed direct me
     expect(createError).toBeInstanceOf(Error)
     if (process.env.DIRECT_REMOTE_LIVE !== '1') expect(createError.message).toContain('Windows direct session creation is unavailable')
     expect(phases).toEqual(['handler-entered', 'sessions-loaded', 'manager-create', 'handler-rejected'])
+    if (process.env.DIRECT_REMOTE_LIVE === '1') {
+      phases.length = 0
+      const codexError = await call(RPC_CHANNELS.sessions.CREATE, 'workspace', { windowsDirect: { provider: 'codex' },
+        llmConnection: 'fixture-codex', model: 'codex/fixture', permissionMode: 'allow-all', enabledSourceSlugs: [] })
+        .then(() => undefined, error => error)
+      expect(codexError).toBeInstanceOf(Error)
+      expect(phases).toEqual(['handler-entered', 'sessions-loaded', 'manager-create', 'handler-rejected'])
+    }
     for (const delivery of [undefined, 'queue', 'steer']) {
       sendPhases.length = 0
       const sendError = await call(RPC_CHANNELS.sessions.SEND_MESSAGE, 'session', 'synthetic prompt', undefined, undefined,
@@ -113,7 +121,7 @@ test('remote socket cannot start direct account setup or bypass closed direct me
       expect(sendPhases).toEqual(['handler-entered', 'manager-send', 'handler-rejected'])
       expect(session.messageQueue).toEqual([])
     }
-    expect(remoteClients.size).toBe(5)
+    expect(remoteClients.size).toBe(process.env.DIRECT_REMOTE_LIVE === '1' ? 6 : 5)
     expect(setup).not.toHaveBeenCalled()
     expect(providerLaunches).toBe(0)
   } finally {

@@ -115,6 +115,15 @@ export async function getNativeCodexAccountStatus(options: { now?: () => number;
     try { return await readNativeCodexAccountStatus(options.windowsDirect, lease?.retainUntilExit) }
     finally { lease?.end() }
   }
+  // Existing isolated/legacy status remains available, but it must not overlap a direct turn
+  // or managed account mutation while its profile-reading child is alive.
+  if (process.platform === 'win32') {
+    const operation = tryBeginWindowsDirectCodexAccountOperation()
+    if (!operation) return { available: false, signedIn: false, error: 'The Windows Codex account or a direct turn is active.' }
+    const borrow = borrowWindowsDirectCodexAccountOperation(operation)
+    try { return await readNativeCodexAccountStatus(undefined, borrow.retainUntilExit) }
+    finally { borrow.end(); endWindowsDirectCodexAccountOperation(operation) }
+  }
   const host = getNativeCodexHost()
   if (!host) return { available: false, signedIn: false }
   if (inflightStatus?.generation === statusGeneration) return inflightStatus.promise

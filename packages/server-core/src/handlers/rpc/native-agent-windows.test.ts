@@ -94,7 +94,7 @@ it.skipIf(process.platform !== 'win32')('cancels Windows Codex account startup o
     expect(await start(ctx)).toMatchObject({ success: false })
     expect(prepare).not.toHaveBeenCalled()
     trusted = true
-    pending = start(ctx)
+    pending = Promise.resolve(start(ctx))
     const signal = await Promise.race([
       dispatched.promise,
       pending.then(() => { throw new Error('Codex setup completed before runtime preparation') }),

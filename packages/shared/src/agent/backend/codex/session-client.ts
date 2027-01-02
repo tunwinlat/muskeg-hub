@@ -177,7 +177,7 @@ export async function listNativeCodexModels(host: NativeCodexHost, windowsDirect
   accountOperation?: WindowsDirectCodexAccountOperation): Promise<NativeCodexModelInfo[]> {
   if (accountOperation && (process.platform !== 'win32' || !windowsDirect)) throw new Error('Windows Codex account authority is unavailable.');
   if (windowsDirect && windowsDirect.operation !== 'account') throw new Error('Model discovery requires a Windows Codex account grant.');
-  const owns = process.platform === 'win32' && !!windowsDirect && !accountOperation;
+  const owns = process.platform === 'win32' && !accountOperation;
   const operation = owns ? tryBeginWindowsDirectCodexAccountOperation() : accountOperation;
   if (owns && !operation) throw new Error('The Windows Codex account or a direct turn is active.');
   const borrow = operation ? borrowWindowsDirectCodexAccountOperation(operation) : undefined;
