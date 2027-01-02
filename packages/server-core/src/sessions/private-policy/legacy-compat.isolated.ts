@@ -93,10 +93,22 @@ if (!process.env.LEGACY_COMPAT_CHILD) {
       await expect(create(ctx, workspace.id, { taskSlug: 'legacy-task-fixture' })).rejects.toThrow('Private policy continuation')
       const agent = await (manager as any).getOrCreateAgent(managed)
       ;(manager as any).sendMessage = async () => {}
-      const spawned = await agent.onSpawnSession({ name: 'Legacy child', prompt: 'synthetic' })
-      expect(loadSession(workspace.rootPath, spawned.sessionId)).toMatchObject({ isPrivate: true })
-      const task = await getSessionScopedToolCallbacks(legacy.id)!.createTaskFn!({ title: 'Legacy task', description: 'synthetic' })
-      expect(loadSession(workspace.rootPath, task.orchestratorSessionId)).toMatchObject({ isPrivate: true })
+      for (const mode of ['standard', 'strict'] as const) {
+        const current = loadWorkspaceConfig(workspace.rootPath)!
+        current.defaultPrivateMode = mode
+        saveWorkspaceConfig(workspace.rootPath, current)
+        const spawned = await agent.onSpawnSession({ name: `Legacy child ${mode}`, prompt: 'synthetic' })
+        const spawnedHeader = loadSession(workspace.rootPath, spawned.sessionId)
+        expect(spawnedHeader).toMatchObject({ isPrivate: true })
+        expect(spawnedHeader?.privacyMode).toBeUndefined()
+        const task = await getSessionScopedToolCallbacks(legacy.id)!.createTaskFn!({ title: `Legacy task ${mode}`, description: 'synthetic' })
+        const taskHeader = loadSession(workspace.rootPath, task.orchestratorSessionId)
+        expect(taskHeader).toMatchObject({ isPrivate: true })
+        expect(taskHeader?.privacyMode).toBeUndefined()
+      }
+      const restored = loadWorkspaceConfig(workspace.rootPath)!
+      delete restored.defaultPrivateMode
+      saveWorkspaceConfig(workspace.rootPath, restored)
       ;(manager as any).loadTeamsSafe = () => [{ slug: 'fixture-team', name: 'Fixture', description: '', lead: 'lead', charter: '', path: '',
         profiles: [{ id: 'lead', name: 'Lead', role: 'Fixture', sources: [], skills: [], instructions: '', path: '' }] }]
       ;(manager as any).admitMessage = async () => ({ messageId: 'synthetic', outcome: 'started' })
@@ -133,14 +145,16 @@ if (!process.env.LEGACY_COMPAT_CHILD) {
       const started = new Promise<void>(resolve => { summaryStarted = resolve })
       const blocked = new Promise<void>(resolve => { releaseSummary = resolve })
       ;(manager as any).attachHandoffSummary = async () => { summaryStarted(); await blocked }
-      await manager.continueSessionInNewSession(ordinary.id, false)
+      const continued = await manager.continueSessionInNewSession(ordinary.id, false)
       await started
-      const moving = manager.setSessionPrivateStandard(ordinary.id, () => {}, 'standard')
+      const target = (manager as any).sessions.get(continued.sessionId)
+      const pendingSummary = target.pendingHandoffSummary
       try {
-        await new Promise(resolve => setTimeout(resolve, 30))
+        await expect(manager.setSessionPrivateStandard(ordinary.id, () => {}, 'standard')).rejects.toMatchObject({ code: 'HANDOFF_DRAIN_PENDING' })
         expect(manager.getSessionSnapshot(ordinary.id)?.isPrivate).toBeUndefined()
       } finally { releaseSummary() }
-      await moving
+      await pendingSummary
+      await manager.setSessionPrivateStandard(ordinary.id, () => {}, 'standard')
       expect(loadSession(workspace.rootPath, ordinary.id)?.privacyMode).toBe('standard')
       expect(loadSession(workspace.rootPath, ordinaryChild.id)?.isPrivate).toBeUndefined()
       const race = await manager.createSession(workspace.id, { llmConnection: 'pi-fixture', model: 'gpt-4.1' })
@@ -199,13 +213,12 @@ if (!process.env.LEGACY_COMPAT_CHILD) {
       ;(manager as any).generateSessionHandoffSummary = async () => { summaryEntered(); await transferGate; return 'synthetic summary' }
       const exporting = manager.exportRemoteSessionTransfer(serializedTransfer.id, workspace.id)
       await summaryRunning
-      const transferMove = manager.setSessionPrivateStandard(serializedTransfer.id, () => {}, 'standard')
       try {
-        await new Promise(resolve => setTimeout(resolve, 30))
+        await expect(manager.setSessionPrivateStandard(serializedTransfer.id, () => {}, 'standard')).rejects.toMatchObject({ code: 'HANDOFF_DRAIN_PENDING' })
         expect(manager.getSessionSnapshot(serializedTransfer.id)?.privacyMode).toBeUndefined()
       } finally { releaseTransfer() }
       expect((await exporting)?.summary).toBe('synthetic summary')
-      await transferMove
+      await manager.setSessionPrivateStandard(serializedTransfer.id, () => {}, 'standard')
       await expect(manager.exportRemoteSessionTransfer(serializedTransfer.id, workspace.id)).rejects.toThrow('Private policy transfer')
 
       const failedTransfer = await manager.createSession(workspace.id, { llmConnection: 'pi-fixture', model: 'gpt-4.1' })

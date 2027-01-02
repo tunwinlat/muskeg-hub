@@ -99,16 +99,29 @@ if (!process.env.PRIVATE_FLOW_CHILD) {
       await client.invoke(RPC_CHANNELS.privacy.ACKNOWLEDGE_PROVIDER, workspace.id, 'pi-fixture', refreshed.policyVersion, refreshedOffer.acknowledgementToken)
       await expect(client.invoke(RPC_CHANNELS.sessions.COMMAND, publicChat.id, { type: 'continueInNewSession', codingMode: false })).rejects.toThrow()
       const source = await client.invoke(RPC_CHANNELS.sessions.CREATE, workspace.id, { llmConnection: 'pi-fixture', model: 'gpt-4.1' }) as any
-      ;(manager as any).attachHandoffSummary = async () => {}
+      const summaryEntered = Promise.withResolvers<void>()
+      const releaseSummary = Promise.withResolvers<void>()
+      ;(manager as any).attachHandoffSummary = async () => { summaryEntered.resolve(); await releaseSummary.promise }
       const slot = (manager as any).reserveAdmission(source.id)
       await slot.ready
       const continuing = client.invoke(RPC_CHANNELS.sessions.COMMAND, source.id, { type: 'continueInNewSession', codingMode: false })
-      const moving = client.invoke(RPC_CHANNELS.sessions.COMMAND, source.id, { type: 'setPrivate', isPrivate: true, privacyMode: 'standard' }).then(() => false, () => true)
-      await new Promise(r => setTimeout(r, 30))
-      slot.release()
-      const continued = await continuing as { sessionId: string }
-      expect(await moving).toBe(false)
-      expect(manager.getSessionSnapshot(continued.sessionId)?.isPrivate).not.toBe(true)
+      try {
+        for (let i = 0; i < 500 && !(manager as any).activeHandoffSources.has(source.id); i++) await new Promise(r => setTimeout(r, 2))
+        expect((manager as any).activeHandoffSources.has(source.id)).toBe(true)
+        const refusal = await client.invoke(RPC_CHANNELS.sessions.COMMAND, source.id, { type: 'setPrivate', isPrivate: true, privacyMode: 'standard' })
+          .then(() => null, (error: unknown) => error as { code?: string })
+        expect(refusal).not.toBeNull()
+        expect(refusal?.code).toBe('HANDOFF_DRAIN_PENDING')
+        slot.release()
+        const continued = await continuing as { sessionId: string }
+        await summaryEntered.promise
+        expect(manager.getSessionSnapshot(continued.sessionId)?.isPrivate).not.toBe(true)
+        const pendingSummary = (manager as any).sessions.get(continued.sessionId).pendingHandoffSummary
+        releaseSummary.resolve()
+        await pendingSummary
+        await client.invoke(RPC_CHANNELS.sessions.COMMAND, source.id, { type: 'setPrivate', isPrivate: true, privacyMode: 'standard' })
+        expect(manager.getSessionSnapshot(source.id)?.privacyMode).toBe('standard')
+      } finally { slot.release(); releaseSummary.resolve() }
       let releaseSetup!: () => void
       let setupStarted!: () => void
       const entered = new Promise<void>(resolve => { setupStarted = resolve })

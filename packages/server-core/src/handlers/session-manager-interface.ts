@@ -151,9 +151,12 @@ export interface ISessionManager {
   /** Agent Teams: bind the session to a team's lead (null = chief). Before the first message only. */
   setSessionTeam(sessionId: string, teamSlug: string | null): Promise<import('@craft-agent/shared/protocol').Session>
   clearPrivateSessions(workspaceId: string): Promise<number>
+  /** Hold off new handoffs while the PIN is being removed and sessions are released. */
+  beginPrivateDisable?(workspaceId: string): () => void
+  assertPrivateDisableAvailable?(workspaceId: string): void
   getSessionMediaChoices(sessionId: string): import('@craft-agent/shared/media').MediaRoleChoices[]
   setSessionMediaModel(sessionId: string, role: import('@craft-agent/shared/media').MediaRole, choice: import('@craft-agent/shared/media').MediaModelChoice | null): import('@craft-agent/shared/media').MediaRoleChoices[]
-  continueSessionInNewSession(sessionId: string, codingMode: boolean): Promise<{ sessionId: string }>
+  continueSessionInNewSession(sessionId: string, codingMode: boolean, authorize?: (targetId?: string) => void, attachmentSignal?: AbortSignal): Promise<{ sessionId: string }>
   previewCodexContinuation(sessionId: string, owner: string, authority: LocalNativeWorkspaceAuthority): Promise<import('@craft-agent/shared/protocol').CodexContinuationPreview>
   confirmCodexContinuation(sessionId: string, owner: string, authority: LocalNativeWorkspaceAuthority,
     offerId: unknown, selected: unknown, prompt: unknown): Promise<import('@craft-agent/shared/protocol').CodexContinuationResult>
@@ -337,6 +340,8 @@ export interface ISessionManager {
   exportRemoteSessionTransfer(
     sessionId: string,
     workspaceId: string,
+    authorize?: () => void,
+    attachmentSignal?: AbortSignal,
   ): Promise<import('@craft-agent/shared/protocol').RemoteSessionTransferPayload | null>
 
   /**

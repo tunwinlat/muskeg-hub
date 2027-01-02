@@ -111,7 +111,7 @@ import { usePrivacyPolicy } from '@/pages/settings/usePrivacyPolicy'
 import { privacyPolicySnapshotAtom } from '@/atoms/privacy-policy'
 import { nativeSetupAttachment } from '@/components/settings/native-setup-target'
 import { parsePrivacyPolicy } from '@/pages/settings/privacy-policy-client'
-import { mayChoosePrivateMode } from '@/lib/private-policy-actions'
+import { defaultPreferenceStillValid, mayChoosePrivateMode, mayUseLegacyPrivateFallback } from '@/lib/private-policy-actions'
 import { inPrimaryFilter, isPrivateSession, isAutomationRun, partitionSessions, withPrivateOff } from "@/utils/session-buckets"
 import { usePrivateRelock } from "@/hooks/usePrivateRelock"
 import { nextRovingIndex } from "@/lib/roving-focus"
@@ -2056,12 +2056,24 @@ function AppShellContent({
       return
     }
     if (inPrivate && activeWorkspaceId) {
-      // Even an older server accepts the ordinary create wire call on this captured socket.
+      if (!mayUseLegacyPrivateFallback(privacyPolicy.policy) || !privacyPolicy.attachment) {
+        toast.error(t('settings.privacy.unavailable'), { description: t('settings.privacy.transitionFailedDescription') })
+        return
+      }
+      const expectedAttachment = privacyPolicy.attachment
+      // Legacy compatibility is allowed only for an attested unset preference.
       // Refuse while disconnected rather than queuing a Private action onto a later attachment.
-      void window.electronAPI.getTransportConnectionState().then(state => {
+      void window.electronAPI.getTransportConnectionState().then(async state => {
         const attachment = nativeSetupAttachment(activeWorkspaceId, state)
-        if (!attachment || !store.get(privateUnlockedWorkspacesAtom).has(activeWorkspaceId)) {
+        if (!attachment || attachment !== expectedAttachment || !store.get(privateUnlockedWorkspacesAtom).has(activeWorkspaceId)) {
           toast.error(t('settings.privacy.unavailable'), { description: t('settings.privacy.unavailableDescription') })
+          return
+        }
+        // Re-read the preference on this attachment, including while host admission is closed.
+        const fresh = parsePrivacyPolicy(await window.electronAPI.getWorkspacePrivacyPolicy(attachment, activeWorkspaceId))
+        const after = await window.electronAPI.getTransportConnectionState()
+        if (!mayUseLegacyPrivateFallback(fresh) || nativeSetupAttachment(activeWorkspaceId, after) !== attachment || !store.get(privateUnlockedWorkspacesAtom).has(activeWorkspaceId)) {
+          toast.error(t('settings.privacy.unavailable'), { description: t('settings.privacy.transitionFailedDescription') })
           return
         }
         navigate(routes.action.newSession({ ...(inherited ?? {}), private: true, policyProtected: true }), { privacyAttachment: attachment, ...(newPanel ? { newPanel: true, targetLaneId: 'main' } : {}) })
@@ -3403,7 +3415,7 @@ function AppShellContent({
                 const fresh = parsePrivacyPolicy(await window.electronAPI.getWorkspacePrivacyPolicy(choice.attachment, choice.workspaceId))
                 const transport = await window.electronAPI.getTransportConnectionState()
                 if (privateCreateChoiceRef.current !== choice) return
-                if (!mayChoosePrivateMode(fresh, mode === 'default' ? fresh?.defaultPrivateMode : mode) || nativeSetupAttachment(choice.workspaceId, transport) !== choice.attachment || !store.get(privateUnlockedWorkspacesAtom).has(choice.workspaceId)) {
+                if ((mode === 'default' && !defaultPreferenceStillValid(fresh, privacyPolicy.policy?.defaultPrivateMode)) || !mayChoosePrivateMode(fresh, mode === 'default' ? fresh?.defaultPrivateMode : mode) || nativeSetupAttachment(choice.workspaceId, transport) !== choice.attachment || !store.get(privateUnlockedWorkspacesAtom).has(choice.workspaceId)) {
                   toast.error(t('settings.privacy.unavailable'), { description: t('settings.privacy.transitionFailedDescription') })
                   return
                 }
