@@ -13,7 +13,7 @@ bool writeThree(HANDLE file, const char* value) {
 }
 bool runCase(const std::wstring& base, bool blockTarget) {
   if (!CreateDirectoryW(base.c_str(), nullptr)) return false;
-  Handle dir{CreateFileW(base.c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES, FILE_SHARE_READ, nullptr,
+  Handle dir{CreateFileW(base.c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | READ_CONTROL, FILE_SHARE_READ, nullptr,
                          OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr)};
   if (dir.value == INVALID_HANDLE_VALUE) return false;
   const auto dest = base + L"\\status.registry", source = base + L"\\status.pending";
@@ -21,7 +21,7 @@ bool runCase(const std::wstring& base, bool blockTarget) {
   if (old.value == INVALID_HANDLE_VALUE || !writeThree(old.value, "old")) return false;
   if (!blockTarget) old.close();
   Handle pending{CreateFileW(source.c_str(), GENERIC_READ | GENERIC_WRITE | READ_CONTROL | DELETE, FILE_SHARE_READ,
-                             nullptr, CREATE_NEW, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_WRITE_THROUGH, nullptr)};
+                             nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_WRITE_THROUGH, nullptr)};
   if (pending.value == INVALID_HANDLE_VALUE || !writeThree(pending.value, "new")) return false;
   FILE_ID_INFO before{};
   if (!GetFileInformationByHandleEx(pending.value, FileIdInfo, &before, sizeof(before))) return false;

@@ -10,7 +10,7 @@ namespace muskeg::windows {
 inline bool renameStatusFileByHandle(HANDLE source, HANDLE pinnedDirectory) {
   if (!source || source == INVALID_HANDLE_VALUE || !pinnedDirectory || pinnedDirectory == INVALID_HANDLE_VALUE) return false;
   constexpr wchar_t name[] = L"status.registry";
-  alignas(FILE_RENAME_INFO) BYTE storage[offsetof(FILE_RENAME_INFO, FileName) + sizeof(name) - sizeof(wchar_t)]{};
+  alignas(FILE_RENAME_INFO) BYTE storage[offsetof(FILE_RENAME_INFO, FileName) + sizeof(name)]{};
   auto* info = reinterpret_cast<FILE_RENAME_INFO*>(storage);
   info->ReplaceIfExists = TRUE;
   info->RootDirectory = pinnedDirectory;
