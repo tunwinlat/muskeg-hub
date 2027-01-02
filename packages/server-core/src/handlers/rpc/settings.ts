@@ -23,7 +23,7 @@ import { isWindowsDirectPublicReady } from '../../sessions/windows-direct-grant'
 import { windowsDirectProviderReport, type WindowsDirectProvider } from '@craft-agent/shared/agent/windows-direct'
 import { readWindowsDirectApproval, isWindowsDirectTrustCurrent } from '@craft-agent/shared/agent/windows-direct-trust'
 import { getManagedConnectionEpoch, managedConnectionAuthorityFingerprint, readWorkspaceRecoveryRegistrations } from '@craft-agent/shared/config/storage'
-import { directConsentBinding, qualifiedDirectConsent, standardDirectAdmissionReady, WINDOWS_STANDARD_MUSE_ADMISSION_READY } from '../../sessions/private-policy/muse-consent'
+import { directConsentBinding, qualifiedDirectConsent, standardDirectAdmissionReady, WINDOWS_STANDARD_MUSE_ADMISSION_READY, DIRECT_VISIBILITY_POLICY_VERSION } from '../../sessions/private-policy/muse-consent'
 
 export const HANDLED_CHANNELS = [
   RPC_CHANNELS.workspace.SETTINGS_GET,
@@ -261,7 +261,7 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
             const receiptId = binding && privateUnlocks.isUnlocked(ctx.clientId, current.workspace.id)
               ? attachmentConsent.receiptId(ctx.workspaceAttachment!, binding) : undefined
             const acknowledged = !!receiptId
-            return { connectionSlug: connection.slug, provider, model,
+            return { connectionSlug: connection.slug, provider, model, policyVersion: DIRECT_VISIBILITY_POLICY_VERSION,
               availability: limited ? 'limited' as const : 'unsupported' as const,
               providerHistory: true as const, outsideWorkspace: true as const,
               canCreatePublic: limited && isWindowsDirectPublicReady(provider),
@@ -306,7 +306,7 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
   })
 
   server.handle(RPC_CHANNELS.privacy.ACKNOWLEDGE_PROVIDER, async (ctx, workspaceId: string, slug: unknown, policyVersion: unknown, token: unknown) => {
-    if (typeof slug !== 'string' || !slug || typeof token !== 'string' || token.length > 128 || policyVersion !== PRIVATE_POLICY_VERSION) {
+    if (typeof slug !== 'string' || !slug || typeof token !== 'string' || token.length > 128 || (policyVersion !== PRIVATE_POLICY_VERSION && policyVersion !== DIRECT_VISIBILITY_POLICY_VERSION)) {
       throw new Error('Invalid Private consent request')
     }
     const ws = await import('@craft-agent/shared/workspaces')
@@ -322,7 +322,9 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
       const directProvider = (['codex', 'muse', 'antigravity'] as const).find(provider =>
         offered.credentialClass === 'embedded' && offered.providerIdentity.startsWith(`windows-${provider}:`))
       const piOffer = offered.credentialClass !== 'embedded' && offered.providerIdentity.startsWith('pi:')
-      if (!directProvider && !piOffer) throw new Error('Private consent unavailable')
+      if ((!directProvider && !piOffer) || offered.policyVersion !== policyVersion ||
+          (directProvider && policyVersion !== DIRECT_VISIBILITY_POLICY_VERSION) ||
+          (piOffer && policyVersion !== PRIVATE_POLICY_VERSION)) throw new Error('Private consent unavailable')
       if (piOffer && !managedPiHostReadiness().ready) throw new Error('Private consent unavailable')
       const scope = offered.credentialClass === 'embedded' && WINDOWS_STANDARD_MUSE_ADMISSION_READY
         ? bindLocalNativeWorkspace(ctx, (request, id) => request.webContentsId !== null &&

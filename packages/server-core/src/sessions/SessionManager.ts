@@ -17,10 +17,10 @@ import { captureNativeAccount, nativeAccountBusy, nativeAccountRevision, type Na
 import type { EventSink, RpcServer } from '@craft-agent/server-core/transport'
 import type { PrivateSessionRef } from './private-access'
 import { isPrivateSession, CodedError } from '@craft-agent/shared/protocol'
-import { managedPiHostReadiness, PRIVATE_POLICY_VERSION } from './private-policy/managed-pi'
+import { managedPiHostReadiness } from './private-policy/managed-pi'
 import { withPrivateDefaultPublication } from './private-policy/default-publication'
 import { beginMusePublication } from './private-policy/muse-publication-window'
-import { WINDOWS_STANDARD_MUSE_ADMISSION_READY, standardDirectAdmissionReady } from './private-policy/muse-consent'
+import { WINDOWS_STANDARD_MUSE_ADMISSION_READY, standardDirectAdmissionReady, DIRECT_VISIBILITY_POLICY_VERSION } from './private-policy/muse-consent'
 import { authorizeStandardPrivateGrant } from './private-policy/authority'
 import { markPrivatePolicyUsed } from './private-policy/workspace-floor'
 import { CLIENT_BROWSER_INVOKE } from '@craft-agent/server-core/transport'
@@ -4861,7 +4861,7 @@ export class SessionManager implements ISessionManager {
       ?? targetBackendContext.provider
     const targetPiAuthProvider = targetBackendContext.connection?.piAuthProvider
     const directStandard = !!options?.windowsDirect && options.isPrivate === true && options.privacyMode === 'standard' &&
-      (options.windowsDirect.provider === 'muse' || options.windowsDirect.provider === 'codex')
+      (options.windowsDirect.provider === 'muse' || options.windowsDirect.provider === 'codex' || options.windowsDirect.provider === 'antigravity')
     let directRoute: import('@craft-agent/shared/sessions').WindowsDirectRoute | undefined
     let assertDirectCreation: (() => void) | undefined
     let directApprovalIdentity: string | undefined
@@ -5921,7 +5921,7 @@ export class SessionManager implements ISessionManager {
       throw new Error('Native agents are unavailable for this session.')
     }
     if (isPrivateSession(managed) && !(WINDOWS_STANDARD_MUSE_ADMISSION_READY && managed.privacyMode === 'standard' &&
-      managed.windowsDirectRoute?.provider === 'muse' && backendContext.provider === 'muse') &&
+      managed.windowsDirectRoute?.provider === backendContext.provider && standardDirectAdmissionReady(backendContext.provider)) &&
       (backendContext.provider === 'antigravity' || backendContext.provider === 'muse')) {
       throw new Error('Native agents cannot run in Private sessions.')
     }
@@ -9243,7 +9243,7 @@ export class SessionManager implements ISessionManager {
       throw new Error(`Session ${sessionId} not found`)
     }
     const directStandard = managed.isPrivate === true && managed.privacyMode === 'standard' &&
-      (managed.windowsDirectRoute?.provider === 'muse' || managed.windowsDirectRoute?.provider === 'codex')
+      (managed.windowsDirectRoute?.provider === 'muse' || managed.windowsDirectRoute?.provider === 'codex' || managed.windowsDirectRoute?.provider === 'antigravity')
     if (managed.windowsDirectRoute !== undefined && !(directStandard
       ? standardDirectAdmissionReady(managed.windowsDirectRoute.provider) : isWindowsDirectPublicReady(managed.windowsDirectRoute.provider))) throw new Error('Windows direct turn admission is unavailable')
     let privatePolicyCheck: (() => void) | undefined
@@ -9291,12 +9291,12 @@ export class SessionManager implements ISessionManager {
       throw new Error('This Windows native session requires a live desktop workspace.')
     }
     const directRoute = managed.windowsDirectRoute
-    // The Codex Standard seam accepts one explicitly supplied text input only.
-    if (directStandard && directRoute?.provider === 'codex' &&
+    // Direct Standard accepts one explicitly supplied text input only.
+    if (directStandard && directRoute &&
         (typeof message !== 'string' || !message.trim() ||
          !!options?.badges?.length || !!options?.thinkingLevel || !!rpcContext?.codexContinuation ||
          !!managed.sdkSessionId || !!managed.branchFromSdkSessionId)) {
-      throw new Error('Private direct Codex requires one plain current message')
+      throw new Error('Private direct requires one plain current message')
     }
     let directPreflight: { check: () => void; signal: AbortSignal; approvalIdentity: string;
       connectionEpoch: string; accountRevision: string; connectionFingerprint: string; policyGeneration: string; cwd: string; cwdIdentity: string } | undefined
@@ -9436,8 +9436,8 @@ export class SessionManager implements ISessionManager {
     privatePolicyCheck?.()
     rpcContext?.authorizeAdmission?.()
     directPreflight?.check()
-    if (directStandard && directRoute?.provider === 'codex' && managed.messages.length !== 0) {
-      throw new Error('Private direct Codex requires a fresh session')
+    if (directStandard && directRoute && managed.messages.length !== 0) {
+      throw new Error('Private direct requires a fresh session')
     }
     if (windowsNative && (existingMessageId || _isAuthRetry || (hasConversationStarted(managed) && (directStandard || !directRoute || !managed.agent)))) {
       throw new Error('Windows native conversation recovery is unavailable. Start a new session.')
@@ -10005,10 +10005,10 @@ export class SessionManager implements ISessionManager {
                 managed.agent !== agent || (managed.stopEpoch ?? 0) !== turnStopEpoch || managed.privateMuseBirthId !== birthId) return
             return { origin: 'embedded-desktop', attachmentId: nativeAuthority.attachmentId, attachmentActive: true,
               workspaceId: managed.workspace.id, sessionId, privacyMode: 'standard', userIdentity, hostIdentity,
-              providerIdentity, model: directRoute.model, policyVersion: PRIVATE_POLICY_VERSION,
+              providerIdentity, model: directRoute.model, policyVersion: DIRECT_VISIBILITY_POLICY_VERSION,
               policyGeneration: directPreflight!.policyGeneration, availability: 'limited',
               consent: { userIdentity: userIdentity!, hostIdentity, workspaceId: managed.workspace.id,
-                providerIdentity, model: directRoute.model, policyVersion: PRIVATE_POLICY_VERSION } }
+                providerIdentity, model: directRoute.model, policyVersion: DIRECT_VISIBILITY_POLICY_VERSION } }
           } catch { return }
         }) : undefined
         const grant = captureDirectTurnGrant(() => {
@@ -10027,7 +10027,7 @@ export class SessionManager implements ISessionManager {
               connectionFingerprint: directPreflight!.connectionFingerprint, approvalIdentity: directPreflight!.approvalIdentity,
               policyGeneration: directPreflight!.policyGeneration, turnGeneration: myGeneration, signal: directPreflight!.signal }
           } catch { return }
-        }, standardAuthority ? { claimEphemeralFirstStart: async () => {
+        }, standardAuthority ? { claimStandardFirstStart: async () => {
           if (!standardAuthority.isCurrent() || !birthId) return false
           const claimed = await this.privateMuseAdmission.claim({ workspaceId: managed.workspace.id,
             registration: registration.epoch, sessionId, birthId, connectionSlug: directRoute.connectionSlug,

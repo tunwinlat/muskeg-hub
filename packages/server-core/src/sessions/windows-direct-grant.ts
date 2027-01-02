@@ -29,7 +29,7 @@ export type DirectTurnSnapshot = Readonly<{
 
 /** Capture a single foreground turn; any observed mismatch permanently revokes it. */
 export function captureDirectTurnGrant(readCurrent: () => DirectTurnSnapshot | undefined,
-  privateMuse?: { claimEphemeralFirstStart: () => Promise<boolean> }): WindowsDirectRuntimeGrant {
+  privateMuse?: { claimStandardFirstStart: () => Promise<boolean> }): WindowsDirectRuntimeGrant {
   const initial = readCurrent()
   if (!initial || initial.signal.aborted || !initial.workspaceId || !initial.workspaceRoot || !initial.attachmentId ||
       !initial.sessionId || !initial.connectionSlug || !initial.model || !initial.cwd || !initial.cwdIdentity || !initial.registrationEpoch ||
@@ -47,16 +47,16 @@ export function captureDirectTurnGrant(readCurrent: () => DirectTurnSnapshot | u
     } catch { revoked = true }
     return !revoked
   }
-  if (privateMuse && identity.provider !== 'muse' && identity.provider !== 'codex') throw new Error('Private direct runtime authority unavailable')
+  if (privateMuse && identity.provider !== 'muse' && identity.provider !== 'codex' && identity.provider !== 'antigravity') throw new Error('Private direct runtime authority unavailable')
   let claimed = false
-  const claimEphemeralFirstStart = privateMuse && (async () => {
+  const claimStandardFirstStart = privateMuse && (async () => {
     if (claimed || !isCurrent()) return false
     claimed = true
-    try { return await privateMuse.claimEphemeralFirstStart() && isCurrent() } catch { return false }
+    try { return await privateMuse.claimStandardFirstStart() && isCurrent() } catch { return false }
   })
   return Object.freeze({ provider: identity.provider, operation: 'turn', privacy: privateMuse ? 'standard-private' : 'public',
     workspaceId: identity.workspaceId, workspaceRoot: identity.workspaceRoot, attachmentId: identity.attachmentId,
     sessionId: identity.sessionId, policyGeneration: identity.policyGeneration, approvalIdentity: identity.approvalIdentity,
     expectedCwd: identity.cwd, expectedCwdIdentity: identity.cwdIdentity,
-    signal: identity.signal, isCurrent, ...(claimEphemeralFirstStart && { claimEphemeralFirstStart }) })
+    signal: identity.signal, isCurrent, ...(claimStandardFirstStart && { claimStandardFirstStart }) })
 }

@@ -14,10 +14,6 @@ if (!process.env.STANDARD_CODEX_CHILD) {
   }, 60000)
 } else {
   it('binds consent, fresh publication and the exact one-use claim before dispatch', async () => {
-    mock.module('./private-policy/standard-direct-readiness', () => ({
-      WINDOWS_STANDARD_MUSE_ADMISSION_READY: true,
-      standardDirectAdmissionReady: (provider: string) => provider === 'muse' || provider === 'codex',
-    }))
     const direct = await import('@craft-agent/shared/agent/windows-direct')
     mock.module('@craft-agent/shared/agent/windows-direct', () => ({ ...direct,
       windowsDirectProviderReport: async (provider: string) => ({ availability: 'limited',
@@ -58,8 +54,8 @@ if (!process.env.STANDARD_CODEX_CHILD) {
         optionsSeen = options
         expect(options.windowsDirectSelected).toBe(true)
         expect(options.windowsDirect.privacy).toBe('standard-private')
-        if (!await options.windowsDirect.claimEphemeralFirstStart()) return
-        expect(await options.windowsDirect.claimEphemeralFirstStart()).toBe(false)
+        if (!await options.windowsDirect.claimStandardFirstStart()) return
+        expect(await options.windowsDirect.claimStandardFirstStart()).toBe(false)
         writes++
         yield { type: 'complete' }
       } }
@@ -90,7 +86,9 @@ if (!process.env.STANDARD_CODEX_CHILD) {
       let policy = await getPolicy(ctx, workspace.id)
       const offer = policy.windowsDirect.find((row: any) => row.provider === 'codex')
       expect(offer.acknowledgementToken).toBeTruthy()
-      await acknowledge(ctx, workspace.id, 'fixture-codex', policy.policyVersion, offer.acknowledgementToken)
+      await expect(acknowledge(ctx, workspace.id, 'fixture-codex', policy.policyVersion, offer.acknowledgementToken)).rejects.toThrow()
+      const directOffer = (await getPolicy(ctx, workspace.id)).windowsDirect.find((row: any) => row.provider === 'codex')
+      await acknowledge(ctx, workspace.id, 'fixture-codex', directOffer.policyVersion, directOffer.acknowledgementToken)
       policy = await getPolicy(ctx, workspace.id)
       const row = policy.windowsDirect.find((item: any) => item.provider === 'codex')
       expect(row.canCreateStandard).toBe(true)
@@ -98,6 +96,8 @@ if (!process.env.STANDARD_CODEX_CHILD) {
       await expect(create(ctx, workspace.id, { ...selected, model: 'wrong' })).rejects.toThrow()
       await expect(create(ctx, workspace.id, { ...selected, parentSessionId: 'prior' })).rejects.toThrow()
       await expect(create({ ...ctx, authenticatedByCookie: true }, workspace.id, selected)).rejects.toThrow()
+      await expect(create(ctx, workspace.id, { ...selected, privacyMode: 'strict' })).rejects.toThrow()
+      await expect(create(ctx, workspace.id, { ...selected, privacyMode: undefined })).rejects.toThrow()
       const session = await create(ctx, workspace.id, selected)
       expect(loadSession(workspace.rootPath, session.id)?.privateMuseBirthId).toBeTruthy()
       await expect(manager.setSessionPrivate(session.id, false)).rejects.toThrow()
@@ -118,7 +118,7 @@ if (!process.env.STANDARD_CODEX_CHILD) {
       await expect(send(ctx, session.id, 'prompt')).rejects.toThrow()
       policy = await getPolicy(ctx, workspace.id)
       const fresh = policy.windowsDirect.find((item: any) => item.provider === 'codex')
-      await acknowledge(ctx, workspace.id, 'fixture-codex', policy.policyVersion, fresh.acknowledgementToken)
+      await acknowledge(ctx, workspace.id, 'fixture-codex', offer.policyVersion, fresh.acknowledgementToken)
       expect((await send(ctx, session.id, 'plain current text')).accepted).toBe(true)
       for (let i = 0; i < 200 && !writes; i++) await Bun.sleep(10)
       expect(writes).toBe(1)

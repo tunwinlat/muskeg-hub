@@ -69,11 +69,11 @@ async function canonicalDirectory(path: string): Promise<string> {
 
 /** Advisory capabilities for host-owned policy. Each launch still proves executable and token identity. */
 export async function windowsDirectProviderReport(provider: WindowsDirectProvider,
-  privacy: WindowsDirectRuntimeGrant['privacy'] = 'public') {
+  _privacy: WindowsDirectRuntimeGrant['privacy'] = 'public') {
   const unsupported = { availability: 'unsupported' as const, providerHistory: true, outsideWorkspace: true }
   const host = installedDirectLauncher()
   const approved = readWindowsDirectApproval(provider)
-  if (!host || !approved || (privacy === 'standard-private' && provider !== 'muse')) return unsupported
+  if (!host || !approved) return unsupported
   try {
     if (lastHostProbe?.launcher !== host.launcher) {
       const result = run(host.launcher, ['--probe'], { cwd: host.resources, env: windowsDirectChildEnvironment(process.env),

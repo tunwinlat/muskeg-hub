@@ -7,11 +7,13 @@ import { readWindowsDirectApproval, isWindowsDirectApprovalIdentityCurrent, isWi
 import type { RequestContext } from '../../transport'
 import type { LocalNativeWorkspaceAuthority } from '../../domain/native-workspace-authority'
 import type { ConsentBinding } from './attachment-consent'
-import { PRIVATE_POLICY_VERSION, privateConsentGeneration } from './managed-pi'
+import { privateConsentGeneration } from './managed-pi'
 import { nativeAccountBusy, nativeAccountRevision } from '../../domain/native-account-revision'
 import type { WindowsDirectProvider } from '@craft-agent/shared/agent/windows-direct'
 import { standardDirectAdmissionReady } from './standard-direct-readiness'
 export { standardDirectAdmissionReady, WINDOWS_STANDARD_MUSE_ADMISSION_READY } from './standard-direct-readiness'
+
+export const DIRECT_VISIBILITY_POLICY_VERSION = 'direct-visibility-v1'
 
 export function directConsentBinding(ctx: RequestContext, scope: LocalNativeWorkspaceAuthority | undefined,
   workspaceId: string, workspaceRoot: string, slug: string, model: string,
@@ -28,7 +30,7 @@ export function directConsentBinding(ctx: RequestContext, scope: LocalNativeWork
       !isWindowsDirectTrustCurrent(provider, approval)) return
   const fingerprint = createHash('sha256').update(managedConnectionAuthorityFingerprint(connection)).digest('hex')
   return { workspaceId, providerIdentity: `windows-${provider}:${slug}:${fingerprint}:${approval.approvalId}`, model,
-    policyVersion: PRIVATE_POLICY_VERSION, credentialClass: 'embedded',
+    policyVersion: DIRECT_VISIBILITY_POLICY_VERSION, credentialClass: 'embedded',
     // Disclosure consent is independent of the runtime private-folder scope: publishing this
     // session rotates that scope, but does not change the disclosed direct CLI capability.
     generation: JSON.stringify([scope.registrationEpoch, getManagedConnectionEpoch(slug), nativeAccountRevision(provider),

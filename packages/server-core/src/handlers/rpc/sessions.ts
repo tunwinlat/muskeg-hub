@@ -217,7 +217,7 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
     let first: string | undefined
     return (workspaceId: string, slug: string, model: string) => {
       const provider = getLlmConnection(slug)?.providerType
-      if ((provider !== 'muse' && provider !== 'codex') || !standardDirectAdmissionReady(provider)) throw new Error('Private direct admission is unavailable')
+      if ((provider !== 'muse' && provider !== 'codex' && provider !== 'antigravity') || !standardDirectAdmissionReady(provider)) throw new Error('Private direct admission is unavailable')
       const workspace = getWorkspaceByNameOrId(workspaceId)
       const attachment = ctx.workspaceAttachment
       if (!workspace || workspace.id !== workspaceId || !attachment || !privateUnlocks.isUnlocked(ctx.clientId, workspaceId)) {
