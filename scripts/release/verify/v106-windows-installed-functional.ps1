@@ -219,7 +219,7 @@ $result = [ordered]@{
     os=@{productType=[int]$os.ProductType;build=[int]$os.BuildNumber;architecture='x64'}
     build=$null; standardUserToken=$false; network='unavailable'; cdp='blocked-before-launch'; install='blocked-before-installer'
     desktop='foreground-ownership-unverified'; nativePicker='blocked-no-process-bound-dialog-witness'; providerDispatch='not-exercised'
-    cleanup='pending'; rows=@()
+    diagnostic=$null; cleanup='pending'; rows=@()
 }
 $rows = @('windows.picker.muse','windows.picker.antigravity','windows.approval.codex','windows.public.execute',
     'windows.standard.consent','windows.standard.execute','windows.standard.one-use-ledger',
@@ -272,22 +272,26 @@ try {
     Copy-Item -LiteralPath (Get-PlainPath $PSCommandPath) -Destination $stagedWrapper
 
     $result.phase = 'scoped-firewall-preflight'
+    $result.diagnostic = 'effective-firewall-profiles'
     $profiles = @(Get-NetFirewallProfile -PolicyStore ActiveStore)
     if ($profiles.Count -ne 3 -or @($profiles | Where-Object {
         $_.Enabled -ne 'True' -or $_.AllowLocalFirewallRules -eq 'False'
     }).Count -or (Get-Service MpsSvc).Status -ne 'Running') { throw 'Effective firewall profiles unavailable.' }
     # Probe only a local RFC 1918 interface and IPv4 loopback on this disposable runner.
+    $result.diagnostic = 'private-canary-interface'
     $hosts = @(Get-NetIPAddress -AddressFamily IPv4 -AddressState Preferred | Where-Object {
         $_.InterfaceIndex -ne 1 -and $_.IPAddress -match '^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)'
     } | Sort-Object InterfaceIndex,IPAddress)
     if (-not $hosts.Count) { throw 'No local non-loopback canary interface.' }
     $ip = [Net.IPAddress]::Parse($hosts[0].IPAddress)
+    $result.diagnostic = 'owned-canary-listeners'
     $lan = [Net.Sockets.TcpListener]::new($ip,0)
     $loopback = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
     $lan.Start(8)
     $loopback.Start(8)
     $lanPort = $lan.LocalEndpoint.Port
     $loopbackPort = $loopback.LocalEndpoint.Port
+    $result.diagnostic = 'parent-control-before-rule'
     if (-not (Test-Canary $ip.ToString() $lanPort) -or -not (Test-Canary '127.0.0.1' $loopbackPort)) {
         throw 'Staging parent cannot reach owned listeners.'
     }
@@ -298,14 +302,21 @@ try {
         Name=$ruleName; DisplayName=$ruleName; Direction='Outbound'; Action='Block'; Enabled='True'
         Profile='Any'; LocalUser=$descriptor; RemoteAddress=$ranges; PolicyStore='PersistentStore'
     }
+    $result.diagnostic = 'create-scoped-outbound-rule'
     $null = New-NetFirewallRule @firewall
+    $result.diagnostic = 'read-effective-outbound-rule'
     $rule = Get-NetFirewallRule -Name $ruleName -PolicyStore ActiveStore
-    $security = Get-NetFirewallSecurityFilter -AssociatedNetFirewallRule $rule
-    $addresses = Get-NetFirewallAddressFilter -AssociatedNetFirewallRule $rule
     if ($rule.Enabled -ne 'True' -or $rule.Direction -ne 'Outbound' -or $rule.Action -ne 'Block' -or
-        $rule.Profile -ne 'Any' -or $security.LocalUser -cne $descriptor -or
-        (Compare-Object $ranges @($addresses.RemoteAddress))) { throw 'Unexpected effective scope of outbound deny rule.' }
+        $rule.Profile -ne 'Any') { throw 'Unexpected effective outbound rule properties.' }
+    $result.diagnostic = 'verify-effective-rule-user'
+    $security = Get-NetFirewallSecurityFilter -AssociatedNetFirewallRule $rule
+    if ($security.LocalUser -cne $descriptor) { throw 'Unexpected effective outbound rule user scope.' }
+    $result.diagnostic = 'verify-effective-rule-addresses'
+    $addresses = Get-NetFirewallAddressFilter -AssociatedNetFirewallRule $rule
+    if (Compare-Object $ranges @($addresses.RemoteAddress)) { throw 'Unexpected effective outbound rule address scope.' }
+    $result.diagnostic = 'parent-control-with-rule'
     if (-not (Test-Canary $ip.ToString() $lanPort)) { throw 'Cannot reach control listener with scoped rule active.' }
+    $result.diagnostic = $null
     $gate = Join-Path $scratch 'authorized'
     $settings = Join-Path $scratch 'child-settings.json'
     $config = @{
@@ -354,6 +365,12 @@ try {
         $result.status = 'host-preflight-passed'
     }
 } catch {
+    if ($result.diagnostic) {
+        $result.failureCode = [int]$_.Exception.HResult
+        if ($_.Exception -is [Microsoft.Management.Infrastructure.CimException]) {
+            $result.cimStatus = [int]$_.Exception.NativeErrorCode
+        }
+    }
     Write-Warning ('Hosted functional smoke stopped at ' + $result.phase + '.')
 } finally {
     $cleanup = [Collections.Generic.List[string]]::new()
