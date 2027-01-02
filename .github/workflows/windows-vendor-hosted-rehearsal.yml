@@ -39,7 +39,7 @@ jobs:
           $rendezvous = git rev-parse 'HEAD:packages/shared/src/agent/backend/native/windows/installer-rendezvous.cpp'
           $peer = git rev-parse 'HEAD:packages/shared/src/agent/backend/native/windows/installer-peer.cpp'
           Write-Host "Source $source launcher-core.cpp $foundation installer-peer.cpp $peer installer-rendezvous.cpp $rendezvous installer-framing.cpp $framing status-control.ts $codec status-control.h $nativeControl"
-          Write-Host 'Vendor status f56f52bd7a1e06e593bd9d0b838454711df0d5a3, peer foundation 4d40b9b1c8f9b26df3e40393d683e7f834cd2c90, joined installer framing 69db2a9b1e32b43784813254914f2fd405c9d1ed, vendor native control 63cb4e7f09af38fae428af9985c56a06ee28f474'
+          Write-Host 'Vendor status f56f52bd7a1e06e593bd9d0b838454711df0d5a3, peer foundation 4d40b9b1c8f9b26df3e40393d683e7f834cd2c90, joined installer framing 69db2a9b1e32b43784813254914f2fd405c9d1ed, joined fixture c4fac82dc84572998989d60bd2670f520e55d37a, vendor native control 63cb4e7f09af38fae428af9985c56a06ee28f474'
           Push-Location $work.FullName
           try {
             $vcvars = Join-Path $vs 'VC/Auxiliary/Build/vcvars64.bat'
@@ -82,17 +82,19 @@ jobs:
                 $process.Dispose()
               }
             }
-            $joined = Start-Process -FilePath (Join-Path $work.FullName 'joined.exe') -ArgumentList $PID -PassThru
-            try {
-              if (!$joined.WaitForExit(20000)) {
-                $joined.Kill($true)
-                $null = $joined.WaitForExit(5000)
-                throw 'Two-process joined fixture timed out.'
+            foreach ($mode in 'mutual', 'cancel', 'peer-exit') {
+              $joined = Start-Process -FilePath (Join-Path $work.FullName 'joined.exe') -ArgumentList $mode, $PID -PassThru
+              try {
+                if (!$joined.WaitForExit(20000)) {
+                  $joined.Kill($true)
+                  $null = $joined.WaitForExit(5000)
+                  throw "Two-process joined fixture timed out ($mode)."
+                }
+                if ($joined.ExitCode) { throw "Two-process joined fixture failed ($mode, exit $($joined.ExitCode))." }
+                Write-Host "Two-process joined fixture passed ($mode)."
+              } finally {
+                $joined.Dispose()
               }
-              if ($joined.ExitCode) { throw "Two-process joined fixture failed (exit $($joined.ExitCode))." }
-              Write-Host 'Two-process joined fixture passed with reciprocal framed payloads.'
-            } finally {
-              $joined.Dispose()
             }
             Get-FileHash -Algorithm SHA256 joined.exe, installer-framing.obj, framing.exe, status-control.exe, installer-rendezvous.obj, rendezvous.exe, image-admission.obj, launcher-core.obj, installer-peer.obj, vendor-command.exe, split-policy.exe, endpoints.exe |
               Select-Object Hash, @{Name='File';Expression={Split-Path $_.Path -Leaf}} |
